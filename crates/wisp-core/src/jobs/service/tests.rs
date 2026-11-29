@@ -717,7 +717,7 @@ async fn capture_keeps_a_missing_program_apart_from_one_that_failed() {
 
 #[tokio::test]
 async fn the_private_child_builder_sets_no_kept_secret() {
-    crate::secrets::kept::keep("X_TOKEN", b"CANARY-builder-0001").unwrap();
+    crate::secrets::kept::keep("X_TOKEN", "CANARY-builder-0001");
     let script = "printf '<%s>' \"$X_TOKEN\"";
     let built = super::super::private_command("sh", ["-c", script], None)
         .stdin(Stdio::null())
@@ -729,6 +729,19 @@ async fn the_private_child_builder_sets_no_kept_secret() {
     let cwd = std::env::temp_dir();
     let ran = capture_private("sh", &args, &cwd, &CancellationToken::new()).await;
     assert!(matches!(ran, PrivateEnd::Ran { stdout, .. } if stdout == b"<CANARY-builder-0001>"));
+}
+
+#[tokio::test]
+async fn a_process_group_signals_its_id_once() {
+    let child = super::super::private_command("sleep", ["30"], None)
+        .spawn()
+        .unwrap();
+    let mut group = super::super::ProcessGroup::new(child);
+    assert!(group.pgid.is_some());
+    group.kill();
+    assert!(group.pgid.is_none());
+    assert!(group.child.wait().await.is_ok());
+    group.kill();
 }
 
 fn ticker(every: Duration) -> (Arc<AtomicU64>, tokio::task::JoinHandle<()>) {

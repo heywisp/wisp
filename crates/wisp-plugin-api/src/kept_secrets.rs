@@ -10,8 +10,15 @@ pub struct KeepCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenEnds {
+    pub starts_with: String,
+    pub ends_with: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeepSource {
     Command(KeepCommand),
+    Seen(SeenEnds),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,11 +29,14 @@ pub enum KeepRefusal {
     TooLong,
     ManyLines,
     Control,
+    NotSeen,
+    SeveralSeen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Kept {
     pub hidden: bool,
+    pub already_sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

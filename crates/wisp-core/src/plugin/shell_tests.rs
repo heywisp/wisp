@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use wisp_plugin_shell::Timing;
-use wisp_protocol::{ToolOutcome, WorkspaceChange};
+use wisp_protocol::{Secret, ToolOutcome, WorkspaceChange};
 use wisp_tool_text::output::Captured;
 
 use super::host::{KernelCall, KernelHost};
+use crate::agent::kept::{Answer, Find, Found, Wanted};
 use crate::agents::AgentsHandle;
 use crate::call::user::UserChannel;
 use crate::call::{FileTarget, OutputDir, OutputSink, result_text};
@@ -50,9 +52,21 @@ pub(crate) struct Shell {
     pub(crate) processes: Processes,
     pub(crate) out: OutputDir,
     pub(crate) user: UserChannel,
+    pub(crate) known: Option<String>,
+    finder: mpsc::Sender<Find>,
+    finds: Option<mpsc::Receiver<Find>>,
     root: PathBuf,
     home: Option<PathBuf>,
     calls: u32,
+}
+
+fn answer(find: Find, known: Option<&str>) {
+    let answer = match (find.question, known) {
+        (Wanted::Sent { .. }, known) => Answer::Sent(known.is_some()),
+        (Wanted::Seen { .. }, Some(value)) => Answer::Seen(Found::One(Secret::new(value))),
+        (Wanted::Seen { .. }, None) => Answer::Seen(Found::Nothing),
+    };
+    let _ = find.reply.send(answer);
 }
 
 pub(crate) fn host_with_capture(host: KernelHost) -> KernelHost {
@@ -65,12 +79,16 @@ impl Shell {
     pub(crate) fn new(host: KernelHost, timing: Timing, out: OutputDir, root: &Path) -> Self {
         let host = Arc::new(host_with_capture(host));
         let toolbox = shell_on(host.clone(), timing);
+        let (finder, finds) = mpsc::channel(1);
         let shell = Self {
             host,
             toolbox,
             processes: Processes::default(),
             out,
             user: UserChannel::none(),
+            known: None,
+            finder,
+            finds: Some(finds),
             root: root.to_path_buf(),
             home: None,
             calls: 0,
@@ -141,6 +159,7 @@ impl Shell {
         let call = Arc::new(KernelCall {
             asker: None,
             model_asks: Mutex::new(Vec::new()),
+            finder: Some(self.finder.clone()),
             call_id: call_id.clone(),
             cancel: ctl.cancel,
             steered: ctl.steered,
@@ -176,7 +195,24 @@ impl Shell {
     ) -> Result<Called, String> {
         let mut begun = self.begin(name, input, cwd, ctl, deadline)?;
         let prepared = begun.input.take().unwrap();
-        let (run, ()) = tokio::join!(begun.plugin.run(prepared, begun.call.as_ref()), beside);
+        let mut finds = self.finds.take();
+        let known = self.known.clone();
+        let answering = async {
+            if let Some(finds) = finds.as_mut() {
+                while let Some(find) = finds.recv().await {
+                    answer(find, known.as_deref());
+                }
+            }
+            std::future::pending::<std::convert::Infallible>().await
+        };
+        let running = async {
+            tokio::select! {
+                run = begun.plugin.run(prepared, begun.call.as_ref()) => run,
+                never = answering => match never {},
+            }
+        };
+        let (run, ()) = tokio::join!(running, beside);
+        self.finds = finds;
         Ok(self.finish(&begun, Some(run)).await)
     }
 

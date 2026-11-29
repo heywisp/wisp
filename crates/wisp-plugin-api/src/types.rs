@@ -267,6 +267,7 @@ pub enum Fact {
     Part(Part),
     Tokens(u64),
     Hits(Vec<Hit>),
+    AlreadySent(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

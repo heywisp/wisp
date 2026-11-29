@@ -124,7 +124,8 @@ pub use search::{
 
 pub use secret::{
     CodeProblem, Ends, KEY_MAX, KEY_PREFIXES, KeyProblem, MASK_SHORT, SECRET_FIELDS, Secret,
-    check_key, check_secret, has_known_key_prefix, key_tail, masked, masked_ends, split_code_state,
+    check_key, check_secret, has_known_key_prefix, key_tail, masked, masked_ends, shown_ends,
+    split_code_state,
 };
 pub use variable::{
     KEY_SHAPED_MIN, NOT_SHOWN, VAR_NAME_CHARS, VariableName, is_variable_name, looks_like_key,

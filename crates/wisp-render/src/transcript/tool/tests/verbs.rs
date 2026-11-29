@@ -126,3 +126,71 @@ fn verbs_are_cut_to_one_line_before_they_are_drawn() {
         "{done}"
     );
 }
+
+fn already_sent_turn(width: usize) -> String {
+    let verbs = Verbs {
+        doing: "Keeping secret".to_owned(),
+        done: "Kept secret".to_owned(),
+        failed: "couldn't keep".to_owned(),
+    };
+    let mut t = transcript();
+    t.apply(&AgentEvent::turn_started(1), ms(0));
+    t.apply(&AgentEvent::StepStarted { step: 1 }, ms(0));
+    t.apply(&tool_block(0), ms(0));
+    t.apply(
+        &tool_requested(Requested {
+            block: 0,
+            call_id: "kept".to_owned(),
+            tool: "keep_secret".to_owned(),
+            input: json!({"name": "DEPLOY_TOKEN"}),
+            action: ToolAction::Other {
+                name: "keep_secret".to_owned(),
+            },
+            verbs: Some(verbs),
+            target: "DEPLOY_TOKEN".to_owned(),
+            ..Requested::default()
+        }),
+        ms(0),
+    );
+    t.apply(&started("kept"), ms(0));
+    let kept = ToolOutcome::Completed {
+        is_error: false,
+        exit: None,
+    };
+    let mut done = finished("kept", kept, view("", 0), 400);
+    if let AgentEvent::ToolCallFinished { facts, .. } = &mut done {
+        facts.push(Fact::AlreadySent {
+            name: "DEPLOY_TOKEN".to_owned(),
+        });
+    }
+    t.apply(&done, ms(400));
+    text(&t.rows(&r(width), Detail::Scrollback))
+}
+
+#[test]
+fn an_already_sent_row_keeps_its_warning_word_and_adds_its_own_line() {
+    for width in [40, 80, 120] {
+        let drawn = already_sent_turn(width);
+        let lines: Vec<&str> = drawn.lines().collect();
+        let row = lines
+            .iter()
+            .position(|line| line.contains("Kept secret"))
+            .unwrap_or_else(|| panic!("{drawn}"));
+        assert!(lines[row].contains("already sent"), "{width}: {drawn}");
+        assert!(lines[row].contains("0s"), "{width}: {drawn}");
+        assert!(lines[row + 1].trim().is_empty(), "{width}: {drawn}");
+        let said = lines[row + 2..]
+            .iter()
+            .flat_map(|line| line.split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            said.starts_with("DEPLOY_TOKEN was already sent to the AI in this chat. Replace it where it was issued."),
+            "{width}: {drawn}"
+        );
+        assert!(
+            lines.iter().all(|line| line.chars().count() < width),
+            "{drawn}"
+        );
+    }
+}

@@ -1533,6 +1533,12 @@ pub enum LogEvent {
         input_id: Option<InputId>,
         change: HookChange,
     },
+    SecretSeen {
+        name: String,
+        length: u64,
+        starts_with: String,
+        ends_with: String,
+    },
     #[serde(other, skip_serializing)]
     Unknown,
 }

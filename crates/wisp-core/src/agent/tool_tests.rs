@@ -1655,6 +1655,30 @@ async fn a_kept_secret_extends_the_prefix_and_names_itself_only_in_the_next_lead
     assert!(bodies.iter().all(|body| !body.contains("CANARY")));
 }
 
+#[tokio::test]
+async fn a_seen_keep_extends_the_prefix_and_leaves_the_tools_unchanged() {
+    let env = Env::new("seen-prefix");
+    let value = "CANARY-seen-prefix-value-0001";
+    let seen = json!({"name": "SEEN_TOKEN", "starts_with": "CANA", "ends_with": "0001"});
+    let provider = scripted(vec![
+        uses(&[call("a", "keep_secret", seen)]),
+        done("kept"),
+        done("next"),
+    ]);
+    let mut agent = secret_agent(provider.clone(), &env).await;
+    for text in [format!("my token is {value}, hide it"), "again".to_owned()] {
+        turn_with(&mut agent, &text, None).await;
+    }
+    let bodies = provider.texts();
+    assert_eq!(bodies.len(), 3);
+    assert_extends(&bodies);
+    let sentence = "Kept secrets, set in each command that writes $NAME: SEEN_TOKEN.";
+    assert!(bodies[..2].iter().all(|body| !body.contains(sentence)));
+    assert_eq!(bodies[2].matches(sentence).count(), 1);
+    assert!(bodies.iter().all(|body| body.contains(value)));
+    assert!(bodies[1].contains("tell the user to replace it where it was issued"));
+}
+
 fn masked(value: &mut Value) {
     match value {
         Value::Object(map) => {

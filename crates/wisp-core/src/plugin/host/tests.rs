@@ -351,6 +351,7 @@ fn open_with(
     let call = Arc::new(KernelCall {
         asker: None,
         model_asks: Mutex::new(Vec::new()),
+        finder: None,
         call_id: id.to_owned(),
         cancel: CancellationToken::new(),
         steered: CancellationToken::new(),

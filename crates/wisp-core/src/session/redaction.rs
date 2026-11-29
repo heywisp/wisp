@@ -437,6 +437,7 @@ content!(LogEvent, redactions, {
         if !redactions.hook_audited { reason.redact(redactions); }
     },
     Self::WakeHeld { turn: _, sources: _, reason: _ } => [],
+    Self::SecretSeen { name: _, length: _, starts_with: _, ends_with: _ } => [],
     Self::AgentRefused { turn: _, by: _, action: _, reason } => [reason],
     Self::AgentSpawned {
         turn: _, agent: _, session_id: _, depth: _, model, effort: _, cwd: _, config, endpoint, provider,

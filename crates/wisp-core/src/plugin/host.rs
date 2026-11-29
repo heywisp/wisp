@@ -34,7 +34,7 @@ use wisp_protocol::settings::{Form, ResolvedSetting};
 use wisp_protocol::{CacheTtl, ContentBlock};
 use wisp_tool_text::chat as text;
 use wisp_tool_text::files::{NO_DATA_FOLDER, carries, slice_supported};
-use wisp_tool_text::output::{INLINE_LIMIT, cut_chars};
+use wisp_tool_text::output::{INLINE_LIMIT, cut_bytes};
 
 use super::caller::Caller;
 use super::convert;
@@ -52,9 +52,13 @@ use crate::tool::MediaCount;
 use crate::workspace::{Workspace as KernelWorkspace, shorten_path};
 
 #[cfg(unix)]
+use crate::agent::kept::{Answer, Found, Wanted};
+#[cfg(unix)]
 use crate::jobs::exec::{HostSpawner, Spawner};
 #[cfg(unix)]
 use crate::jobs::{PrivateEnd, capture_private};
+#[cfg(unix)]
+use wisp_protocol::Secret;
 
 pub const AGENTS_PLUGIN: &str = "agents";
 
@@ -473,6 +477,7 @@ pub struct KernelCall {
     pub(crate) view: Option<Arc<CallView>>,
     pub(crate) asker: Option<crate::agent::ask::Asker>,
     pub(crate) model_asks: Mutex<Vec<crate::agent::ask::ModelAsk>>,
+    pub(crate) finder: Option<tokio::sync::mpsc::Sender<crate::agent::kept::Find>>,
 }
 
 pub struct CallView {
@@ -1727,17 +1732,11 @@ impl Secrets for PluginHost {
 }
 
 #[cfg(unix)]
-fn keep_end(name: &str, end: PrivateEnd) -> KeepEnd {
+fn keep_end(end: PrivateEnd) -> KeepEnd {
     match end {
         PrivateEnd::Stopped => KeepEnd::Stopped,
         PrivateEnd::TooLong => KeepEnd::Refused(KeepRefusal::TooLong),
         PrivateEnd::Failed(message) => KeepEnd::Failed(message),
-        PrivateEnd::Ran { status, stdout, .. } if status.success() => {
-            match kept::keep(name, &stdout) {
-                Ok(hidden) => KeepEnd::Kept(Kept { hidden }),
-                Err(refusal) => KeepEnd::Refused(refusal),
-            }
-        }
         PrivateEnd::Ran {
             status,
             stdout,
@@ -1750,13 +1749,84 @@ fn keep_end(name: &str, end: PrivateEnd) -> KeepEnd {
                     .map(str::to_owned)
                     .chain([printed.clone().into_owned()]),
             );
-            let masked = crate::session::held()
+            let (masked, _) = crate::session::held()
                 .union([&typed])
-                .mask(&String::from_utf8_lossy(&stderr));
-            let errors = cut_chars(&masked, INLINE_LIMIT);
+                .mask_chunk(&stderr, &mut crate::session::MaskTail::default());
+            let errors = cut_bytes(&String::from_utf8_lossy(&masked), INLINE_LIMIT);
             let exit = crate::jobs::exec::exit_of(status)
                 .map_or(ExitStatus::Code(-1), crate::call::exit_status);
             KeepEnd::Exited(Ran { exit, errors })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl KernelCall {
+    async fn find(
+        &self,
+        question: crate::agent::kept::Wanted,
+    ) -> Option<crate::agent::kept::Answer> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.finder
+            .as_ref()?
+            .send(crate::agent::kept::Find { question, reply })
+            .await
+            .ok()?;
+        answer.await.ok()
+    }
+
+    async fn keep_value(&self, name: &str, value: &str, seen: bool) -> KeepEnd {
+        let already_sent = if seen {
+            true
+        } else {
+            let question = Wanted::Sent {
+                name: name.to_owned(),
+                value: Secret::new(value),
+            };
+            match self.find(question).await {
+                Some(Answer::Sent(sent)) => sent,
+                _ => return KeepEnd::Unavailable,
+            }
+        };
+        let hidden = kept::keep(name, value);
+        KeepEnd::Kept(Kept {
+            hidden,
+            already_sent,
+        })
+    }
+
+    async fn keep_source(&self, name: &str, source: KeepSource) -> KeepEnd {
+        match source {
+            KeepSource::Command(command) => {
+                let end =
+                    capture_private(&command.program, &command.args, &self.cwd, &self.cancel).await;
+                match end {
+                    PrivateEnd::Ran { status, stdout, .. } if status.success() => {
+                        match kept::checked(&stdout) {
+                            Ok(value) => self.keep_value(name, value, false).await,
+                            Err(refusal) => KeepEnd::Refused(refusal),
+                        }
+                    }
+                    other => keep_end(other),
+                }
+            }
+            KeepSource::Seen(ends) => {
+                let question = Wanted::Seen {
+                    name: name.to_owned(),
+                    starts_with: ends.starts_with,
+                    ends_with: ends.ends_with,
+                };
+                match self.find(question).await {
+                    Some(Answer::Seen(Found::One(value))) => {
+                        self.keep_value(name, value.expose(), true).await
+                    }
+                    Some(Answer::Seen(Found::Nothing)) => KeepEnd::Refused(KeepRefusal::NotSeen),
+                    Some(Answer::Seen(Found::Several)) => {
+                        KeepEnd::Refused(KeepRefusal::SeveralSeen)
+                    }
+                    _ => KeepEnd::Unavailable,
+                }
+            }
         }
     }
 }
@@ -1781,10 +1851,7 @@ impl KeptSecrets for PluginHost {
                 if let Err(refusal) = kept::check_name(&name) {
                     return KeepEnd::Refused(refusal);
                 }
-                let KeepSource::Command(command) = source;
-                let end =
-                    capture_private(&command.program, &command.args, &call.cwd, &call.cancel).await;
-                keep_end(&name, end)
+                call.keep_source(&name, source).await
             }
             .boxed()
         }

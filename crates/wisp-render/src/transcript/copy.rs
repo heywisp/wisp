@@ -1454,6 +1454,12 @@ pub fn resent_without(step: u32) -> String {
 
 pub const COULD_NOT_ATTACH: &str = "couldn't attach";
 
+pub const ALREADY_SENT_FACT: &str = "already sent";
+
+pub fn already_sent_notice(name: &str) -> String {
+    format!("{name} was already sent to the AI in this chat. Replace it where it was issued.")
+}
+
 pub fn withdrawn_with(others: usize) -> String {
     let noun = if others == 1 {
         "attachment"
@@ -2026,6 +2032,7 @@ pub fn fact(fact: &ToolFact, g: &Glyphs) -> String {
                 parts.join(&format!(" {} ", g.separator))
             }
         }
+        ToolFact::AlreadySent { .. } => ALREADY_SENT_FACT.to_owned(),
         ToolFact::Unknown => String::new(),
     }
 }

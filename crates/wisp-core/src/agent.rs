@@ -75,6 +75,7 @@ mod images;
 mod inbox;
 mod index;
 mod keep_warm;
+pub(crate) mod kept;
 mod leave;
 pub(crate) use leave::LeaveSender;
 mod lanes;
@@ -6392,6 +6393,7 @@ impl Agent {
             tokio::time::Instant::now().checked_add(max.saturating_add(STOP_MARGIN))
         });
         let (asks, mut requests) = mpsc::channel(1);
+        let (finder, mut finds) = mpsc::channel(1);
         let user = if self.user_input || self.parent.is_none() {
             UserChannel::new(asks)
         } else {
@@ -6429,6 +6431,7 @@ impl Agent {
             view: self.call_view(entry.id()),
             asker: Some(self.asker()),
             model_asks: std::sync::Mutex::new(Vec::new()),
+            finder: Some(finder),
         });
         host.open_call(call.clone());
         self.hooks.busy_with = Some(hooks::Busy::Call);
@@ -6462,6 +6465,7 @@ impl Agent {
                             steered.cancel();
                         }
                     },
+                    Some(find) = finds.recv() => self.answer_find(call_id, find, events).await,
                     request = requests.recv(), if asking => match request {
                         Some(request)
                             if stopping.is_none()
@@ -7279,12 +7283,7 @@ fn collect_sensitive_changes<'a>(
                 display,
                 refused,
             } => crate::tool::scrub_tool_call(tool, input, display, home, held, refused),
-            SensitiveEvent::HeldText(text) => {
-                if let Cow::Owned(clean) = crate::tool::scrub_held_text(text, held) {
-                    *text = clean;
-                }
-                crate::tool::mask_cut_text(text, held);
-            }
+            SensitiveEvent::HeldText(text) => crate::tool::scrub_held_in_place(text, held),
         }
         ControlFlow::Continue(())
     });

@@ -2156,6 +2156,17 @@ impl std::fmt::Debug for Redactions {
     }
 }
 
+pub(crate) fn json_strings<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    use serde_json::Value;
+
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(items) => items.iter().for_each(|item| json_strings(item, out)),
+        Value::Object(map) => map.values().for_each(|item| json_strings(item, out)),
+        _ => {}
+    }
+}
+
 pub(crate) fn scrub_json_strings(value: &mut serde_json::Value, scrub: &impl Fn(&str) -> String) {
     use serde_json::Value;
 

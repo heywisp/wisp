@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use wisp_plugin_secret::NAME;
 use wisp_plugin_secret::keep::NAME as KEEP;
-use wisp_protocol::{Ends, Secret, ToolOutcome};
+use wisp_protocol::{Ends, Fact, Secret, ToolOutcome};
 
 use super::Ctl;
 use super::process::{Done, Rig, background, terminal, until_hidden};
@@ -323,6 +323,58 @@ async fn keeping(rig: &mut Rig, name: &str, command: &str) -> Done {
 }
 
 #[tokio::test]
+async fn a_keep_by_its_ends_asks_the_agent_and_a_sent_value_warns() {
+    if !have_bash() {
+        return;
+    }
+    let mut rig = Rig::new("keep-seen");
+    let seen = json!({"name": "LEAKED_TOKEN", "starts_with": "CANA", "ends_with": "0001"});
+    let none = rig.call(KEEP, seen.clone(), Ctl::default()).await;
+    kept_outcome(&none, true);
+    assert!(
+        none.text.starts_with("Not kept: nothing sent in this chat"),
+        "{}",
+        none.text
+    );
+    assert!(none.run.facts.is_empty());
+    rig.shell.known = Some("CANARY-agent-found-value-0001".to_owned());
+    let found = rig.call(KEEP, seen, Ctl::default()).await;
+    kept_outcome(&found, false);
+    assert!(
+        found.text.contains("tell the user to replace it"),
+        "{}",
+        found.text
+    );
+    let warned = vec![Fact::AlreadySent {
+        name: "LEAKED_TOKEN".to_owned(),
+    }];
+    assert_eq!(found.run.facts, warned);
+    assert_eq!(
+        crate::session::held().mask("CANARY-agent-found-value-0001"),
+        "[redacted]"
+    );
+    let by_command = keeping(
+        &mut rig,
+        "SENT_TOKEN",
+        "printf 'CANA''RY-command-sent-0002'",
+    )
+    .await;
+    kept_outcome(&by_command, false);
+    assert!(by_command.text.contains("tell the user to replace it"));
+    assert_eq!(by_command.run.facts.len(), 1);
+    rig.shell.known = None;
+    let fresh = keeping(
+        &mut rig,
+        "FRESH_TOKEN",
+        "printf 'CANA''RY-command-fresh-0003'",
+    )
+    .await;
+    kept_outcome(&fresh, false);
+    assert!(!fresh.text.contains("replace it") && fresh.run.facts.is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn keeping_refuses_bad_names_and_values_and_masks_lookup_errors() {
     if !have_bash() {
         return;
@@ -375,11 +427,21 @@ async fn keeping_refuses_bad_names_and_values_and_masks_lookup_errors() {
     let done = keeping(&mut rig, "DEPLOY_TOKEN", lines).await;
     kept_outcome(&done, true);
     assert!(done.text.contains("oops [redacted]"), "{}", done.text);
-    let fill =
-        "head -c 16380 /dev/zero | tr '\\0' x >&2; printf 'CANA''RY-straddle-value-0001' >&2";
-    let straddle = format!("{fill}; printf 'CANA''RY-straddle-value-0001'; exit 1");
-    let done = keeping(&mut rig, "DEPLOY_TOKEN", &straddle).await;
+    for fill in [
+        "head -c 16380 /dev/zero | tr '\\0' x >&2",
+        "yes é | head -n 16376 | tr -d '\\n' >&2",
+    ] {
+        let straddle = format!(
+            "{fill}; printf 'CANA''RY-straddle-value-0001' >&2; printf 'CANA''RY-straddle-value-0001'; exit 1"
+        );
+        let done = keeping(&mut rig, "DEPLOY_TOKEN", &straddle).await;
+        kept_outcome(&done, true);
+        assert!(!done.text.contains("CANA"), "{fill}: {}", done.text.len());
+    }
+    let repeated = "v=CANA''RY$(head -c 1990 /dev/zero | tr '\\0' r); i=0; while [ $i -lt 9 ]; do echo \"$v\" >&2; i=$((i+1)); done; head -c 14600 /dev/zero | tr '\\0' x >&2; printf %s \"$v\" >&2; printf %s \"$v\"; exit 1";
+    let done = keeping(&mut rig, "DEPLOY_TOKEN", repeated).await;
     kept_outcome(&done, true);
+    assert!(done.text.contains("[redacted]"), "{}", done.text.len());
     assert!(!done.text.contains("CANA"), "{}", done.text.len());
     let background = "sleep 30 & echo $! > behind.txt; printf 'CANA''RY-background-lookup-0001'";
     let done = keeping(&mut rig, "BEHIND_TOKEN", background).await;
@@ -398,14 +460,14 @@ async fn keeping_refuses_bad_names_and_values_and_masks_lookup_errors() {
     kept_outcome(&done, false);
     assert!(done.text.starts_with("Kept DEPLOY_TOKEN;"), "{}", done.text);
     assert!(!done.text.contains("too short"));
-    let done = keeping(&mut rig, "PIN_KEY", "printf 'abcdef'").await;
+    let done = keeping(&mut rig, "PIN_KEY", "printf 'CANARYab'").await;
     kept_outcome(&done, false);
     assert!(done.text.contains("too short"), "{}", done.text);
     assert_eq!(
         crate::secrets::kept::names(),
         ["BEHIND_TOKEN", "DEPLOY_TOKEN", "PIN_KEY"]
     );
-    assert_eq!(crate::session::held().mask("abcdef"), "abcdef");
+    assert_eq!(crate::session::held().mask("CANARYab"), "CANARYab");
     let ctl = Ctl::default();
     let stopper = ctl.cancel.clone();
     let pid_file = rig.path("pid.txt");

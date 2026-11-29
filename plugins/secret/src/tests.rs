@@ -1,5 +1,7 @@
 use futures::executor::block_on;
-use wisp_plugin_api::kept_secrets::{KeepCommand, KeepEnd, KeepRefusal, KeepSource, Kept, Ran};
+use wisp_plugin_api::kept_secrets::{
+    KeepCommand, KeepEnd, KeepRefusal, KeepSource, Kept, Ran, SeenEnds,
+};
 use wisp_plugin_api::manifest::{Capability, Manifest, Origin, Platform};
 use wisp_plugin_api::types::{Completed, ExitStatus};
 use wisp_plugin_testkit::host::{FakeCall, FakeHost};
@@ -362,11 +364,17 @@ fn every_keep_end_has_its_sentence_and_no_failure_sets_an_exit_code() {
     let refused = |refusal: KeepRefusal| KeepEnd::Refused(refusal);
     let cases = [
         (
-            KeepEnd::Kept(Kept { hidden: true }),
+            KeepEnd::Kept(Kept {
+                hidden: true,
+                already_sent: false,
+            }),
             kept_line.to_owned(),
         ),
         (
-            KeepEnd::Kept(Kept { hidden: false }),
+            KeepEnd::Kept(Kept {
+                hidden: false,
+                already_sent: false,
+            }),
             format!("{kept_line} It is too short for Wisp to hide in what a command prints, so anything that prints it shows it."),
         ),
         (
@@ -395,6 +403,14 @@ fn every_keep_end_has_its_sentence_and_no_failure_sets_an_exit_code() {
         (
             refused(KeepRefusal::Control),
             "Not kept: the command printed a control character, so it isn't a plain secret.".to_owned(),
+        ),
+        (
+            refused(KeepRefusal::NotSeen),
+            "Not kept: nothing sent in this chat starts and ends with those characters. The secret may already be hidden, or older than the chat's last summary; if a program on this computer can print it, keep it with that command instead.".to_owned(),
+        ),
+        (
+            refused(KeepRefusal::SeveralSeen),
+            "Not kept: more than one value sent in this chat starts and ends with those characters. Give longer starts_with and ends_with.".to_owned(),
         ),
         (
             KeepEnd::Exited(Ran {
@@ -443,7 +459,13 @@ fn every_keep_end_has_its_sentence_and_no_failure_sets_an_exit_code() {
 
 #[test]
 fn the_host_is_asked_once_to_keep_the_name_by_bash_running_the_command() {
-    let (plugin, asked) = keeper(KeepEnd::Kept(Kept { hidden: true }), &[]);
+    let (plugin, asked) = keeper(
+        KeepEnd::Kept(Kept {
+            hidden: true,
+            already_sent: false,
+        }),
+        &[],
+    );
     let prepared = block_on(plugin.prepare(keep::NAME, &keep_input().to_string())).unwrap();
     block_on(plugin.run(prepared, &FakeCall::default()));
     assert_eq!(
@@ -537,6 +559,103 @@ fn a_keep_call_with_a_bad_field_is_refused_before_anything_runs() {
     assert_eq!(block_on(plugin.time_limit_ms(NAME, "{}")), None);
     let meta = keep::meta();
     assert!(meta.needs_workspace && !meta.asks_user && !meta.parallel_safe && !meta.saves_output);
+}
+
+fn seen_input() -> Value {
+    json!({"name": "LEAKED_TOKEN", "starts_with": "CANA", "ends_with": "RY01"})
+}
+
+#[test]
+fn the_seen_form_takes_two_bounded_ends_and_its_row_is_the_name_alone() {
+    let schema = keep::schema();
+    for field in ["starts_with", "ends_with"] {
+        assert_eq!(schema["properties"][field]["minLength"], keep::ENDS_MIN);
+        assert_eq!(schema["properties"][field]["maxLength"], keep::ENDS_MAX);
+    }
+    assert_eq!(schema["required"], json!(["name"]));
+    let (plugin, asked) = keeper(KeepEnd::Unavailable, &[]);
+    let long = "x".repeat(keep::ENDS_MAX + 1);
+    let short = "x".repeat(keep::ENDS_MIN - 1);
+    for (input, said) in [
+        (
+            json!({"name": "A_KEY", "starts_with": short, "ends_with": "RY01"}),
+            "`starts_with` must be 4 to 16 characters with no spaces",
+        ),
+        (
+            json!({"name": "A_KEY", "starts_with": "CANA", "ends_with": long}),
+            "`ends_with` must be 4 to 16 characters with no spaces",
+        ),
+        (
+            json!({"name": "A_KEY", "starts_with": "CA NA", "ends_with": "RY01"}),
+            "`starts_with` must be 4 to 16 characters with no spaces",
+        ),
+        (
+            json!({"name": "A_KEY", "starts_with": "CANA"}),
+            "`ends_with` must be 4 to 16 characters with no spaces",
+        ),
+        (
+            json!({"name": "A_KEY"}),
+            "give `command`, or `starts_with` and `ends_with`",
+        ),
+        (
+            json!({"name": "A_KEY", "command": "x", "starts_with": "CANA", "ends_with": "RY01"}),
+            "give `command`, or `starts_with` and `ends_with`",
+        ),
+    ] {
+        let refused = block_on(plugin.prepare(keep::NAME, &input.to_string())).err();
+        assert_eq!(refused.as_deref(), Some(said), "{input}");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+    let prepared = block_on(plugin.prepare(keep::NAME, &seen_input().to_string())).unwrap();
+    let display = prepared.display();
+    assert_eq!(display.target, "LEAKED_TOKEN");
+    assert_eq!(
+        display.verbs.map(|verbs| verbs.done),
+        Some("Kept secret".to_owned())
+    );
+}
+
+#[test]
+fn a_seen_keep_asks_the_host_with_the_ends_and_warns_when_the_value_was_sent() {
+    let sent = KeepEnd::Kept(Kept {
+        hidden: true,
+        already_sent: true,
+    });
+    let (plugin, asked) = keeper(sent, &[]);
+    let prepared = block_on(plugin.prepare(keep::NAME, &seen_input().to_string())).unwrap();
+    let run = block_on(plugin.run(prepared, &FakeCall::default()));
+    assert_eq!(
+        asked.lock().unwrap().clone(),
+        [(
+            "LEAKED_TOKEN".to_owned(),
+            KeepSource::Seen(SeenEnds {
+                starts_with: "CANA".to_owned(),
+                ends_with: "RY01".to_owned(),
+            })
+        )]
+    );
+    assert_eq!(
+        run.outcome,
+        Outcome::Completed(Completed {
+            is_error: false,
+            exit: None
+        })
+    );
+    assert_eq!(run.facts, [Fact::AlreadySent("LEAKED_TOKEN".to_owned())]);
+    let said = run.result.unwrap();
+    assert!(
+        said.starts_with("Kept LEAKED_TOKEN; write $LEAKED_TOKEN"),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("tell the user to replace it where it was issued; if another agent started you, tell it in your report."),
+        "{said}"
+    );
+    let plain = kept(KeepEnd::Kept(Kept {
+        hidden: true,
+        already_sent: false,
+    }));
+    assert!(plain.facts.is_empty());
 }
 
 #[test]

@@ -233,6 +233,9 @@ pub enum Fact {
         skills: u64,
         documents: u64,
     },
+    AlreadySent {
+        name: String,
+    },
     #[serde(other)]
     Unknown,
 }
