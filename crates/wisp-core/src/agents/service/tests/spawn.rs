@@ -896,3 +896,54 @@ async fn stop_agent_turned_off_by_a_preset_or_a_spawn_leaves_spawn_agent_and_the
     }
     let _ = run.quit().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_child_runs_with_its_parents_kept_secrets() {
+    let setup = Setup {
+        shell: true,
+        plugins: vec!["keep_secret"],
+        ..Setup::default()
+    };
+    let keep = json!({"name": "CHILD_TOKEN", "command": "printf 'CANA''RY-child-kept-0001'"});
+    let named = |id: &str, name: &str| {
+        let command = format!("printf 'got=<%s>' \"${{{name}:?}}\"");
+        call(id, "bash", json!({"command": command}))
+    };
+    let mut run = start(
+        "spawn-kept",
+        setup,
+        vec![
+            (
+                "/",
+                vec![
+                    uses(&[call("k1", "keep_secret", keep)]),
+                    done("kept"),
+                    done("noted"),
+                ],
+            ),
+            (
+                "/work",
+                vec![
+                    uses(&[named("b1", "CHILD_TOKEN")]),
+                    uses(&[named("b2", "OTHER_TOKEN")]),
+                    uses(&[report_call("r1", "done")]),
+                    done("bye"),
+                ],
+            ),
+        ],
+    )
+    .await;
+    run.say("keep it").await;
+    run.root_ended().await;
+    run.spawn(spawn_request("work", "Use it.")).await;
+    run.child_ended("/work").await;
+    let text = run.requests("/work")[2].all_text();
+    assert!(text.contains("got=<[redacted]>"), "{text}");
+    assert!(
+        text.contains("OTHER_TOKEN: parameter null or not set"),
+        "{text}"
+    );
+    assert!(!text.contains("CANARY"), "{text}");
+    let _ = run.quit().await;
+}

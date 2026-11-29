@@ -534,7 +534,7 @@ Credentials, request headers, env-file contents, and anything in the endpoint
 URL beyond scheme, host and port (user info, path and query are dropped).
 Error messages never include the request URL.
 
-One in-memory process list holds credentials and log-only values; it is filled even without a log and is never itself logged or written to disk.
+One in-memory process list holds credentials and log-only values; it is filled even without a log and is never itself logged or written to disk. The values `keep_secret` keeps by name sit in a second in-memory list (`secrets/kept.rs`) with the same rule, and each one of 20 characters or more is also held in the first.
 Before commit, tool results mask held credentials of 20 characters or more and keep that masked text, and its note, unchanged on later turns and resume.
 
 As a backstop, content strings in records are scrubbed of registered values,

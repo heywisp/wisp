@@ -1280,6 +1280,24 @@ fn view_file_alone_sends_its_golden_no_bash_spec() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn keep_secrets_description_names_the_secret_words_and_the_variable_characters() {
+    let toolbox = testkit::bundled(&["keep_secret"]);
+    let spec = toolbox
+        .specs()
+        .iter()
+        .find(|spec| spec.name == "keep_secret")
+        .unwrap();
+    for word in wisp_protocol::settings::SECRET_WORDS {
+        assert!(
+            spec.description.contains(&word.to_ascii_uppercase()),
+            "{word}"
+        );
+    }
+    assert!(spec.description.contains(wisp_protocol::VAR_NAME_CHARS));
+}
+
 #[test]
 fn bash_and_process_without_secret_match_todays_specs() {
     for toolbox in [
@@ -1474,6 +1492,7 @@ fn show_diff_is_the_only_built_in_that_shows_content() {
         expected.extend([
             ("ask_secret".to_owned(), ToolPurpose::Run),
             ("bash".to_owned(), ToolPurpose::Run),
+            ("keep_secret".to_owned(), ToolPurpose::Run),
             ("process".to_owned(), ToolPurpose::Run),
             ("view_file".to_owned(), ToolPurpose::Run),
         ]);

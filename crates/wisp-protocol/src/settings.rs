@@ -18,9 +18,9 @@ pub use listed::{
 };
 pub(crate) use path::name_segment;
 pub use path::{
-    Endpoints, NOT_A_NAME, Place, SitePath, SpecRef, Target, TargetError, current_slot,
-    former_slots, holds_secret_word, hook_name, nearest, nearest_in, nearest_name, parse_target,
-    parse_target_among, plugin_id, quotable, secret_word, section_name, section_ref,
+    Endpoints, NOT_A_NAME, Place, SECRET_WORDS, SitePath, SpecRef, Target, TargetError,
+    current_slot, former_slots, holds_secret_word, hook_name, nearest, nearest_in, nearest_name,
+    parse_target, parse_target_among, plugin_id, quotable, secret_word, section_name, section_ref,
 };
 pub(crate) use registry::tool_names;
 pub use registry::{

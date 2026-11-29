@@ -665,7 +665,7 @@ fn default_leaders() -> Vec<&'static str> {
         "write_todos",
     ];
     if cfg!(unix) {
-        leaders.extend(["ask_secret", "bash", "view_file"]);
+        leaders.extend(["ask_secret", "bash", "keep_secret", "view_file"]);
     }
     leaders.sort_unstable();
     let (registry, _) = crate::plugin::Registry::new(
@@ -751,7 +751,10 @@ async fn a_default_root_sends_the_default_leaders_and_followers_and_its_children
     ]);
     assert_eq!(
         root[0].tool_names(),
-        with_unix(root_tools, &["ask_secret", "bash", "process", "view_file"])
+        with_unix(
+            root_tools,
+            &["ask_secret", "bash", "keep_secret", "process", "view_file"],
+        )
     );
     assert!(root[0].server_names().is_empty());
     for (n, request) in root.iter().enumerate() {
@@ -777,7 +780,10 @@ async fn a_default_root_sends_the_default_leaders_and_followers_and_its_children
     let one = &run.requests("/one")[0];
     assert_eq!(
         one.tool_names(),
-        with_unix(child_tools, &["bash", "process", "view_file"])
+        with_unix(
+            child_tools,
+            &["bash", "keep_secret", "process", "view_file"]
+        )
     );
     assert!(one.server_names().is_empty());
     assert_eq!(run.requests("/two")[0].prefix(), one.prefix());
@@ -799,7 +805,7 @@ async fn a_default_root_sends_the_default_leaders_and_followers_and_its_children
                 "web_search",
                 "write_todos"
             ],
-            &["bash", "process", "view_file"]
+            &["bash", "keep_secret", "process", "view_file"]
         )
     );
     let _ = run.quit().await;

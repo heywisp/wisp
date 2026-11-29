@@ -18,6 +18,7 @@ use wisp_plugin_api::host::{
 };
 use wisp_plugin_api::http::{Http, HttpError, Request, Response};
 use wisp_plugin_api::instructions::{Change, Diagnostic, InstructionsReport, LoadReport};
+use wisp_plugin_api::kept_secrets::{KeepEnd, KeepRefusal, KeepSource, Kept, KeptSecrets, Ran};
 use wisp_plugin_api::manifest::{Capability, Origin};
 use wisp_plugin_api::secret_check::{SecretCheck, Verdict};
 use wisp_plugin_api::usage::{AccountUsage, Usage};
@@ -26,13 +27,14 @@ pub use accounts::UsageAccount;
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage as ApiUsage};
 use wisp_plugin_api::prompt::{EnvironmentFacts, JobNews, News, WorkspaceFacts};
 use wisp_plugin_api::tree::{Agent, AgentNode, AgentStates, AgentTree, Identity, ShownState};
-use wisp_plugin_api::types::{AskReply, FileSlice, Level, Question, SliceKind};
+use wisp_plugin_api::types::{AskReply, ExitStatus, FileSlice, Level, Question, SliceKind};
 use wisp_plugin_api::{Kernel, Scope};
 use wisp_protocol::filter::Query;
 use wisp_protocol::settings::{Form, ResolvedSetting};
 use wisp_protocol::{CacheTtl, ContentBlock};
 use wisp_tool_text::chat as text;
 use wisp_tool_text::files::{NO_DATA_FOLDER, carries, slice_supported};
+use wisp_tool_text::output::{INLINE_LIMIT, cut_chars};
 
 use super::caller::Caller;
 use super::convert;
@@ -44,11 +46,15 @@ use crate::clock::{Clock as KernelClock, SystemClock};
 use crate::jobs::Processes;
 use crate::policy::{AllowAll, Gate};
 use crate::pricing::{self, ModelInfo};
+use crate::secrets::kept;
+use crate::session::Redactions;
 use crate::tool::MediaCount;
 use crate::workspace::{Workspace as KernelWorkspace, shorten_path};
 
 #[cfg(unix)]
 use crate::jobs::exec::{HostSpawner, Spawner};
+#[cfg(unix)]
+use crate::jobs::{PrivateEnd, capture_private};
 
 pub const AGENTS_PLUGIN: &str = "agents";
 
@@ -1720,6 +1726,83 @@ impl Secrets for PluginHost {
     }
 }
 
+#[cfg(unix)]
+fn keep_end(name: &str, end: PrivateEnd) -> KeepEnd {
+    match end {
+        PrivateEnd::Stopped => KeepEnd::Stopped,
+        PrivateEnd::TooLong => KeepEnd::Refused(KeepRefusal::TooLong),
+        PrivateEnd::Failed(message) => KeepEnd::Failed(message),
+        PrivateEnd::Ran { status, stdout, .. } if status.success() => {
+            match kept::keep(name, &stdout) {
+                Ok(hidden) => KeepEnd::Kept(Kept { hidden }),
+                Err(refusal) => KeepEnd::Refused(refusal),
+            }
+        }
+        PrivateEnd::Ran {
+            status,
+            stdout,
+            stderr,
+        } => {
+            let printed = String::from_utf8_lossy(&stdout);
+            let typed = Redactions::typed(
+                printed
+                    .lines()
+                    .map(str::to_owned)
+                    .chain([printed.clone().into_owned()]),
+            );
+            let masked = crate::session::held()
+                .union([&typed])
+                .mask(&String::from_utf8_lossy(&stderr));
+            let errors = cut_chars(&masked, INLINE_LIMIT);
+            let exit = crate::jobs::exec::exit_of(status)
+                .map_or(ExitStatus::Code(-1), crate::call::exit_status);
+            KeepEnd::Exited(Ran { exit, errors })
+        }
+    }
+}
+
+impl KeptSecrets for PluginHost {
+    fn keep<'a>(
+        &'a self,
+        name: String,
+        source: KeepSource,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, KeepEnd> {
+        if self.refuses(Import::KeptSecretsKeep) {
+            return ready(KeepEnd::Unavailable);
+        }
+        #[cfg(unix)]
+        {
+            let id = ctx.id();
+            async move {
+                let Some(call) = self.kernel.call(&id) else {
+                    return KeepEnd::Unavailable;
+                };
+                if let Err(refusal) = kept::check_name(&name) {
+                    return KeepEnd::Refused(refusal);
+                }
+                let KeepSource::Command(command) = source;
+                let end =
+                    capture_private(&command.program, &command.args, &call.cwd, &call.cancel).await;
+                keep_end(&name, end)
+            }
+            .boxed()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (name, source, ctx);
+            ready(KeepEnd::Unavailable)
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        if self.refuses(Import::KeptSecretsNames) {
+            return Vec::new();
+        }
+        kept::names()
+    }
+}
+
 impl AgentStates for PluginHost {
     fn states(&self) -> Vec<ShownState> {
         self.tree(Import::AgentStatesStates)
@@ -1912,6 +1995,10 @@ impl Host for PluginHost {
     }
 
     fn secret_check(&self) -> &dyn SecretCheck {
+        self
+    }
+
+    fn kept_secrets(&self) -> &dyn KeptSecrets {
         self
     }
 

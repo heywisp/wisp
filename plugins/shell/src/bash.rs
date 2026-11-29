@@ -11,6 +11,7 @@ use wisp_plugin_api::tools::{
 use wisp_plugin_api::types::{
     Action, Completed, Display, ExitStatus, Fact, Failure, Outcome, OutputKind, ToolRun,
 };
+use wisp_tool_text::jobs::BASH_ARGS;
 use wisp_tool_text::output::{Captured, ResultStyle, group, problem_of, result_text_with};
 use wisp_tool_text::question::SECRET_TOOL;
 use wisp_tool_text::terminal::DEFAULT_SIZE;
@@ -436,12 +437,11 @@ impl Bash<'_> {
     ) -> SpawnSpec {
         SpawnSpec {
             program: path.to_owned(),
-            args: vec![
-                "--noprofile".to_owned(),
-                "--norc".to_owned(),
-                "-c".to_owned(),
-                script,
-            ],
+            args: BASH_ARGS
+                .into_iter()
+                .map(str::to_owned)
+                .chain([script])
+                .collect(),
             cwd: ctx.cwd(),
             env: environment(input.tty),
             mode: if input.tty {

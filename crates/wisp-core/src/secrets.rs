@@ -24,6 +24,7 @@ pub(crate) use change::apply_with;
 pub mod detect;
 mod env_file;
 pub mod import;
+pub(crate) mod kept;
 pub mod keyring;
 mod parse;
 mod redaction;

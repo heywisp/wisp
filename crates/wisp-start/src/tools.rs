@@ -523,7 +523,7 @@ mod tests {
     ];
 
     fn all_tools() -> Vec<String> {
-        let mut names = unix(&["ask_secret", "bash", "process", "view_file"]);
+        let mut names = unix(&["ask_secret", "bash", "keep_secret", "process", "view_file"]);
         names.extend(list(&[
             "ask_user",
             "list_accounts",
@@ -750,7 +750,7 @@ mod tests {
             "web_search",
             "write_todos",
         ]);
-        expected.extend(unix(&["ask_secret", "bash", "view_file"]));
+        expected.extend(unix(&["ask_secret", "bash", "keep_secret", "view_file"]));
         expected.sort();
         assert_eq!(all.into_iter().collect::<Vec<_>>(), expected);
         assert!(web_search_on(None));
@@ -820,6 +820,7 @@ mod tests {
                 "ask_secret",
                 "ask_user",
                 "bash",
+                "keep_secret",
                 "list_accounts",
                 "list_settings",
                 "manage",
@@ -908,7 +909,7 @@ mod tests {
         }
         assert_eq!(
             flag_help(&catalog),
-            "Which tools the model may use, comma-separated: ask_secret, ask_user, bash, list_accounts, list_settings, manage, remember, rename_chat, search, show_code, show_diff, spawn_agent, view_file, web_search and write_todos, on by default in the tui; show_page, off unless named; or none. In jsonl output, tools are off by default. Tools that ask questions or start agents need the tui"
+            "Which tools the model may use, comma-separated: ask_secret, ask_user, bash, keep_secret, list_accounts, list_settings, manage, remember, rename_chat, search, show_code, show_diff, spawn_agent, view_file, web_search and write_todos, on by default in the tui; show_page, off unless named; or none. In jsonl output, tools are off by default. Tools that ask questions or start agents need the tui"
         );
     }
 
@@ -1016,7 +1017,7 @@ mod tests {
         assert_eq!(checked(spec, &SettingValue::List(vec![])), Ok(()));
         assert_eq!(
             checked(spec, &SettingValue::List(list(&["nope"]))),
-            Err("nope is no tool; tools: ask_secret, ask_user, bash, list_accounts, list_settings, manage, remember, rename_chat, search, show_code, show_diff, show_page, spawn_agent, view_file, web_search, write_todos, or none".to_owned())
+            Err("nope is no tool; tools: ask_secret, ask_user, bash, keep_secret, list_accounts, list_settings, manage, remember, rename_chat, search, show_code, show_diff, show_page, spawn_agent, view_file, web_search, write_todos, or none".to_owned())
         );
         assert_eq!(
             checked(spec, &SettingValue::List(list(&["process"]))),

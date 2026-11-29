@@ -14,7 +14,6 @@ use rmcp::model::{
 };
 use rmcp::service::{NotificationContext, Peer, RoleClient, RunningService, ServiceError};
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
-use tokio::process::{Child, Command};
 use tokio::sync::Notify;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use wisp_plugin_api::mcp::{Prompt, PromptMessage, Resource};
@@ -22,6 +21,7 @@ use wisp_protocol::ToolOutcome;
 use wisp_tool_text::mcp as text;
 
 use crate::config::McpServer;
+use crate::jobs::{ProcessGroup, private_command};
 use crate::session::Redactions;
 use crate::tool::{Attachment, ToolRun, ToolSpec, canonical_specs};
 
@@ -2040,21 +2040,13 @@ async fn start(
     flights: elicit::Flights,
     watch: Arc<Watch>,
 ) -> Result<Connection, String> {
-    let mut command = Command::new(&config.command);
-    crate::jobs::apply_job_env(&mut command);
-    command
-        .args(&config.args)
-        .current_dir(cwd)
-        .kill_on_drop(true);
+    let mut command = private_command(&config.command, &config.args, Some(cwd));
     for name in &config.keys {
         if let Some(value) = keys.get(name) {
             command.env(name, value.expose());
         }
     }
-    command.env(wisp_protocol::WISP_JOB, "1");
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut group = ProcessGroup(
+    let mut group = ProcessGroup::new(
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2073,10 +2065,10 @@ async fn start(
             })?,
     );
     let transport = group
-        .0
+        .child
         .stdout
         .take()
-        .zip(group.0.stdin.take())
+        .zip(group.child.stdin.take())
         .ok_or("could not open its MCP pipes")?;
     let running = serve(transport, forms, flights, watch).await?;
     Ok(Connection {
@@ -2261,23 +2253,6 @@ async fn listen(peer: &Peer<RoleClient>, watch: &Arc<Watch>, closed: &Cancellati
 
 pub(crate) fn is_address(command: &str) -> bool {
     command.starts_with("http://") || command.starts_with("https://")
-}
-
-struct ProcessGroup(Child);
-
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self
-            .0
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        let _ = self.0.try_wait();
-    }
 }
 
 async fn pages<T, F>(

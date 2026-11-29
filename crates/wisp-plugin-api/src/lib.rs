@@ -7,6 +7,7 @@ pub mod host;
 pub mod http;
 pub mod index;
 pub mod instructions;
+pub mod kept_secrets;
 pub mod manage;
 pub mod manifest;
 pub mod mcp;

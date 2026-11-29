@@ -46,4 +46,5 @@ world plugin {
   import todos;
   import questions;
   import secret-check;
+  import kept-secrets;
 }

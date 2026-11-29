@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use regex::{Regex, RegexBuilder};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use wisp_plugin_api::host::{
@@ -31,7 +32,7 @@ use super::write::{self, PipeRefusal, PipeWrite, SentEnd, TermRefusal, to_pipe_j
 use super::{Carrier, Handle, Processes, REGEX_LIMIT, Restored, StopRefusal};
 use crate::call::user::{SecretReply, UserChannel};
 use crate::call::{LineState, OutputSink};
-use wisp_tool_text::output::problem_record;
+use wisp_tool_text::output::{INLINE_LIMIT, problem_record};
 
 pub const SEARCH_STOPPED: &str = "the search was stopped";
 
@@ -310,9 +311,14 @@ impl Jobs {
         let program = PathBuf::from(&spec.program);
         let cwd = PathBuf::from(&spec.cwd);
         let args: Vec<OsString> = spec.args.iter().map(OsString::from).collect();
-        let env: Vec<(&str, &str)> = spec
-            .env
+        let kept = if spec.keep {
+            Vec::new()
+        } else {
+            crate::secrets::kept::named(&spec.program, &spec.args)
+        };
+        let env: Vec<(&str, &str)> = kept
             .iter()
+            .chain(&spec.env)
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
         let launch = Launch {
@@ -455,15 +461,10 @@ impl Jobs {
 }
 
 async fn capture_at(path: &Path, args: &[String], limit: Duration) -> Captured {
-    let mut command = tokio::process::Command::new(path);
-    super::apply_job_env(&mut command);
-    let child = command
-        .args(args)
-        .env(wisp_protocol::WISP_JOB, "1")
+    let child = super::private_command(path, args, None)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
-        .kill_on_drop(true)
         .spawn();
     let child = match child {
         Ok(child) => child,
@@ -480,6 +481,84 @@ async fn capture_at(path: &Path, args: &[String], limit: Duration) -> Captured {
             Some(code) => format!("it exited with code {code}"),
             None => "it was ended by a signal".to_owned(),
         }),
+    }
+}
+
+pub(crate) enum PrivateEnd {
+    Ran {
+        status: std::process::ExitStatus,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+    TooLong,
+    Stopped,
+    Failed(String),
+}
+
+const PRIVATE_STDOUT_MAX: usize = wisp_protocol::KEY_MAX * 4 + 2;
+
+const PRIVATE_STDERR_MAX: usize = INLINE_LIMIT + PRIVATE_STDOUT_MAX;
+
+async fn read_capped(pipe: Option<impl AsyncRead + Unpin>, most: usize, drain: bool) -> Vec<u8> {
+    let Some(pipe) = pipe else {
+        return Vec::new();
+    };
+    let mut capped = pipe.take(most as u64 + 1);
+    let mut bytes = Vec::new();
+    let _ = capped.read_to_end(&mut bytes).await;
+    if drain && bytes.len() > most {
+        let _ = tokio::io::copy(&mut capped.into_inner(), &mut tokio::io::sink()).await;
+    }
+    bytes
+}
+
+pub(crate) async fn capture_private(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    cancel: &CancellationToken,
+) -> PrivateEnd {
+    let named = crate::secrets::kept::named(program, args);
+    let spawned = super::private_command(program, args, Some(cwd))
+        .envs(named.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut group = match spawned {
+        Ok(child) => super::ProcessGroup::new(child),
+        Err(e) => return PrivateEnd::Failed(e.to_string()),
+    };
+    let (out, err) = (group.child.stdout.take(), group.child.stderr.take());
+    let read = async {
+        tokio::try_join!(
+            async {
+                let bytes = read_capped(out, PRIVATE_STDOUT_MAX, false).await;
+                if bytes.len() > PRIVATE_STDOUT_MAX {
+                    Err(PrivateEnd::TooLong)
+                } else {
+                    Ok(bytes)
+                }
+            },
+            async {
+                let mut bytes = read_capped(err, PRIVATE_STDERR_MAX, true).await;
+                bytes.truncate(PRIVATE_STDERR_MAX);
+                Ok::<_, PrivateEnd>(bytes)
+            },
+            async {
+                let status = group.child.wait().await;
+                group.kill();
+                status.map_err(|e| PrivateEnd::Failed(e.to_string()))
+            },
+        )
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => PrivateEnd::Stopped,
+        read = read => match read {
+            Ok((stdout, stderr, status)) => PrivateEnd::Ran { status, stdout, stderr },
+            Err(end) => end,
+        },
     }
 }
 
@@ -1070,11 +1149,7 @@ impl JobRef {
             }
             None if written.left > 0 => SecretEnd::Failed,
             None => {
-                for value in [secret.expose(), secret.expose().trim()] {
-                    if crate::session::maskable(value) {
-                        crate::session::register_secrets([value.to_owned()]);
-                    }
-                }
+                crate::session::hold_entered(secret.expose());
                 SecretEnd::Typed
             }
         }

@@ -50,7 +50,15 @@ pub(crate) fn secret_source() -> (String, Make) {
 
 pub(crate) fn shell_on(host: Arc<KernelHost>, timing: wisp_plugin_shell::Timing) -> Toolbox {
     let sources = vec![shell_source(timing), secret_source()];
-    start_on(sources, &["bash", wisp_plugin_secret::NAME], host)
+    start_on(
+        sources,
+        &[
+            "bash",
+            wisp_plugin_secret::NAME,
+            wisp_plugin_secret::keep::NAME,
+        ],
+        host,
+    )
 }
 
 pub(crate) fn shell(timing: wisp_plugin_shell::Timing) -> Toolbox {
@@ -142,6 +150,7 @@ pub(crate) const ALL: &[&str] = &[
     "ask_secret",
     "ask_user",
     "bash",
+    "keep_secret",
     "list_accounts",
     "list_settings",
     "show_diff",

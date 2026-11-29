@@ -1101,6 +1101,19 @@ async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
                 Import::QuestionsWithdraw => {
                     assert!(!host.questions().withdraw(&ctx).await);
                 }
+                Import::KeptSecretsKeep => {
+                    let source = wisp_plugin_api::kept_secrets::KeepSource::Command(
+                        wisp_plugin_api::kept_secrets::KeepCommand {
+                            program: "true".to_owned(),
+                            args: Vec::new(),
+                        },
+                    );
+                    assert_eq!(
+                        host.kept_secrets().keep("X_TOKEN".to_owned(), source, &ctx).await,
+                        wisp_plugin_api::kept_secrets::KeepEnd::Unavailable
+                    );
+                }
+                Import::KeptSecretsNames => assert!(host.kept_secrets().names().is_empty()),
             }
         }
     };

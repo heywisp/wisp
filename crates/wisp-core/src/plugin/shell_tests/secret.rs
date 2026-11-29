@@ -5,13 +5,14 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use wisp_plugin_secret::NAME;
+use wisp_plugin_secret::keep::NAME as KEEP;
 use wisp_protocol::{Ends, Secret, ToolOutcome};
 
 use super::Ctl;
 use super::process::{Done, Rig, background, terminal, until_hidden};
 use crate::call::user::{AskRequest, SecretReply, UserChannel};
 use crate::jobs::exec::pty::TERMINAL_TESTS;
-use crate::test_guard::{has_ctty, have_bash, until, within};
+use crate::test_guard::{gone, has_ctty, have_bash, pid_in, until, within};
 
 const SECRET: &str = "hunter2-CANARY-0001";
 
@@ -304,5 +305,121 @@ async fn a_program_that_leaves_line_mode_after_its_prompt_gets_nothing() {
     let output = shown(&mut rig, 1, "got-").await;
     assert!(output.contains("got-nothing"), "{output}");
     assert!(!leaks(&done, &output), "{output}");
+    rig.finish().await;
+}
+
+fn kept_outcome(done: &Done, is_error: bool) {
+    let outcome = ToolOutcome::Completed {
+        is_error,
+        exit: None,
+    };
+    assert_eq!(done.run.outcome, outcome, "{}", done.text);
+    assert!(!done.text.contains("CANARY"), "{}", done.text);
+}
+
+async fn keeping(rig: &mut Rig, name: &str, command: &str) -> Done {
+    let input = json!({"name": name, "command": command});
+    rig.call(KEEP, input, Ctl::default()).await
+}
+
+#[tokio::test]
+async fn keeping_refuses_bad_names_and_values_and_masks_lookup_errors() {
+    if !have_bash() {
+        return;
+    }
+    let mut rig = Rig::new("keep-refusals");
+    for name in ["PATH", "9_TOKEN", "DEPLOY TOKEN"] {
+        let done = keeping(&mut rig, name, "printf 'CANA''RY-name-0001'").await;
+        kept_outcome(&done, true);
+        assert!(
+            done.text.starts_with("Not kept: that isn't a name"),
+            "{}",
+            done.text
+        );
+    }
+    for (command, said) in [
+        ("printf ''", "Not kept: the command printed nothing."),
+        (
+            "head -c 9000 /dev/zero | tr '\\0' x",
+            "Not kept: the command printed more than any secret holds",
+        ),
+        (
+            "yes",
+            "Not kept: the command printed more than any secret holds",
+        ),
+        (
+            "printf 'CANA''RY-a\\nCANA''RY-b\\n'",
+            "Not kept: the command printed more than one line",
+        ),
+        (
+            "printf 'CANA''RY\\0x'",
+            "Not kept: the command printed a control character",
+        ),
+        (
+            "printf '\\377\\376'",
+            "Not kept: the command printed something that isn't text",
+        ),
+    ] {
+        let done = keeping(&mut rig, "DEPLOY_TOKEN", command).await;
+        kept_outcome(&done, true);
+        assert!(done.text.starts_with(said), "{command}: {}", done.text);
+    }
+    let failing =
+        "echo \"locked: CANA\"\"RY-lookup-0001\" >&2; printf 'CANA''RY-lookup-0001'; exit 1";
+    let done = keeping(&mut rig, "DEPLOY_TOKEN", failing).await;
+    kept_outcome(&done, true);
+    assert!(done.text.contains("exited with code 1"), "{}", done.text);
+    assert!(done.text.contains("locked: [redacted]"), "{}", done.text);
+    assert!(crate::secrets::kept::names().is_empty());
+    let lines = "printf 'CANA''RY-line-one-0001\\nCANA''RY-line-two-0002\\n'; echo \"oops CANA\"\"RY-line-two-0002\" >&2; exit 1";
+    let done = keeping(&mut rig, "DEPLOY_TOKEN", lines).await;
+    kept_outcome(&done, true);
+    assert!(done.text.contains("oops [redacted]"), "{}", done.text);
+    let fill =
+        "head -c 16380 /dev/zero | tr '\\0' x >&2; printf 'CANA''RY-straddle-value-0001' >&2";
+    let straddle = format!("{fill}; printf 'CANA''RY-straddle-value-0001'; exit 1");
+    let done = keeping(&mut rig, "DEPLOY_TOKEN", &straddle).await;
+    kept_outcome(&done, true);
+    assert!(!done.text.contains("CANA"), "{}", done.text.len());
+    let background = "sleep 30 & echo $! > behind.txt; printf 'CANA''RY-background-lookup-0001'";
+    let done = keeping(&mut rig, "BEHIND_TOKEN", background).await;
+    kept_outcome(&done, false);
+    let behind = pid_in(&rig.path("behind.txt")).await;
+    assert!(
+        gone(behind).await,
+        "the lookup's leftover {behind} survived its end"
+    );
+    let done = keeping(
+        &mut rig,
+        "DEPLOY_TOKEN",
+        "printf 'CANA''RY-ok-long-enough-0001\\n'",
+    )
+    .await;
+    kept_outcome(&done, false);
+    assert!(done.text.starts_with("Kept DEPLOY_TOKEN;"), "{}", done.text);
+    assert!(!done.text.contains("too short"));
+    let done = keeping(&mut rig, "PIN_KEY", "printf 'abcdef'").await;
+    kept_outcome(&done, false);
+    assert!(done.text.contains("too short"), "{}", done.text);
+    assert_eq!(
+        crate::secrets::kept::names(),
+        ["BEHIND_TOKEN", "DEPLOY_TOKEN", "PIN_KEY"]
+    );
+    assert_eq!(crate::session::held().mask("abcdef"), "abcdef");
+    let ctl = Ctl::default();
+    let stopper = ctl.cancel.clone();
+    let pid_file = rig.path("pid.txt");
+    tokio::spawn(async move {
+        pid_in(&pid_file).await;
+        stopper.cancel();
+    });
+    let input = json!({"name": "STOP_TOKEN", "command": "sleep 30 & echo $! > pid.txt; wait"});
+    let stopped = rig.call(KEEP, input, ctl).await;
+    assert_eq!(stopped.run.outcome, ToolOutcome::Cancelled);
+    let pid = pid_in(&rig.path("pid.txt")).await;
+    assert!(
+        gone(pid).await,
+        "the lookup's grandchild {pid} survived the stop"
+    );
     rig.finish().await;
 }

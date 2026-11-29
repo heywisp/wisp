@@ -1,5 +1,7 @@
 use futures::executor::block_on;
+use wisp_plugin_api::kept_secrets::{KeepCommand, KeepEnd, KeepRefusal, KeepSource, Kept, Ran};
 use wisp_plugin_api::manifest::{Capability, Manifest, Origin, Platform};
+use wisp_plugin_api::types::{Completed, ExitStatus};
 use wisp_plugin_testkit::host::{FakeCall, FakeHost};
 use wisp_tool_text::question::SECRET_CAPABILITY;
 
@@ -8,7 +10,7 @@ use super::*;
 fn input() -> Value {
     json!({
         "process": 4,
-        "name": "OpenAI API key",
+        "name": "deploy token",
         "reason": "To add it to Wisp as the account work.",
         "end_input": true,
         "show_start": 8,
@@ -33,13 +35,20 @@ fn refusal(input: &Value) -> Option<String> {
 fn the_manifest_names_match_the_shared_constants() {
     let manifest = Manifest::parse(MANIFEST, Origin::Bundled).unwrap();
     assert_eq!(manifest.id, "secret");
-    assert_eq!(manifest.world, "0.3.0");
-    let [tool] = manifest.tools.as_slice() else {
+    assert_eq!(manifest.world, "0.4.0");
+    let [ask, keep] = manifest.tools.as_slice() else {
         panic!("{:?}", manifest.tools)
     };
-    assert_eq!(tool.name, SECRET_TOOL);
-    assert_eq!(tool.provides, [SECRET_CAPABILITY]);
-    assert_eq!(tool.platforms, [Platform::Unix]);
+    assert_eq!(ask.name, SECRET_TOOL);
+    assert_eq!(ask.provides, [SECRET_CAPABILITY]);
+    assert_eq!(ask.platforms, [Platform::Unix]);
+    assert_eq!(keep.name, keep::NAME);
+    assert!(keep.provides.is_empty());
+    assert_eq!(keep.platforms, [Platform::Unix]);
+    let [section] = manifest.prompt_sections.as_slice() else {
+        panic!("{:?}", manifest.prompt_sections)
+    };
+    assert_eq!(section.name, SECTION);
     assert_eq!(manifest.capabilities.requested, [Capability::Ask]);
 }
 
@@ -85,7 +94,7 @@ fn a_call_is_parsed_into_the_ask_and_the_defaults_are_zero_and_false() {
         parse(&input()),
         Ok(SecretAsk {
             process: 4,
-            name: "OpenAI API key".into(),
+            name: "deploy token".into(),
             reason: "To add it to Wisp as the account work.".into(),
             end_input: true,
             show_start: 8,
@@ -180,7 +189,7 @@ fn the_row_asks_for_the_name_and_reads_entered_when_it_is_done() {
                 done: "Entered".into(),
                 failed: "couldn't ask".into(),
             }),
-            target: "OpenAI API key".into(),
+            target: "deploy token".into(),
             output: OutputKind::None,
             view: None,
             title: None,
@@ -315,7 +324,7 @@ fn the_host_is_asked_once_with_the_ask_as_the_model_gave_it() {
             "toolu_07".to_owned(),
             SecretAsk {
                 process: 4,
-                name: "OpenAI API key".into(),
+                name: "deploy token".into(),
                 reason: "To add it to Wisp as the account work.".into(),
                 end_input: true,
                 show_start: 8,
@@ -323,4 +332,268 @@ fn the_host_is_asked_once_with_the_ask_as_the_model_gave_it() {
             }
         )]
     );
+}
+
+fn keeper(end: KeepEnd, names: &[&str]) -> (AskSecret, wisp_plugin_testkit::host::KeepCalls) {
+    let host = FakeHost {
+        kept_end: Some(end),
+        kept_names: names.iter().map(|name| (*name).to_owned()).collect(),
+        programs: vec![("bash".to_owned(), "/usr/bin/bash".to_owned())],
+        ..FakeHost::default()
+    };
+    let asked = host.kept_asked.clone();
+    (AskSecret::new(Arc::new(host)), asked)
+}
+
+fn keep_input() -> Value {
+    json!({"name": "DEPLOY_TOKEN", "command": "my-vault get deploy-token"})
+}
+
+fn kept(end: KeepEnd) -> ToolRun {
+    let (plugin, _) = keeper(end, &[]);
+    let prepared = block_on(plugin.prepare(keep::NAME, &keep_input().to_string())).unwrap();
+    block_on(plugin.run(prepared, &FakeCall::default()))
+}
+
+#[test]
+fn every_keep_end_has_its_sentence_and_no_failure_sets_an_exit_code() {
+    let kept_line =
+        "Kept DEPLOY_TOKEN; write $DEPLOY_TOKEN in the commands that need it and never print it.";
+    let refused = |refusal: KeepRefusal| KeepEnd::Refused(refusal);
+    let cases = [
+        (
+            KeepEnd::Kept(Kept { hidden: true }),
+            kept_line.to_owned(),
+        ),
+        (
+            KeepEnd::Kept(Kept { hidden: false }),
+            format!("{kept_line} It is too short for Wisp to hide in what a command prints, so anything that prints it shows it."),
+        ),
+        (
+            refused(KeepRefusal::BadName),
+            format!(
+                "Not kept: that isn't a name a secret can have. Use {}, such as DEPLOY_TOKEN.",
+                keep::NAME_RULE
+            ),
+        ),
+        (
+            refused(KeepRefusal::NotText),
+            "Not kept: the command printed something that isn't text. Make it print only the secret.".to_owned(),
+        ),
+        (
+            refused(KeepRefusal::Empty),
+            "Not kept: the command printed nothing.".to_owned(),
+        ),
+        (
+            refused(KeepRefusal::TooLong),
+            "Not kept: the command printed more than any secret holds. Make it print only the secret.".to_owned(),
+        ),
+        (
+            refused(KeepRefusal::ManyLines),
+            "Not kept: the command printed more than one line. Make it print only the secret, on one line.".to_owned(),
+        ),
+        (
+            refused(KeepRefusal::Control),
+            "Not kept: the command printed a control character, so it isn't a plain secret.".to_owned(),
+        ),
+        (
+            KeepEnd::Exited(Ran {
+                exit: ExitStatus::Code(1),
+                errors: "vault is locked".to_owned(),
+            }),
+            "Not kept: the command exited with code 1. Its error message, with any secret blanked out:\nvault is locked".to_owned(),
+        ),
+        (
+            KeepEnd::Exited(Ran {
+                exit: ExitStatus::Signal(9),
+                errors: String::new(),
+            }),
+            "Not kept: the command was ended by signal 9. It printed no error message.".to_owned(),
+        ),
+        (
+            KeepEnd::Failed("No such file or directory".to_owned()),
+            "Not kept: the command couldn't be run: No such file or directory".to_owned(),
+        ),
+        (
+            KeepEnd::Unavailable,
+            "Not kept: no secret can be kept in this session.".to_owned(),
+        ),
+    ];
+    for (end, sentence) in cases {
+        let run = kept(end.clone());
+        let succeeded = matches!(end, KeepEnd::Kept(_));
+        assert_eq!(
+            run.outcome,
+            Outcome::Completed(Completed {
+                is_error: !succeeded,
+                exit: None
+            }),
+            "{end:?}"
+        );
+        assert_eq!(run.result.as_deref(), Some(sentence.as_str()), "{end:?}");
+        assert!(run.facts.is_empty(), "{end:?}");
+    }
+    let stopped = kept(KeepEnd::Stopped);
+    assert_eq!(stopped.outcome, Outcome::Cancelled);
+    assert_eq!(
+        stopped.result.as_deref(),
+        Some("Not kept: the lookup was stopped before it finished.")
+    );
+}
+
+#[test]
+fn the_host_is_asked_once_to_keep_the_name_by_bash_running_the_command() {
+    let (plugin, asked) = keeper(KeepEnd::Kept(Kept { hidden: true }), &[]);
+    let prepared = block_on(plugin.prepare(keep::NAME, &keep_input().to_string())).unwrap();
+    block_on(plugin.run(prepared, &FakeCall::default()));
+    assert_eq!(
+        asked.lock().unwrap().clone(),
+        [(
+            "DEPLOY_TOKEN".to_owned(),
+            KeepSource::Command(KeepCommand {
+                program: "/usr/bin/bash".to_owned(),
+                args: ["--noprofile", "--norc", "-c", "my-vault get deploy-token"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            })
+        )]
+    );
+    let none = FakeHost::default();
+    let lone = AskSecret::new(Arc::new(none));
+    let prepared = block_on(lone.prepare(keep::NAME, &keep_input().to_string())).unwrap();
+    let run = block_on(lone.run(prepared, &FakeCall::default()));
+    assert_eq!(
+        run.result.as_deref(),
+        Some("Not kept: the command couldn't be run: bash wasn't found on this computer")
+    );
+}
+
+#[test]
+fn the_keep_row_has_verbs_no_title_and_the_name_and_command_as_its_target() {
+    let (plugin, _) = keeper(KeepEnd::Unavailable, &[]);
+    let verbs = Some(Verbs {
+        doing: "Keeping secret".into(),
+        done: "Kept secret".into(),
+        failed: "couldn't keep".into(),
+    });
+    let shown = |target: &str| Display {
+        action: Action::Other("keep_secret".into()),
+        verbs: verbs.clone(),
+        target: target.to_owned(),
+        output: OutputKind::None,
+        view: None,
+        title: None,
+    };
+    let prepared = block_on(plugin.prepare(keep::NAME, &keep_input().to_string())).unwrap();
+    assert_eq!(
+        prepared.display(),
+        shown("DEPLOY_TOKEN  my-vault get deploy-token")
+    );
+    let rejected = |input: Value| block_on(plugin.rejected_display(keep::NAME, &input.to_string()));
+    assert_eq!(
+        rejected(json!({"name": "PATH", "command": "my-vault get deploy-token", "x": 1})),
+        Some(shown("PATH  my-vault get deploy-token"))
+    );
+    assert_eq!(rejected(json!({"name": "PATH"})), Some(shown("PATH")));
+    assert_eq!(
+        rejected(json!({"name": "PATH", "command": " "})),
+        Some(shown("PATH"))
+    );
+    assert_eq!(
+        rejected(json!({"name": "PATH", "command": "\n  my-vault get x\nmore"})),
+        Some(shown("PATH  my-vault get x"))
+    );
+    assert_eq!(rejected(json!([1])), Some(shown("")));
+    assert_eq!(block_on(plugin.rejected_display(NAME, "{}")), None);
+}
+
+#[test]
+fn a_keep_call_with_a_bad_field_is_refused_before_anything_runs() {
+    let (plugin, asked) = keeper(KeepEnd::Unavailable, &[]);
+    for (input, said) in [
+        (json!({"command": "x"}), "`name` must be text, not empty"),
+        (
+            json!({"name": "A_KEY", "command": " "}),
+            "`command` must be text, not empty",
+        ),
+        (
+            json!({"name": 4, "command": "x"}),
+            "`name` must be text, not empty",
+        ),
+        (
+            json!({"name": "A_KEY", "command": "x", "value": "CANARY"}),
+            "unknown field `value`",
+        ),
+        (json!([]), "input must be an object"),
+    ] {
+        let refused = block_on(plugin.prepare(keep::NAME, &input.to_string())).err();
+        assert_eq!(refused.as_deref(), Some(said), "{input}");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+    assert_eq!(
+        block_on(plugin.time_limit_ms(keep::NAME, "{}")),
+        Some(120_000)
+    );
+    assert_eq!(block_on(plugin.time_limit_ms(NAME, "{}")), None);
+    let meta = keep::meta();
+    assert!(meta.needs_workspace && !meta.asks_user && !meta.parallel_safe && !meta.saves_output);
+}
+
+#[test]
+fn the_section_names_what_was_added_and_what_is_gone_and_is_silent_when_nothing_is_kept() {
+    let render = |names: &[&str], previous: Prior, at: At| {
+        let (plugin, _) = keeper(KeepEnd::Unavailable, names);
+        block_on(plugin.render_section(SECTION, at, previous, None))
+    };
+    let list = "Kept secrets, set in each command that writes $NAME: API_TOKEN, DEPLOY_TOKEN.";
+    let first = render(&["API_TOKEN", "DEPLOY_TOKEN"], Prior::None, At::Turn);
+    assert_eq!(first.snapshot, "API_TOKEN,DEPLOY_TOKEN");
+    assert_eq!(first.text.as_deref(), Some(list));
+    let same = render(
+        &["DEPLOY_TOKEN", "API_TOKEN"],
+        Prior::Snapshot(first.snapshot.clone()),
+        At::Turn,
+    );
+    assert_eq!(
+        (same.snapshot.as_str(), same.text),
+        (first.snapshot.as_str(), None)
+    );
+    let more = render(
+        &["DEPLOY_TOKEN", "API_TOKEN"],
+        Prior::Snapshot("DEPLOY_TOKEN".to_owned()),
+        At::Turn,
+    );
+    assert_eq!(more.text.as_deref(), Some(list));
+    let gone = render(&[], Prior::Snapshot("DEPLOY_TOKEN".to_owned()), At::Turn);
+    assert_eq!(gone.snapshot, "");
+    assert_eq!(
+        gone.text.as_deref(),
+        Some(
+            "Kept secrets gone since Wisp restarted: DEPLOY_TOKEN. Keep them again with keep_secret, or ask the agent that kept them, before a command needs them."
+        )
+    );
+    let some = render(
+        &["API_TOKEN"],
+        Prior::Snapshot("API_TOKEN,DEPLOY_TOKEN".to_owned()),
+        At::Turn,
+    );
+    assert_eq!(
+        some.text.as_deref(),
+        Some(
+            "Kept secrets gone since Wisp restarted: DEPLOY_TOKEN. Keep them again with keep_secret, or ask the agent that kept them, before a command needs them. Kept secrets, set in each command that writes $NAME: API_TOKEN."
+        )
+    );
+    let head = render(&["DEPLOY_TOKEN", "API_TOKEN"], Prior::None, At::Head);
+    assert_eq!(head.text.as_deref(), Some(list));
+    for (previous, at) in [
+        (Prior::None, At::Turn),
+        (Prior::None, At::Head),
+        (Prior::Snapshot(String::new()), At::Turn),
+    ] {
+        let nothing = render(&[], previous, at);
+        assert_eq!((nothing.snapshot.as_str(), nothing.text), ("", None));
+    }
+    let (plugin, _) = keeper(KeepEnd::Unavailable, &["A_KEY"]);
+    let other = block_on(plugin.render_section("other", At::Turn, Prior::None, None));
+    assert_eq!(other, Rendered::default());
 }

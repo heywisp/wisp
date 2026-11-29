@@ -19,6 +19,8 @@ use crate::call::exit_status;
 
 #[cfg(unix)]
 pub use service::{JobRef, Jobs, SEARCH_STOPPED, Scope};
+#[cfg(unix)]
+pub(crate) use service::{PrivateEnd, capture_private};
 pub use state::{Cursor, Ended};
 pub use table::{
     CallEnd, Carrier, Handle, Heard, Job, Kept, Processes, Restored, RestoredEnd, SHUTDOWN_LIMIT,
@@ -49,6 +51,54 @@ pub(crate) fn apply_job_env(command: &mut tokio::process::Command) {
         command.env_remove(name);
     }
     command.envs(PROMPT_DEFAULTS);
+}
+
+pub(crate) fn private_command(
+    program: impl AsRef<std::ffi::OsStr>,
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    cwd: Option<&std::path::Path>,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    apply_job_env(&mut command);
+    command
+        .args(args)
+        .env(wisp_protocol::WISP_JOB, "1")
+        .kill_on_drop(true);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+}
+
+pub(crate) struct ProcessGroup {
+    pub(crate) child: tokio::process::Child,
+    pgid: Option<i32>,
+}
+
+impl ProcessGroup {
+    pub(crate) fn new(child: tokio::process::Child) -> Self {
+        let pgid = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 1);
+        Self { child, pgid }
+    }
+
+    pub(crate) fn kill(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pgid.and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.kill();
+        let _ = self.child.try_wait();
+    }
 }
 
 pub fn job_end(end: &ProcessEnd) -> JobEnd {

@@ -15,6 +15,7 @@ use wisp_plugin_api::host::{
 };
 use wisp_plugin_api::http::{Http, HttpError, Request, Response};
 use wisp_plugin_api::instructions::{Change, Diagnostic, InstructionsReport, LoadReport};
+use wisp_plugin_api::kept_secrets::{KeepEnd, KeepSource, KeptSecrets};
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage};
 use wisp_plugin_api::prompt::{EnvironmentFacts, JobNews, News, WorkspaceFacts};
 use wisp_plugin_api::secret_check::{SecretCheck, Verdict};
@@ -56,6 +57,7 @@ pub type Renames = Arc<Mutex<Vec<(String, String, String)>>>;
 pub type Instructed = Arc<Mutex<Vec<Report>>>;
 pub type SecretCheckFn = dyn Fn(&str) -> Verdict + Send + Sync;
 pub type SecretCalls = Arc<Mutex<Vec<(String, SecretAsk)>>>;
+pub type KeepCalls = Arc<Mutex<Vec<(String, KeepSource)>>>;
 pub type PostedCalls = Arc<Mutex<Vec<(String, Vec<Question>)>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +109,9 @@ pub struct FakeHost {
     pub screen_report: Option<ScreenReport>,
     pub secret_end: Option<SecretEnd>,
     pub secret_asked: SecretCalls,
+    pub kept_end: Option<KeepEnd>,
+    pub kept_names: Vec<String>,
+    pub kept_asked: KeepCalls,
     pub secret_check: Option<Arc<SecretCheckFn>>,
     pub environment: Option<EnvironmentFacts>,
     pub config_dir: Option<String>,
@@ -610,6 +615,27 @@ impl Secrets for FakeHost {
     }
 }
 
+impl KeptSecrets for FakeHost {
+    fn keep<'a>(
+        &'a self,
+        name: String,
+        source: KeepSource,
+        _ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, KeepEnd> {
+        self.kept_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((name, source));
+        Box::pin(std::future::ready(
+            self.kept_end.clone().unwrap_or(KeepEnd::Unavailable),
+        ))
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.kept_names.clone()
+    }
+}
+
 impl Config for FakeHost {
     fn settings(
         &self,
@@ -789,6 +815,10 @@ impl Host for FakeHost {
     }
 
     fn secret_check(&self) -> &dyn SecretCheck {
+        self
+    }
+
+    fn kept_secrets(&self) -> &dyn KeptSecrets {
         self
     }
 

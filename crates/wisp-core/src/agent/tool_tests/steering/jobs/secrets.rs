@@ -364,3 +364,52 @@ async fn a_stop_or_the_process_end_closes_a_secret_request() {
         .idle(vec![ClientCommand::StopProcess { id: 1 }])
         .await;
 }
+
+const KEPT: &str = "CANARY-kept-secret-value-0001";
+
+fn bash_step(id: &str, command: &str) -> Step {
+    uses(&[call(id, "bash", json!({"command": command}))])
+}
+
+#[tokio::test]
+async fn a_kept_secret_reaches_only_commands_that_name_it() {
+    if !have_bash() {
+        return;
+    }
+    let keep =
+        json!({"name": "DEPLOY_TOKEN", "command": "printf 'CANA''RY-kept-secret-value-0001\\n'"});
+    let held = json!({"command": "printf 'job=<%s>' \"$DEPLOY_TOKEN\"", "run_in_background": true, "keep_running": true});
+    let mut h = jobs(
+        "kept-secret-named",
+        vec![
+            uses(&[call("a", "keep_secret", keep)]),
+            bash_step(
+                "b",
+                "printf 'got=<%s> len=%s' \"$DEPLOY_TOKEN\" \"$(printf %s \"$DEPLOY_TOKEN\" | wc -c)\"",
+            ),
+            bash_step(
+                "c",
+                "printenv DEPLOY_TOKEN || echo none; echo old=$DEPLOY_TOKEN_OLD",
+            ),
+            bash_step("d", "printf 'braced=<%s>' \"${DEPLOY_TOKEN:?}\""),
+            uses(&[call("e", "bash", held)]),
+            done("thanks"),
+        ],
+        false,
+    );
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    assert!(tool_text(&h, "a").contains("Kept DEPLOY_TOKEN; write $DEPLOY_TOKEN"));
+    let named = tool_text(&h, "b");
+    assert!(named.contains("got=<[redacted]>"), "{named}");
+    assert!(named.contains(&format!("len={}", KEPT.len())), "{named}");
+    let unnamed = tool_text(&h, "c");
+    assert!(
+        unnamed.contains("none") && unnamed.contains("old="),
+        "{unnamed}"
+    );
+    assert!(tool_text(&h, "d").contains("braced=<[redacted]>"));
+    assert!(tool_text(&h, "e").contains("job=<>"));
+    let every = format!("{events:?}{:?}{}", h.requests(), logged(&h));
+    assert!(!every.contains("CANARY"));
+    assert!(!files_hold(&h._env.root, "CANARY"));
+}

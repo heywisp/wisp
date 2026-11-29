@@ -1,9 +1,11 @@
 use std::fs;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use wisp_plugin_api::host::{
     Captured, FoundRow, HoldSpec, JobEnd, JobError, Mode, Read, Row, Rows, Size, Span, SpawnSpec,
     StoppedBy, Typing, WaitFor, Waited, Written,
@@ -11,7 +13,7 @@ use wisp_plugin_api::host::{
 use wisp_plugin_api::types::{ExitStatus, Key, NamedKey, SignalKind};
 use wisp_tool_text::output::INLINE_LIMIT;
 
-use super::{JobRef, Jobs, SEARCH_STOPPED, Scope};
+use super::{JobRef, Jobs, PrivateEnd, SEARCH_STOPPED, Scope, capture_private};
 use crate::call::{OutputDir, OutputSink};
 use crate::jobs::RestoredEnd;
 use crate::jobs::exec::{HostSpawner, Spawner, find_program};
@@ -711,6 +713,22 @@ async fn capture_keeps_a_missing_program_apart_from_one_that_failed() {
         rig.jobs.which("sh"),
         find_program("sh").map(|p| p.display().to_string())
     );
+}
+
+#[tokio::test]
+async fn the_private_child_builder_sets_no_kept_secret() {
+    crate::secrets::kept::keep("X_TOKEN", b"CANARY-builder-0001").unwrap();
+    let script = "printf '<%s>' \"$X_TOKEN\"";
+    let built = super::super::private_command("sh", ["-c", script], None)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(built.stdout, b"<>");
+    let args = ["-c".to_owned(), script.to_owned()];
+    let cwd = std::env::temp_dir();
+    let ran = capture_private("sh", &args, &cwd, &CancellationToken::new()).await;
+    assert!(matches!(ran, PrivateEnd::Ran { stdout, .. } if stdout == b"<CANARY-builder-0001>"));
 }
 
 fn ticker(every: Duration) -> (Arc<AtomicU64>, tokio::task::JoinHandle<()>) {

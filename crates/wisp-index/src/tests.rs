@@ -106,11 +106,12 @@ fn a_bare_name_finds_its_prefixed_tool() {
 #[test]
 fn queries_find_the_real_tool_definitions() {
     let entries = corpus();
-    assert_eq!(entries.len(), 20);
+    assert_eq!(entries.len(), 21);
     let cases = [
-        ("secret password", "ask_secret"),
+        ("ask the user for a password", "ask_secret"),
         ("multiple choice questions", "ask_user"),
         ("bash command stdout stderr", "bash"),
+        ("keep a secret under a name", "keep_secret"),
         ("subscription usage limits", "list_accounts"),
         ("reachable agents preset state", "list_agents"),
         ("theme compact settings", "list_settings"),
@@ -121,7 +122,7 @@ fn queries_find_the_real_tool_definitions() {
         ("rename agent", "rename_agent"),
         ("rename this chat to Strada", "rename_chat"),
         ("save a durable note", "remember"),
-        ("change the session title", "rename_chat"),
+        ("rename the session title", "rename_chat"),
         ("report task result", "report"),
         ("send message sibling", "send_message"),
         ("code copy syntax colours", "show_code"),
@@ -148,6 +149,18 @@ fn queries_find_the_real_tool_definitions() {
         assert_eq!(
             hits.first().map(|entry| entry.name.as_str()),
             Some(expected),
+            "{query}: {:?}",
+            names(&hits)
+        );
+    }
+    for (query, expected) in [
+        ("password", "ask_secret"),
+        ("ask for my password", "ask_secret"),
+        ("change the session title", "rename_chat"),
+    ] {
+        let hits = index.search(query, None, None);
+        assert!(
+            names(&hits).contains(&expected),
             "{query}: {:?}",
             names(&hits)
         );

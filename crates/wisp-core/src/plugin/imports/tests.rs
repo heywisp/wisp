@@ -96,6 +96,7 @@ fn a_slot_render_may_call_only_the_reads_that_answer_at_once() {
         "agent-states.states",
         "usage.accounts",
         "secret-check.check",
+        "kept-secrets.names",
     ]
     .into_iter()
     .collect();
@@ -255,7 +256,11 @@ fn a_quiet_jobs_call_lists_jobs_quietly_and_leaves_every_other_import_allowed() 
     for (import, inside) in describing {
         let expected = if matches!(
             import,
-            Import::ProjectKey | Import::SecretCheckCheck | Import::TodosChecklist
+            Import::ProjectKey
+                | Import::SecretCheckCheck
+                | Import::TodosChecklist
+                | Import::KeptSecretsKeep
+                | Import::KeptSecretsNames
         ) {
             Inside::Unavailable
         } else {

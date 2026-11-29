@@ -26,6 +26,7 @@ use wisp_plugin_api::host::{
 use wisp_plugin_api::http::{self, Body, Http, HttpError, Response};
 use wisp_plugin_api::index;
 use wisp_plugin_api::instructions::{self, InstructionsReport};
+use wisp_plugin_api::kept_secrets::{self, KeptSecrets};
 use wisp_plugin_api::manage::{self, Manage};
 use wisp_plugin_api::manifest::CORE_POINTS;
 use wisp_plugin_api::mcp::{self, Mcp};
@@ -60,8 +61,9 @@ const WIT_0_3_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wit/v0.3.0")
 
 const WIT_0_4_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wit/v0.4.0");
 
-const ADDED_IN_0_4_0: [&str; 9] = [
+const ADDED_IN_0_4_0: [&str; 10] = [
     "chat",
+    "kept-secrets",
     "manage",
     "mcp",
     "model",
@@ -216,6 +218,56 @@ fn mirrors() -> Vec<Mirror> {
             "secret-check",
             "verdict",
             secret_check::Verdict { Safe, Refused }
+        ),
+        fields!(
+            Record,
+            "kept-secrets",
+            "keep-command",
+            kept_secrets::KeepCommand { program, args }
+        ),
+        cases!(
+            Variant,
+            "kept-secrets",
+            "keep-source",
+            kept_secrets::KeepSource { Command }
+        ),
+        cases!(
+            Enum,
+            "kept-secrets",
+            "keep-refusal",
+            kept_secrets::KeepRefusal {
+                BadName,
+                NotText,
+                Empty,
+                TooLong,
+                ManyLines,
+                Control
+            }
+        ),
+        fields!(
+            Record,
+            "kept-secrets",
+            "kept",
+            kept_secrets::Kept { hidden }
+        ),
+        fields!(
+            Record,
+            "kept-secrets",
+            "ran",
+            kept_secrets::Ran { exit, errors }
+        ),
+        cases!(
+            Variant,
+            "kept-secrets",
+            "keep-end",
+            kept_secrets::KeepEnd {
+                Kept,
+                Refused,
+                Exited,
+                Failed,
+                Stopped,
+                Unavailable
+            }
         ),
         cases!(
             Enum,
@@ -2670,6 +2722,11 @@ probe!(secret_check_methods, impl SecretCheck {
     fn check(&self, _text: &str) -> secret_check::Verdict { secret_check::Verdict::Refused }
 });
 
+probe!(kept_secrets_methods, impl KeptSecrets {
+    fn keep<'a>(&'a self, _name: String, _source: kept_secrets::KeepSource, _ctx: &'a dyn CallContext) -> BoxFuture<'a, kept_secrets::KeepEnd> { ready(kept_secrets::KeepEnd::Unavailable) }
+    fn names(&self) -> Vec<String> { Vec::new() }
+});
+
 probe!(private_files_methods, impl PrivateFiles {
     fn list(&self, _path: &str, _max_entries: u32) -> Result<Vec<private_files::Entry>, private_files::PrivateFileError> { Err(private_files::PrivateFileError::Unavailable) }
     fn read(&self, _path: &str, _max_bytes: u32) -> Result<Vec<u8>, private_files::PrivateFileError> { Err(private_files::PrivateFileError::Unavailable) }
@@ -2814,6 +2871,11 @@ fn traits() -> Vec<Trait> {
             "SecretCheck",
             &[("secret-check", None)],
             secret_check_methods,
+        ),
+        import(
+            "KeptSecrets",
+            &[("kept-secrets", None)],
+            kept_secrets_methods,
         ),
         import("Mcp", &[("mcp", None)], mcp_methods),
         import("Manage", &[("manage", None)], manage_methods),
@@ -3478,6 +3540,7 @@ fn each_folder_holds_one_package_and_each_later_one_only_its_delta() {
         wit_files(WIT_0_4_0),
         [
             "chat.wit",
+            "kept-secrets.wit",
             "manage.wit",
             "mcp.wit",
             "media.wit",
@@ -3784,6 +3847,7 @@ fn world_0_4_0_replaces_media_and_tools_and_retains_other_items() {
     imports.extend(
         [
             "chat",
+            "kept-secrets",
             "manage",
             "mcp",
             "media",

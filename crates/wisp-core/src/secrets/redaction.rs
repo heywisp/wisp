@@ -56,12 +56,9 @@ impl<'a> Values<'a> {
     }
 }
 
-const KEY_NAME_WORDS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
-
 pub fn named_key_values(vars: impl IntoIterator<Item = (String, String)>) -> Redactions {
     Redactions::new(vars.into_iter().filter_map(|(name, value)| {
-        let name = name.to_ascii_uppercase();
-        (KEY_NAME_WORDS.iter().any(|word| name.contains(word))
+        (wisp_protocol::settings::holds_secret_word(&name)
             && crate::session::maskable(&value)
             && !value.starts_with(['/', '~', '.']))
         .then_some(value)

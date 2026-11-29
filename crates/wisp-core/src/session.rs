@@ -1511,6 +1511,14 @@ pub fn register_secrets(items: impl IntoIterator<Item = String>) {
     register(&Redactions::new(items));
 }
 
+pub(crate) fn hold_entered(value: &str) {
+    for form in [value, value.trim()] {
+        if maskable(form) {
+            register_secrets([form.to_owned()]);
+        }
+    }
+}
+
 #[cfg(test)]
 std::thread_local! {
     static HELD_SNAPSHOT_LOADS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
