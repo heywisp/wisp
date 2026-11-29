@@ -21,7 +21,8 @@ it ends no turn, agent or program. `/quit`, `/exit` or two interrupts quit the
 chat, ending its agents and programs. `wisp quit <id>...` does the same from
 another terminal, without opening the chat. A prefix is enough from any folder.
 It leaves a chat open in a window alone, whether that chat is hosted or lives
-in its window; quit it there. Inside a Wisp job `wisp quit` quits nothing.
+in its window; quit it there. Inside a Wisp job `wisp quit` quits nothing. The id of
+the chat that runs the command is refused with a line that says why.
 Switching with `/resume` leaves a hosted chat running. A host's termination
 signal also quits it; a repeated termination signal forces the pending end. A machine restart, a logout that kills user processes,
 a killed host or WSL shutting down ends it anyway. Resume then recovers its log.

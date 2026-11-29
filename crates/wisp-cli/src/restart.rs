@@ -9,7 +9,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use wisp_client::link::{self as client, Connection, LinkError};
+use wisp_client::link::{self as client, Connection};
 use wisp_protocol::link::{self, Start, ToClient};
 use wisp_protocol::{AgentEvent, RestartState, Unready};
 use wisp_render::chrome::restart::{self as render, Chat, End, Kept, State};
@@ -65,7 +65,7 @@ pub(super) async fn find(data: &Path, ids: Vec<String>) -> Vec<Found> {
                 Ok(Err(error)) => (
                     None,
                     State::Failed(error.to_string()),
-                    inside && matches!(error, LinkError::Io(_) | LinkError::Closed),
+                    keep::dropped_itself(inside, &error),
                 ),
                 Err(_) => (None, State::NoAnswer, false),
             };
@@ -210,10 +210,7 @@ async fn restart(prefixes: &[String]) -> io::Result<ExitCode> {
     let inside = found.iter().any(|found| found.inside);
     for found in &mut found {
         if found.inside {
-            names = crate::manage::fail(format!(
-                "this chat ({}) can't restart itself; restart it from outside",
-                wisp_protocol::short_id(&found.chat.kept.id)
-            ));
+            names = crate::manage::fail(keep::itself(&found.chat.kept.id, "restart"));
         } else if let State::Failed(reason) = &found.chat.state {
             found.chat.state = lost(&data, &found.chat.kept.id, reason.clone());
         }
