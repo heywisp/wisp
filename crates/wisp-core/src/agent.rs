@@ -2539,10 +2539,10 @@ impl Agent {
         inputs: &[Input],
         (news, tools): (Option<News>, Option<String>),
         replay: Option<Vec<LeadEntry>>,
+        retry: bool,
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Opening {
-        let retry = replay.is_some();
         let typed: Vec<ContentBlock> = inputs.iter().flat_map(Input::blocks).collect();
         let probe = if self.hooks.engine.attached(BEFORE_TURN) {
             FillProbe {
@@ -2828,8 +2828,9 @@ impl Agent {
         let replay = retry.as_ref().map(|r| r.replay(self.epoch_number()));
         let opening = if opens {
             let tools_note = tool_part.note.clone();
+            let asked = retry.as_ref().is_some_and(|r| r.request.is_some());
             Some(
-                self.opening(&inputs, (news, tools_note), replay, commands, events)
+                self.opening(&inputs, (news, tools_note), replay, asked, commands, events)
                     .await,
             )
         } else {

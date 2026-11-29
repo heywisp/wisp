@@ -208,7 +208,7 @@ async fn two_invalid_reports_end_the_turn_in_an_error_and_report_invalid_report(
     assert_eq!(refusals, 2);
 }
 
-fn used_up(now: i64, reset: Option<i64>) -> ProviderError {
+pub(super) fn used_up(now: i64, reset: Option<i64>) -> ProviderError {
     let mut error = classified(
         ErrorKind::RateLimit,
         "PRIVATE_CANARY",
