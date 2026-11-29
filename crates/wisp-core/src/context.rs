@@ -1,7 +1,9 @@
 use std::fmt;
 
 use jiff::{SignedDuration, Timestamp};
-use wisp_protocol::context::{PointSource, Window, WindowSource, format_tokens, window_for};
+use wisp_protocol::context::{
+    CompactPoint, PointSource, Window, WindowSource, format_tokens, window_for,
+};
 use wisp_protocol::settings::{self, CompactionCost, POINT_FLOOR, names};
 use wisp_protocol::{
     Billing, CacheTtl, ContentBlock, EffortMarker, ImageSource, Message, Usage, format_usd,
@@ -21,6 +23,22 @@ pub use wisp_protocol::context::compact_at;
 pub use wisp_protocol::settings::TokensOrPercent as CompactAt;
 pub use wisp_tool_text::compaction::{BYTES_PER_TOKEN, text_tokens};
 pub use wisp_tool_text::output::group;
+
+pub fn compact_point(
+    window: Option<u64>,
+    max_tokens: u32,
+    configured: Option<(CompactAt, PointSource)>,
+) -> Option<CompactPoint> {
+    match (window, configured) {
+        (Some(window), configured) => Some(compact_at(window, max_tokens, configured)),
+        (None, Some((CompactAt::Tokens(tokens), set_by))) => Some(CompactPoint {
+            tokens,
+            set_by,
+            capped_from: None,
+        }),
+        (None, _) => None,
+    }
+}
 
 pub const SUMMARY_TOKENS_ESTIMATE: u64 = 6_000;
 
@@ -864,14 +882,12 @@ impl ModelSettings {
             .chain(saved)
             .chain(everywhere)
             .flat_map(|(endpoint, model, at, source)| {
-                let point = match resolve(endpoint, model).window {
-                    Some(window) => {
-                        compact_at(window.tokens, reply(endpoint, model), Some((at, source))).tokens
-                    }
-                    None => match at {
-                        CompactAt::Tokens(tokens) => tokens,
-                        CompactAt::Share(_) => return Vec::new(),
-                    },
+                let Some(CompactPoint { tokens: point, .. }) = compact_point(
+                    resolve(endpoint, model).window.map(|window| window.tokens),
+                    reply(endpoint, model),
+                    Some((at, source)),
+                ) else {
+                    return Vec::new();
                 };
                 let prices = self.price(own(endpoint, start), model, ProviderKind::IMPLICIT);
                 low_point_warning(at, point, (model, prices.as_ref()), head_ttl)
