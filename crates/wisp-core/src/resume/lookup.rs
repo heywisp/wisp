@@ -398,9 +398,8 @@ fn chat(
     {
         return None;
     }
-    let open_elsewhere = match store.probe(id) {
-        Ok(_) => false,
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => true,
+    let open_elsewhere = match store.open_elsewhere(id) {
+        Ok(open) => open,
         Err(e) => return Some(Err((short_id(id).to_owned(), e.to_string()))),
     };
     let hosted = open_elsewhere

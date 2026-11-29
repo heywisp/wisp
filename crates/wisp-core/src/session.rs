@@ -641,6 +641,7 @@ pub(crate) fn claim_log(dir: &Path, session: &str) -> Option<File> {
     Some(file)
 }
 
+const SESSIONS: &str = "sessions";
 const IMAGES: &str = "images";
 const ATTACHMENTS: &str = "attachments";
 const MAX_PENDING_SPEND: usize = 64 * 1024;
@@ -680,7 +681,11 @@ impl JsonlStore {
         let data = xdg_data_home
             .filter(|p| p.is_absolute())
             .or_else(|| home.map(|h| h.join(".local").join("share")))?;
-        Some(data.join(app).join("sessions"))
+        Some(data.join(app).join(SESSIONS))
+    }
+
+    pub fn in_data(data: &Path) -> io::Result<Self> {
+        Self::open(data.join(SESSIONS))
     }
 
     pub fn default_images_dir(

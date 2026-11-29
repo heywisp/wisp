@@ -1,4 +1,3 @@
-use std::io;
 use std::path::PathBuf;
 
 use wisp_core::session::JsonlStore;
@@ -79,11 +78,7 @@ pub(crate) fn choose(chats: Vec<ChatRow>, here: &str) -> Choice {
 
 pub(crate) fn taken(dir: Option<PathBuf>, id: &str) -> bool {
     dir.and_then(|dir| JsonlStore::open(dir).ok())
-        .is_some_and(|store| {
-            store
-                .probe(id)
-                .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
-        })
+        .is_some_and(|store| store.open_elsewhere(id).unwrap_or(false))
 }
 
 #[cfg(test)]

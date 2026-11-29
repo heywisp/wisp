@@ -28,6 +28,14 @@ impl JsonlStore {
         Ok(probed.lock.clone())
     }
 
+    pub fn open_elsewhere(&self, session: &str) -> io::Result<bool> {
+        match self.probe(session) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
+            Err(error) => Err(error),
+            Ok(_) => Ok(false),
+        }
+    }
+
     pub fn reopen(&mut self, session: &str, required: ResumeLock) -> io::Result<Reopened> {
         if !valid_id(session) {
             return Err(invalid_id());
