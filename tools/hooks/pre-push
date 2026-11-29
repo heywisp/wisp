@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -u
+. "$(dirname "${BASH_SOURCE[0]}")/../lane.sh" || exit 1
+NEW=$(git config --local wisp.githubroot) || NEW=
+WHY=
+[[ "$NEW" =~ ^[0-9a-f]{40}$ ]] || WHY='GitHub root is unset'
+github_slug "$2" > /dev/null || WHY='not GitHub'
+ZERO=0000000000000000000000000000000000000000
+while read -r LOCALREF LOCALOID REMOTEREF REMOTEOID; do
+  [ -z "$WHY" ] || { printf 'push refused: %s; %s; rebase onto the GitHub history and push to origin\n' "$LOCALREF" "$WHY" >&2; exit 1; }
+  [ "$LOCALOID" != "$ZERO" ] || continue
+  ROOTS=$(GIT_GRAFT_FILE=/dev/null git -c advice.graftFileDeprecated=false --no-replace-objects rev-list --max-parents=0 "$LOCALOID") && [ "$ROOTS" = "$NEW" ] || { printf 'push refused: %s; rebase onto the GitHub history and push to origin\n' "$LOCALREF" >&2; exit 1; }
+  if [[ $REMOTEREF == refs/heads/* ]]; then
+    REASON=$("$TOOLS/review-gate.sh" check "${REMOTEREF#refs/heads/}" "$LOCALOID" </dev/null) || { printf 'Not pushing: %s\n' "$REASON" >&2; exit 1; }
+  else
+    PEELED=$(git rev-parse --verify -q "$LOCALOID^{commit}") && git merge-base --is-ancestor "$PEELED" origin/main || { printf 'Not pushing: %s is not on origin/main\n' "$REMOTEREF" >&2; exit 1; }
+  fi
+done
+[ -z "$WHY" ] || { printf 'push refused: no ref; %s; rebase onto the GitHub history and push to origin\n' "$WHY" >&2; exit 1; }
+exit 0

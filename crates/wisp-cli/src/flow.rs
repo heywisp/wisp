@@ -17,7 +17,7 @@ pub(super) enum FlowCommand {
         #[arg(
             long,
             value_name = "REV",
-            help = "The commit the change sits on (default: where HEAD left origin/main)"
+            help = "The commit the change sits on (default: where the head left origin/main)"
         )]
         base: Option<String>,
         #[arg(
@@ -60,7 +60,7 @@ fn classify(
             &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
             None,
         )?,
-        None => git(&["merge-base", "HEAD", MAIN], None)?,
+        None => git(&["merge-base", head.unwrap_or("HEAD"), MAIN], None)?,
     };
     let tree = tree_of(head)?;
     let table = policy()?;

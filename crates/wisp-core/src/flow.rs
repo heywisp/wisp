@@ -103,7 +103,7 @@ pub struct Approval {
 
 impl Record {
     pub fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|error| error.to_string())
+        toml::from_str(text).map_err(|error| error.message().to_owned())
     }
 }
 
@@ -258,7 +258,7 @@ impl Table {
                 (named.unwrap_or(strictest), named.is_some(), path)
             })
             .collect();
-        let top = placed.iter().map(|(at, ..)| *at).max().unwrap_or(0);
+        let top = placed.iter().map(|row| row.0).max().unwrap_or(strictest);
         Need {
             class: &self.classes[top],
             paths: placed
@@ -338,6 +338,14 @@ impl Need<'_> {
         }
         if record.authors.is_empty() {
             return Err("the record names no author model".to_owned());
+        }
+        let approved = record.approval.iter().map(|approval| &approval.model);
+        for model in record.authors.iter().chain(approved) {
+            if models.find(model).is_none() {
+                return Err(format!(
+                    "the record names {model}, which the model file doesn't list"
+                ));
+            }
         }
         let Some((reviews, signoff)) = route(class, record) else {
             return Err(format!(

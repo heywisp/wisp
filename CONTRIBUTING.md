@@ -21,14 +21,14 @@ These rules are strict. CI enforces what it can; reviewers enforce the rest.
 
 ## Before opening a pull request
 
-Before a pull request is ready to merge, these checks must pass locally on the change:
+Before a pull request is ready to merge, these checks must pass on the change, locally where the machine compiles and otherwise in CI's `pull_request` run on the exact pushed head:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-No Rust file may hold a comment line. When guarded files change, the source guards (`wisp-core`'s `source_guards` in `crates/wisp-core/tests/source_guards/` and `wisp-protocol`'s `no_comments` in `crates/wisp-protocol/tests/no_comments.rs`, which also checks WIT files) also run locally.
+No Rust file may hold a comment line. When guarded files change, the source guards (`wisp-core`'s `source_guards` in `crates/wisp-core/tests/source_guards/` and `wisp-protocol`'s `no_comments` in `crates/wisp-protocol/tests/no_comments.rs`, which also checks WIT files) also run, locally or in CI as above.
 
 Routine test suites (`cargo nextest run --workspace`) run on the pull request in CI (`.github/workflows/ci.yml`), the one full run of the exact tree that merges, except clippy and the tests on a pull request whose every changed file is on the safe list in its `changes` job; a merge needs its `ci-ok` check and the title check of `.github/workflows/title.yml`, which reads the types above. Targeted local runs (`cargo nextest run -p <package> <filter>`) remain optional, for example for a test named by a plan, approach note or reviewer, or a live or smoke run CI cannot do.
 

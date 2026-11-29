@@ -60,6 +60,7 @@ impl Repo {
         run(
             command_in(&self.home.0, WISP)
                 .current_dir(&self.work)
+                .envs(IDENTITY)
                 .args(args),
             "",
         )

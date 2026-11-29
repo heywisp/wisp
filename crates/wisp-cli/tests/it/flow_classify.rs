@@ -115,6 +115,12 @@ fn a_tiny_change_needs_one_review_and_passes_on_its_record() {
         out(&own).trim(),
         "a review ran on gemini-4-neon-high, the author's model (gemini-4-neon)"
     );
+    let unlisted = check(&author, &[("review", "claude-opus-5.5")]);
+    assert_eq!(code(&unlisted), 1);
+    assert_eq!(
+        out(&unlisted).trim(),
+        "the record names claude-opus-5.5, which the model file doesn't list"
+    );
     let missing = repo.wisp(&["flow", "classify", "--reviews", "missing.toml"]);
     assert_eq!(code(&missing), 2);
     assert!(err(&missing).starts_with("wisp: the review record cannot be read"));
@@ -235,5 +241,20 @@ fn a_branch_that_weakens_its_own_table_is_classed_by_mains() {
         out(&committed).starts_with(&expected),
         "{}",
         out(&committed)
+    );
+    let main = repo.git(&["rev-parse", "origin/main"]);
+    repo.git(&["checkout", "-q", "-b", "side", &main]);
+    repo.write("tools/other.sh", "echo other\n");
+    repo.commit("other");
+    repo.git(&["push", "origin", "side:main"]);
+    repo.write("docs/a.md", "side edit\n");
+    let side = repo.commit("side edit");
+    repo.git(&["checkout", "-q", "main"]);
+    let elsewhere = repo.wisp(&["flow", "classify", "--head", &side]);
+    assert_eq!(code(&elsewhere), 0, "{}", err(&elsewhere));
+    assert!(
+        out(&elsewhere).starts_with(&format!("{NORMAL}\n  docs/a.md\n  tree ")),
+        "{}",
+        out(&elsewhere)
     );
 }

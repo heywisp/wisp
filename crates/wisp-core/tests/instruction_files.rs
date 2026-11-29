@@ -6,6 +6,7 @@
 )]
 
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -107,6 +108,16 @@ fn path_rule(line: &str) -> Option<&'static str> {
     })
 }
 
+static MACHINE_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"\$\{?HOME\b|~/|(?<![A-Za-z0-9.-])github\.com[/:](?!example\b)[A-Za-z0-9_.-]+")
+});
+
+static NEGATIVE_KILL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r#"(?<![A-Za-z0-9_.-])(?:/\S*/)?kill(?:\s+(?!--(?:\s|$))[^\s;&|]+)+?\s+["']?-["']?[0-9$]|\bos\.kill\(\s*-"#,
+    )
+});
+
 fn line_rule(line: &str) -> Option<&'static str> {
     date_rule(line).or_else(|| path_rule(line))
 }
@@ -155,6 +166,31 @@ fn line_problems<'a>(name: &'a str, text: &'a str) -> impl Iterator<Item = Strin
     text.lines().enumerate().filter_map(move |(n, line)| {
         line_rule(line).map(|rule| format!("{name}:{}: {rule}: {line}", n + 1))
     })
+}
+
+fn machine_problems<'a>(name: &'a str, text: &'a str) -> impl Iterator<Item = String> + 'a {
+    text.lines().enumerate().filter_map(move |(n, line)| {
+        let found = MACHINE_ONLY.find(line).unwrap()?;
+        Some(format!("{name}:{}: {}: {line}", n + 1, found.as_str()))
+    })
+}
+
+fn negative_kills(text: &str) -> Vec<String> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| NEGATIVE_KILL.is_match(line).unwrap())
+        .map(|(n, line)| format!("{}: {line}", n + 1))
+        .collect()
+}
+
+fn is_script(root: &Path, file: &str) -> bool {
+    let extension = Path::new(file).extension().and_then(|part| part.to_str());
+    file.starts_with(".github/workflows/")
+        || matches!(extension, Some("sh" | "bash" | "py"))
+        || std::fs::File::open(root.join(file)).is_ok_and(|mut open| {
+            let mut start = [0_u8; 3];
+            open.read_exact(&mut start).is_ok() && start.starts_with(b"#!") && start[2] != b'['
+        })
 }
 
 const SKILLS_DIR: &str = ".agents/skills";
@@ -304,6 +340,15 @@ fn this_repositorys_instructions_hold_no_dates_or_machine_paths() {
             .join(name);
         let text = std::fs::read_to_string(file).unwrap();
         problems.extend(line_problems(name, &text));
+    }
+    let root = workspace_root();
+    let scanned = |file: &String| {
+        file.starts_with("tools/") || matches!(file.as_str(), "docs/review.md" | ".wisp/flow.toml")
+    };
+    for file in tracked_files(&root).iter().filter(|file| scanned(file)) {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        problems.extend(line_problems(file, &text));
+        problems.extend(machine_problems(file, &text));
     }
     assert!(problems.is_empty(), "{problems:#?}");
 }
@@ -458,6 +503,46 @@ fn this_repositorys_skills_are_well_formed_and_portable() {
         leaked.is_empty(),
         "skills in the system prompt: {leaked:#?}"
     );
+}
+
+const KILLS_FAIL: &[&str] = &[
+    "kill -9 -1234",
+    "kill -TERM -\"$pg\"",
+    "kill -s KILL -$p",
+    "/usr/bin/kill -9 -12",
+    "kill -9 \"-$pg\"",
+    "command kill -9 -$p",
+    "env kill -9 -$p",
+    "os.kill(-pg, 9)",
+];
+
+const KILLS_PASS: &[&str] = &[
+    "kill -9 -- -$pg",
+    "kill 1234",
+    "pkill",
+    "killall",
+    "os.killpg(pg, 9)",
+];
+
+#[test]
+fn the_kill_rule_catches_a_negative_pid_without_a_separator() {
+    for line in KILLS_FAIL {
+        assert!(!negative_kills(line).is_empty(), "{line}");
+    }
+    for line in KILLS_PASS {
+        assert!(negative_kills(line).is_empty(), "{line}");
+    }
+    let root = workspace_root();
+    let mut found = Vec::new();
+    for file in tracked_files(&root)
+        .iter()
+        .filter(|file| is_script(&root, file))
+    {
+        let bytes = std::fs::read(root.join(file)).unwrap_or_default();
+        let hits = negative_kills(&String::from_utf8_lossy(&bytes));
+        found.extend(hits.into_iter().map(|hit| format!("{file}:{hit}")));
+    }
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 const DATES_FAIL: &[&str] = &[
