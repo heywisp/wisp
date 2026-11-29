@@ -189,7 +189,8 @@ impl Agent {
                 } else {
                     Arc::default()
                 };
-                self.finish_parked_loss(parked, &removed, reason);
+                self.finish_parked_loss(parked, &removed, reason, events)
+                    .await;
                 let _ = done.send(());
                 return;
             }
@@ -254,11 +255,11 @@ impl Agent {
         match action {
             LeaveAction::Release => match self.apply_pending_binding() {
                 Ok(()) => {
-                    self.disarm_keep_warm();
+                    self.pause_keep_warm(events).await;
                     Left::Released
                 }
                 Err(reason) if elsewhere => {
-                    self.lose_account(gone);
+                    self.lose_account(gone, events).await;
                     self.detach_incompatible_binding(reason);
                     Left::Released
                 }
@@ -268,7 +269,7 @@ impl Agent {
                 },
             },
             LeaveAction::Lose { charges } => {
-                self.lose_account(gone);
+                self.lose_account(gone, events).await;
                 Left::Stayed { charges }
             }
             LeaveAction::Move(to) => match self.leave_to(&to, events).await {
@@ -281,7 +282,7 @@ impl Agent {
                         )
                     });
                     if elsewhere {
-                        self.lose_account(gone);
+                        self.lose_account(gone, events).await;
                     }
                     Left::Refused { reason, charges }
                 }
@@ -360,23 +361,24 @@ impl Agent {
         }
     }
 
-    pub(super) fn finish_parked_loss(
+    pub(super) async fn finish_parked_loss(
         &mut self,
         parked: Parked,
         removed: &[String],
         reason: Option<String>,
+        events: &mpsc::Sender<AgentEvent>,
     ) {
         let active = self.endpoint_name().to_owned();
         let next = self.connection_name(self.next_endpoint()).to_owned();
         let active_lost = parked.contains(&active) && removed.contains(&active);
         let pending_lost = parked.contains(&next) && removed.contains(&next);
         if active_lost && let Some(reason) = reason {
-            self.lose_account(&active);
+            self.lose_account(&active, events).await;
             self.detach_incompatible_binding(reason);
             return;
         }
         if active_lost {
-            self.disarm_keep_warm();
+            self.pause_keep_warm(events).await;
             self.endpoint_binding = None;
         } else if parked.active == Some(self.endpoint) && self.endpoint_binding.is_none() {
             let problem = self.refresh_binding().err();
@@ -405,8 +407,8 @@ impl Agent {
         self.settle_entry();
     }
 
-    pub(super) fn lose_account(&mut self, gone: &str) {
-        self.disarm_keep_warm();
+    pub(super) async fn lose_account(&mut self, gone: &str, events: &mpsc::Sender<AgentEvent>) {
+        self.pause_keep_warm(events).await;
         self.endpoint_binding = None;
         self.pending_endpoint_binding = None;
         self.note_account_loss(gone);
@@ -587,7 +589,9 @@ mod tests {
                 }
             }
             let removed: Vec<_> = removed.into_iter().map(str::to_owned).collect();
-            agent.finish_parked_loss(parked, &removed, None);
+            agent
+                .finish_parked_loss(parked, &removed, None, &events)
+                .await;
             for name in ["env", "work"]
                 .into_iter()
                 .filter(|n| !removed.iter().any(|r| r == n))

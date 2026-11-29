@@ -2389,6 +2389,10 @@ async fn a_child_moved_by_a_card_sends_the_same_destination_requests_as_its_acco
                 .await
                 .run;
             }
+            if !reopen_first {
+                let moved = entry(&list(&mut run).await, "/w").keep_warm;
+                assert!(moved.is_some_and(|warm| warm.paused), "{case:?}: {moved:?}");
+            }
             first_moved_child_request(&mut run).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
             let warmth = entry(&list(&mut run).await, "/w").keep_warm;
