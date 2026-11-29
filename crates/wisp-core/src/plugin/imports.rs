@@ -541,7 +541,64 @@ impl Import {
             | Self::HistoryViewOutputPointer
             | Self::ConfigSettings
             | Self::AccountsList => "0.2.0",
-            _ => "0.1.0",
+            Self::SessionCurrent
+            | Self::WorkspaceRoot
+            | Self::WorkspaceHome
+            | Self::WorkspaceShorten
+            | Self::WorkspaceKindOf
+            | Self::ClockNow
+            | Self::ClockLocalOffset
+            | Self::ClockElapsedMs
+            | Self::ClockSleep
+            | Self::SettingsGet
+            | Self::ContextCurrentFill
+            | Self::ContextEstimateText
+            | Self::MediaTypes
+            | Self::MediaImageEdge
+            | Self::MediaCountTokens
+            | Self::CallId
+            | Self::CallCwd
+            | Self::CallDeadlineMs
+            | Self::CallCancelled
+            | Self::CallWaitCancelled
+            | Self::CallMoved
+            | Self::CallSteered
+            | Self::CallLiveTail
+            | Self::CallWriteOutput
+            | Self::CallOutputSummary
+            | Self::CallPrivateFile
+            | Self::CallAsk
+            | Self::JobInfo
+            | Self::JobWrite
+            | Self::JobSignal
+            | Self::JobResize
+            | Self::JobSetLimit
+            | Self::JobWait
+            | Self::JobHold
+            | Self::JobSettle
+            | Self::JobScreen
+            | Self::JobNewOutput
+            | Self::JobTail
+            | Self::JobOutput
+            | Self::JobSaved
+            | Self::JobLines
+            | Self::JobSearch
+            | Self::JobBackground
+            | Self::JobAskAttach
+            | Self::JobsSpawn
+            | Self::JobsAdopt
+            | Self::JobsAll
+            | Self::JobsMarkReported
+            | Self::JobsWhich
+            | Self::JobsCapture
+            | Self::TodosReplace
+            | Self::AgentsSpawnAgent
+            | Self::AgentsListAgents
+            | Self::AgentsReport
+            | Self::AgentsSendMessage
+            | Self::AgentsStopAgent
+            | Self::LogWrite
+            | Self::PointsFire => "0.1.0",
         }
     }
 
