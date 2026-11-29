@@ -71,9 +71,25 @@ pub(crate) fn scrub_checklist_spans(
     home: Option<&Path>,
     held: &session::Redactions,
 ) -> bool {
-    if spans.is_empty() {
-        return false;
-    }
+    !spans.is_empty() && scrub_spans_with(text, spans, home, held, str::to_owned)
+}
+
+pub(crate) fn scrub_letter(
+    text: &mut String,
+    spans: &mut Vec<TextSpan>,
+    home: Option<&Path>,
+    held: &session::Redactions,
+) -> bool {
+    scrub_spans_with(text, spans, home, held, |prose| held.mask(prose))
+}
+
+fn scrub_spans_with(
+    text: &mut String,
+    spans: &mut Vec<TextSpan>,
+    home: Option<&Path>,
+    held: &session::Redactions,
+    prose_step: impl Fn(&str) -> String,
+) -> bool {
     if !valid_checklist_spans(text, spans) {
         suppress_checklist_brief(text, spans);
         return true;
@@ -88,7 +104,9 @@ pub(crate) fn scrub_checklist_spans(
             suppress_checklist_brief(text, spans);
             return true;
         };
-        out.push_str(prose);
+        let prose_out = prose_step(prose);
+        changed |= prose_out != prose;
+        out.push_str(&prose_out);
         let start = out.len();
         let scrubbed = scrub_field(raw, home, held);
         changed |= scrubbed != raw;
@@ -103,7 +121,9 @@ pub(crate) fn scrub_checklist_spans(
         suppress_checklist_brief(text, spans);
         return true;
     };
-    out.push_str(tail);
+    let tail_out = prose_step(tail);
+    changed |= tail_out != tail;
+    out.push_str(&tail_out);
     if changed {
         *text = out;
         *spans = updated;

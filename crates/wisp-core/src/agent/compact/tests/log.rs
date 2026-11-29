@@ -68,6 +68,29 @@ async fn the_head_and_block_are_logged_byte_for_byte_past_the_redactions() {
 }
 
 #[tokio::test]
+async fn a_new_head_hides_held_values_and_resumes_byte_for_byte() {
+    let value = "CANARY-held-in-the-summary-0001";
+    let store = MemoryStore::default();
+    let written = WRITTEN.replace("Say hello.", &format!("Say {value}."));
+    let provider = scripted(vec![
+        answer("Hello.", 1_000),
+        answer(&written, 60_000),
+        answer("Again.", 300),
+    ]);
+    let mut live = Live::start(wisp_engine(&provider, &store));
+    live.turn("u1", "first").await;
+    crate::session::register_secrets([value.to_owned()]);
+    live.compact(2, None).await;
+    live.turn("u2", "next").await;
+    let (agent, _) = live.close().await;
+    let text = head_text(&agent);
+    assert!(text.contains(REDACTED), "{text}");
+    assert!(!text.contains(value), "{text}");
+    assert!(!provider.body(2).to_string().contains(value));
+    assert_rebuilds(&store, &agent);
+}
+
+#[tokio::test]
 async fn two_compactions_with_tools_rebuild_the_same_history_and_view() {
     let scratch = scratch();
     let store = MemoryStore::default();

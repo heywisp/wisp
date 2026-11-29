@@ -1213,14 +1213,7 @@ impl Agent {
         let epoch = self.next_epoch();
         let from = self.history.len();
         let cut = leading.cut;
-        let mut additions: Vec<ContentBlock> = leading.texts.blocks().collect();
-        match leading.texts.strategy_blocks() {
-            Some(blocks) => additions.extend(blocks),
-            None => additions.push(ContentBlock::Text {
-                text: self.compacted_context(epoch, leading.turns, None),
-            }),
-        }
-        additions.extend(leading.texts.hook_blocks());
+        let additions = self.head_addition_blocks(&leading.texts, epoch, leading.turns, None);
         Box::pin(self.log_head_instructions(&leading.texts, (leading.turn, epoch), events)).await;
         self.install_sections(&leading.texts);
         let sections = leading.texts.logged();

@@ -14,7 +14,7 @@ use super::inbox::{Input, Letter};
 use super::{Agent, Durability, emit};
 use crate::agents::news::{MailNews, TreeNews};
 use crate::agents::state::Change;
-use crate::secrets::scan::{scrub_checklist_spans, suppress_checklist_brief};
+use crate::secrets::scan::{scrub_letter, suppress_checklist_brief};
 
 pub const MAX_MAIL_PER_SENDER: usize = 64;
 pub const NOT_YOURS: &str = "not_yours";
@@ -406,14 +406,12 @@ impl Agent {
                 wake: mail.wake,
                 plugin: plugin.map(str::to_owned),
             };
-            if !mail.checklist_spans.is_empty() {
-                scrub_checklist_spans(
-                    &mut mail.text,
-                    &mut mail.checklist_spans,
-                    home.as_deref(),
-                    &crate::session::held(),
-                );
-            }
+            scrub_letter(
+                &mut mail.text,
+                &mut mail.checklist_spans,
+                home.as_deref(),
+                &crate::session::read_held(),
+            );
             let (mut text, mut shifted) =
                 render_mail_spans(&from.agent, from.kind, &mail.text, &mail.checklist_spans);
             if from.kind != MailKind::Task
@@ -694,5 +692,6 @@ pub(super) fn scrub_input_brief_at(
     home: Option<&Path>,
     held: &crate::session::Redactions,
 ) -> bool {
-    scrub_checklist_spans(&mut input.text, &mut input.checklist_spans, home, held)
+    !input.checklist_spans.is_empty()
+        && scrub_letter(&mut input.text, &mut input.checklist_spans, home, held)
 }

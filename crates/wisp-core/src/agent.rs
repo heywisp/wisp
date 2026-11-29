@@ -48,7 +48,7 @@ use crate::provider::{
     ProviderError, ProviderEvent, Refused, Rendering, Request, RequestOptions, SearchSignal,
     ServerToolSpec, View, has_content, may_end_quietly, quiet_end, reply_text, view,
 };
-use crate::secrets::scan::{scrub_checklist_spans, scrub_todos};
+use crate::secrets::scan::{scrub_checklist_spans, scrub_letter, scrub_todos};
 use crate::session::mirror::log_record;
 use crate::session::{Redactions, SessionLog, new_session_id, now_rfc3339, rfc3339, sha256_hex};
 use crate::tool::{AskRequest, Attachment, PluginTool, Prepared, ToolRun, Toolbox, UserChannel};
@@ -3955,8 +3955,7 @@ impl Agent {
                     brief.logged_text =
                         (!entry.revision_unlogged).then(|| entry.input.text.clone());
                 }
-                let scrubbed =
-                    scrub_checklist_spans(text, &mut brief.spans, home.as_deref(), &held);
+                let scrubbed = scrub_letter(text, &mut brief.spans, home.as_deref(), &held);
                 if scrubbed || updated {
                     let dirty = self.log.is_some() && (scrubbed || brief.logged_text.is_none());
                     self.sync_track_brief(&brief.id, text, &brief.spans, dirty);

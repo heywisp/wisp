@@ -725,11 +725,17 @@ log or committed messages. An ended-child cache row is also checked when read;
 if its checklist changes, Wisp replaces the cached row, not the session log.
 
 A child's starting-brief mail gets the same check, even with `write_todos`
-off. Only its checklist-step byte ranges are scrubbed; task prose and mail
-framing are unchanged. The `input_accepted` log sink also checks those ranges.
+off. Only its checklist-step byte ranges are scrubbed for detected credentials
+and identity; task prose and mail framing are not checked for them. The
+`input_accepted` log sink also checks those ranges.
 Invalid nonempty spans suppress the entire brief to `[redacted]` without
 editing the original historical record. An unauthenticated log cannot prove
 that valid-looking ranges have not been forged.
+A value Wisp holds is masked in all of a mail's text, prose included, when its
+receiver takes the mail in; a brief with a checklist is masked again while it
+waits. The text blocks of a new compaction head (`context_compacted` `head` and
+`additions`) are masked the same way before they are first sent; the provider's
+block stays verbatim.
 
 Wisp refreshes unaccepted briefs after waits and checks the held-redaction
 version immediately before handing an encoded request to `reqwest`, including
