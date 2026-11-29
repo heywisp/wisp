@@ -98,7 +98,7 @@ fn the_replayed_lesson_is_scrubbed_after_a_late_secret() {
     let events = replayed(Some(view), &opening, &scrub());
     let shown = serde_json::to_string(&events).unwrap();
     assert!(!shown.contains(CANARY), "{shown}");
-    assert_eq!(shown.matches(REDACTED).count(), 4, "{shown}");
+    assert_eq!(shown.matches(REDACTED).count(), 5, "{shown}");
     assert!(replayed(None, &opening, &scrub()).is_empty());
 }
 

@@ -324,7 +324,7 @@ async fn the_relay_scrubs_events_queued_before_a_secret_registered() {
     use wisp_start::scrub::testing::{CANARY, queued, scrub};
 
     let events = queued();
-    let (send, receive) = mpsc::channel(4);
+    let (send, receive) = mpsc::channel(8);
     let mut opened = opening(receive, Arc::new(|_| false), Some(scrub()));
     for event in &events {
         send.send(event.clone()).await.unwrap();

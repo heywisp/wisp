@@ -114,6 +114,23 @@ pub mod testing {
             },
             refused: false,
         };
+        let report: Option<AgentEvent> = serde_json::from_value(serde_json::json!({
+            "type": "context_report",
+            "answers": 1,
+            "fill": "none",
+            "next": 0,
+            "auto_compact": true,
+            "epoch": 0,
+            "categories": [{
+                "category": "tool_results",
+                "tokens": 1,
+                "items": [{"name": format!("curl {CANARY}"), "tokens": 1}],
+            }],
+        }))
+        .ok();
         vec![checklist, child, blocked, call]
+            .into_iter()
+            .chain(report)
+            .collect()
     }
 }

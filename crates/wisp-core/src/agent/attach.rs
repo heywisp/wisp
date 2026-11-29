@@ -152,7 +152,7 @@ impl Agent {
         input: &Value,
         held: &crate::session::Redactions,
     ) -> String {
-        crate::tool::scrub_held_text(&self.target_of(call_id, name, input), held)
+        crate::tool::scrub_held_text(&self.target_of(call_id, name, input), held).into_owned()
     }
 
     pub(super) fn call_target(&self, call_id: &str) -> Option<String> {
