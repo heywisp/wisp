@@ -1072,6 +1072,30 @@ impl Agent {
         text
     }
 
+    fn head_addition_blocks(
+        &self,
+        texts: &HeadTexts,
+        epoch: u64,
+        turns: (u64, u64),
+        summary: Option<&str>,
+    ) -> Vec<ContentBlock> {
+        let mut blocks: Vec<ContentBlock> = texts.blocks().collect();
+        match texts.strategy_blocks() {
+            Some(strategy) => blocks.extend(strategy),
+            None => blocks.push(ContentBlock::Text {
+                text: self.compacted_context(epoch, turns, summary),
+            }),
+        }
+        blocks.extend(texts.hook_blocks());
+        let held = crate::session::read_held();
+        for block in &mut blocks {
+            if let ContentBlock::Text { text } = block {
+                *text = held.mask(text.as_str());
+            }
+        }
+        blocks
+    }
+
     pub(super) fn build_head(
         &self,
         block: Option<ContentBlock>,
@@ -1081,14 +1105,8 @@ impl Agent {
     ) -> Message {
         let native = block.is_some();
         let mut content: Vec<ContentBlock> = block.into_iter().collect();
-        content.extend(texts.blocks());
-        match texts.strategy_blocks() {
-            Some(blocks) => content.extend(blocks),
-            None => content.push(ContentBlock::Text {
-                text: self.compacted_context(epoch, turns, (!native).then_some(summary)),
-            }),
-        }
-        content.extend(texts.hook_blocks());
+        let summary = (!native).then_some(summary);
+        content.extend(self.head_addition_blocks(texts, epoch, turns, summary));
         Message {
             role: Role::User,
             content,

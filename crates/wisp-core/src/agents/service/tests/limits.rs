@@ -480,7 +480,7 @@ async fn same_configuration_spawns_wait_for_the_first_request_to_stream() {
     let canary = "CANARYOpaqueInStaggeredBrief";
     run.spawn(SpawnRequest {
         todos: vec![canary.into()],
-        ..spawn_request("b", "Work.")
+        ..spawn_request("b", &format!("Work. {canary}"))
     })
     .await;
     spawn_seen(&mut run, "/b").await;
@@ -543,6 +543,14 @@ async fn same_configuration_spawns_wait_for_the_first_request_to_stream() {
     assert!(b_body.to_string().contains("Work."));
     assert!(b_body.to_string().contains("[redacted]"));
     assert!(!b_body.to_string().contains(canary));
+    assert_eq!(
+        b.first_user_texts()[1],
+        crate::agent::render_mail(
+            &AgentPath::root(),
+            MailKind::Task,
+            "Work. [redacted]\n\nChecklist:\n- [ ] [redacted]"
+        )
+    );
     for key in ["model", "tools", "system", "cache_control"] {
         assert_eq!(a_body[key], b_body[key], "{key}");
     }

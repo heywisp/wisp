@@ -522,6 +522,44 @@ fn multibyte_boundaries_and_large_adversarial_inputs_never_panic_or_stall() {
 }
 
 #[test]
+fn scrub_letter_masks_the_prose_around_the_spans_and_a_letter_without_spans() {
+    let value = "CANARY-letter-held-value-0001";
+    let held = Redactions::new([value.to_owned()]);
+    let raw = format!("see {value}\nChecklist:\n- [ ] one\n- [ ] two\ntail {value}");
+    let (one, two) = (raw.find("one").unwrap(), raw.find("two").unwrap());
+    let spans = vec![
+        TextSpan {
+            start: one,
+            end: one + 3,
+        },
+        TextSpan {
+            start: two,
+            end: two + 3,
+        },
+    ];
+    let (mut kept, mut kept_spans) = (raw.clone(), spans.clone());
+    assert!(!scrub_checklist_spans(
+        &mut kept,
+        &mut kept_spans,
+        None,
+        &held
+    ));
+    assert_eq!((kept, kept_spans), (raw.clone(), spans.clone()));
+    let (mut text, mut moved) = (raw, spans);
+    assert!(scrub_letter(&mut text, &mut moved, None, &held));
+    assert_eq!(
+        text,
+        format!("see {REDACTED}\nChecklist:\n- [ ] one\n- [ ] two\ntail {REDACTED}")
+    );
+    assert_eq!(&text[moved[0].start..moved[0].end], "one");
+    assert_eq!(&text[moved[1].start..moved[1].end], "two");
+    let mut bare = format!("note {value}");
+    assert!(scrub_letter(&mut bare, &mut Vec::new(), None, &held));
+    assert_eq!(bare, format!("note {REDACTED}"));
+    assert!(!scrub_letter(&mut bare, &mut Vec::new(), None, &held));
+}
+
+#[test]
 fn scrub_checklist_spans_preserves_prose_handles_multiline_empty_and_fails_closed_on_corrupt_spans()
 {
     let prose = "café\nChecklist:\n- [ ] sk-CANARYfakekeyintaskprose000\n";

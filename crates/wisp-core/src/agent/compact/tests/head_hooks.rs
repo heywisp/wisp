@@ -201,6 +201,8 @@ async fn a_kept_overflow_head_fires_the_head_point_once_and_carries_its_texts() 
 
 #[tokio::test]
 async fn a_swap_between_turns_carries_the_hook_texts() {
+    let value = "CANARY-held-in-the-head-note-0001";
+    crate::session::register_secrets([value.to_owned()]);
     let calls = Calls::default();
     let store = MemoryStore::default();
     let provider = documented(vec![
@@ -208,13 +210,9 @@ async fn a_swap_between_turns_carries_the_hook_texts() {
         compaction(SUMMARY),
         answer("Again.", 300),
     ]);
-    let agent = heard_by(
-        background(&provider, &store),
-        &head_body(),
-        noting(),
-        &calls,
-    )
-    .await;
+    let line = format!("{NOTE} {value}");
+    let note = replying(vec![("head", Reply::Append(vec![line]))]);
+    let agent = heard_by(background(&provider, &store), &head_body(), note, &calls).await;
     let mut live = Live::start(agent);
     assert!(completed(&live.turn("u1", "first").await));
     live.until(prepared).await;
@@ -225,8 +223,12 @@ async fn a_swap_between_turns_carries_the_hook_texts() {
         "{seen:#?}"
     );
     assert_eq!(calls.count("head"), 1);
-    assert_eq!(last_text(&agent), NOTE);
+    assert_eq!(
+        last_text(&agent),
+        format!("{NOTE} {}", crate::session::REDACTED)
+    );
     assert!(provider.body(2).to_string().contains(NOTE));
+    assert!(!provider.body(2).to_string().contains(value));
     assert_rebuilds(&store, &agent);
 }
 

@@ -205,7 +205,12 @@ Presets for spawn_agent: coder (Writes code; on claude-work, with claude-opus-5-
 
   The presets line appears for an agent with `spawn_agent` when presets are set (the main agent gets it too); at the depth limit it is replaced by `Spawning: you are at the depth limit (2), so spawn_agent refuses`. The brief is a task mail from the parent: the task, then the checklist (`- [ ] …` per `todos` item). A child of a preset with instructions also gets `Preset instructions: <file>` after its `Parent:` line, the file `~/`-shortened. A child whose process news is worded (`hooks_word_news`: the `shell` plugin's `processes` notice on, the default) also gets one static line after those, `Background processes: if you end your turn while one you started for your task still runs, Wisp wakes your parent now to tell it and wakes you when the process ends. …` (`wisp_tool_text::agents::BACKGROUND_LINE`, listed in `AGENT_LINE_STARTS`); a child resumed from a log written before the line existed sends its block once more, appended, at its next turn.
   Wisp scrubs detected credentials and identity from the brief's checklist
-  steps, with or without `write_todos`. It does not scrub the task prose.
+  steps, with or without `write_todos`. It does not scrub detected credentials
+  or identity from the task prose. A value Wisp holds is masked in the text of
+  every task, message and report when the receiver takes the mail in, so mail
+  the receiver takes in after the value was held arrives masked, even if it was
+  posted before. A brief with a checklist that is still waiting is masked again
+  before it is sent.
 - **Its checklist:** when the child has `write_todos`, the spawn's `todos` are its starting checklist, every item `pending`. The masked steps are logged in its `session_started.parent.todos` and announced once, when its log starts, as `TodosUpdated` with no `call_id`; `wisp_protocol::todos::checklist` falls back to them while no `todos_updated` is kept, so a resume or a rewind to its first turn gives them back. Without `write_todos` the items are only in the brief. The service keeps each child's progress from its `TodosUpdated` events for `AgentEntry.checklist` and `list_agents`.
 - **Its own log:** a session log like any other, with `session_started.parent` linking up; the parent's `agent_spawned` links down (`docs/session-log.md`). If logging is on and the child's log can't be opened, the spawn is refused rather than running a child with no record.
 

@@ -387,6 +387,36 @@ async fn peer_and_child_mail_at_the_last_step_wait_and_wake_one_turn_after_the_s
 }
 
 #[tokio::test(start_paused = true)]
+async fn letters_hide_values_held_after_they_were_posted() {
+    let value = "CANARY-held-after-posting-0001";
+    let message = Mail {
+        text: format!("note {value}"),
+        ..letter("m1", SIBLING, true)
+    };
+    let report = Mail {
+        kind: MailKind::Report,
+        text: format!("report {value}"),
+        ..letter("m2", CHILD, true)
+    };
+    let (mut h, mail) = mailed("mail-held-late", vec![done("woke")]);
+    mail.send(message.clone()).unwrap();
+    mail.send(report.clone()).unwrap();
+    crate::session::register_secrets([value.to_owned()]);
+    let events = h.run(Vec::new(), 1).await;
+    check_events(&events);
+    let masked = |posted: &Mail| Mail {
+        text: posted.text.replace(value, crate::session::REDACTED),
+        ..posted.clone()
+    };
+    ends_with(
+        &last_texts(&h),
+        &[shown(&masked(&message)), shown(&masked(&report))],
+    );
+    assert!(!format!("{:?}", log_events(&h.store)).contains(value));
+    h.assert_rebuilds();
+}
+
+#[tokio::test(start_paused = true)]
 async fn two_mails_a_second_apart_share_one_wake() {
     let (mut h, mail) = mailed("mail-batch", vec![done("woke")]);
     let first = letter("m1", SIBLING, true);
