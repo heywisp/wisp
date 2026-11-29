@@ -1863,7 +1863,7 @@ fn a_set_alias_that_another_row_already_uses_is_refused() {
     assert!(replaced.status.success(), "{}", both(&replaced));
 }
 
-const CATALOG_TOOLS: &str = "ask_secret, ask_user, bash, list_accounts, list_settings, manage, remember, rename_chat, search, show_code, show_diff, spawn_agent, view_file, web_search, write_todos, or none";
+const CATALOG_TOOLS: &str = "ask_secret, ask_user, bash, keep_secret, list_accounts, list_settings, manage, remember, rename_chat, search, show_code, show_diff, spawn_agent, view_file, web_search, write_todos, or none";
 
 #[test]
 fn tool_names_are_checked_against_the_catalog_where_they_are_written() {
@@ -1960,7 +1960,7 @@ fn tool_names_are_checked_against_the_catalog_where_they_are_written() {
     let todos = home.run(&["config", "set", "tools", "write_todos"]);
     assert!(todos.status.success(), "{}", both(&todos));
     assert_eq!(home.read(CONFIG), "tools = [\"write_todos\"]\n");
-    let defaults = "ask_secret,ask_user,bash,list_accounts,list_settings,manage,remember,rename_chat,search,show_code,show_diff,spawn_agent,view_file,web_search,write_todos";
+    let defaults = "ask_secret,ask_user,bash,keep_secret,list_accounts,list_settings,manage,remember,rename_chat,search,show_code,show_diff,spawn_agent,view_file,web_search,write_todos";
     let applies = "applies to new sessions; a running Wisp keeps its settings (use /config there)";
     for (given, was) in [
         (
@@ -2171,8 +2171,8 @@ const PLUGIN_LIST: &[&str] = &[
     "  Find tools, skills and documents when the model needs them\n",
     "  tools: manage, search, use\n",
     "secret 0.1.0 on\n",
-    "  Types a secret from the user into a running process\n",
-    "  tools: ask_secret\n",
+    "  Types a secret from the user, and keeps ones programs print\n",
+    "  tools: ask_secret, keep_secret\n",
     "self-check 0.1.0 on\n",
     "  Asks the model to check its work before a turn ends\n",
     "  settings: self_check.before_end\n",
@@ -2307,6 +2307,7 @@ const PLUGIN_HOOKS: &[&str] = &[
     "  workspace/terminal \u{b7} prompt section\n",
     "  todos/checklist \u{b7} prompt section\n",
     "  agents/children \u{b7} prompt section\n",
+    "  secret/kept \u{b7} prompt section\n",
     "  core/tools\n",
     "  skills/nudge \u{b7} in core/notes \u{b7} on\n",
     "  time/sent \u{b7} in core/notes \u{b7} follows time \u{b7} off\n",

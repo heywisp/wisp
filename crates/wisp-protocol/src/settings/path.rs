@@ -300,7 +300,7 @@ impl fmt::Display for TargetError {
     }
 }
 
-const SECRET_WORDS: [&str; 4] = ["key", "token", "secret", "password"];
+pub const SECRET_WORDS: [&str; 4] = ["key", "token", "secret", "password"];
 
 pub fn holds_secret_word(name: &str) -> bool {
     secret_word(name).is_some()

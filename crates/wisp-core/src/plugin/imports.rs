@@ -97,6 +97,8 @@ pub enum Import {
     UsageAccounts,
     ProjectKey,
     SecretCheckCheck,
+    KeptSecretsKeep,
+    KeptSecretsNames,
     PrivateFilesList,
     PrivateFilesRead,
     PrivateFilesChange,
@@ -125,7 +127,7 @@ pub enum Inside {
     NeedsCall,
 }
 
-pub const ALL: [Import; 111] = [
+pub const ALL: [Import; 113] = [
     Import::SessionCurrent,
     Import::WorkspaceRoot,
     Import::WorkspaceHome,
@@ -219,6 +221,8 @@ pub const ALL: [Import; 111] = [
     Import::UsageAccounts,
     Import::ProjectKey,
     Import::SecretCheckCheck,
+    Import::KeptSecretsKeep,
+    Import::KeptSecretsNames,
     Import::PrivateFilesList,
     Import::PrivateFilesRead,
     Import::PrivateFilesChange,
@@ -335,6 +339,8 @@ impl Import {
             Self::UsageAccounts => "usage.accounts",
             Self::ProjectKey => "project.key",
             Self::SecretCheckCheck => "secret-check.check",
+            Self::KeptSecretsKeep => "kept-secrets.keep",
+            Self::KeptSecretsNames => "kept-secrets.names",
             Self::PrivateFilesList => "private-files.list",
             Self::PrivateFilesRead => "private-files.read",
             Self::PrivateFilesChange => "private-files.change",
@@ -374,7 +380,8 @@ impl Import {
             | Self::McpRemove
             | Self::IndexEntries
             | Self::IndexOpen
-            | Self::IndexChanged => (Unavailable, Unavailable),
+            | Self::IndexChanged
+            | Self::KeptSecretsKeep => (Unavailable, Unavailable),
             Self::WorkspaceRoot
             | Self::WorkspaceHome
             | Self::WorkspaceShorten
@@ -396,6 +403,7 @@ impl Import {
             | Self::AgentTreeSnapshot
             | Self::AgentStatesStates
             | Self::UsageAccounts
+            | Self::KeptSecretsNames
             | Self::SecretCheckCheck => (Allowed, Unavailable),
             Self::JobInfo | Self::JobsAll => (Quiet, Unavailable),
             Self::LogWrite
@@ -484,6 +492,8 @@ impl Import {
             | Self::UsageAccounts
             | Self::ProjectKey
             | Self::SecretCheckCheck
+            | Self::KeptSecretsKeep
+            | Self::KeptSecretsNames
             | Self::PrivateFilesList
             | Self::PrivateFilesRead
             | Self::PrivateFilesChange
@@ -549,7 +559,11 @@ impl Import {
             None if caller.describing
                 && matches!(
                     self,
-                    Self::ProjectKey | Self::SecretCheckCheck | Self::TodosChecklist
+                    Self::ProjectKey
+                        | Self::SecretCheckCheck
+                        | Self::TodosChecklist
+                        | Self::KeptSecretsKeep
+                        | Self::KeptSecretsNames
                 ) =>
             {
                 Inside::Unavailable

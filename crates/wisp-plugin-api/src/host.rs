@@ -727,6 +727,10 @@ pub trait Host:
         &()
     }
 
+    fn kept_secrets(&self) -> &dyn crate::kept_secrets::KeptSecrets {
+        &()
+    }
+
     fn index(&self) -> &dyn crate::index::Index {
         &()
     }

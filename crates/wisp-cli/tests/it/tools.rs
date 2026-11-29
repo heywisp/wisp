@@ -22,10 +22,11 @@ use support::{
 };
 
 const DONE: &str = "ALL-CHECKS-DONE";
-const DEFAULT_TOOLS: [&str; 19] = [
+const DEFAULT_TOOLS: [&str; 20] = [
     "ask_secret",
     "ask_user",
     "bash",
+    "keep_secret",
     "list_accounts",
     "list_agents",
     "list_settings",

@@ -35,7 +35,7 @@ pub enum Isolation {
     ProcessGroup,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Launch<'a> {
     pub program: &'a Path,
     pub args: &'a [OsString],

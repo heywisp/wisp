@@ -8,6 +8,7 @@ pub const LIST_TARGET_CHARS: usize = 60;
 pub const SHOWN_LINE: usize = 1024;
 pub const READ_LIMIT: usize = INLINE_LIMIT;
 pub const SEPARATOR: &str = "--";
+pub const BASH_ARGS: [&str; 3] = ["--noprofile", "--norc", "-c"];
 
 pub fn are(a: u64, b: u64) -> &'static str {
     if a == b { "is" } else { "are" }

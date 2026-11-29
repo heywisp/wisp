@@ -1,8 +1,11 @@
+pub mod keep;
+
 use std::any::Any;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use wisp_plugin_api::host::{CallContext, Host, SecretAsk, SecretEnd, SecretRefusal};
+use wisp_plugin_api::prompt::{At, Prior, Rendered};
 use wisp_plugin_api::tools::{
     BuildContext, ClientTool, Effect, Prepared, Purpose, Tags, Timeouts, ToolDef, ToolKind,
     ToolMeta,
@@ -32,7 +35,7 @@ pub const SHOW_MAX: u8 = 16;
 pub const NAME_CHARS: usize = 40;
 pub const REASON_CHARS: usize = 200;
 const SHOW_TAIL: u8 = 4;
-const PREFIX_EXAMPLE: &str = "sk-proj-";
+const PREFIX_EXAMPLE: &str = "tk-live-";
 
 const FIELDS: [&str; 6] = [
     "process",
@@ -56,7 +59,7 @@ pub fn schema() -> Value {
             },
             "name": {
                 "type": "string",
-                "description": format!("What you are asking for, in a few words, shown as the box's title, such as \"sudo password\" or \"OpenAI API key\". At most {NAME_CHARS} characters.")
+                "description": format!("What you are asking for, in a few words, shown as the box's title, such as \"sudo password\" or \"deploy token\". At most {NAME_CHARS} characters.")
             },
             "reason": {
                 "type": "string",
@@ -253,20 +256,92 @@ impl Prepared for Asking {
     }
 }
 
+const SECTION: &str = "kept";
+
+const KEPT_LIST: &str = "Kept secrets, set in each command that writes $NAME:";
+
+fn render_kept(mut names: Vec<String>, previous: &Prior) -> Rendered {
+    names.sort_unstable();
+    let seen: Vec<&str> = match previous {
+        Prior::Snapshot(seen) | Prior::Legacy(Some(seen)) => {
+            seen.split(',').filter(|name| !name.is_empty()).collect()
+        }
+        Prior::None | Prior::Legacy(None) => Vec::new(),
+    };
+    let gone: Vec<&str> = seen
+        .iter()
+        .copied()
+        .filter(|name| !names.iter().any(|kept| kept.as_str() == *name))
+        .collect();
+    let added = names.iter().any(|name| !seen.contains(&name.as_str()));
+    let list = format!("{KEPT_LIST} {}.", names.join(", "));
+    let text = if !gone.is_empty() {
+        let lost = format!(
+            "Kept secrets gone since Wisp restarted: {}. Keep them again with {}, or ask the agent that kept them, before a command needs them.",
+            gone.join(", "),
+            keep::NAME
+        );
+        Some(if names.is_empty() {
+            lost
+        } else {
+            format!("{lost} {list}")
+        })
+    } else {
+        added.then_some(list)
+    };
+    Rendered {
+        snapshot: names.join(","),
+        text,
+    }
+}
+
 impl Plugin for AskSecret {
+    fn render_section<'a>(
+        &'a self,
+        name: &'a str,
+        _at: At,
+        previous: Prior,
+        _target: Option<&'a str>,
+    ) -> BoxFuture<'a, Rendered> {
+        let rendered = match name {
+            SECTION => render_kept(self.host.kept_secrets().names(), &previous),
+            _ => Rendered::default(),
+        };
+        Box::pin(std::future::ready(rendered))
+    }
+
     fn describe<'a>(&'a self, _ctx: &'a BuildContext) -> BoxFuture<'a, Vec<ToolDef>> {
-        Box::pin(async { vec![def()] })
+        Box::pin(async { vec![def(), keep::def()] })
     }
 
     fn prepare<'a>(
         &'a self,
-        _tool: &'a str,
+        tool: &'a str,
         input: &'a str,
     ) -> BoxFuture<'a, Result<Box<dyn Prepared>, String>> {
         Box::pin(async move {
-            let call: Box<dyn Prepared> = Box::new(Asking(parse_text(input)?));
+            let call: Box<dyn Prepared> = match tool {
+                keep::NAME => Box::new(keep::parse_text(input)?),
+                _ => Box::new(Asking(parse_text(input)?)),
+            };
             Ok(call)
         })
+    }
+
+    fn rejected_display<'a>(
+        &'a self,
+        tool: &'a str,
+        input: &'a str,
+    ) -> BoxFuture<'a, Option<Display>> {
+        Box::pin(std::future::ready(
+            (tool == keep::NAME).then(|| keep::rejected(input)),
+        ))
+    }
+
+    fn time_limit_ms<'a>(&'a self, tool: &'a str, _input: &'a str) -> BoxFuture<'a, Option<u64>> {
+        Box::pin(std::future::ready(
+            (tool == keep::NAME).then_some(keep::LIMIT_MS),
+        ))
     }
 
     fn run<'a>(
@@ -275,11 +350,15 @@ impl Plugin for AskSecret {
         ctx: &'a dyn CallContext,
     ) -> BoxFuture<'a, ToolRun> {
         Box::pin(async move {
-            match call.into_any().downcast::<SecretAsk>() {
+            let call = match call.into_any().downcast::<SecretAsk>() {
                 Ok(ask) => {
                     let end = self.host.type_into((*ask).clone(), ctx).await;
-                    finish(&ask, end)
+                    return finish(&ask, end);
                 }
+                Err(call) => call,
+            };
+            match call.downcast::<keep::Keeping>() {
+                Ok(keeping) => keep::run(self.host.as_ref(), *keeping, ctx).await,
                 Err(_) => ToolRun::failed_to_start(wisp_tool_text::output::WRONG_INPUT),
             }
         })

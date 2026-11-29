@@ -25,8 +25,8 @@ use crate::clock::{ShiftedClock, TickingClock};
 use crate::provider::anthropic::{build_body, echoed_blocks};
 use crate::session::{MemoryStore, SessionStore};
 use crate::test_guard::{
-    self, ScratchDir, continued, head_and_messages, is_turn_end, log_context, log_events, pick,
-    records, streamed, until_event, until_turn_end, within,
+    self, ScratchDir, continued, have_bash, head_and_messages, is_turn_end, log_context,
+    log_events, pick, records, streamed, until_event, until_turn_end, within,
 };
 use crate::tool::{samples, test_toolbox};
 use wisp_tool_text::STEER_NOTE;
@@ -1563,13 +1563,7 @@ fn tools_part(body: &str) -> &str {
     &body[start..end]
 }
 
-#[tokio::test]
-async fn a_tool_loop_keeps_one_prefix_and_extends_it() {
-    let env = Env::new("prefix");
-    let store = MemoryStore::default();
-    let (_, provider) = scenario(&env, &store).await;
-    let bodies = provider.texts();
-    assert_eq!(bodies.len(), 5);
+fn assert_extends(bodies: &[String]) {
     for pair in bodies.windows(2) {
         assert_eq!(tools_part(&pair[0]), tools_part(&pair[1]));
         let (head_a, msgs_a) = head_and_messages(&pair[0]);
@@ -1582,6 +1576,16 @@ async fn a_tool_loop_keeps_one_prefix_and_extends_it() {
             "\n{msgs_a}\n{msgs_b}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_tool_loop_keeps_one_prefix_and_extends_it() {
+    let env = Env::new("prefix");
+    let store = MemoryStore::default();
+    let (_, provider) = scenario(&env, &store).await;
+    let bodies = provider.texts();
+    assert_eq!(bodies.len(), 5);
+    assert_extends(&bodies);
     let v: Value = serde_json::from_str(&bodies[4]).unwrap();
     let tools = v["tools"].as_array().unwrap();
     assert_eq!(tools.len(), test_toolbox().specs().len());
@@ -1600,6 +1604,55 @@ async fn a_tool_loop_keeps_one_prefix_and_extends_it() {
         assert!(bodies[4].contains(needle), "{needle}\n{}", bodies[4]);
     }
     assert!(!rendered.contains("cache_control"));
+}
+
+async fn secret_agent(provider: Arc<Fake>, env: &Env) -> Agent {
+    let (registry, problems) = crate::plugin::Registry::from_sources(
+        vec![crate::tool::testkit::secret_source()],
+        &crate::plugin::PluginConfig::default(),
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    let on = ["keep_secret".to_owned()].into_iter().collect();
+    let started = registry
+        .start(&on, Arc::new(crate::tool::testkit::fake_capture_host()))
+        .await;
+    agent_with(provider, env, started.toolbox, GRACE).with_hooks(started.hooks, started.host)
+}
+
+#[tokio::test]
+async fn a_kept_secret_extends_the_prefix_and_names_itself_only_in_the_next_lead() {
+    if !have_bash() {
+        return;
+    }
+    let env = Env::new("kept-prefix");
+    let sentence = "Kept secrets, set in each command that writes $NAME: PREFIX_TOKEN.";
+    let quiet = scripted(vec![done("a"), done("b")]);
+    let mut agent = secret_agent(quiet.clone(), &env).await;
+    for text in ["one", "two"] {
+        turn_with(&mut agent, text, None).await;
+    }
+    assert!(
+        quiet
+            .texts()
+            .iter()
+            .all(|body| !body.contains("Kept secrets"))
+    );
+    let keep = json!({"name": "PREFIX_TOKEN", "command": "printf 'CANA''RY-prefix-0001\\n'"});
+    let provider = scripted(vec![
+        uses(&[call("a", "keep_secret", keep)]),
+        done("kept"),
+        done("next"),
+    ]);
+    let mut agent = secret_agent(provider.clone(), &env).await;
+    for text in ["keep it", "again"] {
+        turn_with(&mut agent, text, None).await;
+    }
+    let bodies = provider.texts();
+    assert_eq!(bodies.len(), 3);
+    assert_extends(&bodies);
+    assert!(bodies[..2].iter().all(|body| !body.contains(sentence)));
+    assert_eq!(bodies[2].matches(sentence).count(), 1);
+    assert!(bodies.iter().all(|body| !body.contains("CANARY")));
 }
 
 fn masked(value: &mut Value) {
@@ -2144,14 +2197,7 @@ async fn a_call_past_its_maximum_is_timed_out_and_its_result_stays_byte_stable()
         turn(&mut agent, "more").await;
         turn(&mut agent, "and more").await;
         let bodies = provider.texts();
-        for pair in bodies.windows(2) {
-            let (head_a, msgs_a) = head_and_messages(&pair[0]);
-            let (head_b, msgs_b) = head_and_messages(&pair[1]);
-            assert_eq!(head_a, head_b);
-            let open = msgs_a.strip_suffix(']').unwrap();
-            let tail_open = msgs_a.strip_suffix("]}]").unwrap();
-            assert!(msgs_b.starts_with(open) || msgs_b.starts_with(tail_open));
-        }
+        assert_extends(&bodies);
         assert_layout(&provider);
     }
 }
