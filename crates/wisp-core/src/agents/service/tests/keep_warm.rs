@@ -42,7 +42,12 @@ async fn idle_children(run: &mut Run, paths: &[&str]) {
 async fn only_a_child_spawned_with_keep_warm_is_refreshed() {
     let mut run = start(
         "warm-marked",
-        marked(),
+        Setup {
+            presets: presets(
+                "[agents.presets.short]\ndescription = \"Short checks\"\ncache_ttl = \"5m\"\n",
+            ),
+            ..marked()
+        },
         vec![
             ("/a", reports()),
             ("/b", reports()),
@@ -50,7 +55,12 @@ async fn only_a_child_spawned_with_keep_warm_is_refreshed() {
         ],
     )
     .await;
-    let request = run.spawn(kept_warm("a", "Look.")).await;
+    let request = run
+        .spawn(SpawnRequest {
+            preset: Some("short".into()),
+            ..kept_warm("a", "Look.")
+        })
+        .await;
     let spawned = run
         .until(
             "a's spawn",
@@ -61,8 +71,15 @@ async fn only_a_child_spawned_with_keep_warm_is_refreshed() {
         unreachable!()
     };
     assert!(config.keep_warm);
-    run.spawn(spawn_request("b", "Look too.")).await;
+    run.spawn(SpawnRequest {
+        preset: Some("short".into()),
+        ..spawn_request("b", "Look too.")
+    })
+    .await;
     idle_children(&mut run, &["/a", "/b"]).await;
+    let ttl = |child: &str| run.requests(child)[0].session.cache_ttl;
+    assert_eq!(ttl("/a"), CacheTtl::OneHour);
+    assert_eq!(ttl("/b"), CacheTtl::FiveMinutes);
     run.send(ClientCommand::GetReady { on: true }).await;
     run.until("ready before refreshing", |event| {
         matches!(

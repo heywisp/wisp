@@ -4162,6 +4162,7 @@ fn agent_paths_names_and_preset_files_resume_reads_back_are_exempt_from_redactio
             description: "Reviews /api changes".into(),
             model: None,
             effort: None,
+            cache_ttl: None,
             preload: None,
             tools_off: Vec::new(),
             spawn: None,

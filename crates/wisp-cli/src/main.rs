@@ -2436,6 +2436,7 @@ mod tests {
             description: "Teaches".into(),
             model: Some("claude-sonnet-5-5".into()),
             effort: Some(Effort::Low),
+            cache_ttl: None,
             preload: None,
             tools_off: Vec::new(),
             spawn: None,

@@ -51,7 +51,7 @@ async fn siblings_share_one_prefix(setup: Setup) {
                 vec!["show_diff"]
             },
             presets: presets(
-                "[agents.presets.reviewer]\ndescription = \"Reviews a change\"\neffort = \"high\"\n",
+                "[agents.presets.reviewer]\ndescription = \"Reviews a change\"\neffort = \"high\"\ncache_ttl = \"5m\"\n",
             ),
             ..setup
         },
@@ -114,6 +114,9 @@ async fn siblings_share_one_prefix(setup: Setup) {
     for child in ["/two", "/three", "/four"] {
         assert_eq!(run.requests(child)[0].prefix(), one, "{child}");
     }
+    let ttl = |child: &str| run.requests(child)[0].session.cache_ttl;
+    assert_eq!(ttl("/one"), CacheTtl::OneHour);
+    assert_eq!(ttl("/three"), CacheTtl::FiveMinutes);
     let two = run.requests("/two")[0].first_user_texts();
     assert!(two[0].contains("Working directory: ~/other"), "{two:?}");
     let root = run.requests("/");

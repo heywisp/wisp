@@ -711,6 +711,20 @@ async fn a_log_without_preset_values_counts_instructions_added_since_as_a_change
     .await;
     assert!(unchanged.warnings.is_empty(), "{:?}", unchanged.warnings);
     let run = unchanged.run.quit().await;
+    let cached = resume(
+        run,
+        Setup {
+            preset_config: Some(
+                "[agents.presets.planner]\ndescription = \"Plans\"\ncache_ttl = \"5m\"\n",
+            ),
+            ..Setup::default()
+        },
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(cached.warnings.len(), 1, "{:?}", cached.warnings);
+    assert!(cached.warnings[0].starts_with("preset planner has changed; /p keeps"));
+    let run = cached.run.quit().await;
     let back = resume(
         run,
         Setup {

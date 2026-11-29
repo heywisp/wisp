@@ -71,7 +71,7 @@ async fn spawn_agent_answers_at_once_and_each_refusal_is_a_tool_error_naming_its
         (
             "b8",
             json!({"name": "c", "task": "x", "effort": "turbo"}),
-            "effort must be one of low, medium, high, xhigh, max",
+            "effort must be low, medium, high, xhigh or max",
         ),
         ("b9", json!({"name": "c", "task": "  "}), "task is empty"),
         (

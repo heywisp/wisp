@@ -28,6 +28,7 @@ fn preset(name: &str, description: &str) -> Preset {
         description: description.into(),
         model: None,
         effort: None,
+        cache_ttl: None,
         preload: None,
         tools_off: Vec::new(),
         spawn: None,

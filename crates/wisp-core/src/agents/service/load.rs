@@ -265,6 +265,7 @@ fn preset_changed(now: &Preset, spawned: &SpawnedRecord) -> bool {
             (
                 &now.model,
                 now.effort,
+                now.cache_ttl,
                 now.spawn,
                 &now.instructions,
                 tools(now),
@@ -272,6 +273,7 @@ fn preset_changed(now: &Preset, spawned: &SpawnedRecord) -> bool {
             ) != (
                 &then.model,
                 then.effort,
+                then.cache_ttl,
                 then.spawn,
                 &then.instructions,
                 tools(then),
@@ -281,6 +283,7 @@ fn preset_changed(now: &Preset, spawned: &SpawnedRecord) -> bool {
         None => {
             now.model.as_ref().is_some_and(|m| *m != spawned.model)
                 || now.effort.is_some_and(|e| e != spawned.effort)
+                || now.cache_ttl.is_some()
                 || now.spawn.is_some_and(|s| s != spawned.config.spawn)
                 || now.instructions.is_some() != spawned.config.instructions.is_some()
                 || now

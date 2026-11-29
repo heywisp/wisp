@@ -569,8 +569,8 @@ content!(wisp_protocol::agents::Choice, redactions, {
 
 content!(wisp_protocol::agents::Preset, redactions, {
     Self {
-        name, description, model, effort: _, tools_off, preload, spawn: _, instructions: _, endpoint,
-        fallback, worker: _,
+        name, description, model, effort: _, cache_ttl: _, tools_off, preload, spawn: _,
+        instructions: _, endpoint, fallback, worker: _,
     } => [name, description, model, tools_off, preload, endpoint, fallback],
 });
 

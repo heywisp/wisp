@@ -110,6 +110,7 @@ fn a_preset_serialises_only_what_it_sets() {
         description: "Reviews".into(),
         model: None,
         effort: Some(Effort::High),
+        cache_ttl: None,
         preload: None,
         tools_off: vec!["show_diff".into()],
         spawn: None,
@@ -152,6 +153,7 @@ fn the_preset_fields_are_sorted_and_name_every_tool_tools_off_takes() {
     assert_eq!(
         keys,
         [
+            "cache_ttl",
             "description",
             "effort",
             "endpoint",
@@ -177,5 +179,9 @@ fn the_preset_fields_are_sorted_and_name_every_tool_tools_off_takes() {
     let effort = PRESET_FIELDS.iter().find(|f| f.key == "effort").unwrap();
     for level in Effort::ALL {
         assert!(effort.values.contains(level.as_str()), "{level:?}");
+    }
+    let cache_ttl = PRESET_FIELDS.iter().find(|f| f.key == "cache_ttl").unwrap();
+    for ttl in CacheTtl::ALL {
+        assert!(cache_ttl.values.contains(ttl.as_str()), "{ttl:?}");
     }
 }

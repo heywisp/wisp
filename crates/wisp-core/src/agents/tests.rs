@@ -2,7 +2,7 @@ use std::path::Path;
 
 use wisp_protocol::agents::Preset;
 use wisp_protocol::settings::{SettingValue, SitePath, find};
-use wisp_protocol::{Effort, settings};
+use wisp_protocol::{CacheTtl, Effort, settings};
 
 use super::*;
 use crate::config::SavedSettings;
@@ -237,7 +237,7 @@ fn each_limit_refuses_a_value_out_of_range_or_of_the_wrong_type() {
 
 #[test]
 fn a_preset_takes_every_key() {
-    let text = "[agents.presets.coder]\ndescription = \"  Writes the code  \"\nmodel = \"claude-sonnet-5-5\"\neffort = \"medium\"\ntools_off = [\"web_search\", \"ask_user\", \"web_search\"]\npreload = [\"none\"]\nspawn = false\ninstructions = \" roles/coder \"\nendpoint = \"work\"\nfallback = []\nworker = false\n";
+    let text = "[agents.presets.coder]\ndescription = \"  Writes the code  \"\nmodel = \"claude-sonnet-5-5\"\neffort = \"medium\"\ncache_ttl = \"5m\"\ntools_off = [\"web_search\", \"ask_user\", \"web_search\"]\npreload = [\"none\"]\nspawn = false\ninstructions = \" roles/coder \"\nendpoint = \"work\"\nfallback = []\nworker = false\n";
     let all = presets(text);
     for key in preset_keys() {
         assert!(text.contains(&format!("\n{key} = ")), "{key}");
@@ -250,6 +250,7 @@ fn a_preset_takes_every_key() {
             description: "Writes the code".into(),
             model: Some("claude-sonnet-5-5".into()),
             effort: Some(Effort::Medium),
+            cache_ttl: Some(CacheTtl::FiveMinutes),
             preload: Some(vec!["none".to_owned()]),
             tools_off: vec!["ask_user".into(), "web_search".into()],
             spawn: Some(false),
@@ -267,6 +268,7 @@ fn a_preset_takes_every_key() {
             description: "Helps".into(),
             model: None,
             effort: None,
+            cache_ttl: None,
             preload: None,
             tools_off: Vec::new(),
             spawn: None,
@@ -404,6 +406,14 @@ fn each_preset_key_names_its_own_error() {
         (
             "description = \"X\"\nefort = \"high\"",
             "unknown key efort; did you mean effort?",
+        ),
+        (
+            "description = \"X\"\ncache_ttl = \"2h\"",
+            "cache_ttl must be 5m or 1h",
+        ),
+        (
+            "description = \"X\"\ncache_ttl = 5",
+            "cache_ttl must be a string",
         ),
         (
             "description = \"X\"\nmodel = \"a b\"",
