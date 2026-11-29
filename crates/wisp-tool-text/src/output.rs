@@ -340,6 +340,14 @@ pub fn cut_chars(text: &str, max: usize) -> String {
     cut
 }
 
+pub fn cut_bytes(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let end = floor_boundary(text, max.saturating_sub('\u{2026}'.len_utf8()));
+    format!("{}\u{2026}", &text[..end])
+}
+
 pub const HELD_KEY_NOTE: &str = "[redacted] marks a key Wisp holds; the original is unchanged.";
 
 pub fn without_held_key_note(text: &str) -> String {

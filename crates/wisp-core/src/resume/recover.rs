@@ -207,6 +207,7 @@ fn place(event: &LogEvent) -> Place<'_> {
             state: *state,
         }),
         LogEvent::ReturnedTaken { .. }
+        | LogEvent::SecretSeen { .. }
         | LogEvent::InputRevised { .. }
         | LogEvent::ResumeFellBack { .. }
         | LogEvent::WindowLowered { .. }
@@ -959,6 +960,7 @@ pub fn recover(
     store: &dyn SessionStore,
     providers: Providers<'_>,
 ) -> Result<Recovered, String> {
+    crate::secrets::kept::rehold(&lines);
     #[cfg(test)]
     let reference = oracle::recover(&lines, store, providers);
     let recovered = recover_borrowed(&lines, store, providers).and_then(|(recovered, kept)| {

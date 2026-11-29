@@ -86,11 +86,14 @@ impl ProcessGroup {
         Self { child, pgid }
     }
 
-    pub(crate) fn kill(&self) {
+    pub(crate) fn kill(&mut self) {
+        let pgid = self.pgid.take();
         #[cfg(unix)]
-        if let Some(pid) = self.pgid.and_then(rustix::process::Pid::from_raw) {
+        if let Some(pid) = pgid.and_then(rustix::process::Pid::from_raw) {
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
+        #[cfg(not(unix))]
+        let _ = pgid;
     }
 }
 

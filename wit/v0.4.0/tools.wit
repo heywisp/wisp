@@ -1,8 +1,13 @@
 package wisp:plugin@0.4.0;
 
 interface types {
-  use wisp:plugin/types@0.1.0.{outcome, typed};
-  use wisp:plugin/types@0.3.0.{fact, display};
+  use wisp:plugin/types@0.1.0.{matches, diffstat, part, outcome, typed};
+  use wisp:plugin/types@0.3.0.{hit, display};
+  variant fact {
+    exit(s32), lines(u64), bytes(u64), matches(matches), diffstat(diffstat),
+    process(u32), media(string), part(part), tokens(u64), hits(list<hit>),
+    already-sent(string),
+  }
   enum slice-kind { pages, seconds, sheet }
   record page-slice { start: u32, end: u32 }
   record second-slice { start: u32, end: u32 }

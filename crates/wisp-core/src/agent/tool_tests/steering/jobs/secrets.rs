@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::Path;
 
-use wisp_protocol::{Ends, KEY_MAX, Secret, SecretRequestEnd};
+use wisp_protocol::log::{LogRecord, no_images, rebuild_history};
+use wisp_protocol::{Ends, Fact, KEY_MAX, Secret, SecretRequestEnd};
 
 use super::attaching::{asking, background_terminal, logged, tool_text};
 use super::*;
@@ -412,4 +413,192 @@ async fn a_kept_secret_reaches_only_commands_that_name_it() {
     let every = format!("{events:?}{:?}{}", h.requests(), logged(&h));
     assert!(!every.contains("CANARY"));
     assert!(!files_hold(&h._env.root, "CANARY"));
+}
+
+const SEEN: &str = "CANARY-seen-secret-value-0001";
+const SENT: &str = "CANARY-sent-by-command-value-0002";
+const SPACED: &str = "CANARY spaced value 0003";
+const QUOTED: &str = "CANARY-quote\"d-value-0004";
+const TWENTY: &str = "CANARY-twenty-chars!";
+const NEVER: &str = "CANARY-never-sent-value-0005";
+const SAID: &str =
+    "I kept CANARY-seen-secret-value-0001 and CANARY-sent-by-command-value-0002 as CANARY-sent…";
+const SHORT: &str = "CANARYSHORT";
+const PIN: &str = "CANARYPIN";
+const PIN_WORD: &str = "myCANARYPINcode";
+const WARNING: &str = "tell the user to replace it where it was issued";
+
+fn prints(value: &str) -> String {
+    let (head, tail) = value.split_at(4);
+    format!("printf '%s' '{head}''{tail}'")
+}
+
+fn seen_records(h: &Harness) -> Vec<(usize, LogRecord)> {
+    records(&h.store)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.event, LogEvent::SecretSeen { .. }))
+        .collect()
+}
+
+fn already_sent(events: &[AgentEvent], id: &str) -> bool {
+    matches!(
+        finished_call(events, id),
+        AgentEvent::ToolCallFinished { facts, .. } if facts.iter().any(|f| matches!(f, Fact::AlreadySent { .. }))
+    )
+}
+
+fn marking_plan(last: &'static str) -> Vec<Step> {
+    let by_command = |id: &str, name: &str, value: &str| {
+        uses(&[call(
+            id,
+            "keep_secret",
+            json!({"name": name, "command": prints(value)}),
+        )])
+    };
+    vec![
+        bash_step("a", &prints(SEEN)),
+        uses(&[call(
+            "b",
+            "keep_secret",
+            json!({"name": "LEAKED_TOKEN", "starts_with": "CANA", "ends_with": "0001"}),
+        )]),
+        bash_step("c", &prints(SEEN)),
+        bash_step("d", &prints(SENT)),
+        by_command("e", "SENT_TOKEN", SENT),
+        bash_step("f", &prints(SPACED)),
+        by_command("g", "SPACE_TOKEN", SPACED),
+        bash_step("h", &prints(QUOTED)),
+        by_command("i", "QUOTE_TOKEN", QUOTED),
+        bash_step("j", &prints(TWENTY)),
+        by_command("k", "TWENTY_TOKEN", TWENTY),
+        by_command("l", "NEVER_TOKEN", NEVER),
+        bash_step("m", &prints(PIN_WORD)),
+        by_command("n", "PIN_KEY", PIN),
+        bash_step("o", &prints(SHORT)),
+        by_command("p", "SHORT_KEY", SHORT),
+        done(last),
+    ]
+}
+
+#[tokio::test]
+async fn a_seen_secret_is_hidden_from_then_on_with_a_warning() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = jobs("seen-secret", marking_plan("thanks"), false);
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    for id in ["b", "e", "g", "i", "k"] {
+        assert!(already_sent(&events, id), "{id}: {events:#?}");
+        assert!(tool_text(&h, id).contains(WARNING), "{id}");
+    }
+    assert!(!already_sent(&events, "l"), "{events:#?}");
+    assert!(!already_sent(&events, "n"), "{events:#?}");
+    assert!(already_sent(&events, "p"), "{events:#?}");
+    assert!(!tool_text(&h, "n").contains(WARNING));
+    assert!(!tool_text(&h, "l").contains(WARNING));
+    assert!(tool_text(&h, "a").contains(SEEN));
+    let hidden = tool_text(&h, "c");
+    assert!(
+        hidden.contains("[redacted]") && !hidden.contains(SEEN),
+        "{hidden}"
+    );
+    let seen = seen_records(&h);
+    let names: Vec<_> = seen
+        .iter()
+        .filter_map(|(_, r)| match &r.event {
+            LogEvent::SecretSeen { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["LEAKED_TOKEN", "SENT_TOKEN"]);
+    let all = records(&h.store);
+    let expected = [("b", SEEN, ("CANA", "0001")), ("e", SENT, ("CANA", "0002"))];
+    for ((at, record), (id, value, ends)) in seen.iter().zip(expected) {
+        let LogEvent::SecretSeen {
+            length,
+            starts_with,
+            ends_with,
+            ..
+        } = &record.event
+        else {
+            unreachable!()
+        };
+        assert_eq!(*length as usize, value.chars().count());
+        assert_eq!((starts_with.as_str(), ends_with.as_str()), ends);
+        assert!(!serde_json::to_string(record).unwrap().contains(value));
+        let finished = all
+            .iter()
+            .position(
+                |r| matches!(&r.event, LogEvent::ToolCallFinished { call_id, .. } if call_id == id),
+            )
+            .unwrap();
+        assert!(*at < finished, "{id}");
+    }
+    for value in [SEEN, SENT, SPACED, QUOTED, TWENTY, NEVER] {
+        assert_eq!(crate::session::held().mask(value), "[redacted]", "{value}");
+    }
+}
+
+fn history_of(records: &[LogRecord]) -> Vec<Message> {
+    rebuild_history(records.iter().map(|r| &r.event), no_images)
+        .unwrap()
+        .messages
+}
+
+#[tokio::test]
+async fn a_resumed_chat_hides_a_marked_secret_and_sends_the_same_request() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = jobs("resumed-marked", marking_plan(SAID), false);
+    let opening = ClientCommand::send(
+        "opening",
+        format!("my token is {SEEN} and {SENT}; I wrote CANARY-seen… for short"),
+    );
+    h.drive(vec![opening], nothing, turns(1), PATIENT).await;
+    let written = records(&h.store);
+    let toolbox = job_tools();
+    let replay = |records: &[LogRecord]| {
+        let recovered =
+            crate::resume::recover(crate::session::reread(records).unwrap(), &h.store, &|_| {
+                None
+            })
+            .unwrap();
+        let events = crate::resume::transcript(&recovered.records, &toolbox, None);
+        (recovered.records, format!("{events:?}"))
+    };
+    let bytes = |messages: &[Message]| serde_json::to_string(messages).unwrap();
+    let rebuilt = history_of(&written);
+    assert_eq!(bytes(&rebuilt), bytes(&h.agent.history()));
+    crate::session::reset_held_for_test();
+    let (kept, shown) = replay(&written);
+    assert!(!shown.contains(SEEN) && !shown.contains(SENT), "{shown}");
+    assert!(shown.contains("[redacted]"));
+    assert!(shown.contains("my token is [redacted]"), "{shown}");
+    assert!(
+        shown.contains("I kept [redacted] and [redacted]"),
+        "{shown}"
+    );
+    assert_eq!(bytes(&history_of(&kept)), bytes(&rebuilt));
+    assert!(bytes(&rebuilt).contains(SEEN));
+    let sent = h.provider.sent();
+    let last = sent.last().unwrap();
+    let shared = last.messages.len() - 1;
+    assert_eq!(
+        bytes(&history_of(&kept)[..shared]),
+        bytes(&last.messages[..shared])
+    );
+
+    crate::session::reset_held_for_test();
+    let at = written
+        .iter()
+        .position(
+            |r| matches!(&r.event, LogEvent::SecretSeen { name, .. } if name == "LEAKED_TOKEN"),
+        )
+        .unwrap();
+    let (_, shown) = replay(&written[..=at]);
+    assert!(!shown.contains(SEEN), "{shown}");
+    assert_eq!(crate::session::held().mask(SEEN), "[redacted]");
+    assert_eq!(crate::session::held().mask(SENT), SENT);
 }

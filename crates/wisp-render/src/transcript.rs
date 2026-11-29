@@ -3206,6 +3206,11 @@ impl Transcript {
                     self.run_verdicts(call_id, verdict);
                     self.tool_calls = self.tool_calls.saturating_add(1);
                     self.tools_seen += 1;
+                    for fact in facts {
+                        if let wisp_protocol::Fact::AlreadySent { name } = fact {
+                            self.notice(copy::already_sent_notice(&sanitize(name)), Token::Text);
+                        }
+                    }
                 }
             }
             AgentEvent::PluginsChanged {

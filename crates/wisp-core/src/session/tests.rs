@@ -2536,6 +2536,7 @@ fn masked_rule(event: &LogEvent) -> &'static str {
         LogEvent::Rejected { .. } => "dropped",
         LogEvent::WakeHeld { .. } => "dropped",
         LogEvent::AgentRefused { .. } => "dropped",
+        LogEvent::SecretSeen { .. } => "dropped",
         LogEvent::AgentSpawned { .. } => "kept",
         LogEvent::AgentEnded { .. } => "kept",
         LogEvent::AgentRenamed { .. } => "kept",
@@ -2949,6 +2950,12 @@ fn one_of_every_event() -> Vec<LogEvent> {
             by: wisp_protocol::AgentPath::root(),
             action: wisp_protocol::AgentAction::Send,
             reason: "no such agent".into(),
+        },
+        LogEvent::SecretSeen {
+            name: "DEPLOY_TOKEN".into(),
+            length: 40,
+            starts_with: "CANA".into(),
+            ends_with: "RY01".into(),
         },
         LogEvent::AgentSpawned {
             turn: Some(1),

@@ -240,10 +240,21 @@ fn shown(value: &str, public: usize, ends: Ends) -> Ends {
     }
 }
 
-pub fn key_tail(value: &str) -> Option<&str> {
+fn shown_text(value: &str) -> (&str, &str) {
     let (public, ends) = key_ends(value);
-    let end = usize::from(shown(value, public, ends).end);
-    (end > 0).then(|| &value[value.len() - end..])
+    let ends = shown(value, public, ends);
+    (
+        &value[..public + usize::from(ends.start)],
+        &value[value.len() - usize::from(ends.end)..],
+    )
+}
+
+pub fn key_tail(value: &str) -> Option<&str> {
+    Some(shown_text(value).1).filter(|end| !end.is_empty())
+}
+
+pub fn shown_ends(value: &str) -> Option<(&str, &str)> {
+    Some(shown_text(value)).filter(|(start, end)| !start.is_empty() && !end.is_empty())
 }
 
 pub fn masked(value: &str, room: usize, ellipsis: &str) -> String {
@@ -634,6 +645,21 @@ mod tests {
         assert_eq!(key_tail("ABCDEFGHIJKLMNO"), None);
         assert_eq!(key_tail("sk-ant-api03-CANARYGHIJ"), None);
         assert_eq!(key_tail("\u{4e2d}".repeat(20).as_str()), None);
+    }
+
+    #[test]
+    fn shown_ends_gives_both_ends_only_when_the_field_shows_both() {
+        let long = format!("CANA{}WXYZ", "k".repeat(20));
+        assert_eq!(shown_ends(&long), Some(("CANA", "WXYZ")));
+        let medium = format!("CANA{}WXYZ", "k".repeat(12));
+        assert_eq!(shown_ends(&medium), None);
+        assert_eq!(key_tail(&medium), Some("WXYZ"));
+        let prefixed = format!("sk-ant-api03-{}WXYZ", "k".repeat(12));
+        assert_eq!(shown_ends(&prefixed), Some(("sk-ant-api03-", "WXYZ")));
+        for value in ["short", "contains a space CANARY WXYZ"] {
+            assert_eq!(shown_ends(value), None, "{value}");
+        }
+        assert_eq!(shown_ends(&"\u{4e2d}".repeat(30)), None);
     }
 
     #[test]

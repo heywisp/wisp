@@ -212,7 +212,11 @@ impl<'a> Replay<'a> {
                 .filter(|_| !input.checklist_spans.is_empty())
                 .cloned()
                 .unwrap_or_else(|| (input.text.clone(), input.checklist_spans.clone()));
-            scrub_checklist_spans(&mut text, &mut checklist_spans, self.home, &self.redactions);
+            if checklist_spans.is_empty() {
+                crate::tool::scrub_held_values_in_place(&mut text, &self.redactions);
+            } else {
+                scrub_checklist_spans(&mut text, &mut checklist_spans, self.home, &self.redactions);
+            }
             self.out.push(AgentEvent::InputAccepted {
                 opening: false,
                 id: input.id.clone(),
@@ -276,13 +280,20 @@ impl<'a> Replay<'a> {
                 }
                 _ => continue,
             };
-            let deltas = match (body, &kind) {
+            let mut deltas = match (body, &kind) {
                 (Some(text), BlockKind::Thinking) => {
                     vec![AgentEvent::ThinkingDelta { index, text }]
                 }
                 (Some(text), _) => self.cited_spans(index, text, beside),
                 (None, _) => Vec::new(),
             };
+            for delta in &mut deltas {
+                if let AgentEvent::TextDelta { text, .. } | AgentEvent::ThinkingDelta { text, .. } =
+                    delta
+                {
+                    crate::tool::scrub_held_values_in_place(text, &self.redactions);
+                }
+            }
             self.out.push(AgentEvent::BlockStarted { index, kind });
             self.out.extend(deltas);
             self.out.push(AgentEvent::BlockStopped { index });
@@ -765,6 +776,7 @@ impl<'a> Replay<'a> {
             | LogEvent::Rejected { .. }
             | LogEvent::WakeHeld { .. }
             | LogEvent::AgentRefused { .. }
+            | LogEvent::SecretSeen { .. }
             | LogEvent::AgentSpawned { .. }
             | LogEvent::AgentEnded { .. }
             | LogEvent::AgentReported { .. }
@@ -992,6 +1004,11 @@ pub(crate) fn scrub_replayed_tool_call(
             *refused = true;
         }
         crate::tool::scrub_tool_call(tool, input, display, home, held, *refused);
+    }
+    if let AgentEvent::ToolCallFinished { output, result, .. } = event {
+        for text in std::iter::once(&mut output.tail).chain(result.iter_mut()) {
+            crate::tool::scrub_held_in_place(text, held);
+        }
     }
 }
 

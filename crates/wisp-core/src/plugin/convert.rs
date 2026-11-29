@@ -303,6 +303,7 @@ fn fact(fact: api::Fact) -> Result<Fact, String> {
             more_than: p.more_than,
         },
         api::Fact::Tokens(n) => Fact::Tokens { n },
+        api::Fact::AlreadySent(name) => Fact::AlreadySent { name },
         api::Fact::Hits(hits) => {
             let (mut tools, mut skills, mut documents) = (0, 0, 0);
             for hit in hits {

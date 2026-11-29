@@ -534,12 +534,15 @@ pub enum Keeps {
     Unchecked,
 }
 
+const ALREADY_SENT: Token = Token::Warn;
+
 fn said_of(fact: &Fact, g: &Glyphs) -> Vec<Said> {
     let kind = copy::fact_kind(fact).map(Said::count);
     let said = match fact {
         Fact::Unknown => return Vec::new(),
         Fact::Exit { code } if *code != 0 => Said::error(copy::fact(fact, g)),
         Fact::Process { .. } => Said::state(copy::fact(fact, g)),
+        Fact::AlreadySent { .. } => Said::new(copy::fact(fact, g), ALREADY_SENT, Weight::State),
         Fact::Diffstat { added, removed } => {
             Said::spans(diffstat_spans(*added, *removed, g), Weight::Count)
         }

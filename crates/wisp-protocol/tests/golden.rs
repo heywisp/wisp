@@ -1015,6 +1015,18 @@ fn every_new_log_record_matches_its_fixture() {
                 },
             ),
         ),
+        (
+            "log_secret_seen",
+            record(
+                12,
+                LogEvent::SecretSeen {
+                    name: "DEPLOY_TOKEN".into(),
+                    length: 40,
+                    starts_with: "CANA".into(),
+                    ends_with: "RY01".into(),
+                },
+            ),
+        ),
     ];
     for (name, record) in records {
         golden(name, &record);
@@ -4723,6 +4735,13 @@ fn crash_repair_records_match_their_fixtures() {
         notes.push("Working directory not tracked: the shell exited".into());
     }
     golden("event_tool_call_finished_notes", &event);
+    let mut event = finished_event();
+    if let AgentEvent::ToolCallFinished { facts, .. } = &mut event {
+        *facts = vec![Fact::AlreadySent {
+            name: "DEPLOY_TOKEN".into(),
+        }];
+    }
+    golden("event_tool_call_finished_already_sent", &event);
     golden(
         "event_session_resumed",
         &AgentEvent::SessionResumed {

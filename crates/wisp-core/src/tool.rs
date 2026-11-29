@@ -1338,6 +1338,17 @@ pub(crate) fn mask_cut_text(text: &mut String, held: &crate::session::Redactions
     }
 }
 
+pub(crate) fn scrub_held_values_in_place(text: &mut String, held: &crate::session::Redactions) {
+    if let Cow::Owned(clean) = scrub_held_text(text, held) {
+        *text = clean;
+    }
+}
+
+pub(crate) fn scrub_held_in_place(text: &mut String, held: &crate::session::Redactions) {
+    scrub_held_values_in_place(text, held);
+    mask_cut_text(text, held);
+}
+
 fn mask_cut_through_held(display: &mut ToolDisplay, held: &crate::session::Redactions) {
     let mut mask = |text: &mut String| mask_cut_text(text, held);
     mask(&mut display.target);

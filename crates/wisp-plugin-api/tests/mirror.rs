@@ -229,7 +229,16 @@ fn mirrors() -> Vec<Mirror> {
             Variant,
             "kept-secrets",
             "keep-source",
-            kept_secrets::KeepSource { Command }
+            kept_secrets::KeepSource { Command, Seen }
+        ),
+        fields!(
+            Record,
+            "kept-secrets",
+            "seen-ends",
+            kept_secrets::SeenEnds {
+                starts_with,
+                ends_with
+            }
         ),
         cases!(
             Enum,
@@ -241,14 +250,19 @@ fn mirrors() -> Vec<Mirror> {
                 Empty,
                 TooLong,
                 ManyLines,
-                Control
+                Control,
+                NotSeen,
+                SeveralSeen
             }
         ),
         fields!(
             Record,
             "kept-secrets",
             "kept",
-            kept_secrets::Kept { hidden }
+            kept_secrets::Kept {
+                hidden,
+                already_sent
+            }
         ),
         fields!(
             Record,
@@ -668,6 +682,7 @@ fn mirrors() -> Vec<Mirror> {
                 Part,
                 Tokens,
                 Hits,
+                AlreadySent,
             }
         ),
         cases!(

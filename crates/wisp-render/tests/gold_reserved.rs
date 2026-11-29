@@ -14,7 +14,7 @@ use wisp_render::theme::{Depth, Mode, Theme, Token, screen_look};
 
 const CRATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
-const NEEDS_YOU: [(&str, &str); 4] = [
+const NEEDS_YOU: [(&str, &str); 5] = [
     ("wisp-render/src/chrome/processes.rs", "ps_waiting"),
     (
         "wisp-render/src/chrome/restart.rs",
@@ -27,6 +27,10 @@ const NEEDS_YOU: [(&str, &str); 4] = [
     (
         "wisp-tui/src/app/view.rs",
         "const WARNING: Token = Token::Warn;",
+    ),
+    (
+        "wisp-render/src/transcript/tool.rs",
+        "const ALREADY_SENT: Token = Token::Warn;",
     ),
 ];
 

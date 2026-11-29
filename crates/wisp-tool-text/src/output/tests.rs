@@ -22,6 +22,16 @@ fn text_is_cut_by_characters_with_an_ellipsis() {
     assert_eq!(cut_chars("éééééé", 5), "éééé…");
 }
 
+#[test]
+fn text_is_cut_by_bytes_on_a_character_boundary_with_an_ellipsis_inside_the_bound() {
+    assert_eq!(cut_bytes("short", 5), "short");
+    assert_eq!(cut_bytes("éééé", 8), "éééé");
+    assert_eq!(cut_bytes("ééééé", 8), "éé…");
+    assert_eq!(cut_bytes("ééééé", 7), "éé…");
+    assert_eq!(cut_bytes("é", 0), "…");
+    assert!(cut_bytes(&"x".repeat(50), 10).len() <= 10);
+}
+
 fn small() -> Captured {
     Captured {
         head: "partial\n".into(),
