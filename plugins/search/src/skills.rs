@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use wisp_plugin_api::host::{CallContext, Host};
 use wisp_plugin_api::manage::{Action, Change};
@@ -9,6 +10,8 @@ use wisp_instructions::skills;
 const UNSUPPORTED_FILE: &str = "skill folders cannot contain symlinks or special files";
 pub(super) const MAX_ENTRIES: usize = 1000;
 pub(super) const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const STAGING_PREFIX: &str = ".skill-add-";
+const STALE_STAGING: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn too_large() -> String {
     format!(
@@ -140,6 +143,7 @@ async fn add(
         return Err("the source folder cannot contain Wisp's skills folder".into());
     }
     let staging = stage(&root)?;
+    clear_stale(&root, &staging);
     let mut partial = PartialCopy(Some(staging.clone()));
     let copied = copy(&source, &staging, ctx)
         .await
@@ -155,13 +159,42 @@ async fn add(
 fn stage(root: &Path) -> Result<PathBuf, String> {
     let mut number = 0_u64;
     loop {
-        let folder = root.join(format!(".skill-add-{number}"));
+        let folder = root.join(format!("{STAGING_PREFIX}{number}"));
         match fs::create_dir(&folder) {
             Ok(()) => return Ok(folder),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 number = number.checked_add(1).ok_or_else(|| error.to_string())?;
             }
             Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+fn clear_stale(root: &Path, staging: &Path) {
+    let Ok(newest) = fs::metadata(staging).and_then(|meta| meta.modified()) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let named = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(STAGING_PREFIX))
+            .is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            });
+        if !named {
+            continue;
+        }
+        let age = fs::symlink_metadata(entry.path())
+            .ok()
+            .filter(|meta| meta.is_dir())
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|at| newest.duration_since(at).ok());
+        if age.is_some_and(|age| age > STALE_STAGING) {
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
 }

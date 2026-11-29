@@ -216,6 +216,7 @@ fn overlap_and_cancellation_leave_no_partial_skill() {
         );
         let installed = tree.config.join("skills/guide/SKILL.md");
         assert!(installed.exists());
+        assert!(staging.exists());
         if dropped {
             drop(first);
         } else {
@@ -249,6 +250,43 @@ fn overlap_and_cancellation_leave_no_partial_skill() {
         "the source folder cannot contain Wisp's skills folder"
     );
     assert!(!tree.config.join("skills/guide").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_add_clears_only_stale_staging_folders() {
+    use std::fs::File;
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, SystemTime};
+
+    let tree = Tree::new();
+    let source = tree.write("source", "guide", &skill("guide", "Guide", "Placeholder."));
+    let skills = tree.config.join("skills");
+    let outside = tree.home.join("outside");
+    let stale = skills.join(".skill-add-0");
+    let fresh = skills.join(".skill-add-1");
+    let file = skills.join(".skill-add-2");
+    let link = skills.join(".skill-add-3");
+    let letter = skills.join(".skill-add-x");
+    fs::create_dir_all(stale.join("nested")).unwrap();
+    fs::create_dir(&fresh).unwrap();
+    fs::create_dir(&letter).unwrap();
+    fs::write(&file, "").unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("file"), "").unwrap();
+    symlink(&outside, &link).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for path in [&stale, &letter, &file, &outside] {
+        File::open(path).unwrap().set_modified(old).unwrap();
+    }
+    tree.manage(Action::Add, "guide", Some(&source)).unwrap();
+    assert!(skills.join("guide/SKILL.md").exists());
+    assert!(!stale.exists());
+    for kept in [&fresh, &letter, &file, &outside] {
+        assert!(kept.exists());
+    }
+    assert!(link.is_symlink());
+    assert!(outside.join("file").exists());
 }
 
 #[cfg(unix)]
