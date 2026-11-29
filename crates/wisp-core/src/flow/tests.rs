@@ -101,6 +101,10 @@ fn a_path_no_rule_names_gets_the_strictest_class() {
         );
     }
     assert_eq!(Table::builtin().classify(&[]).describe().lines().count(), 1);
+    assert_eq!(
+        table.classify(&[]).describe(),
+        format!("{CAREFUL_LINE}\n{ROUTES_LINE}")
+    );
     let unnamed = |names: &[&str]| table.classify(&paths(names)).has_unnamed();
     assert!(unnamed(&["docs/a.md", "elsewhere/x"]));
     assert!(!unnamed(&["docs/a.md", "tools/x"]));
@@ -199,7 +203,8 @@ fn a_careful_change_needs_its_whole_route() {
         verdict(&table, &["tools/x"], &parsed).unwrap(),
         "careful, route full: 2 reviews and a sign-off on record for tree 222222222222"
     );
-    assert!(Record::parse(&format!("{record_text}extra = 1\n")).is_err());
+    let unknown = Record::parse(&format!("{record_text}extra = 1\n")).unwrap_err();
+    assert!(unknown.starts_with("unknown field `extra`"), "{unknown}");
     assert!(Record::parse(&record_text.replace("signoff", "nod")).is_err());
 
     let refused = |authors: &[&str], approvals: &[(Stage, &str)], wanted: &str| {
@@ -237,6 +242,25 @@ fn a_careful_change_needs_its_whole_route() {
         "a review ran on gemini-4-neon-high, the author's model (gemini-4-neon)",
     );
     refused(&[], &full, "the record names no author model");
+    refused(
+        &sol,
+        &[
+            (Stage::Review, "claude-opus-5.5"),
+            (Stage::Signoff, "claude-fable-5-2"),
+        ],
+        "the record names claude-opus-5.5, which the model file doesn't list",
+    );
+    refused(
+        &["made-up"],
+        &full,
+        "the record names made-up, which the model file doesn't list",
+    );
+    let alias = [
+        (Stage::Review, "claude-opus-4-5-20251101"),
+        (Stage::Review, "gemini-4-neon-high"),
+        (Stage::Signoff, "claude-fable-5-2"),
+    ];
+    assert!(verdict(&table, &["tools/x"], &record(&sol, "full", None, &alias)).is_ok());
     assert!(
         verdict(
             &table,

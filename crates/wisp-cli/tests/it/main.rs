@@ -40,6 +40,7 @@ mod openai;
 mod paste;
 mod piped;
 mod pty;
+mod review_gate;
 mod testkit_gate;
 mod tools;
 mod variable_guard;

@@ -41,7 +41,7 @@ Wisp's hard rules win on conflict: this file and `CONTRIBUTING.md` over any skil
 
 ## Architecture
 
-Core libraries live in `crates/`, each app, a form factor, in `apps/<app>/` with the crates only it uses, harness types as data in `flows/`, plugins in `plugins/`; `wisp-cli` and `wisp-tui` are apps still in `crates/`, moving later. The project's review table is `.wisp/flow.toml` (`docs/review.md`).
+Core libraries live in `crates/`, each app, a form factor, in `apps/<app>/` with the crates only it uses, harness types as data in `flows/`, plugins in `plugins/`; `wisp-cli` and `wisp-tui` are apps still in `crates/`, moving later. The project's review table is `.wisp/flow.toml`, and the projects flow's merge tools, which gate every push and merge on it, are in `tools/` (`docs/review.md`).
 
 | Crate | Role |
 |---|---|
