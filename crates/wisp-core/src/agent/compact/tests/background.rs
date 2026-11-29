@@ -1044,6 +1044,18 @@ async fn a_change_that_moves_the_band_past_the_point_carries_the_line() {
             .await
             .is_empty()
     );
+    assert_eq!(
+        change(5, "context.background_compaction", SettingValue::Bool(true)).await,
+        [
+            "background compaction rarely runs below about 21,000, and claude-opus-5-5 compacts at 20,000; compaction will usually wait at the point."
+        ]
+    );
+    change(6, "context.auto_compact", SettingValue::Bool(false)).await;
+    assert!(
+        change(7, "context.background_tokens", SettingValue::Tokens(2_000))
+            .await
+            .is_empty()
+    );
     drop(change);
     live.close().await;
 }

@@ -466,9 +466,15 @@ pub fn background_band(layers: &Layers<'_>, current: &Current) -> Option<u64> {
     if off(names::CONTEXT_BACKGROUND_COMPACTION) || off(names::CONTEXT_AUTO_COMPACT) {
         return None;
     }
-    match value(names::CONTEXT_BACKGROUND_TOKENS) {
-        Some(SettingValue::Tokens(tokens)) if tokens > 0 => Some(tokens),
-        _ => Some(crate::context::BACKGROUND_TOKENS),
+    Some(background_tokens(
+        value(names::CONTEXT_BACKGROUND_TOKENS).as_ref(),
+    ))
+}
+
+pub(crate) fn background_tokens(value: Option<&SettingValue>) -> u64 {
+    match value {
+        Some(SettingValue::Tokens(tokens)) if *tokens > 0 => *tokens,
+        _ => crate::context::BACKGROUND_TOKENS,
     }
 }
 
