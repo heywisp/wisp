@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::net::{UnixListener, UnixStream};
+use wisp_client::link as client;
 use wisp_protocol::{link, valid_id};
 
 const PRIVATE: &str = ".host-";
@@ -85,8 +86,8 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
 }
 
 pub(crate) async fn dead(path: &Path) -> bool {
-    matches!(tokio::time::timeout(Duration::from_millis(100), UnixStream::connect(path)).await,
-        Ok(Err(error)) if matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound))
+    matches!(tokio::time::timeout(Duration::from_millis(100), client::dial(path)).await,
+        Ok(Err(error)) if error.is_gone())
 }
 
 pub fn same_user(stream: &UnixStream) -> io::Result<()> {

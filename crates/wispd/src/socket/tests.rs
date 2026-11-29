@@ -3,6 +3,9 @@ use super::*;
 #[tokio::test]
 async fn the_socket_is_private_published_and_removed_and_dead_private_names_are_swept() {
     let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, b"").unwrap();
+    assert!(dead(&file.join("sock")).await);
     fs::create_dir(link::run_dir(dir.path())).unwrap();
     let dead = link::run_dir(dir.path()).join(format!("{PRIVATE}dead"));
     drop(UnixListener::bind(&dead).unwrap());
