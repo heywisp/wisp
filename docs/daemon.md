@@ -400,6 +400,11 @@ That fallback is checked again at `Open`, including for preconnected clients.
 Generic `serve` streams use this fallback too, since they have no process
 ancestry check. Checked local connections retain ordinary take-over. This is
 a seatbelt, not a sandbox: a process that clears its job mark can pass it.
+From a Wisp job, a window's `wisp --resume` that such a refusal drops shows
+`wisp: this chat (<id>) can't open itself; open it from outside` for the chat
+that runs the command and
+`wisp: a Wisp job opens only the chat it started; open this chat (<id>) from outside`
+for another chat.
 
 The daemon uses the same uid check before reading a frame. On Linux, both job
 checks read `/proc/<peer pid>/environ` only to check whether `WISP_JOB` is present,

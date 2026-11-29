@@ -45,7 +45,8 @@ An MR that changes what the user sees on screen gets a smoke run before each rea
 A `wisp` run as a job ends with that job. Prefix every run with `WISP_JOB=1`,
 including `doctor`, for a chat started before jobs carried the mark.
 A job-marked run opens only the chat it started: a second window on a chat that
-is still running is refused and shows only `wisp: the chat connection closed`.
+is still running is refused with
+`wisp: a Wisp job opens only the chat it started; open this chat (<id>) from outside`.
 Never start a daemon in a live test: its data folder is the real one.
 
 ## Running on the user's accounts

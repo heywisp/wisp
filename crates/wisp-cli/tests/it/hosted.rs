@@ -2438,12 +2438,15 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
         };
         let quit_out = home.file("self-quit-out");
         let daemon_out = home.file("self-daemon-out");
+        let other_id = home.file("other-id");
+        let open_out = home.file("self-open-out");
+        let other_open_out = home.file("other-open-out");
         let mut work = format!(
             "env -u WISP_JOB {WISP} restart {target} > {out:?} 2>&1; echo code=$? >> {out:?}"
         );
         if named {
             work += &format!(
-                "; env -u WISP_JOB {WISP} quit {target} > {quit_out:?} 2>&1; echo code=$? >> {quit_out:?}; env -u WISP_JOB {WISP} daemon > {daemon_out:?} 2>&1; echo code=$? >> {daemon_out:?}"
+                "; env -u WISP_JOB {WISP} quit {target} > {quit_out:?} 2>&1; echo code=$? >> {quit_out:?}; env -u WISP_JOB {WISP} daemon > {daemon_out:?} 2>&1; echo code=$? >> {daemon_out:?}; echo .; {WISP} --resume {target} 2> {open_out:?}; echo code=$? >> {open_out:?}; echo .; {WISP} --resume \"$(cat {other_id:?})\" 2> {other_open_out:?}; echo code=$? >> {other_open_out:?}"
             );
         }
         let calls = AtomicUsize::new(0);
@@ -2454,7 +2457,7 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
                 support::server::tool_reply(
                     "self-restart",
                     "bash",
-                    &json!({"command": work, "description": "Restart this chat"}),
+                    &json!({"command": work, "tty": named, "description": "Restart this chat"}),
                 )
             } else {
                 text_reply("after-self-restart", MODEL, DONE, (1, 5))
@@ -2464,6 +2467,8 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
         let (mut other, beside) = headless(&home, &server, WISP, &[], &Start::default());
         let session = link::session_of(&path).unwrap().to_owned();
         fs::write(&id, &session).unwrap();
+        let other_session = link::session_of(&beside).unwrap().to_owned();
+        fs::write(&other_id, &other_session).unwrap();
         let pids = || {
             [&path, &beside]
                 .map(|path| crate::scratch::peer_pid(UnixStream::connect(path).unwrap()).unwrap())
@@ -2518,6 +2523,20 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
             let daemon = fs::read_to_string(&daemon_out).unwrap();
             assert!(daemon.ends_with("code=0\n"), "{daemon}");
             assert!(!daemon.contains("connection"), "{daemon}");
+            assert_eq!(
+                fs::read_to_string(&open_out).unwrap(),
+                format!(
+                    "wisp: this chat ({}) can't open itself; open it from outside\ncode=1\n",
+                    wisp_protocol::short_id(&session)
+                )
+            );
+            assert_eq!(
+                fs::read_to_string(&other_open_out).unwrap(),
+                format!(
+                    "wisp: a Wisp job opens only the chat it started; open this chat ({}) from outside\ncode=1\n",
+                    wisp_protocol::short_id(&other_session)
+                )
+            );
         }
         assert!(wait_for_exit(&mut child).success());
         assert!(wait_for_exit(&mut other).success());
