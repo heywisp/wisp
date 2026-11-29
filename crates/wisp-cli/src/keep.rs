@@ -555,7 +555,7 @@ pub(super) async fn dial(
 }
 
 pub(super) fn store(data: &Path) -> io::Result<wisp_core::session::JsonlStore> {
-    wisp_core::session::JsonlStore::open(data.join("sessions"))
+    wisp_core::session::JsonlStore::in_data(data)
 }
 
 pub(super) fn by_id(
@@ -595,7 +595,7 @@ pub(super) fn unreached(
         return error.to_string();
     }
     let short = wisp_protocol::short_id(id);
-    match held(store, id) {
+    match store.open_elsewhere(id) {
         Ok(true) => format!("{short} {window}"),
         Ok(false) => format!("{short} {ended}"),
         Err(error) => error.to_string(),
@@ -633,14 +633,6 @@ async fn refused_here(path: &Path, id: &str, error: &LinkError) -> Option<String
         ))
     } else {
         None
-    }
-}
-
-pub(super) fn held(store: &wisp_core::session::JsonlStore, id: &str) -> io::Result<bool> {
-    match store.probe(id) {
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
-        Err(error) => Err(error),
-        Ok(_) => Ok(false),
     }
 }
 

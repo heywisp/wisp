@@ -1175,6 +1175,16 @@ fn an_existing_session_file_is_tightened_to_600() {
 }
 
 #[test]
+fn in_data_opens_the_folder_app_dir_names() {
+    let data = temp_dir("in-data");
+    let sessions = JsonlStore::app_dir("wisp", Some(data.clone()), None).unwrap();
+    assert!(!sessions.exists());
+    JsonlStore::in_data(&data.join("wisp")).unwrap();
+    assert!(sessions.is_dir());
+    fs::remove_dir_all(&data).unwrap();
+}
+
+#[test]
 fn session_ids_cannot_escape_the_directory() {
     let dir = temp_dir("esc");
     let mut store = JsonlStore::open(&dir).unwrap();

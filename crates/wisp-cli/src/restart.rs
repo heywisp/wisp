@@ -128,7 +128,7 @@ async fn named(data: &Path, prefixes: &[String]) -> (Vec<String>, ExitCode) {
 
 fn lost(data: &Path, id: &str, reason: String) -> State {
     let held = keep::store(data)
-        .and_then(|store| keep::held(&store, id))
+        .and_then(|store| store.open_elsewhere(id))
         .unwrap_or(false);
     if held {
         State::StillRunning(reason)
