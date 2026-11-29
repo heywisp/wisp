@@ -28,7 +28,9 @@ pub const SYSTEM_LINE: &str = "You can run shell commands on the user's computer
 Where you can, do each step's work in one bash script, run in a single bash call, rather than one \
 command per call; print only what you need.";
 
-const SHARED_ENV: [(&str, &str); 6] = [
+const SHARED_ENV: [(&str, &str); 8] = [
+    ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+    ("DOTNET_NOLOGO", "1"),
     ("GH_PAGER", "cat"),
     ("GIT_EDITOR", "false"),
     ("GIT_PAGER", "cat"),
