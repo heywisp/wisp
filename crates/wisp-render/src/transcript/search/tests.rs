@@ -538,7 +538,7 @@ fn a_resend_says_so_and_never_counts_as_a_retry() {
         "{scroll}"
     );
     assert!(
-        scroll.contains("Discarded 14 characters of an unfinished reply."),
+        scroll.contains("Discarded 14 characters of the reply."),
         "{scroll}"
     );
     assert!(!scroll.contains("Retrying"), "{scroll}");
