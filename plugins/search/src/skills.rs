@@ -7,6 +7,15 @@ use wisp_plugin_api::manage::{Action, Change};
 use wisp_instructions::skills;
 
 const UNSUPPORTED_FILE: &str = "skill folders cannot contain symlinks or special files";
+pub(super) const MAX_ENTRIES: usize = 1000;
+pub(super) const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+fn too_large() -> String {
+    format!(
+        "skill folders can hold at most {MAX_ENTRIES} files and folders, {} MB in all",
+        MAX_BYTES >> 20
+    )
+}
 
 struct PartialCopy(Option<PathBuf>);
 
@@ -99,6 +108,9 @@ fn validate(folder: &Path, name: &str) -> Result<skills::Parsed, String> {
     if !meta.is_file() {
         return Err(UNSUPPORTED_FILE.into());
     }
+    if meta.len() > MAX_BYTES {
+        return Err(too_large());
+    }
     let text = skills::read(folder, |file| fs::read_to_string(file))?;
     if text.name != name {
         return Err("SKILL.md name must match the skill name".into());
@@ -171,6 +183,8 @@ fn publish(host: &dyn Host, name: &str, staging: &Path, target: &Path) -> Result
 
 async fn copy(source: &Path, target: &Path, ctx: &dyn CallContext) -> Result<(), String> {
     let mut pending = vec![(source.to_owned(), target.to_owned())];
+    let mut count = 0_usize;
+    let mut bytes = 0_u64;
     while let Some((source, target)) = pending.pop() {
         let mut entries = fs::read_dir(&source)
             .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
@@ -184,12 +198,21 @@ async fn copy(source: &Path, target: &Path, ctx: &dyn CallContext) -> Result<(),
             if ctx.cancelled() {
                 return Err(wisp_tool_text::manage::NO_ANSWER.into());
             }
+            count += 1;
+            if count > MAX_ENTRIES {
+                return Err(too_large());
+            }
             let kind = entry.file_type().map_err(|error| error.to_string())?;
             let destination = target.join(entry.file_name());
             if kind.is_dir() {
                 fs::create_dir(&destination).map_err(|error| error.to_string())?;
                 pending.push((entry.path(), destination));
             } else if kind.is_file() {
+                let length = entry.metadata().map_err(|error| error.to_string())?.len();
+                bytes = bytes.saturating_add(length);
+                if bytes > MAX_BYTES {
+                    return Err(too_large());
+                }
                 fs::copy(entry.path(), destination).map_err(|error| error.to_string())?;
             } else {
                 return Err(UNSUPPORTED_FILE.into());

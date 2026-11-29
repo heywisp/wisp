@@ -290,3 +290,48 @@ fn skill_copy_refuses_nested_links_and_special_files_and_remove_only_unlinks() {
     tree.manage(Action::Remove, "guide", None).unwrap();
     assert!(source.join("SKILL.md").exists());
 }
+
+#[test]
+fn skill_copy_refuses_too_many_entries_and_too_many_bytes() {
+    let tree = Tree::new();
+    let text = skill("guide", "Guide", "Placeholder.");
+    let source = tree.write("source", "guide", &text);
+    let refused = "skill folders can hold at most 1000 files and folders, 32 MB in all";
+    let skills = tree.config.join("skills");
+    let clean =
+        || !skills.join("guide").exists() && fs::read_dir(&skills).map_or(0, Iterator::count) == 0;
+    let sparse = |path: &Path, length: u64| {
+        fs::File::create(path).unwrap().set_len(length).unwrap();
+    };
+    sparse(&source.join("SKILL.md"), manage::MAX_BYTES + 1);
+    assert_eq!(
+        tree.manage(Action::Add, "guide", Some(&source))
+            .unwrap_err(),
+        refused
+    );
+    assert!(clean());
+    fs::write(source.join("SKILL.md"), &text).unwrap();
+    sparse(&source.join("big"), manage::MAX_BYTES);
+    assert_eq!(
+        tree.manage(Action::Add, "guide", Some(&source))
+            .unwrap_err(),
+        refused
+    );
+    assert!(clean());
+    fs::remove_file(source.join("big")).unwrap();
+    fs::create_dir(source.join("folder")).unwrap();
+    for number in 1..manage::MAX_ENTRIES {
+        fs::write(source.join(format!("file-{number}")), "").unwrap();
+    }
+    assert_eq!(
+        tree.manage(Action::Add, "guide", Some(&source))
+            .unwrap_err(),
+        refused
+    );
+    assert!(clean());
+    fs::remove_dir(source.join("folder")).unwrap();
+    assert_eq!(
+        tree.manage(Action::Add, "guide", Some(&source)).unwrap(),
+        "guide added"
+    );
+}
