@@ -183,6 +183,13 @@ impl Agent {
         self.keep_warm.spell = Some(self.spell(anchor, count, 0, due, late));
     }
 
+    pub(super) fn switch_pending(&self) -> bool {
+        self.settings
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.endpoint != self.endpoint)
+    }
+
     pub(super) fn disarm_keep_warm(&mut self) {
         self.keep_warm.spell = None;
         if let Some(flight) = self.keep_warm.flight.as_mut() {
@@ -216,7 +223,8 @@ impl Agent {
         match anchor {
             Some(anchor) => {
                 self.schedule(anchor, 0);
-                self.announce_warm(Some(0), Some(false), events).await;
+                let paused = self.switch_pending();
+                self.announce_warm(Some(0), Some(paused), events).await;
             }
             None => self.announce_warm(None, Some(true), events).await,
         }
@@ -238,13 +246,13 @@ impl Agent {
         }
         self.announce_warm(
             Some(spell.count),
-            Some(spell.ended || anchor.is_none()),
+            Some(spell.ended || anchor.is_none() || self.switch_pending()),
             events,
         )
         .await;
     }
 
-    async fn announce_warm(
+    pub(super) async fn announce_warm(
         &mut self,
         refreshes: Option<u32>,
         paused: Option<bool>,
@@ -457,7 +465,7 @@ impl Agent {
             self.schedule(read, count);
         }
         let done = read.is_some() && limit.is_some_and(|limit| count >= limit);
-        let paused = self.keep_warm.spell.is_none() && !done;
+        let paused = (self.keep_warm.spell.is_none() && !done) || self.switch_pending();
         self.announce_warm(Some(count), Some(paused), events).await;
     }
 

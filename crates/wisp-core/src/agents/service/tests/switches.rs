@@ -664,6 +664,12 @@ async fn a_provider_switch_projects_legacy_waiters_and_moves_confirmed_followers
         ))
         .await;
         run.until("the idle child selects its next account", |e| matches!(inner(e, path), Some(AgentEvent::SettingsChanged { answers: Some(r), endpoint, .. }) if *r == request && endpoint == account)).await;
+        let listed = super::resume::list(&mut run).await;
+        assert!(
+            super::resume::entry(&listed, path)
+                .keep_warm
+                .is_some_and(|k| k.paused)
+        );
     }
     for (request, key) in [(100, ENABLED_KEY), (101, INSTALLED_KEY)] {
         run.send(plugin_switch(request, "gemini", key, false)).await;
@@ -747,6 +753,12 @@ async fn a_provider_switch_projects_legacy_waiters_and_moves_confirmed_followers
                 "{event:?}"
             );
             run.until("the confirmed follower lands", |e| matches!(e, AgentEvent::FollowersMoved { request, to, moved } if request.0 == id && to == "other" && moved.len() == 1 && moved[0].agent == "worker")).await;
+            let listed = super::resume::list(&mut run).await;
+            assert!(
+                super::resume::entry(&listed, "/worker")
+                    .keep_warm
+                    .is_some_and(|k| k.paused)
+            );
         } else {
             assert!(matches!(event, AgentEvent::Rejected { .. }));
             let after = super::resume::list(&mut run).await;

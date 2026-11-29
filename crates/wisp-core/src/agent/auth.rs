@@ -141,7 +141,7 @@ impl Agent {
         }) && self.child_resume.detach()
         {
             self.endpoint_binding = None;
-            self.disarm_keep_warm();
+            self.pause_keep_warm(events).await;
             self.publish_entry(Some(self.pending_displacement()));
         }
         let mut faulted = false;
@@ -224,7 +224,7 @@ impl Agent {
                 if let Some(reason) = incompatible {
                     if index == self.endpoint {
                         faulted = replaced;
-                        self.disarm_keep_warm();
+                        self.pause_keep_warm(events).await;
                         self.endpoint_binding = None;
                         self.binding_fault = Some(reason);
                         self.binding_detached = true;
@@ -244,7 +244,7 @@ impl Agent {
                     }
                 } else if replaced && index == self.endpoint {
                     active_replaced = !self.child_resume.unbound();
-                    self.disarm_keep_warm();
+                    self.pause_keep_warm(events).await;
                     self.binding_fault = self.refresh_binding().err();
                     if self.binding_fault.is_none() {
                         self.binding_detached = false;
@@ -623,14 +623,14 @@ impl Agent {
             if plan.origin.is_none() {
                 result.problem = self.apply_pending_binding().err();
                 if result.problem.is_none() {
-                    self.disarm_keep_warm();
+                    self.pause_keep_warm(events).await;
                 }
             } else if let Some(to) = to {
                 result.problem = self.leave_to(to, events).await.err();
             } else if matches!(kind, DepartureKind::Logout) {
                 result.root_loss = Some(self.park_loss(Arc::from(names)));
             } else {
-                self.lose_account(gone);
+                self.lose_account(gone, events).await;
             }
         }
         result
@@ -1114,7 +1114,7 @@ impl Agent {
         };
         ParkedLoss::finish_all(out.losses, &names).await;
         if let Some(loss) = out.root_loss {
-            self.finish_parked_loss(loss, &names, None);
+            self.finish_parked_loss(loss, &names, None, events).await;
         }
         if let AuthOutcome::LoggedOut {
             moved,

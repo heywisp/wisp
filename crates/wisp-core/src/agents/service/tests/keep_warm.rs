@@ -450,6 +450,45 @@ async fn the_main_session_is_announced_paused_at_the_start_then_armed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_switch_made_mid_turn_leaves_the_row_paused_when_the_turn_arms() {
+    let gate = Arc::new(Semaphore::new(0));
+    let setup = Setup {
+        endpoints: vec![endpoint(ENV), endpoint("b")],
+        keep_warm_main: true,
+        ..limit(2)
+    };
+    let mut run = start(
+        "warm-switch-mid-turn",
+        setup,
+        vec![("/", vec![gated(done("hi"), &gate)])],
+    )
+    .await;
+    run.say("hello").await;
+    run.until("the turn's request", |e| {
+        matches!(e, AgentEvent::StepStarted { .. })
+    })
+    .await;
+    let request = run.request();
+    run.send(ClientCommand::shortcut(
+        request,
+        Some("b".into()),
+        None,
+        None,
+    ))
+    .await;
+    run.until(
+        "the switch",
+        |e| matches!(e, AgentEvent::SettingsChanged { answers: Some(r), .. } if *r == request),
+    )
+    .await;
+    gate.add_permits(1);
+    run.root_ended().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let run = run.quit().await;
+    assert_eq!(warm_changes(&run, "/").last(), Some(&(0, 2, true)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_main_session_is_not_announced_when_keep_warm_is_off_or_the_limit_is_0() {
     for setup in [
         marked(),

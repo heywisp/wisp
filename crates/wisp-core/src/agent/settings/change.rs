@@ -998,6 +998,9 @@ impl Agent {
                 None
             };
             self.set_pending((!unchanged || self.child_resume.unbound()).then(|| target.clone()));
+            if self.switch_pending() {
+                self.announce_warm(None, Some(true), events).await;
+            }
         }
         let mut built = Vec::new();
         let mut warnings = Vec::new();
@@ -1122,7 +1125,7 @@ impl Agent {
                 .get(target.endpoint)
                 .map(endpoints::ExactAccount::connected);
             self.commit_pending_binding(target.clone(), binding, selected);
-            self.disarm_keep_warm();
+            self.pause_keep_warm(events).await;
         }
         if self.endpoint_defaults() != defaults_before {
             self.endpoints_changed(events).await;
