@@ -13,7 +13,7 @@ use wisp_plugin_api::types::{
 };
 use wisp_plugin_api::{BoxFuture, Bundled, Plugin};
 use wisp_tool_text::code::{MAX_SIDE_BYTES, MAX_SIDE_LINES, check_side, line_count, size};
-use wisp_tool_text::output::{cut_chars, group};
+use wisp_tool_text::output::{cut_chars, cut_target, group};
 
 pub mod code;
 
@@ -41,7 +41,6 @@ pub const MAX_PATH_BYTES: usize = 4096;
 pub const TITLE_CHARS: usize = 200;
 pub const SYSTEM_LINE: &str = "You can show the user a change as a diff with the show_diff tool.";
 const TIME_LIMIT_MS: u64 = 5_000;
-const FALLBACK_TARGET_CHARS: usize = 80;
 
 const DESCRIPTION: &str = "Show the user a diff in the chat. Use it when you want the user to \
 see a change: one you propose, one you made, or a comparison they asked for. It only displays \
@@ -443,7 +442,7 @@ pub fn show(input: &Value) -> Result<Shown, String> {
     let display = Display {
         action: Action::Show,
         verbs: None,
-        target: cut_chars(&target, FALLBACK_TARGET_CHARS),
+        target: cut_target(&target),
         output: OutputKind::None,
         view: Some(View::Diff(DiffView {
             title: title.clone(),
@@ -479,7 +478,7 @@ pub fn rejected(input: &Value) -> Display {
     Display {
         action: Action::Show,
         verbs: None,
-        target: cut_chars(&target, FALLBACK_TARGET_CHARS),
+        target: cut_target(&target),
         output: OutputKind::None,
         view: None,
         title,

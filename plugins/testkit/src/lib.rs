@@ -16,7 +16,7 @@ use wisp_plugin_api::slots::{Content, SlotView};
 use wisp_plugin_api::tools::{BuildContext, Prepared, ToolDef};
 use wisp_plugin_api::types::{Action, Display, OutputKind, ToolRun, Verbs};
 use wisp_plugin_api::{Bundled, Plugin};
-use wisp_tool_text::output::cut_chars;
+use wisp_tool_text::output::{cut_target, fallback_keys};
 
 pub use tools::{PDF, answered, png, question};
 
@@ -180,14 +180,17 @@ pub fn parse(input: &str) -> Result<Value, String> {
 }
 
 pub fn fallback_display(name: &str, input: &str) -> Display {
-    let keys = parse(input)
-        .ok()
-        .and_then(|v| v.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()))
-        .unwrap_or_default();
+    let value = parse(input).unwrap_or(Value::Null);
+    let keys = fallback_keys(
+        value
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.keys().map(String::as_str)),
+    );
     Display {
         action: Action::Other(name.to_owned()),
         verbs: None,
-        target: cut_chars(&format!("{{{}}}", keys.join(", ")), 80),
+        target: cut_target(&keys),
         output: OutputKind::Text,
         view: None,
         title: None,

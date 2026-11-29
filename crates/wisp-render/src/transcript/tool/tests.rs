@@ -762,6 +762,16 @@ fn an_unknown_tool_shows_its_name_and_input() {
 }
 
 #[test]
+fn the_key_list_matches_the_shared_fallback_keys() {
+    for keys in [vec![], vec!["id"], vec!["id", "input", "keys"]] {
+        assert_eq!(
+            super::key_list(keys.iter().copied()),
+            wisp_tool_text::output::fallback_keys(keys.iter().copied())
+        );
+    }
+}
+
+#[test]
 fn a_scrubbed_or_truncated_other_display_never_re_exposes_raw_input_keys() {
     let mut t = transcript();
     t.apply(&AgentEvent::turn_started(1), ms(0));

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use futures::FutureExt;
 use serde_json::json;
+use wisp_tool_text::output::FALLBACK_TARGET_CHARS;
 
 use super::*;
 use crate::plugin::testing::{self, TestTool};
