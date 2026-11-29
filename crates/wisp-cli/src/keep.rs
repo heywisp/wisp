@@ -597,6 +597,17 @@ pub(super) fn unreached(
     }
 }
 
+pub(super) fn dropped_itself(inside: bool, error: &LinkError) -> bool {
+    inside && matches!(error, LinkError::Io(_) | LinkError::Closed)
+}
+
+pub(super) fn itself(id: &str, verb: &str) -> String {
+    format!(
+        "this chat ({}) can't {verb} itself; {verb} it from outside",
+        wisp_protocol::short_id(id)
+    )
+}
+
 pub(super) fn held(store: &wisp_core::session::JsonlStore, id: &str) -> io::Result<bool> {
     match store.probe(id) {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
@@ -607,10 +618,21 @@ pub(super) fn held(store: &wisp_core::session::JsonlStore, id: &str) -> io::Resu
 
 async fn quit_one(data: &Path, prefix: &str) -> Result<String, String> {
     const WINDOW: &str = "is open in a window; quit it there";
+    const ENDED: &str = "already ended; nothing to quit";
     let (store, id) = by_id(data, prefix)?;
-    let mut connection = client::connect(&link::socket(data, &id), crate::host::build())
+    let stream = client::dial(&link::socket(data, &id))
         .await
-        .map_err(|error| unreached(&store, &id, error, WINDOW, "already ended; nothing to quit"))?;
+        .map_err(|error| unreached(&store, &id, error, WINDOW, ENDED))?;
+    let inside = wispd::runs_inside(&stream);
+    let mut connection = client::handshake(stream, crate::host::build())
+        .await
+        .map_err(|error| {
+            if dropped_itself(inside, &error) {
+                itself(&id, "quit")
+            } else {
+                unreached(&store, &id, error, WINDOW, ENDED)
+            }
+        })?;
     let saved = connection
         .end_if_windowless()
         .await

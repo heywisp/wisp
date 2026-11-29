@@ -2436,9 +2436,16 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
         } else {
             String::new()
         };
-        let work = format!(
+        let quit_out = home.file("self-quit-out");
+        let daemon_out = home.file("self-daemon-out");
+        let mut work = format!(
             "env -u WISP_JOB {WISP} restart {target} > {out:?} 2>&1; echo code=$? >> {out:?}"
         );
+        if named {
+            work += &format!(
+                "; env -u WISP_JOB {WISP} quit {target} > {quit_out:?} 2>&1; echo code=$? >> {quit_out:?}; env -u WISP_JOB {WISP} daemon > {daemon_out:?} 2>&1; echo code=$? >> {daemon_out:?}"
+            );
+        }
         let calls = AtomicUsize::new(0);
         let server = Server::start(move |request| {
             if request.head.contains("count_tokens") {
@@ -2500,6 +2507,18 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
                 wisp_protocol::short_id(&session)
             )
         );
+        if named {
+            assert_eq!(
+                fs::read_to_string(&quit_out).unwrap(),
+                format!(
+                    "wisp: this chat ({}) can't quit itself; quit it from outside\ncode=1\n",
+                    wisp_protocol::short_id(&session)
+                )
+            );
+            let daemon = fs::read_to_string(&daemon_out).unwrap();
+            assert!(daemon.ends_with("code=0\n"), "{daemon}");
+            assert!(!daemon.contains("connection"), "{daemon}");
+        }
         assert!(wait_for_exit(&mut child).success());
         assert!(wait_for_exit(&mut other).success());
     }

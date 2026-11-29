@@ -663,6 +663,7 @@ by itself.
 
 `wisp quit <id>...` quits chats without opening them. An id's prefix is enough, from any folder.
 A chat open in a window is left alone: quit it there. Inside a Wisp job this command quits nothing.
+The id of the chat that runs the command is refused with a line that says why.
 
 ### `/mcp`
 
