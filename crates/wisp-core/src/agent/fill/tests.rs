@@ -198,11 +198,103 @@ fn used_is_the_last_iteration_prompt() {
 
 #[test]
 fn a_tool_label_is_its_first_string_input() {
+    let held = crate::session::Redactions::new([
+        "CANARYLabelSecretKey".to_owned(),
+        "CANARYWrapped\nSecretKey".to_owned(),
+    ]);
+    let label =
+        |command: &str| call_label("shell", &serde_json::json!({"command": command}), &held);
+    assert_eq!(label("cargo test\nmore"), "cargo test");
     assert_eq!(
-        call_label("shell", &serde_json::json!({"command": "cargo test\nmore"})),
-        "cargo test"
+        call_label("shell", &serde_json::json!({"n": 1}), &held),
+        "shell"
     );
-    assert_eq!(call_label("shell", &serde_json::json!({"n": 1})), "shell");
+    assert_eq!(
+        label("curl CANARYLabelSecretKey -v\nmore"),
+        "curl [redacted] -v"
+    );
+    assert!(!label("curl CANARYWrapped\nSecretKey -v").contains("CANARY"));
+    let cut = label(&format!("{}CANARYLabelSecretKey tail", "x".repeat(70)));
+    assert_eq!(cut.chars().count(), 80);
+    assert!(cut.ends_with('\u{2026}'));
+    assert!(!cut.contains("CANARY"));
+}
+
+#[tokio::test]
+async fn a_report_masks_held_keys_in_tool_labels_early_late_and_cut() {
+    use wisp_protocol::link::ToClient;
+
+    use crate::agent::with_scrubbed_link_frames;
+    use crate::session::{REDACTED, register_secrets};
+
+    let (early, late) = ("CANARYEarlyLabelKeyOne", "CANARYLateLabelKeyTwo");
+    register_secrets([early.to_owned()]);
+    let pad = "x".repeat(70);
+    let (uses, results): (Vec<_>, Vec<_>) = [
+        format!("curl -H 'Authorization: {early}' https://example.invalid"),
+        format!("{pad}{early} tail"),
+        format!("curl -H 'Authorization: {late}' https://example.invalid"),
+        format!("{pad}{late} tail"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(n, command)| {
+        let id = format!("t{n}");
+        let call = ContentBlock::ToolUse {
+            id: id.clone(),
+            name: "shell".into(),
+            input: serde_json::json!({"command": command}),
+        };
+        let result = ContentBlock::ToolResult {
+            tool_use_id: id,
+            content: vec![ContentBlock::Text { text: "ok".into() }],
+            is_error: false,
+        };
+        (call, result)
+    })
+    .unzip();
+    let mut agent = Agent::new(Mock::new(), default_session());
+    agent.history = vec![
+        Message {
+            role: Role::Assistant,
+            content: uses,
+        },
+        Message {
+            role: Role::User,
+            content: results,
+        },
+    ];
+    agent.sync_fill();
+    let report = agent.report(ReportDetail::All, RequestId(1));
+    let names: Vec<&str> = report
+        .categories
+        .iter()
+        .filter(|c| c.category == Category::ToolResults)
+        .flat_map(|c| &c.items)
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(!names.join("\n").contains("CANARYE"), "{names:?}");
+    assert!(names.contains(&"curl -H 'Authorization: [redacted]' https://example.invalid"));
+
+    register_secrets([late.to_owned()]);
+    let event = AgentEvent::ContextReport(report);
+    let mut snapshot: AgentEvent = serde_json::from_str(include_str!(
+        "../../../../wisp-protocol/tests/fixtures/event_session_snapshot.json"
+    ))
+    .unwrap();
+    let AgentEvent::SessionSnapshot { view, state, .. } = &mut snapshot else {
+        unreachable!()
+    };
+    view.events.push(event.clone());
+    state.push(event.clone());
+    let mut frames = [ToClient::event(event), ToClient::event(snapshot)];
+    let sent = with_scrubbed_link_frames(&mut frames, None, None, |out| {
+        serde_json::to_string(out).unwrap()
+    })
+    .unwrap();
+    assert!(!sent.contains("CANARY"), "{sent}");
+    assert!(sent.contains(REDACTED), "{sent}");
 }
 
 #[tokio::test]

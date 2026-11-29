@@ -4,6 +4,7 @@ pub(crate) mod snap;
 #[cfg(test)]
 pub(crate) mod testkit;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
@@ -1331,12 +1332,14 @@ fn scrub_viewed_held(display: &mut ToolDisplay, held: &crate::session::Redaction
     }
 }
 
+pub(crate) fn mask_cut_text(text: &mut String, held: &crate::session::Redactions) {
+    if text_is_cut_through_held(text, held) {
+        *text = crate::session::REDACTED.to_owned();
+    }
+}
+
 fn mask_cut_through_held(display: &mut ToolDisplay, held: &crate::session::Redactions) {
-    let mut mask = |text: &mut String| {
-        if text_is_cut_through_held(text, held) {
-            *text = crate::session::REDACTED.to_owned();
-        }
-    };
+    let mut mask = |text: &mut String| mask_cut_text(text, held);
     mask(&mut display.target);
     display.title.iter_mut().for_each(&mut mask);
     match &mut display.view {
@@ -1428,18 +1431,21 @@ pub fn scrub_held_strings(input: &mut Value, held: &crate::session::Redactions) 
     if !value_has_held_match(input, held) {
         return;
     }
-    crate::session::scrub_json_strings(input, &|text| scrub_held_text(text, held));
+    crate::session::scrub_json_strings(input, &|text| scrub_held_text(text, held).into_owned());
 }
 
-pub(crate) fn scrub_held_text(text: &str, held: &crate::session::Redactions) -> String {
+pub(crate) fn scrub_held_text<'a>(
+    text: &'a str,
+    held: &crate::session::Redactions,
+) -> Cow<'a, str> {
     if !text_has_held_match(text, held) {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
     let clean = held.scrub(text);
     if text_has_held_match(&clean, held) {
-        crate::session::REDACTED.to_owned()
+        Cow::Owned(crate::session::REDACTED.to_owned())
     } else {
-        clean
+        Cow::Owned(clean)
     }
 }
 

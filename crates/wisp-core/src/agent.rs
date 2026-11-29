@@ -7194,6 +7194,11 @@ fn visit_sensitive_event<'a>(
         AgentEvent::ProcessStarted { target, .. } | AgentEvent::ProcessRestored { target, .. } => {
             visit(SensitiveEvent::HeldText(target))
         }
+        AgentEvent::ContextReport(report) => report
+            .categories
+            .iter_mut()
+            .flat_map(|category| &mut category.items)
+            .try_for_each(|item| visit(SensitiveEvent::HeldText(&mut item.name))),
         AgentEvent::Agent { agent, event } => visit_sensitive_event(event, Some(agent), visit),
         AgentEvent::SessionSnapshot { view, state, .. } => view
             .events
@@ -7274,7 +7279,12 @@ fn collect_sensitive_changes<'a>(
                 display,
                 refused,
             } => crate::tool::scrub_tool_call(tool, input, display, home, held, refused),
-            SensitiveEvent::HeldText(text) => *text = crate::tool::scrub_held_text(text, held),
+            SensitiveEvent::HeldText(text) => {
+                if let Cow::Owned(clean) = crate::tool::scrub_held_text(text, held) {
+                    *text = clean;
+                }
+                crate::tool::mask_cut_text(text, held);
+            }
         }
         ControlFlow::Continue(())
     });

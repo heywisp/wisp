@@ -15,6 +15,7 @@ use wisp_protocol::context::{
 use wisp_protocol::settings::{self, CompactionCost};
 use wisp_protocol::{AgentEvent, ContentBlock, Message, RequestId, Role, SessionConfig, Usage};
 use wisp_tool_text::ENVIRONMENT_TAG;
+use wisp_tool_text::output::cut_chars;
 
 use super::{Agent, LastRequest, emit};
 use crate::context::{
@@ -63,15 +64,17 @@ pub(super) fn used_of(usage: &Usage, iterations: &[Iteration]) -> u64 {
         .map_or_else(|| usage.prompt_tokens(), |i| i.usage.prompt_tokens())
 }
 
-fn call_label(name: &str, input: &Value) -> String {
+fn call_label(name: &str, input: &Value, held: &crate::session::Redactions) -> String {
     let first = match input {
         Value::Object(map) => map.values().find_map(Value::as_str),
         _ => None,
     };
-    let line = first
+    let text = first.map(|text| crate::tool::scrub_held_text(text, held));
+    let line = text
+        .as_deref()
         .and_then(|text| text.lines().map(str::trim).find(|l| !l.is_empty()))
         .unwrap_or(name);
-    line.chars().take(LABEL_MAX).collect()
+    cut_chars(line, LABEL_MAX)
 }
 
 #[derive(Default)]
@@ -275,21 +278,24 @@ impl Agent {
         (resolved.window.map(|w| w.tokens), point)
     }
 
-    fn labels(&self) -> BTreeMap<String, String> {
+    fn label(&self, id: &str, held: &crate::session::Redactions) -> String {
         self.history
             .iter()
-            .flat_map(|m| &m.content)
-            .filter_map(|block| match block {
+            .rev()
+            .flat_map(|m| m.content.iter().rev())
+            .find_map(|block| match block {
                 ContentBlock::ToolUse {
-                    id, name, input, ..
-                } => Some((id.clone(), call_label(name, input))),
+                    id: call,
+                    name,
+                    input,
+                    ..
+                } if call == id => Some(call_label(name, input, held)),
                 _ => None,
             })
-            .collect()
+            .unwrap_or_else(|| id.to_owned())
     }
 
     fn tally(&self, upto: usize, pending_environment: bool) -> Tally {
-        let labels = self.labels();
         let mut tally = Tally::default();
         for block in self.head_blocks() {
             match block {
@@ -310,7 +316,7 @@ impl Agent {
                     let tokens = measured.unwrap_or_else(|| blocks_tokens(&message.content));
                     tally.replies = tally.replies.saturating_add(tokens);
                 }
-                Role::User => self.tally_user(message, turn, &labels, &mut tally),
+                Role::User => self.tally_user(message, turn, &mut tally),
             }
         }
         if pending_environment {
@@ -321,13 +327,7 @@ impl Agent {
         tally
     }
 
-    fn tally_user(
-        &self,
-        message: &Message,
-        turn: Option<u64>,
-        labels: &BTreeMap<String, String>,
-        tally: &mut Tally,
-    ) {
+    fn tally_user(&self, message: &Message, turn: Option<u64>, tally: &mut Tally) {
         for block in &message.content {
             match block {
                 ContentBlock::Text { text } if text.starts_with(ENVIRONMENT_TAG) => {
@@ -344,24 +344,22 @@ impl Agent {
                     ..
                 } => {
                     let mut tokens = 0u64;
-                    let name = labels
-                        .get(tool_use_id)
-                        .cloned()
-                        .unwrap_or_else(|| tool_use_id.clone());
                     for inner in content {
                         match inner {
                             ContentBlock::Image { source } => {
                                 tally.image(image_tokens(source), turn);
                             }
                             ContentBlock::Media { .. } => {
-                                let target = self.call_target(tool_use_id);
-                                tally.file(target.unwrap_or_else(|| name.clone()), turn);
+                                let target = self.call_target(tool_use_id).unwrap_or_else(|| {
+                                    self.label(tool_use_id, &crate::session::held())
+                                });
+                                tally.file(target, turn);
                             }
                             other => tokens = tokens.saturating_add(block_tokens(other)),
                         }
                     }
                     tally.results.push(ItemEstimate {
-                        name,
+                        name: tool_use_id.clone(),
                         tokens,
                         turn,
                         unestimated: false,
@@ -447,6 +445,10 @@ impl Agent {
             .results
             .sort_by_key(|item| std::cmp::Reverse(item.tokens));
         tally.results.truncate(TOOL_RESULT_ITEMS);
+        let held = crate::session::held();
+        for item in &mut tally.results {
+            item.name = self.label(&item.name, &held);
+        }
         let replies = row(Category::Replies, tally.replies, vec![]).map(|mut r| {
             if !tally.replies_estimated {
                 r.source = FigureSource::Measured;
