@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wisp_plugin_api::hooks::Reply;
+use wisp_plugin_api::hooks::{Event, Reply};
 use wisp_plugin_testkit::hooks::{self as kit, Calls, Script as HookScript};
 use wisp_protocol::{HookChange, RewindPoint};
 
@@ -50,6 +50,12 @@ async fn a_retry_of_a_failed_first_request_calls_the_hook_again_and_logs_the_new
         .await;
     rig.run(vec![retry_turn(1, None, 2)], 1).await;
     assert_eq!(calls.count("x"), 2);
+    let asked: Vec<bool> = calls
+        .of("x")
+        .iter()
+        .map(|c| matches!(&c.event, Event::BeforeTurn(turn) if turn.retry))
+        .collect();
+    assert_eq!(asked, [false, true]);
     let leads = leads(&records(&rig.store));
     assert!(leads[0].contains(&hook_entry("call 1\n")), "{leads:?}");
     assert!(leads[1].contains(&hook_entry("call 2\n")), "{leads:?}");
@@ -380,7 +386,7 @@ async fn a_rewind_of_a_hooked_neon_turn_returns_its_pasted_image_live_and_after_
 
 fn sent_suffix() -> HookScript {
     Arc::new(|_, _, event| {
-        let wisp_plugin_api::hooks::Event::UserInput(input) = event else {
+        let Event::UserInput(input) = event else {
             panic!("{event:?}");
         };
         Box::pin(async move { Reply::Rewrite(format!("{} [sent]", input.text)) })

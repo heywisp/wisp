@@ -1,3 +1,6 @@
+use wisp_plugin_api::hooks::Event;
+
+use super::guarantee::used_up;
 use super::*;
 
 const IDLE: Duration = Duration::from_secs(40 * 60);
@@ -232,20 +235,9 @@ async fn no_wake_without_an_open_item_with_the_setting_at_0_or_after_a_stop() {
 #[tokio::test(start_paused = true)]
 async fn the_wake_waits_while_main_retries_at_its_used_up_limits_reset() {
     let at: Timestamp = "2026-10-28T06:00:00Z".parse().unwrap();
-    let reset = at.as_second() + 6 * 3600;
-    let mut error = classified(
-        ErrorKind::RateLimit,
-        "used up",
-        FailurePhase::Response,
-        RetryClass::Never,
-    );
-    crate::provider::limit::reached(
-        &mut error.detail,
-        at.as_second(),
-        Some(reset),
-        wisp_protocol::plan_usage::UsageSource::RetryAfter,
-        None,
-    );
+    let now = at.as_second();
+    let reset = now + 6 * 3600;
+    let error = used_up(now, Some(reset));
     let mut run = start(
         "idle-wake-reset",
         Setup {
@@ -282,4 +274,42 @@ async fn the_wake_waits_while_main_retries_at_its_used_up_limits_reset() {
     let run = run.quit().await;
     assert_eq!(idle_wakes(&run), 1);
     assert_eq!(run.requests("/").len(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_main_takes_at_the_limits_reset_is_not_the_user_asking() {
+    let at: Timestamp = "2026-10-28T06:00:00Z".parse().unwrap();
+    let now = at.as_second();
+    let reset = now + 6 * 3600;
+    let error = used_up(now, Some(reset));
+    let calls = Calls::default();
+    let mut run = start(
+        "idle-wake-retry-flag",
+        Setup {
+            clock: Some(Arc::new(ShiftedClock::paused(at, None))),
+            hooks: vec![hooked(&calls)],
+            ..Setup::default()
+        },
+        vec![(
+            "/",
+            vec![
+                Step::from(vec![Ok(ProviderEvent::Sending), Err(error)]),
+                done("Retried"),
+            ],
+        )],
+    )
+    .await;
+    run.say("Work").await;
+    run.root_ended().await;
+    tokio::time::sleep(Duration::from_secs(6 * 3600 + 2 * 60)).await;
+    assert!(matches!(
+        run.root_ended().await,
+        TurnOutcome::Completed { .. }
+    ));
+    let asked: Vec<bool> = calls
+        .of("turn")
+        .iter()
+        .map(|c| matches!(&c.event, Event::BeforeTurn(turn) if turn.retry))
+        .collect();
+    assert_eq!(asked, [false, false]);
 }
