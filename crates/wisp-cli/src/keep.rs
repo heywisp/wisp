@@ -339,7 +339,12 @@ pub(super) async fn open(
                     .await
                     .map_err(|error| format!("wisp: {error}"))?;
                 }
-                Err(error) => return Err(link_error(error)),
+                Err(error) => {
+                    return Err(match refused_here(&socket, &id, &error).await {
+                        Some(refusal) => format!("wisp: {refusal}"),
+                        None => link_error(error),
+                    });
+                }
             }
         }
     }
@@ -597,8 +602,12 @@ pub(super) fn unreached(
     }
 }
 
+fn dropped(error: &LinkError) -> bool {
+    matches!(error, LinkError::Io(_) | LinkError::Closed)
+}
+
 pub(super) fn dropped_itself(inside: bool, error: &LinkError) -> bool {
-    inside && matches!(error, LinkError::Io(_) | LinkError::Closed)
+    inside && dropped(error)
 }
 
 pub(super) fn itself(id: &str, verb: &str) -> String {
@@ -606,6 +615,25 @@ pub(super) fn itself(id: &str, verb: &str) -> String {
         "this chat ({}) can't {verb} itself; {verb} it from outside",
         wisp_protocol::short_id(id)
     )
+}
+
+async fn refused_here(path: &Path, id: &str, error: &LinkError) -> Option<String> {
+    if !dropped(error) {
+        return None;
+    }
+    let inside = client::dial(path)
+        .await
+        .is_ok_and(|stream| wispd::runs_inside(&stream));
+    if inside {
+        Some(itself(id, "open"))
+    } else if wisp_start::paths::in_job() {
+        Some(format!(
+            "a Wisp job opens only the chat it started; open this chat ({}) from outside",
+            wisp_protocol::short_id(id)
+        ))
+    } else {
+        None
+    }
 }
 
 pub(super) fn held(store: &wisp_core::session::JsonlStore, id: &str) -> io::Result<bool> {
