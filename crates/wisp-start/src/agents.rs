@@ -66,6 +66,9 @@ fn preset_words(
     if let Some(effort) = preset.effort {
         parts.push(format!("effort {}", effort.as_str()));
     }
+    if let Some(ttl) = preset.cache_ttl {
+        parts.push(format!("cache lifetime {}", ttl.as_str()));
+    }
     for (index, choice) in preset.fallback.iter().enumerate() {
         let note = fallback_notes.get(index).and_then(Option::as_ref);
         let mut words = vec![account_words(&choice.endpoint, note)];

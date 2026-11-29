@@ -9,14 +9,14 @@ use wisp_protocol::agents::{
 };
 use wisp_protocol::settings::names::{
     AGENTS_MAX_AGENTS, AGENTS_MAX_DEPTH, AGENTS_MAX_RUNNING, AGENTS_MAX_TREE_RUNNING,
-    AGENTS_WAKE_WHEN_STUCK, AGENTS_WARM_REFRESHES, EFFORT, ENDPOINT, KEEP_WARM, MODEL,
+    AGENTS_WAKE_WHEN_STUCK, AGENTS_WARM_REFRESHES, CACHE_TTL, EFFORT, ENDPOINT, KEEP_WARM, MODEL,
 };
 use wisp_protocol::settings::{
     A_STRING, CredentialKind, PRELOAD_CORE, PRELOAD_NONE, SettingValue, TOOL_NAMES, TRUE_OR_FALSE,
     find, is_tool_name, listed, nearest_in, nearest_name, preload_names, quotable,
 };
 use wisp_protocol::{
-    Effort, MODEL_ID_CHARS, check_model_id, model_looks_like_key, shown_model, shown_text,
+    CacheTtl, Effort, MODEL_ID_CHARS, check_model_id, model_looks_like_key, shown_model, shown_text,
 };
 
 use crate::models::in_order;
@@ -182,6 +182,7 @@ pub enum PresetProblem {
     },
     BadModel,
     BadEffort,
+    BadCacheTtl,
     ReportRemoved,
     BadInstructions,
     Instructions(String),
@@ -253,6 +254,9 @@ impl fmt::Display for PresetProblem {
             }
             Self::BadEffort => {
                 write!(f, "effort must be {}", listed(&Effort::WORDS, "or"))
+            }
+            Self::BadCacheTtl => {
+                write!(f, "{CACHE_TTL} must be {}", listed(&CacheTtl::WORDS, "or"))
             }
             Self::ReportRemoved => f.write_str(
                 "report was removed: reports are free text now; shape them in the preset's instructions",
@@ -898,6 +902,7 @@ fn preset(name: &str, value: &DeValue<'_>) -> Result<Preset, PresetProblem> {
         description: String::new(),
         model: None,
         effort: None,
+        cache_ttl: None,
         tools_off: Vec::new(),
         preload: None,
         spawn: None,
@@ -928,6 +933,13 @@ fn preset(name: &str, value: &DeValue<'_>) -> Result<Preset, PresetProblem> {
                     return Err(PresetProblem::BadDescription);
                 }
                 given.clone_into(&mut out.description);
+            }
+            CACHE_TTL => {
+                out.cache_ttl = Some(
+                    text(CACHE_TTL, value)?
+                        .parse()
+                        .map_err(|_| PresetProblem::BadCacheTtl)?,
+                )
             }
             "fallback" => out.fallback = fallback_choices(value)?,
             "report" => return Err(PresetProblem::ReportRemoved),

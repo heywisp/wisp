@@ -167,6 +167,7 @@ Optional `[agents.presets.NAME]` tables in `config.toml` name the choices a spaw
 
 | Key | Values (default) | |
 |---|---|---|
+| `cache_ttl` | `5m` or `1h` (the parent's) | How long the child's conversation stays cached between requests (Anthropic accounts). 5m makes cache writes cheaper, for a child that never waits more than 5 minutes between requests (a long command counts) and isn't messaged after its report; a child spawned with keep_warm runs at 1h. Say so in the preset's description, which is what a spawning agent sees. |
 | `description` | text (required) | What the preset is for; agents that may spawn see it beside the preset's name. |
 | `effort` | one of `low`, `medium`, `high`, `xhigh`, `max` (the parent's) | The child's effort; with `model` set, one that model takes. |
 | `endpoint` | the name of one of the session's accounts (the parent's) | The account the child runs on; with `model` set, one that serves it. |

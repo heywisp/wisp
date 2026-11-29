@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use crate::CacheTtl;
 use crate::Effort;
 use crate::plugin::Catalog;
+use crate::settings::names::CACHE_TTL;
 use crate::settings::{PRESETS_GROUP, tool_names};
 
 mod mail;
@@ -106,6 +108,8 @@ pub struct Preset {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl: Option<CacheTtl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools_off: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,7 +144,12 @@ macro_rules! config_relative {
 }
 pub(crate) use config_relative;
 
-pub const PRESET_FIELDS: [PresetField; 10] = [
+pub const PRESET_FIELDS: [PresetField; 11] = [
+    PresetField {
+        key: CACHE_TTL,
+        values: "`5m` or `1h` (the parent's)",
+        help: "How long the child's conversation stays cached between requests (Anthropic accounts). 5m makes cache writes cheaper, for a child that never waits more than 5 minutes between requests (a long command counts) and isn't messaged after its report; a child spawned with keep_warm runs at 1h. Say so in the preset's description, which is what a spawning agent sees.",
+    },
     PresetField {
         key: "description",
         values: "text (required)",

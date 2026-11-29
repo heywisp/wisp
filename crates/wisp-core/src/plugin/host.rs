@@ -37,7 +37,7 @@ use wisp_tool_text::files::{NO_DATA_FOLDER, carries, slice_supported};
 use super::caller::Caller;
 use super::convert;
 use super::imports::{Import, Inside};
-use crate::agents::{AgentsHandle, Reach, endpoints, still_working};
+use crate::agents::{AgentsHandle, PresetProblem, Reach, endpoints, still_working};
 use crate::call::OutputSink;
 use crate::call::user::UserChannel;
 use crate::clock::{Clock as KernelClock, SystemClock};
@@ -1260,12 +1260,10 @@ impl PluginHost {
 fn spawn_request(input: SpawnInput) -> Result<wisp_protocol::SpawnRequest, String> {
     let effort = match input.effort {
         None => None,
-        Some(name) => Some(name.parse::<wisp_protocol::Effort>().map_err(|_| {
-            format!(
-                "effort must be one of {}",
-                wisp_protocol::Effort::WORDS.join(", ")
-            )
-        })?),
+        Some(name) => Some(
+            name.parse::<wisp_protocol::Effort>()
+                .map_err(|_| PresetProblem::BadEffort.to_string())?,
+        ),
     };
     Ok(wisp_protocol::SpawnRequest {
         name: input.name,

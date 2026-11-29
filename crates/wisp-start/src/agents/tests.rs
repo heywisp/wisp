@@ -82,7 +82,7 @@ fn a_broken_file_says_the_presets_were_not_read() {
 #[test]
 fn the_rows_name_where_each_limit_comes_from_and_every_preset() {
     let config = file(
-        "[agents]\nmax_running = 2\n\n[agents.presets.reviewer]\ndescription = \"Reviews\"\neffort = \"high\"\ntools_off = [\"show_diff\"]\nspawn = false\nworker = false\n\n[agents.presets.fast]\ndescription = \"Quick\"\nmodel = \"claude-haiku-4-5\"\neffort = \"high\"\n\n[agents.presets.broken]\ndescription = \"B\"\ntools_off = [\"shwo_diff\"]\n",
+        "[agents]\nmax_running = 2\n\n[agents.presets.reviewer]\ndescription = \"Reviews\"\neffort = \"high\"\ncache_ttl = \"5m\"\ntools_off = [\"show_diff\"]\nspawn = false\nworker = false\n\n[agents.presets.fast]\ndescription = \"Quick\"\nmodel = \"claude-haiku-4-5\"\neffort = \"high\"\n\n[agents.presets.broken]\ndescription = \"B\"\ntools_off = [\"shwo_diff\"]\n",
     );
     let flag = Given {
         target: Target::Name(find("agents.max_depth").unwrap()),
@@ -99,15 +99,15 @@ fn the_rows_name_where_each_limit_comes_from_and_every_preset() {
             ("max_depth", "3 (flag)"),
             (
                 "preset reviewer",
-                "Reviews \u{b7} effort high \u{b7} tools off show_diff \u{b7} no spawning \u{b7} not a worker"
+                "Reviews \u{b7} effort high \u{b7} cache lifetime 5m \u{b7} tools off show_diff \u{b7} no spawning \u{b7} not a worker"
             ),
             (
                 "preset broken",
-                "off (config.toml line 16): tools_off names shwo_diff, which is no tool; did you mean show_diff?"
+                "off (config.toml line 17): tools_off names shwo_diff, which is no tool; did you mean show_diff?"
             ),
             (
                 "preset fast",
-                "off (config.toml line 11): model claude-haiku-4-5 doesn't take effort high"
+                "off (config.toml line 12): model claude-haiku-4-5 doesn't take effort high"
             ),
         ]
     );

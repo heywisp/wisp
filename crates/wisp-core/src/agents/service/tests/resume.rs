@@ -1575,7 +1575,7 @@ async fn a_child_keeps_its_logged_configuration_when_its_preset_changes_and_new_
     let mut run = start(
         "resume-presets",
         with_presets(&format!(
-            "{REVIEWER}fallback = [{{endpoint = 'old-spare'}}]\n"
+            "{REVIEWER}cache_ttl = '5m'\nfallback = [{{endpoint = 'old-spare'}}]\n"
         )),
         vec![
             ("/", vec![done("hi"), done("noted")]),
@@ -1596,6 +1596,7 @@ async fn a_child_keeps_its_logged_configuration_when_its_preset_changes_and_new_
     let r_before = run.requests("/r").last().cloned().unwrap();
     let root_before = run.requests("/").last().cloned().unwrap();
     assert_eq!(r_before.session.effort, Effort::Low);
+    assert_eq!(r_before.session.cache_ttl, CacheTtl::FiveMinutes);
     assert!(!r_before.tool_names().contains(&"show_diff".to_owned()));
     let first_env = environment_of(&run.requests("/")[0]).unwrap();
     assert!(
@@ -1633,6 +1634,7 @@ async fn a_child_keeps_its_logged_configuration_when_its_preset_changes_and_new_
     run.child_ended("/r").await;
     let r_after = run.requests("/r").last().cloned().unwrap();
     assert_eq!(r_after.prefix(), r_before.prefix());
+    assert_eq!(r_after.session.cache_ttl, CacheTtl::FiveMinutes);
     assert_eq!(r_after.tools, r_before.tools);
     assert!(r_after.messages.starts_with(&r_before.messages));
     run.spawn(SpawnRequest {
@@ -1651,6 +1653,7 @@ async fn a_child_keeps_its_logged_configuration_when_its_preset_changes_and_new_
     );
     let s = &run.requests("/s")[0];
     assert_eq!(s.session.effort, Effort::Medium);
+    assert_eq!(s.session.cache_ttl, CacheTtl::OneHour);
     assert!(s.tool_names().contains(&"show_diff".to_owned()));
     for (path, account) in [("/r", "old-spare"), ("/s", "new-spare")] {
         let saved = run
@@ -3887,6 +3890,11 @@ async fn a_spawn_that_overrode_its_preset_gives_no_warning_until_the_preset_itse
     let back = resume(run, marked, Vec::new()).await;
     assert!(back.warnings.is_empty(), "{:?}", back.warnings);
     assert!(!service_of(&kernels).tree().entries[&path("/r")].worker);
+    let run = back.run.quit().await;
+    let short = format!("{REVIEWER}cache_ttl = \"5m\"\n");
+    let back = resume(run, with_presets(&short), Vec::new()).await;
+    assert_eq!(back.warnings.len(), 1, "{:?}", back.warnings);
+    assert!(back.warnings[0].starts_with("preset rev has changed; /r keeps"));
     let run = back.run.quit().await;
     let edited = REVIEWER.replace("\"low\"", "\"high\"");
     let back = resume(run, with_presets(&edited), Vec::new()).await;

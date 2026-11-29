@@ -1126,11 +1126,21 @@ impl AgentsService {
         } else {
             Vec::new()
         };
+        let keep_warm = request.keep_warm && target.keeps_warm();
+        let cache_ttl = if keep_warm {
+            CacheTtl::OneHour
+        } else {
+            preset
+                .as_ref()
+                .and_then(|p| p.cache_ttl)
+                .unwrap_or(caller.cache_ttl)
+        };
         Ok(Admission::Ready(Box::new(Plan {
             path,
             depth,
             model,
             effort,
+            cache_ttl,
             cwd,
             tools,
             todos,
@@ -1145,7 +1155,7 @@ impl AgentsService {
                     .as_ref()
                     .map(|i| shorten_path(&i.path, caller.home.as_deref())),
                 preset_values: preset.map(Box::new),
-                keep_warm: request.keep_warm && target.keeps_warm(),
+                keep_warm,
                 choices: if cascading { choices } else { Vec::new() },
             },
             instructions,
@@ -1289,7 +1299,7 @@ impl AgentsService {
             path: plan.path.clone(),
             model: plan.model.clone(),
             effort: plan.effort,
-            cache_ttl: caller.cache_ttl,
+            cache_ttl: plan.cache_ttl,
             message_time: caller.message_time,
             context_note: caller.context_note,
             instructions: self.shared.instructions.clone(),
@@ -2021,6 +2031,7 @@ struct Plan {
     depth: u32,
     model: String,
     effort: Effort,
+    cache_ttl: CacheTtl,
     cwd: PathBuf,
     tools: Vec<String>,
     todos: Vec<TodoItem>,

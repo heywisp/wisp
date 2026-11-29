@@ -473,6 +473,7 @@ fn a_spawn_from_a_preset_logs_the_presets_values_and_older_records_read_without_
                         description: "Reviews a change".into(),
                         model: None,
                         effort: Some(Effort::Low),
+                        cache_ttl: None,
                         preload: None,
                         tools_off: vec!["show_diff".into()],
                         spawn: Some(false),

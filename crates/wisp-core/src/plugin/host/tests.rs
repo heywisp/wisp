@@ -508,7 +508,7 @@ fn a_spawn_input_becomes_a_request_and_a_bad_effort_names_the_rule() {
         })
         .err()
         .as_deref(),
-        Some("effort must be one of low, medium, high, xhigh, max")
+        Some("effort must be low, medium, high, xhigh or max")
     );
 }
 
