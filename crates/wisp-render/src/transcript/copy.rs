@@ -55,6 +55,10 @@ pub const SEP: &str = " \u{b7} ";
 pub const ENTER_KEY: &str = "enter";
 pub const TIME_UNAVAILABLE: &str = "time unavailable";
 pub const TAB_KEY: &str = "tab";
+pub const SHIFT_TAB_KEY: &str = "shift-tab";
+pub const DEL_KEY: &str = "del";
+pub const UP_KEY: &str = "up";
+pub const DOWN_KEY: &str = "down";
 pub const SPACE_KEY: &str = "space";
 pub const CTRL_C_KEY: &str = "ctrl-c";
 pub const NEW_LINE_KEY: &str = "ctrl-j";
@@ -100,7 +104,7 @@ pub fn esc_to_stop() -> KeyHint {
 pub fn arrow_keys(set: GlyphSet) -> [&'static str; 2] {
     match set {
         GlyphSet::Unicode => ["\u{2191}", "\u{2193}"],
-        GlyphSet::AmbiguousWide | GlyphSet::Ascii => ["up", "down"],
+        GlyphSet::AmbiguousWide | GlyphSet::Ascii => [UP_KEY, DOWN_KEY],
     }
 }
 
@@ -1347,7 +1351,7 @@ pub fn editing(kind: &str) -> Vec<KeyHint> {
 pub fn row_keys() -> Vec<KeyHint> {
     vec![
         KeyHint::new(ENTER_KEY, "edit"),
-        KeyHint::new("del", "remove"),
+        KeyHint::new(DEL_KEY, "remove"),
         KeyHint::new(TAB_KEY, "switch"),
     ]
 }

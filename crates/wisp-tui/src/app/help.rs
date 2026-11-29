@@ -101,7 +101,7 @@ pub const KEYS: &[Section] = &[
                 &[Main(Action::Clear)],
             ),
             row(
-                "shift-tab",
+                copy::SHIFT_TAB_KEY,
                 "Cycle effort where it is free",
                 &[Main(Action::CycleEffort)],
             ),

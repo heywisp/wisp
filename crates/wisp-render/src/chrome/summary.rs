@@ -20,7 +20,7 @@ const SPENT_USD: f64 = 0.0000005;
 pub fn up_arrow(glyphs: &Glyphs) -> &'static str {
     match glyphs.set {
         GlyphSet::Unicode => "\u{2191}",
-        GlyphSet::AmbiguousWide | GlyphSet::Ascii => "up",
+        GlyphSet::AmbiguousWide | GlyphSet::Ascii => copy::UP_KEY,
     }
 }
 
