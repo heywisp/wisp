@@ -9,6 +9,7 @@ pub mod config_file;
 pub mod context;
 pub mod endpoints;
 mod file_lock;
+pub mod flow;
 pub mod instructions;
 pub mod jobs;
 pub mod kit;

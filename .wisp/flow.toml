@@ -1,0 +1,91 @@
+[[review.class]]
+name = "normal"
+reviews = 1
+
+[[review.class]]
+name = "careful"
+reviews = 2
+signoff = true
+routes = [
+    { name = "one-review", reviews = 1, signoff = true, chosen_by = ["user", "main"] },
+    { name = "review-only", reviews = 1, chosen_by = ["user"] },
+]
+
+[[review.rule]]
+class = "careful"
+paths = [
+    ".github/workflows/",
+    ".config/",
+    ".cargo/",
+    "clippy.toml",
+    "rust-toolchain.toml",
+    "crates/wisp-core/tests/source_guards/",
+    "tools/",
+    ".wisp/",
+    "crates/wisp-core/src/flow.rs",
+    "crates/wisp-core/src/flow/",
+    "crates/wisp-cli/src/flow.rs",
+    "crates/wisp-core/tests/instruction_files.rs",
+    "crates/wisp-cli/tests/it/flow_classify.rs",
+    "crates/wisp-cli/tests/it/review_gate.rs",
+    "crates/wisp-protocol/",
+    "crates/wisp-core/src/provider.rs",
+    "crates/wisp-core/src/provider/",
+    "crates/wisp-core/src/endpoints.rs",
+    "crates/wisp-core/src/endpoints/",
+    "crates/wisp-core/src/models.rs",
+    "crates/wisp-core/src/models/",
+    "crates/wisp-core/src/plan_usage.rs",
+    "crates/wisp-core/src/plan_usage/",
+    "crates/wisp-core/data/",
+    "plugins/anthropic/",
+    "plugins/openai/",
+    "plugins/gemini/",
+    "crates/wisp-core/src/pricing.rs",
+    "crates/wisp-core/src/spend.rs",
+    "crates/wisp-core/src/spend/",
+    "crates/wisp-core/src/secrets.rs",
+    "crates/wisp-core/src/secrets/",
+    "crates/wisp-core/src/oauth.rs",
+    "crates/wisp-core/src/oauth/",
+    "crates/wisp-core/src/subscription_login.rs",
+    "crates/wisp-core/src/subscription_login/",
+    "crates/wisp-core/src/mcp/sign_in.rs",
+    "crates/wisp-core/src/mcp/sign_in/",
+    "crates/wisp-start/src/keychain.rs",
+    "crates/wisp-start/src/keychain/",
+    "crates/wisp-cli/src/auth.rs",
+    "crates/wisp-cli/src/auth/",
+    "plugins/secret/",
+    "crates/wisp-core/src/warmth.rs",
+    "crates/wisp-core/src/warmth/",
+    "crates/wisp-core/src/agent/keep_warm.rs",
+    "crates/wisp-core/src/agent/keep_warm/",
+    "crates/wisp-core/src/agent/misses.rs",
+    "crates/wisp-core/src/agent/misses/",
+]
+
+[[review.rule]]
+class = "normal"
+paths = [
+    ".agents/",
+    ".github/ISSUE_TEMPLATE/",
+    ".github/pull_request_template.md",
+    ".gitignore",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md",
+    "apps/",
+    "crates/",
+    "docs/",
+    "flows/",
+    "plugins/",
+    "tests/",
+    "vendor/",
+    "wit/",
+]

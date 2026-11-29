@@ -1545,6 +1545,14 @@ impl ModelTable {
         self.find(model).map_or(model, |row| row.id.as_str())
     }
 
+    pub fn family<'a>(&'a self, model: &'a str) -> &'a str {
+        self.find(model).map_or(model, |row| {
+            row.effort_variant
+                .as_ref()
+                .map_or(row.id.as_str(), |variant| variant.family.as_str())
+        })
+    }
+
     pub fn names_model(&self, id: &str, aliases: &[String], model: &str) -> bool {
         id == model
             || aliases.iter().any(|alias| alias == model)

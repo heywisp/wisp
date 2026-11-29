@@ -4,6 +4,7 @@ mod card;
 mod daemon;
 mod endpoints;
 mod first_run;
+mod flow;
 mod host;
 mod keep;
 mod manage;
@@ -359,6 +360,15 @@ enum Command {
         #[command(subcommand)]
         command: Option<daemon::Command>,
     },
+    #[command(
+        about = "What review a change needs",
+        arg_required_else_help = true,
+        subcommand_required = true
+    )]
+    Flow {
+        #[command(subcommand)]
+        command: flow::FlowCommand,
+    },
 }
 
 fn shown_by_client(path: &wisp_protocol::settings::SitePath) -> bool {
@@ -579,6 +589,9 @@ fn main() -> ExitCode {
     if let Some(Command::Quit { ids }) = &args.command {
         return on_runtime(false, || keep::quit(ids));
     }
+    if let Some(Command::Flow { command }) = &args.command {
+        return flow::run(command);
+    }
     let setup = match setup_of(&args) {
         Ok(setup) => setup,
         Err(code) => return code,
@@ -668,6 +681,7 @@ fn main() -> ExitCode {
                 | Command::Quit { .. }
                 | Command::Restart { .. }
                 | Command::Daemon { .. }
+                | Command::Flow { .. }
                 | Command::Login { .. }
                 | Command::Status { .. }
                 | Command::Logout { .. } => ExitCode::FAILURE,
@@ -677,7 +691,12 @@ fn main() -> ExitCode {
             let model = model_of(&args, &setup);
             return first_run::command(&manage_context(&args, &setup, &model, keychain));
         }
-        Some(Command::Daemon { .. } | Command::Quit { .. } | Command::Restart { .. }) => {
+        Some(
+            Command::Daemon { .. }
+            | Command::Quit { .. }
+            | Command::Restart { .. }
+            | Command::Flow { .. },
+        ) => {
             return ExitCode::FAILURE;
         }
         None => {}

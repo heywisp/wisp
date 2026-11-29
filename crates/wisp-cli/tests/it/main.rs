@@ -19,6 +19,7 @@ mod endpoint_edit_import;
 mod endpoint_prompts;
 mod endpoints;
 mod first_run;
+mod flow_classify;
 mod gemini;
 mod golden_requests;
 mod hosted;
