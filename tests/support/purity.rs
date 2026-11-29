@@ -15,6 +15,34 @@ pub(crate) const SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 
 pub(crate) const TEST_MODULES: [&str; 2] = ["tests", "testing"];
 
+pub(crate) const IO_MODULES: [&str; 6] = ["fs", "env", "process", "io", "net", "thread"];
+
+pub(crate) const CLOCK_AND_PRINT_WORDS: [&str; 8] = [
+    "Instant::now",
+    "SystemTime",
+    "UNIX_EPOCH",
+    "print!",
+    "println!",
+    "eprint!",
+    "eprintln!",
+    "dbg!",
+];
+
+const FILE_AND_HOOK_WORDS: [&str; 4] = ["open(", "File::", "set_hook", "take_hook"];
+
+pub(crate) fn impure_words(extra: &[&'static str]) -> Vec<&'static str> {
+    CLOCK_AND_PRINT_WORDS
+        .iter()
+        .chain(&FILE_AND_HOOK_WORDS)
+        .chain(extra)
+        .copied()
+        .collect()
+}
+
+pub(crate) fn all_sources(at_least: usize) -> Vec<PathBuf> {
+    sources(Path::new(SRC), "rs", &TEST_MODULES, at_least)
+}
+
 pub(crate) fn sources(
     dir: &Path,
     extension: &str,
@@ -151,5 +179,48 @@ pub(crate) fn assert_test_modules_are_files(test_modules: &[&str], files: &[Path
             .map(|m| text.matches(&format!("#[cfg(test)]\nmod {m};")).count())
             .sum();
         assert_eq!(markers, modules, "{}", relative(path));
+    }
+}
+
+pub(crate) fn assert_scanner_catches(extra_words: &[&'static str], extra_impure: &[&str]) {
+    let words = impure_words(extra_words);
+    let impure = [
+        "use std::fs;",
+        "let x = std::env::var(\"A\");",
+        "use std::{fmt, process};",
+        "use std::io::Read;",
+        "std::thread::spawn(f);",
+        "let t = SystemTime::now();",
+        "let gone = start.elapsed();",
+        "eprintln!(\"x\");",
+        "let f = File::open(p);",
+        "std::panic::set_hook(h);",
+        "let start = Instant::now();",
+    ];
+    for sample in impure.iter().chain(extra_impure) {
+        assert!(
+            !impurities(sample, &IO_MODULES, &words).is_empty(),
+            "missed: {sample}"
+        );
+    }
+    for clean in [
+        "use std::cell::Cell;",
+        "use std::panic::{AssertUnwindSafe, catch_unwind};",
+        "let environment = 1; let threads = 3; let ratio = 2;",
+    ] {
+        let found = impurities(clean, &IO_MODULES, &words);
+        assert!(found.is_empty(), "{clean}: {found:?}");
+    }
+}
+
+pub(crate) fn assert_sources_pure(
+    at_least: usize,
+    extra_words: &[&'static str],
+    code: impl Fn(&Path) -> String,
+) {
+    let words = impure_words(extra_words);
+    for path in all_sources(at_least) {
+        let found = impurities(&code(&path), &IO_MODULES, &words);
+        assert!(found.is_empty(), "{}: {found:?}", relative(&path));
     }
 }
