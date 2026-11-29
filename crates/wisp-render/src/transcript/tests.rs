@@ -2386,9 +2386,7 @@ fn a_retry_replaces_the_unfinished_reply_with_one_notice() {
         "{shown}"
     );
     assert!(
-        shown.contains(
-            "Discarded 1.4k characters of an unfinished reply. Retrying step 1 (1 of 5) in 3 s."
-        ),
+        shown.contains("Discarded 1.4k characters of the reply. Retrying step 1 (1 of 5) in 3 s."),
         "{shown}"
     );
     assert!(t.cells().iter().any(|c| c.kind() == CellKind::Discarded));

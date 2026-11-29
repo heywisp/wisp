@@ -335,7 +335,7 @@ fn discarded(step: u32, blocks: u32, chars: u64) -> Option<String> {
         k => format!("; {k} earlier steps are kept"),
     };
     Some(format!(
-        "Discarded {} of an unfinished reply{kept}.",
+        "Discarded {} of the reply{kept}.",
         plural(chars, "character", "characters")
     ))
 }
