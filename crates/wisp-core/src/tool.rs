@@ -25,7 +25,7 @@ use wisp_protocol::{
 };
 
 pub use wisp_protocol::ToolPurpose;
-use wisp_tool_text::output::cut_chars;
+use wisp_tool_text::output::{cut_target, fallback_keys};
 
 pub use crate::call::OutputSink;
 pub use crate::call::user::{AskReply, AskRequest, SecretReply, UserChannel};
@@ -1076,14 +1076,13 @@ pub const TODOS: &str = "todos";
 
 pub const SEARCH_NOT_RUN: &str = "web search didn't run for this request; answer without it";
 
-pub const FALLBACK_TARGET_CHARS: usize = 80;
-
 fn input_keys(input: &Value) -> String {
-    let keys = input
-        .as_object()
-        .map(|map| map.keys().map(String::as_str).collect::<Vec<_>>())
-        .unwrap_or_default();
-    format!("{{{}}}", keys.join(", "))
+    fallback_keys(
+        input
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.keys().map(String::as_str)),
+    )
 }
 
 fn fold_lines(text: &str) -> String {
@@ -1263,7 +1262,7 @@ pub(crate) fn display_is_safe_with_held(
 
 fn raw_fallback_display(name: &str, input: &Value) -> ToolDisplay {
     let line = fallback_display_line(input);
-    let target = cut_chars(&line, FALLBACK_TARGET_CHARS);
+    let target = cut_target(&line);
     ToolDisplay {
         action: ToolAction::Other {
             name: name.to_owned(),
@@ -1521,7 +1520,7 @@ fn scrub_tool_call_display(
             return;
         }
         if display.target != "{}" {
-            let expected_target = cut_chars(&fallback_display_line(input), FALLBACK_TARGET_CHARS);
+            let expected_target = cut_target(&fallback_display_line(input));
             let refused_input_redacted = refused && value_has_redacted(input);
             let collapsed_redacted = refused_input_redacted && !input.is_object();
             let value_prefix_risk = source_unsafe

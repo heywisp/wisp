@@ -562,7 +562,7 @@ Read the answers in the user's own words carefully: they may ask for something e
 
 - **Input:** `code` (required), `language` and `title`, all strings; any other field is invalid input. `language` is kept to its first non-blank line and 40 characters; `title` as show_diff's.
 - **The code:** trailing line breaks (`\n` or `\r\n`) are dropped. Blank code is refused (`nothing to show: code is blank`), and so is code holding a control character other than tab, line feed or a carriage return before a line feed, naming it and its line (`code holds a control character (U+001B) on line 3`), since the client copies the code as shown. Over 10,000 lines or 512 KiB is refused as for a side of show_diff's file.
-- **The result** never holds the code: `Shown to the user: 5 lines of rust.`, or `Shown to the user: 1 line.` without a language, with `Fact::Lines`.
+- **The result** never holds the code: `Shown to the user: 5 lines of rust.`, or `Shown to the user: 1 line.` without a language, or with one over 40 characters, with `Fact::Lines`.
 - **The display:** `ToolAction::Show`, `OutputKind::None`, the target the title, else `code`, cut to 80 characters; `display.view` is `ToolView::Code { language, code }` and `display.title` the title. A registered secret in `code` reads `[redacted]` in the event, so the box shows and copies that; the session log keeps the code when the call's input holds it. `ToolMeta.writing` is `code`. A refused call gets the same target and title and no view, falling back to `code` with no title when any secret, email or home path appears in the input.
 
 ## `show_page`

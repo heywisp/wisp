@@ -348,6 +348,16 @@ pub fn cut_bytes(text: &str, max: usize) -> String {
     format!("{}\u{2026}", &text[..end])
 }
 
+pub const FALLBACK_TARGET_CHARS: usize = 80;
+
+pub fn fallback_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> String {
+    format!("{{{}}}", keys.into_iter().collect::<Vec<_>>().join(", "))
+}
+
+pub fn cut_target(text: &str) -> String {
+    cut_chars(text, FALLBACK_TARGET_CHARS)
+}
+
 pub const HELD_KEY_NOTE: &str = "[redacted] marks a key Wisp holds; the original is unchanged.";
 
 pub fn without_held_key_note(text: &str) -> String {

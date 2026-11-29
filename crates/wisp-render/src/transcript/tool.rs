@@ -347,15 +347,18 @@ fn full_text(input: &Value, target: &str) -> Option<String> {
         })
 }
 
+fn key_list<'a>(keys: impl IntoIterator<Item = &'a str>) -> String {
+    format!("{{{}}}", keys.into_iter().collect::<Vec<_>>().join(", "))
+}
+
 fn folded_keys(input: &Value) -> String {
-    let keys = input
-        .as_object()
-        .map(|map| map.keys().map(String::as_str).collect::<Vec<_>>())
-        .unwrap_or_default();
-    format!("{{{}}}", keys.join(", "))
-        .lines()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let list = key_list(
+        input
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.keys().map(String::as_str)),
+    );
+    list.lines().collect::<Vec<_>>().join(" ")
 }
 
 struct CleanDisplay {
@@ -414,7 +417,7 @@ fn clean_other_brace_target(target: &str, input: &Value) -> String {
             .iter()
             .all(|key| input_map.contains_key(key) && one_line(key) == *key)
     {
-        return format!("{{{}}}", keys.join(", "));
+        return key_list(keys.iter().map(String::as_str));
     }
     "{}".to_owned()
 }

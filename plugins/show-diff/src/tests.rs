@@ -2,6 +2,7 @@ use futures::executor::block_on;
 use serde_json::json;
 use wisp_plugin_api::types::{CodeView, Completed, Outcome};
 use wisp_plugin_testkit::host::FakeCall;
+use wisp_tool_text::output::FALLBACK_TARGET_CHARS;
 
 use super::*;
 
@@ -571,7 +572,8 @@ fn show_code_keeps_the_language_to_one_short_line() {
         panic!()
     };
     assert_eq!(language.chars().count(), code::LANGUAGE_CHARS);
-    assert!(shown.result.ends_with(&format!(" of {language}.")));
+    assert!(language.ends_with('…'));
+    assert_eq!(shown.result, format!("{SHOWN}1 line."));
 }
 
 #[test]
