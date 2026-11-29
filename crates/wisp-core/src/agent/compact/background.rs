@@ -24,7 +24,7 @@ use crate::agent::epoch::PrefixKey;
 use crate::agent::retry::{Decision, RetryPolicy, RetryState, decide};
 use crate::agent::side::{Landed, Replies, Watch};
 use crate::agent::{Agent, Pending, check_layout, emit};
-use crate::context::{BACKGROUND_TOKENS, background_point_warning, blocks_tokens};
+use crate::context::{background_point_warning, blocks_tokens};
 use crate::lanes::{Lanes, Pass};
 use crate::plugin::caller::At;
 use crate::provider::forms::{server_call, server_result};
@@ -32,6 +32,7 @@ use crate::provider::{
     CompactionAsk, Feature, FeatureUse, Features, Iteration, Provider, Refused, Rendering, Request,
     RequestOptions, ServerToolSpec,
 };
+use crate::settings::{background_band, background_tokens};
 use crate::tool::ToolSpec;
 use crate::warmth::{Fingerprint, Ticket, WarmthTable};
 
@@ -219,10 +220,7 @@ impl Agent {
     }
 
     pub(in crate::agent) fn background_tokens(&self) -> u64 {
-        match self.setting_at(names::CONTEXT_BACKGROUND_TOKENS) {
-            Some(SettingValue::Tokens(tokens)) if tokens > 0 => tokens,
-            _ => BACKGROUND_TOKENS,
-        }
+        background_tokens(self.setting_at(names::CONTEXT_BACKGROUND_TOKENS).as_ref())
     }
 
     pub(in crate::agent) fn background_setting(&self) -> bool {
@@ -242,16 +240,8 @@ impl Agent {
             .and_then(|name| self.connections.iter().position(|c| c.name == name))
             .unwrap_or(next);
         let name = self.connection_name(endpoint);
-        let on = |setting: &str| {
-            !matches!(
-                find(setting).and_then(|spec| self.resolved_at(spec, place)),
-                Some(SettingValue::Bool(false))
-            )
-        };
-        if !on(names::CONTEXT_BACKGROUND_COMPACTION)
-            || !on(names::CONTEXT_AUTO_COMPACT)
-            || !self.next_auto_compact()
-        {
+        let band = background_band(&self.layers(), &current)?;
+        if !self.next_auto_compact() {
             return None;
         }
         let models = self.next_model_settings();
@@ -259,12 +249,6 @@ impl Agent {
             return None;
         }
         let (_, point) = self.pair_point(endpoint, &model)?;
-        let band = match find(names::CONTEXT_BACKGROUND_TOKENS)
-            .and_then(|spec| self.resolved_at(spec, place))
-        {
-            Some(SettingValue::Tokens(tokens)) if tokens > 0 => tokens,
-            _ => BACKGROUND_TOKENS,
-        };
         background_point_warning(&model, point, Some(band))
     }
 

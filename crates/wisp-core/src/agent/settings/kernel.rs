@@ -334,19 +334,22 @@ impl Agent {
         }
     }
 
-    pub(in crate::agent) fn resolved_at(
-        &self,
-        spec: &'static SettingSpec,
-        place: &Place,
-    ) -> Option<SettingValue> {
-        let layers = Layers {
+    pub(in crate::agent) fn layers(&self) -> Layers<'_> {
+        Layers {
             session: self.settings.session.clone(),
             flags: self.settings.layers.flags.clone(),
             env: self.settings.layers.env.clone(),
             saved: Some(&self.settings.layers.saved),
             shipped: None,
-        };
-        resolve_one(spec, &layers, &self.current_at(place))
+        }
+    }
+
+    pub(in crate::agent) fn resolved_at(
+        &self,
+        spec: &'static SettingSpec,
+        place: &Place,
+    ) -> Option<SettingValue> {
+        resolve_one(spec, &self.layers(), &self.current_at(place))
             .value()
             .cloned()
     }
