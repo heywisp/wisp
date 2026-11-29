@@ -57,9 +57,10 @@ Add checks `SKILL.md` with the same parser as the folder scan. Its name must mat
 both the source folder and `name`, and its description must be present. An
 existing skill name is refused, not replaced or shadowed. The folder is copied
 into `skills/` in Wisp's config folder, for every project. Only a complete copy
-becomes available; an interrupted copy cannot remove a later installation. Scripts keep their
-permissions; dot entries and `node_modules` are skipped. Nested symlinks and
-special files are refused; a symlinked source folder itself is followed.
+becomes available; an interrupted copy cannot remove a later installation. Scripts
+keep their permissions; dot entries and `node_modules` are skipped. Nested
+symlinks and special files are refused, as is a folder over 1000 files and folders
+or 32 MB; a symlinked source folder itself is followed.
 
 With `action` `remove`, `kind` `skill` and `name`, `manage` removes only a skill
 from Wisp's config skills folder. It refuses a skill supplied by the project or

@@ -83,14 +83,15 @@ Its input is `action` (`on`, `off`, `add` or `remove`), `kind` (`tool`, `skill` 
 `name` and optional `from`. For a server, `add` and `remove` use the same service
 as `/mcp`; `from` is the command line or address, omitted for a saved server
 waiting for sign-in. For a skill, `add` validates the local folder in `from` and
-copies it into Wisp's config skills folder; `remove` only removes a skill there,
-never a project or shared skill. Existing names are refused. Skill changes are
-searchable before the next tool call in the same turn, for a main or child agent,
-without a new question. For a tool, add/remove explain the file or shell operation.
-A follower is acted on as its leader, and the answer names the leader. For
-switches and servers, the plugin calls the world 0.4.0 import `manage.manage`,
-which only the bundled `search` plugin may use inside its own call. For a switch,
-the kernel decides from the facts it writes at each turn opening:
+copies it (at most 1000 files and folders, 32 MB) into Wisp's config skills
+folder; `remove` only removes a skill there, never a project or shared skill.
+Existing names are refused. Skill changes are searchable before the next tool call
+in the same turn, for a main or child agent, without a new question. For a tool,
+add/remove explain the file or shell operation. A follower is acted on as its
+leader, and the answer names the leader. For switches and servers, the plugin
+calls the world 0.4.0 import `manage.manage`, which only the bundled `search`
+plugin may use inside its own call. For a switch, the kernel decides from the
+facts it writes at each turn opening:
 
 - only the main chat of a full-screen session switches; a child or a `-p` run is refused;
 - a provider's own tool (`web_search`) is refused, since switching it rebuilds the cache;
