@@ -365,7 +365,7 @@ fn gemini_sort_key<'a>(
 ) -> GeminiSortKey<'a> {
     let row = table.find(id);
     let variant = row.and_then(|r| r.effort_variant.as_ref());
-    let family = variant.map_or(id, |v| v.family.as_str());
+    let family = table.family(id);
     let has_thinking = row
         .and_then(|r| r.capabilities)
         .is_some_and(|c| c.adaptive_thinking || c.thinking_budgets.is_some());

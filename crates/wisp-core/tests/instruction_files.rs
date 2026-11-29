@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
+use wisp_core::flow::Table;
 use wisp_core::instructions::{DEFAULT_WARN_TOKENS, Disk, Paths};
 use wisp_instructions::{Diagnostic, LoadAll, Loaded, Options, Scope, Source};
 
@@ -267,6 +268,32 @@ fn workspace_root() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
+fn tracked_files(root: &Path) -> Vec<String> {
+    let output = std::process::Command::new("git")
+        .arg("-c")
+        .arg(format!("safe.directory={}", root.display()))
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the review table needs a Git checkout: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn review_table(root: &Path) -> Table {
+    let text = std::fs::read_to_string(root.join(".wisp/flow.toml")).unwrap();
+    Table::parse(&text).unwrap()
+}
+
 #[test]
 fn this_repositorys_instructions_hold_no_dates_or_machine_paths() {
     let home = tempfile::tempdir().unwrap();
@@ -323,6 +350,58 @@ fn every_crate_has_a_row_in_agents_md_and_a_line_in_the_architecture_tree() {
             architecture.lines().any(|l| l.starts_with(&line)),
             "docs/architecture.md: {name}"
         );
+    }
+}
+
+#[test]
+fn the_review_table_names_every_tracked_file() {
+    let root = workspace_root();
+    let table = review_table(&root);
+    let unnamed: Vec<String> = tracked_files(&root)
+        .into_iter()
+        .filter(|file| table.classify(std::slice::from_ref(file)).has_unnamed())
+        .collect();
+    assert!(unnamed.is_empty(), "{unnamed:#?}");
+}
+
+#[test]
+fn each_review_class_has_its_fixture() {
+    let table = review_table(&workspace_root());
+    let careful = [
+        ".github/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        "tools/merge-reviewed.sh",
+        "tools/hooks/pre-push",
+        ".wisp/flow.toml",
+        ".config/nextest.toml",
+        "crates/wisp-core/src/flow.rs",
+        "crates/wisp-cli/src/flow.rs",
+        "crates/wisp-core/tests/instruction_files.rs",
+        "crates/wisp-cli/tests/it/review_gate.rs",
+        "crates/wisp-protocol/src/lib.rs",
+        "crates/wisp-core/src/provider.rs",
+        "crates/wisp-core/data/models.toml",
+        "crates/wisp-core/src/pricing.rs",
+        "crates/wisp-core/src/secrets.rs",
+        "crates/wisp-core/src/mcp/sign_in.rs",
+        "crates/wisp-start/src/keychain.rs",
+        "crates/wisp-core/src/agent/keep_warm.rs",
+    ];
+    let normal = [
+        ".github/pull_request_template.md",
+        "docs/agents.md",
+        "crates/wisp-tui/src/lib.rs",
+        "flows/projects/FLOW.md",
+        "crates/wisp-cli/tests/it/support/git.rs",
+    ];
+    for (class, files) in [("careful", &careful[..]), ("normal", &normal[..])] {
+        for file in files {
+            let described = table.classify(&[(*file).to_owned()]).describe();
+            assert!(
+                described.starts_with(&format!("{class}: ")),
+                "{file}: {described}"
+            );
+        }
     }
 }
 

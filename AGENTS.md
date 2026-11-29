@@ -41,12 +41,12 @@ Wisp's hard rules win on conflict: this file and `CONTRIBUTING.md` over any skil
 
 ## Architecture
 
-Core libraries live in `crates/`, each app, a form factor, in `apps/<app>/` with the crates only it uses, harness types as data in `flows/`, plugins in `plugins/`; `wisp-cli` and `wisp-tui` are apps still in `crates/`, moving later.
+Core libraries live in `crates/`, each app, a form factor, in `apps/<app>/` with the crates only it uses, harness types as data in `flows/`, plugins in `plugins/`; `wisp-cli` and `wisp-tui` are apps still in `crates/`, moving later. The project's review table is `.wisp/flow.toml` (`docs/review.md`).
 
 | Crate | Role |
 |---|---|
 | `wisp-protocol` | Wire types: messages, commands, events. The single contract between the kernel and every client. |
-| `wisp-core` | The kernel: `agent` (turn loop), `kit` (builds agents from shared parts: connections, model settings, tools, workspace, instructions, log; every frontend builds its agents through it), `provider` (model adapters), `session`, `pricing`, `mcp` (session-tree MCP connections and saved server lists), `jobs` (the jobs host service: the process table, pipes, terminals and process groups), `call` (a call's output sink) and `plugin` (the plugin registry, the kernel host and the API ↔ protocol conversions). Planned: `context`, `tool`, `policy`. |
+| `wisp-core` | The kernel: `agent` (turn loop), `kit` (builds agents from shared parts: connections, model settings, tools, workspace, instructions, log; every frontend builds its agents through it), `provider` (model adapters), `session`, `pricing`, `mcp` (session-tree MCP connections and saved server lists), `jobs` (the jobs host service: the process table, pipes, terminals and process groups), `call` (a call's output sink), `flow` (the review table, what a change needs and the review record check) and `plugin` (the plugin registry, the kernel host and the API ↔ protocol conversions). Planned: `context`, `tool`, `policy`. |
 | `wispd` | The local session host: private sockets, connection admission and the JSON-lines link, serving command and event channels without the kernel. `serve` speaks the link on any admitted byte stream. The always-on daemon only lists, starts and relays chats. |
 | `wisp-cli` | The `wisp` terminal client. Starts through `wisp-start`; full-screen chats run the kernel in separate `wisp --host` processes, and the client consumes only protocol events. |
 | `wisp-start` | The start step shared by Wisp's programs: reads the user's config, flags, keys file, keychain and credentials into the Kit's inputs, opens or resumes the session and starts the root agent with its voice layer. Never depends on `wisp-tui` or `wisp-cli`. |

@@ -4,6 +4,7 @@
     reason = "the harness helpers fail the test on any file, socket, pty or process error"
 )]
 
+pub(crate) mod git;
 pub(crate) mod home;
 pub(crate) mod prefix;
 pub(crate) mod pty;
