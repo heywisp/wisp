@@ -478,6 +478,26 @@ fn the_flag_point_beats_the_tables_and_the_session_beats_the_flag() {
 }
 
 #[test]
+fn an_unknown_window_keeps_only_a_fixed_point() {
+    let fixed = Some((CompactAt::Tokens(250_000), PointSource::Flag));
+    let share = Some((CompactAt::parse("50%").unwrap(), PointSource::Flag));
+    assert_eq!(
+        compact_point(Some(1_000_000), 64_000, fixed.clone()),
+        Some(compact_at(1_000_000, 64_000, fixed.clone()))
+    );
+    assert_eq!(
+        compact_point(None, 64_000, fixed),
+        Some(CompactPoint {
+            tokens: 250_000,
+            set_by: PointSource::Flag,
+            capped_from: None,
+        })
+    );
+    assert_eq!(compact_point(None, 64_000, share), None);
+    assert_eq!(compact_point(None, 64_000, None), None);
+}
+
+#[test]
 fn a_fork_keeps_the_view_and_appends_its_suffix_as_the_next_user_content() {
     let reply = Message {
         role: wisp_protocol::Role::Assistant,

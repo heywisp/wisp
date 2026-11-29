@@ -8,7 +8,7 @@ use wisp_core::agent::DEFAULT_MAX_TOKENS;
 use wisp_core::config::{SavedSettings, shown_value};
 use wisp_core::config_file::{SaveError, SaveOutcome, SiteEdit, save};
 use wisp_core::context::{
-    CompactAt, background_point_warning, compact_at, group, low_point_warning,
+    CompactAt, background_point_warning, compact_point, group, low_point_warning,
 };
 use wisp_core::endpoints::{ConfigFile, ENV, GIVEN_CONFIG, PathShown, ProviderKind};
 use wisp_core::models::ModelTable;
@@ -835,20 +835,17 @@ fn compaction_notes(path: &SitePath, file: &Path) -> Option<Vec<String>> {
         return None;
     }
     let configured = resolved.compact_at.as_ref().map(|(at, _)| *at);
-    let point = resolved
-        .window
-        .as_ref()
-        .map(|window| compact_at(window.tokens, DEFAULT_MAX_TOKENS, resolved.compact_at));
-    let tokens = match (&point, configured) {
-        (Some(point), _) => point.tokens,
-        (None, Some(CompactAt::Tokens(tokens))) => tokens,
-        (None, _) => return None,
-    };
+    let point = compact_point(
+        resolved.window.as_ref().map(|window| window.tokens),
+        DEFAULT_MAX_TOKENS,
+        resolved.compact_at,
+    )?;
+    let tokens = point.tokens;
     let mut notes = Vec::new();
     let shown_model = model_words(&model);
     if point_saved && let Some(at) = configured {
         if let Some(window) = resolved.window.as_ref()
-            && let Some(requested) = point.and_then(|point| point.capped_from)
+            && let Some(requested) = point.capped_from
         {
             let size = window_text(window);
             let verb = if auto_compact_on(saved) {
