@@ -214,6 +214,7 @@ impl Head {
             {
                 Some(start)
             }
+            None if message == history.len() => Some(0),
             _ => None,
         }
     }

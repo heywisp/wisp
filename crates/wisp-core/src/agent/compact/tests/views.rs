@@ -3,6 +3,7 @@ use wisp_protocol::{Effort, EffortMarker};
 
 use super::*;
 use crate::agent::Pending;
+use crate::agent::withdraw::end_of;
 
 fn whole_request_view(agent: &Agent, pending: &Pending) -> Vec<Message> {
     let mut messages = agent.history.clone();
@@ -204,4 +205,28 @@ fn a_request_view_shares_the_image_bytes_of_the_history() {
         panic!("one image in the history and one in the view");
     };
     assert!(Arc::ptr_eq(&held, sent));
+}
+
+#[test]
+fn a_position_in_the_pending_user_message_maps_through_a_leading_head_with_additions() {
+    let mut agent = Agent::new(documented(vec![]), default_session());
+    let pending = Pending {
+        user: Some(vec![text("new".into()), text("words".into())]),
+        ..Pending::default()
+    };
+    for history in histories(4) {
+        agent.history = history.clone();
+        let len = history.len();
+        for head in heads(&history) {
+            if !head.leading() || head.additions.is_empty() || head.from != len || head.cut >= len {
+                continue;
+            }
+            agent.compaction.head = Some(head);
+            let view = agent.request_view(&pending);
+            let mut placed = history.clone();
+            pending.place(&mut placed);
+            assert_eq!(agent.to_history(end_of(&view)), end_of(&placed));
+            assert_eq!(agent.to_view(end_of(&placed)), end_of(&view));
+        }
+    }
 }
