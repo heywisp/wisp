@@ -62,10 +62,18 @@ pub(crate) struct ExactAccount {
 
 impl ExactAccount {
     pub(crate) fn connected(connection: &Connection) -> Self {
+        Self::of(&connection.name, connection.provider.as_ref())
+    }
+
+    pub(crate) fn serving(ready: &Ready) -> Self {
+        Self::of(&ready.name, ready.provider.as_ref())
+    }
+
+    fn of(name: &str, provider: &dyn Provider) -> Self {
         Self {
-            name: connection.name.clone(),
-            kind: LoggedKind::Known(connection.provider.kind()),
-            billing: Some(connection.provider.billing()),
+            name: name.to_owned(),
+            kind: LoggedKind::Known(provider.kind()),
+            billing: Some(provider.billing()),
         }
     }
 

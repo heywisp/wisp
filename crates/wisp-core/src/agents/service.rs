@@ -22,7 +22,7 @@ use wisp_protocol::{
 use wisp_tool_text::agents::EndRefusal;
 
 use super::brief;
-use super::endpoints::{self, EndpointView, Fixed, Gone, Ready};
+use super::endpoints::{self, EndpointView, ExactAccount, Fixed, Gone, Ready};
 use super::guarantee::StopCause;
 use super::names::check_name;
 use super::news::{News, StateNews, StopNews, TreeNews};
@@ -1025,8 +1025,8 @@ impl AgentsService {
             );
             let (target, model, effort) = match landing {
                 Ok(Admission::Ready(landing)) => landing,
-                Ok(Admission::Refresh(alias, model)) => {
-                    return Ok(Admission::Refresh(alias, model));
+                Ok(Admission::Refresh(account, model)) => {
+                    return Ok(Admission::Refresh(account, model));
                 }
                 Err(reason)
                     if !cascading
@@ -1201,7 +1201,7 @@ impl AgentsService {
             let named = explicit.is_some() || sibling;
             let model = mapped.unwrap_or(&model).to_owned();
             if named && catalog.is_some_and(|catalog| catalog.needs_refetch(&target.name, &model)) {
-                return Ok(Admission::Refresh(target.name.clone(), model));
+                return Ok(Admission::Refresh(ExactAccount::serving(target), model));
             }
             if adopted && explicit.is_some() && target.row(&model).is_none() {
                 explicit = None;
@@ -1267,6 +1267,7 @@ impl AgentsService {
             .as_ref()
             .and_then(|host| host.catalog())
             .map(|catalog| catalog.reader());
+        let mut refreshed: Vec<ExactAccount> = Vec::new();
         let (plan, reserved, stopped_before) = loop {
             let view = match self.shared.kit.connect.connect(child_path.as_str()) {
                 Ok(connected) => EndpointView::connected(&connected, &caller.endpoint),
@@ -1281,6 +1282,14 @@ impl AgentsService {
                 let parent = &tree.resolve(parent);
                 match self.check(&tree, &view, parent, caller, request, catalog.as_ref())? {
                     Admission::Ready(plan) => {
+                        let held = refreshed.iter().find(|held| held.name == plan.target.name);
+                        if held.is_some_and(|held| view.exact(held).is_none()) {
+                            return Err(format!(
+                                "{} changed while its model list refreshed, so {} didn't start; spawn it again",
+                                endpoints::plain(&plan.target.name),
+                                plan.path
+                            ));
+                        }
                         tree.starting.insert(plan.path.clone());
                         let reserved = Reserved {
                             service: self,
@@ -1289,7 +1298,13 @@ impl AgentsService {
                         let stopped = tree.get(parent).is_some_and(|e| e.stop.is_some());
                         break (*plan, reserved, stopped);
                     }
-                    Admission::Refresh(alias, model) => (alias, model),
+                    Admission::Refresh(account, model) => {
+                        let alias = account.name.clone();
+                        if !refreshed.iter().any(|held| held.name == alias) {
+                            refreshed.push(account);
+                        }
+                        (alias, model)
+                    }
                 }
             };
             if let Some(catalog) = &catalog {
@@ -2026,7 +2041,7 @@ impl Drop for Reserved<'_> {
 
 enum Admission<T> {
     Ready(T),
-    Refresh(String, String),
+    Refresh(ExactAccount, String),
 }
 
 struct Plan {

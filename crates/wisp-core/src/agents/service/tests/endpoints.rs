@@ -1744,10 +1744,48 @@ async fn a_spawn_without_a_model_lands_only_where_its_model_fits() {
     run.quit().await;
 }
 
+const REFETCH_HIGH: &str = "gemini-4-carbon-high";
+
+async fn run_on(
+    name: &str,
+    provider: &Arc<Fake>,
+    fresh: &str,
+    preset_config: Option<&'static str>,
+) -> (Run, tempfile::TempDir) {
+    use crate::agent::testing::gemini_list;
+    table(provider, Table::Gemini);
+    provider.knobs(|knobs| {
+        knobs.billing = Some(wisp_protocol::Billing::AntigravityPlan);
+        knobs.list = Some(gemini_list(&[REFETCH_HIGH]));
+        knobs.fresh = Some(gemini_list(&[fresh]));
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = crate::endpoints::testing::AuthHost::new();
+    let catalog = host.catalog.clone().with_lists(Some(folder.path().into()));
+    Arc::get_mut(&mut host).unwrap().catalog = catalog;
+    *host.next_provider.lock().unwrap() = Some(provider.clone());
+    host.load("env");
+    host.load("gem");
+    host.catalog.check().await;
+    let run = start(
+        name,
+        Setup {
+            endpoint_host: Some(host),
+            preset_config,
+            root_model: REFETCH_HIGH,
+            root_effort: Some(Effort::High),
+            ..Setup::default()
+        },
+        Vec::new(),
+    )
+    .await;
+    (run, folder)
+}
+
 #[tokio::test(start_paused = true)]
 async fn spawning_refreshes_unlisted_explicit_preset_and_fallback_models_once() {
-    use crate::agent::testing::{NEW_GEMINI, gemini_list};
-    let high = "gemini-4-carbon-high";
+    use crate::agent::testing::NEW_GEMINI;
+    let high = REFETCH_HIGH;
     let medium = "gemini-4-carbon-medium";
     assert!(
         crate::models::ModelTable::shared()
@@ -1814,32 +1852,8 @@ async fn spawning_refreshes_unlisted_explicit_preset_and_fallback_models_once() 
                 continue;
             }
             let provider = scripted(vec![uses(&[report_call("r1", "ok")]); 2]);
-            table(&provider, Table::Gemini);
-            provider.knobs(|knobs| {
-                knobs.billing = Some(wisp_protocol::Billing::AntigravityPlan);
-                knobs.list = Some(gemini_list(&[high]));
-                knobs.fresh = Some(gemini_list(&[if adds { expected } else { high }]));
-            });
-            let folder = tempfile::tempdir().unwrap();
-            let mut host = crate::endpoints::testing::AuthHost::new();
-            let catalog = host.catalog.clone().with_lists(Some(folder.path().into()));
-            Arc::get_mut(&mut host).unwrap().catalog = catalog;
-            *host.next_provider.lock().unwrap() = Some(provider.clone());
-            host.load("env");
-            host.load("gem");
-            host.catalog.check().await;
-            let mut run = start(
-                "spawn-refetch",
-                Setup {
-                    endpoint_host: Some(host),
-                    preset_config,
-                    root_model: high,
-                    root_effort: Some(Effort::High),
-                    ..Setup::default()
-                },
-                Vec::new(),
-            )
-            .await;
+            let fresh = if adds { expected } else { high };
+            let (mut run, _folder) = run_on("refetch", &provider, fresh, preset_config).await;
             let request = |name| SpawnRequest {
                 preset: preset_config.map(|_| "review".into()),
                 endpoint: matches!(mode, "explicit" | "supplied").then(|| "gem".into()),
@@ -1889,4 +1903,33 @@ async fn spawning_refreshes_unlisted_explicit_preset_and_fallback_models_once() 
             run.quit().await;
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_billing_change_during_the_model_refresh_refuses_the_spawn() {
+    use crate::agent::testing::NEW_GEMINI;
+    use wisp_protocol::Billing;
+    let provider = scripted([]);
+    let (mut run, _folder) = run_on("billing", &provider, NEW_GEMINI, None).await;
+    let listing = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(Semaphore::new(0));
+    let held = (listing.clone(), gate.clone());
+    provider.knobs(|knobs| knobs.list_gate = Some(held));
+    let request = SpawnRequest {
+        endpoint: Some("gem".into()),
+        model: Some(NEW_GEMINI.into()),
+        ..spawn_request("one", "Review.")
+    };
+    let flip = async {
+        listing.notified().await;
+        provider.knobs(|knobs| knobs.billing = Some(Billing::Metered));
+        gate.add_permits(1);
+    };
+    let (reason, ()) = tokio::join!(refused(&mut run, request), flip);
+    assert_eq!(
+        reason,
+        "gem changed while its model list refreshed, so /one didn't start; spawn it again"
+    );
+    assert!(provider.sent().is_empty());
+    run.quit().await;
 }

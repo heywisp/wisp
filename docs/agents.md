@@ -550,7 +550,9 @@ list lacks the chosen model (including an effort choice that changes the model
 ID), Wisp uses the same bounded refresh as `/model` ("Each account's model list"
 in `docs/endpoints.md`). This also applies before an adopted account substitutes
 its own model and when a child actually needs a fallback after a usage limit,
-including after resume. Unused fallbacks are not fetched. Idle children
+including after resume. A spawn whose account changed provider or billing during
+that refresh is refused, and can be spawned again. Unused fallbacks are not
+fetched. Idle children
 follow catalog replacements through a read-only handle, while queued input and
 mail select the current generation at delivery rather than blocking reauthorization.
 
