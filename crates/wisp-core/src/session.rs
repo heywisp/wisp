@@ -1511,6 +1511,14 @@ fn process_secrets() -> &'static std::sync::RwLock<Redactions> {
 }
 
 pub fn register(redactions: &Redactions) {
+    {
+        let secrets = process_secrets()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if secrets.union([redactions]) == *secrets {
+            return;
+        }
+    }
     let mut secrets = process_secrets()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

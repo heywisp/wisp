@@ -8,8 +8,8 @@ use std::future::Future;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -39,8 +39,49 @@ struct Line {
     last: bool,
 }
 
+enum Out {
+    Ready(Vec<Line>),
+    Building(oneshot::Receiver<Vec<Line>>),
+}
+
+fn opens(frames: &[ToClient]) -> bool {
+    matches!(frames.first(), Some(ToClient::Opened { .. }))
+}
+
+fn lines(frames: &[ToClient], counted: bool) -> Option<Vec<Line>> {
+    frames
+        .iter()
+        .map(|frame| {
+            let text = jsonl::line(frame).ok()?;
+            Some(Line {
+                counted: if counted { text.len() } else { 0 },
+                text,
+                last: matches!(frame, ToClient::Taken | ToClient::Ended { .. }),
+            })
+        })
+        .collect()
+}
+
+fn publish(
+    outbound: Option<&OutboundFn>,
+    frames: &mut [ToClient],
+    sink: impl FnOnce(&[ToClient]) -> bool,
+) -> bool {
+    let Some(outbound) = outbound else {
+        return sink(frames);
+    };
+    let mut sink = Some(sink);
+    let mut sent = false;
+    outbound(frames, &mut |frames| {
+        if let Some(sink) = sink.take() {
+            sent = sink(frames);
+        }
+    });
+    sent
+}
+
 struct Peer {
-    output: mpsc::UnboundedSender<Line>,
+    output: mpsc::UnboundedSender<Out>,
     waiting: Arc<AtomicUsize>,
     stop: watch::Sender<bool>,
     accepted: bool,
@@ -50,24 +91,36 @@ struct Peer {
 
 impl Peer {
     fn send(&self, frames: &[ToClient]) -> bool {
-        let counted = !matches!(frames.first(), Some(ToClient::Opened { .. }));
-        for frame in frames {
-            let Ok(text) = jsonl::line(frame) else {
-                self.stop.send_replace(true);
-                return false;
-            };
-            let counted = if counted { text.len() } else { 0 };
-            self.waiting.fetch_add(counted, Ordering::Relaxed);
-            let line = Line {
-                text,
-                counted,
-                last: matches!(frame, ToClient::Taken | ToClient::Ended { .. }),
-            };
-            if self.output.send(line).is_err() {
-                self.stop.send_replace(true);
-                return false;
-            }
+        let Some(lines) = lines(frames, true) else {
+            self.stop.send_replace(true);
+            return false;
+        };
+        let counted: usize = lines.iter().map(|line| line.counted).sum();
+        self.waiting.fetch_add(counted, Ordering::Relaxed);
+        let sent = self.output.send(Out::Ready(lines)).is_ok();
+        if !sent {
+            self.stop.send_replace(true);
         }
+        sent
+    }
+
+    fn build(
+        &self,
+        outbound: Option<Outbound>,
+        building: Arc<Mutex<()>>,
+        mut frames: Vec<ToClient>,
+    ) -> bool {
+        let (built, receiver) = oneshot::channel();
+        if self.output.send(Out::Building(receiver)).is_err() {
+            self.stop.send_replace(true);
+            return false;
+        }
+        tokio::task::spawn_blocking(move || {
+            let _turn = building.lock().unwrap_or_else(PoisonError::into_inner);
+            publish(outbound.as_deref(), &mut frames, |frames| {
+                lines(frames, false).is_some_and(|out| built.send(out).is_ok())
+            });
+        });
         true
     }
 
@@ -102,11 +155,13 @@ impl Handle {
     }
 }
 
-type Outbound = Box<dyn FnMut(&mut [ToClient], &mut dyn FnMut(&[ToClient])) + Send>;
+type OutboundFn = dyn Fn(&mut [ToClient], &mut dyn FnMut(&[ToClient])) + Send + Sync;
+type Outbound = Arc<OutboundFn>;
 
 pub struct Host {
     session: Session,
     outbound: Option<Outbound>,
+    building: Arc<Mutex<()>>,
     first: bool,
     peers: BTreeMap<u64, Peer>,
     window: Option<u64>,
@@ -128,6 +183,7 @@ impl Host {
         Self {
             session,
             outbound: None,
+            building: Arc::default(),
             first: true,
             peers: BTreeMap::new(),
             window: None,
@@ -147,9 +203,9 @@ impl Host {
     #[must_use]
     pub fn with_outbound(
         mut self,
-        outbound: impl FnMut(&mut [ToClient], &mut dyn FnMut(&[ToClient])) + Send + 'static,
+        outbound: impl Fn(&mut [ToClient], &mut dyn FnMut(&[ToClient])) + Send + Sync + 'static,
     ) -> Self {
-        self.outbound = Some(Box::new(outbound));
+        self.outbound = Some(Arc::new(outbound));
         self
     }
 
@@ -274,9 +330,7 @@ impl Host {
 
     fn send(&mut self, id: u64, mut frames: Vec<ToClient>) {
         if self.window == Some(id)
-            && frames
-                .iter()
-                .any(|frame| matches!(frame, ToClient::Opened { .. }))
+            && opens(&frames)
             && let Some((at, event)) = &self.restart_view
         {
             let mut event = event.clone();
@@ -289,18 +343,11 @@ impl Host {
             self.note_cut();
             self.gone(id);
         } else if let Some(peer) = self.peers.get(&id) {
-            let mut sent = false;
-            if let Some(outbound) = &mut self.outbound {
-                let mut called = false;
-                outbound(&mut frames, &mut |frames| {
-                    if !called {
-                        called = true;
-                        sent = peer.send(frames);
-                    }
-                });
+            let sent = if opens(&frames) {
+                peer.build(self.outbound.clone(), self.building.clone(), frames)
             } else {
-                sent = peer.send(&frames);
-            }
+                publish(self.outbound.as_deref(), &mut frames, |out| peer.send(out))
+            };
             if !sent {
                 self.gone(id);
             }
@@ -597,19 +644,19 @@ async fn serve_admitted<S: AsyncRead + AsyncWrite + Unpin>(
     loop {
         tokio::select! {
             _ = stopped.changed() => break,
-            line = outgoing.recv() => {
-                let Some(line) = line else {
-                    break;
+            out = outgoing.recv() => {
+                let batch = match out {
+                    None => break,
+                    Some(Out::Ready(batch)) => batch,
+                    Some(Out::Building(pending)) => tokio::select! {
+                        _ = stopped.changed() => break,
+                        built = pending => match built {
+                            Ok(batch) => batch,
+                            Err(_) => break,
+                        },
+                    },
                 };
-                let sent = tokio::select! {
-                    _ = stopped.changed() => false,
-                    sent = writer.write_all(line.text.as_bytes()) => sent.is_ok(),
-                };
-                if !sent {
-                    break;
-                }
-                waiting.fetch_sub(line.counted, Ordering::Relaxed);
-                if line.last {
+                if !write(&mut writer, &mut stopped, &waiting, batch).await {
                     break;
                 }
             }
@@ -626,4 +673,26 @@ async fn serve_admitted<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let _ = finished.send(());
     let _ = handle.0.send(Received::Gone { id }).await;
+}
+
+async fn write<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    stopped: &mut watch::Receiver<bool>,
+    waiting: &AtomicUsize,
+    lines: Vec<Line>,
+) -> bool {
+    for line in lines {
+        let sent = tokio::select! {
+            _ = stopped.changed() => false,
+            sent = writer.write_all(line.text.as_bytes()) => sent.is_ok(),
+        };
+        if !sent {
+            return false;
+        }
+        waiting.fetch_sub(line.counted, Ordering::Relaxed);
+        if line.last {
+            return false;
+        }
+    }
+    true
 }

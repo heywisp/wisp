@@ -428,15 +428,22 @@ behind adds one line with the UTC time, the reason and the waiting-line bound,
 never the line's contents. The host reopens stderr in append mode so a later
 panic cannot overwrite these lines. A clean end removes the file.
 
-`Host::with_outbound` keeps `wispd` independent of the kernel. `Host::send`
-invokes the callback synchronously for opening, replay, live and restart-drain
-batches, but not for `Shutdown::finish`'s direct `Restarting` and `Ended` controls.
+`Host::with_outbound` keeps `wispd` independent of the kernel. The callback is
+`Fn + Send + Sync`. `Host::send` runs it on the host loop, synchronously, for
+replay, live and restart-drain batches, but not for `Shutdown::finish`'s direct
+`Restarting` and `Ended` controls. A batch that opens a window runs it on a
+blocking thread, one opening at a time, so `Hello` is answered while a long view
+is scrubbed and encoded; that window's connection writes the batch before
+anything queued after it.
 Callbacks edit payloads in place or omit/replace a suppressed checklist-brief
 `ToClient::Event` (with `LogDisabled` and/or a snapshot `Rejected`), preserving
 unaffected frames' variants and order; omitting `publish` (such as on a
-suppressed `ToClient::Opened`) closes the peer. They call `publish` once for
-synchronous enqueue, holding any secret registry read guard without re-entering
-the registry or waiting for dependent work; extra calls are ignored.
+suppressed `ToClient::Opened`) closes the peer, and until it does the window
+counts as live. They call `publish` once for synchronous enqueue, holding any
+secret registry read guard without re-entering the registry or waiting for
+dependent work; extra calls are ignored. A window still being opened when the
+chat ends or restarts may be cut without `Restarting` and `Ended`, when its
+opening outlasts the shared 1 s write wait.
 
 A chat that runs inside the `wisp` process has no host, so it applies the same
 scrubbing where it hands events on: each JSONL line just before it is written
