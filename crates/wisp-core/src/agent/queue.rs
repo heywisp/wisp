@@ -11,6 +11,7 @@ use wisp_protocol::{AgentEvent, RejectKind, RequestId, RewindPoint, Secret};
 use super::Agent;
 use super::choice::{Accepted, CANCELLED, SESSION_ENDED};
 use super::settings::{Projected, Verdict};
+use super::view::UNREAD;
 use crate::endpoints::host::{
     EditOutcome, EndpointHost, Reconnected, RemoveOutcome, SAVE_WORST, SaveOutcome, check_edit,
     check_name, check_spec,
@@ -517,21 +518,10 @@ impl Agent {
     async fn finish_unboxed(&mut self, done: Done, events: &mpsc::Sender<AgentEvent>) {
         if let Done::Session { request, snapshot } = done {
             self.queue.background_in_flight = self.queue.background_in_flight.saturating_sub(1);
-            let event = snapshot.map_or_else(
-                |()| AgentEvent::refused(request, "couldn't read the session log"),
-                |event| *event,
-            );
-            let owner = self.brief_owner();
-            let agents = self.agents.clone();
-            super::send_scrubbed(
-                events,
-                event,
-                self.secret_check_home().as_deref(),
-                |target| {
-                    target.map_or_else(|| Some(owner.clone()), |path| agents.brief_owner(path))
-                },
-            )
-            .await;
+            let event =
+                snapshot.map_or_else(|()| AgentEvent::refused(request, UNREAD), |event| *event);
+            let (home, owners) = (self.secret_check_home(), self.brief_owners());
+            super::send_scrubbed_with_owners(events, event, home.as_deref(), &owners).await;
             return;
         }
         if let Done::Auth(mut event) = done {

@@ -364,8 +364,12 @@ queued or held meaning.
 A before-turn hook may hold `DescribeSession` until it finishes.
 A description captures the last completed turn's log cut and waiting inputs,
 then reads and folds the log off the agent loop when the store has an owned
-reader. Its events stop at the cut, while its input IDs cover every ID the
-agent holds when asked, including accepted inputs not yet logged.
+reader. The kernel scans the description for secrets on a blocking thread, then
+scans again on the sending task (the agent's, or the root relay's) only after a
+new secret or for a brief revision. The root relay also scans each description
+on a blocking thread. A description's events stop at the cut, while its input
+IDs cover every ID the agent holds when asked, including accepted inputs not yet
+logged.
 The input IDs also cover messages passed to the chat's agents this run.
 The host keeps all events while any description is pending. On its answer it
 omits main-agent events through the last turn already in the view, sends the

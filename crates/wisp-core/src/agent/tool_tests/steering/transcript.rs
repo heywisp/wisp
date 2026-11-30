@@ -700,11 +700,12 @@ async fn a_blocked_snapshot_is_published_only_after_its_first_brief_revision_is_
             assert!(view.events.iter().any(|event| matches!(event, AgentEvent::InputAccepted { text, .. } if text.contains(task) && text.contains("[redacted]") && !text.contains(&canary))));
             assert_resumed_brief(&rows, task, &canary).await;
         } else {
-            assert!(futures::poll!(snapshot.as_mut()).is_pending());
-            assert!(matches!(
-                received.try_recv(),
-                Ok(AgentEvent::LogDisabled { .. })
-            ));
+            let disabled = tokio::select! {
+                biased;
+                () = snapshot.as_mut() => panic!("the refusal did not wait for capacity"),
+                event = received.recv() => event,
+            };
+            assert!(matches!(disabled, Some(AgentEvent::LogDisabled { .. })));
             snapshot.await;
             assert_eq!(records(&h.store), before);
             assert!(matches!(

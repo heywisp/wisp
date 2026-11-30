@@ -29,7 +29,9 @@ use super::news::{News, StateNews, StopNews, TreeNews};
 use super::report;
 use super::state::{self, Change, Watch};
 use super::{CheckedPresets, Limits, PresetProblem, tool_off};
-use crate::agent::{self, Agent, AgentTask, Mail, send_scrubbed};
+use crate::agent::{
+    self, Agent, AgentTask, BriefOwners, Mail, send_scrubbed, send_scrubbed_with_owners,
+};
 use crate::clock::millis;
 use crate::kit::{ChildSpec, InstructionsChoice, Kit, KitError, PresetSource};
 use crate::secrets::scan::{scrub_checklist_spans, scrub_todos};
@@ -2186,8 +2188,8 @@ fn resolve_cwd(given: Option<&str>, caller: &Caller) -> Result<PathBuf, String> 
 }
 
 impl AgentsHandle {
-    pub(crate) fn brief_owner(&self, path: &AgentPath) -> Option<agent::BriefOwner> {
-        self.service.as_ref()?.brief_owner(path)
+    pub(crate) fn service(&self) -> Option<AgentsService> {
+        self.service.clone()
     }
 
     pub(crate) fn opening_replay(&self) -> bool {
@@ -2956,9 +2958,8 @@ pub fn start_root(
     let observer = service.clone();
     let home = agent.secret_check_home();
     let brief_owner = agent.brief_owner();
+    let owners = BriefOwners::new(Some(brief_owner.clone()), Some(observer.clone()));
     let forward = tokio::spawn(async move {
-        let resolve =
-            |target: Option<&AgentPath>| observer.brief_owner(target.unwrap_or(&AgentPath::root()));
         loop {
             let event = tokio::select! {
                 biased;
@@ -2970,7 +2971,7 @@ pub fn start_root(
             };
             let Some(event) = event else {
                 if let Some(report) = observer.report() {
-                    send_scrubbed(&host, report, home.as_deref(), resolve).await;
+                    send_scrubbed_with_owners(&host, report, home.as_deref(), &owners).await;
                 }
                 continue;
             };
@@ -2984,10 +2985,10 @@ pub fn start_root(
                 tree.restart_rows = None;
             } else {
                 observer.observe(&AgentPath::root(), &event);
-                send_scrubbed(&host, event, home.as_deref(), resolve).await;
+                send_scrubbed_with_owners(&host, event, home.as_deref(), &owners).await;
             }
             if recount && let Some(report) = observer.report() {
-                send_scrubbed(&host, report, home.as_deref(), resolve).await;
+                send_scrubbed_with_owners(&host, report, home.as_deref(), &owners).await;
             }
         }
     });

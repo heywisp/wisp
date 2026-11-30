@@ -1130,7 +1130,7 @@ async fn hosted_link_frames_persist_late_brief_revisions_via_brief_owners_and_ke
         .find(|event| matches!(event, AgentEvent::InputAccepted { .. }))
         .unwrap();
     service.set_test_brief_owner(path("/a"), agent.brief_owner());
-    let owners = BriefOwners::for_test(Some(root_agent.brief_owner()), Some(service.clone()));
+    let owners = BriefOwners::new(Some(root_agent.brief_owner()), Some(service.clone()));
 
     register_secrets([canary.to_owned()]);
     let todo_frame = ToClient::event(AgentEvent::TodosUpdated {
@@ -1367,7 +1367,7 @@ async fn hosted_link_frames_fail_closed_when_brief_revision_cannot_persist() {
         if mode != "missing" {
             service.set_test_brief_owner(path("/a"), agent.brief_owner());
         }
-        let owners = BriefOwners::for_test(None, Some(service));
+        let owners = BriefOwners::new(None, Some(service));
         register_secrets([canary.clone()]);
 
         let mut frames = vec![
@@ -1459,7 +1459,7 @@ async fn hosted_link_frames_fail_closed_when_brief_revision_cannot_persist() {
             let (tx, _) = mpsc::channel(4);
             let fresh_service = AgentsService::new(Arc::new(fresh_kit), fresh_tree, tx, false);
             fresh_service.set_test_brief_owner(path("/a"), fresh_agent.brief_owner());
-            let fresh_owners = BriefOwners::for_test(None, Some(fresh_service));
+            let fresh_owners = BriefOwners::new(None, Some(fresh_service));
             register_secrets([snap_canary.to_owned()]);
 
             let mut snapshot = vec![

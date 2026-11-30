@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use wisp_protocol::log::{LogEvent, LoggedInput};
 use wisp_protocol::{InputId, TextSpan};
 
-use super::{Agent, Input};
+use super::{Agent, BriefOwners, Input};
 use crate::secrets::scan::scrub_checklist_spans;
 use crate::session::{Redactions, SessionLog};
 
@@ -228,6 +228,10 @@ impl OwnerState {
 impl Agent {
     pub(crate) fn brief_owner(&self) -> BriefOwner {
         self.brief_owner.clone()
+    }
+
+    pub(crate) fn brief_owners(&self) -> BriefOwners {
+        BriefOwners::new(Some(self.brief_owner()), self.agents.service())
     }
 
     pub(super) fn set_closed(&mut self, closed: bool) {
