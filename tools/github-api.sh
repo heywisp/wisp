@@ -3,7 +3,6 @@ SLUG=$(github_slug "$(git -C "$MAIN" remote get-url origin)") || { echo "STOPPED
 P=https://api.github.com/repos/$SLUG
 GRAPHQL=https://api.github.com/graphql
 SSH_OPTIONS='ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'
-github_scrub_tokens() { unset OP_SERVICE_ACCOUNT_TOKEN GH GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; }
 field() { python3 -c 'import json,sys
 try:
  v=json.load(sys.stdin)

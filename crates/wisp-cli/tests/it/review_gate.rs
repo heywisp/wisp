@@ -8,7 +8,7 @@
 use crate::support;
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -69,7 +69,12 @@ impl Lane {
         let notes = repo.home.dir("notes");
         repo.git(&["config", "wisp.notes", &notes.display().to_string()]);
         let bin = repo.home.dir("bin");
-        symlink(WISP, bin.join("wisp")).unwrap();
+        let wrapper = bin.join("wisp");
+        let script = format!(
+            "#!/bin/sh\n[ -z \"${{GH_TOKEN+x}}${{GH+x}}\" ] || exit 99\nexec '{WISP}' \"$@\"\n"
+        );
+        fs::write(&wrapper, script).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -127,6 +132,8 @@ impl Lane {
                 .env("PATH", &self.path)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GH_TOKEN", "CANARY")
+                .env("GH", "CANARY")
                 .args(args),
             stdin,
         )

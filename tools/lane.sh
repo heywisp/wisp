@@ -1,3 +1,5 @@
+github_scrub_tokens() { unset OP_SERVICE_ACCOUNT_TOKEN GH GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; }
+github_scrub_tokens 2>/dev/null || { echo 'STOPPED: could not clear token overrides' >&2; return 1; }
 MAIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 TOOLS=$MAIN/tools
 NOTES=$(git -C "$MAIN" config --get --type=path wisp.notes) || NOTES=$MAIN/notes
