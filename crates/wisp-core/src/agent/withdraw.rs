@@ -397,6 +397,7 @@ impl Agent {
             .collect();
         let others = found.len().saturating_sub(1);
         let shell = self.toolbox.provider_of(SHELL);
+        let redactions = crate::session::read_held();
         for (slot, index, found) in found {
             let note = match &found.media_type {
                 Some(media_type) => file_note(
@@ -409,18 +410,20 @@ impl Agent {
                 ),
                 None => withdrawal_note(found.kind, &found.label, &reason),
             };
+            let note = redactions.scrub(&note);
             let item = WithdrawnAttachment {
                 call_id: found.call_id,
                 ordinal: found.ordinal,
                 kind: found.kind,
-                label: found.label,
-                reason: reason.clone(),
+                label: redactions.scrub(&found.label),
+                reason: redactions.scrub(&reason),
                 note: note.clone(),
             };
             *slot.block = ContentBlock::Text { text: note };
             saved.items.push((item, found.sha256));
             saved.pending.extend(index);
         }
+        drop(redactions);
         if saved.items.is_empty() {
             return false;
         }

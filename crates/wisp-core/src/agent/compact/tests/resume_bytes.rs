@@ -1172,6 +1172,67 @@ async fn a_tool_s_attachment_resumes_with_the_same_bytes() {
 }
 
 #[tokio::test]
+async fn a_withdrawn_files_note_resumes_with_the_same_bytes_whatever_its_target_holds() {
+    crate::session::register(&Redactions::log_only(["/v1".to_owned()]));
+    crate::session::register_secrets(["tok-9x2".to_owned()]);
+    let scratch = scratch();
+    let store = MemoryStore::default();
+    let provider = scripted(vec![
+        named_call(
+            "t1",
+            "snap",
+            json!({"name": "site/v1/mytok-9x2x.png"}),
+            1_000,
+        ),
+        image_refused(),
+        answer("Read it.", 1_100),
+        answer("Two.", 1_200),
+    ]);
+    let tools = || Toolbox::new([snap::tool()]);
+    let agent = live_agent(provider.clone(), &store, Endpoints::One)
+        .with_tools(tools(), scratch.workspace())
+        .with_platform("Linux")
+        .with_resources(None);
+    let mut live = Live::start(agent);
+    assert!(completed(&live.turn("u1", "read the picture").await));
+    let records = records(&store);
+    assert!(
+        records
+            .iter()
+            .any(|r| matches!(r.event, LogEvent::AttachmentsWithdrawn { .. }))
+    );
+    assert!(completed(&live.turn("u2", "second").await));
+    let (_, seen) = live.close().await;
+    let items = crate::agent::testing::withdrawn(&seen);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].label, "site[redacted]/my[redacted]x.png");
+    assert_eq!(
+        items[0].note,
+        "[site[redacted]/my[redacted]x.png (image/png) couldn't be processed: Could not process \
+image. It can't be read in this session.]"
+    );
+
+    let sent_resumed = scripted(vec![answer("Two.", 1_200)]);
+    let agent = resumed_with(
+        sent_resumed.clone(),
+        &store,
+        &records,
+        Endpoints::One,
+        |agent| {
+            agent
+                .with_tools(tools(), scratch.workspace())
+                .with_platform("Linux")
+                .with_resources(None)
+        },
+    )
+    .unwrap();
+    let mut again = Live::start(agent);
+    assert!(completed(&again.turn("u2", "second").await));
+    again.close().await;
+    assert_eq!(sent_resumed.body(0), provider.body(3));
+}
+
+#[tokio::test]
 async fn a_failed_first_step_after_resume_logs_no_request_entry() {
     let store = MemoryStore::default();
     let provider = three_answers();
