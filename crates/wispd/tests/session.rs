@@ -10,6 +10,8 @@ mod script;
 mod support;
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use script::{Raw, Script, WAIT, end, event, reopening, text};
@@ -1000,6 +1002,48 @@ async fn shutdown_waits_until_the_ended_frame_is_written() {
 }
 
 #[tokio::test]
+async fn hello_is_answered_and_live_events_wait_while_an_opening_is_built() {
+    let (opened, mut signal) = mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    let waits = AtomicBool::new(true);
+    let script = Script::with(SessionView::default(), 1, |session| {
+        Host::new(session).with_outbound(move |frames, publish| {
+            if matches!(frames.first(), Some(ToClient::Opened { .. }))
+                && waits.swap(false, Ordering::SeqCst)
+            {
+                opened.send(()).unwrap();
+                released.lock().unwrap().recv_timeout(WAIT).unwrap();
+            }
+            publish(frames);
+        })
+    })
+    .await;
+    let connection = script.connection(7).await;
+    let opening = tokio::spawn(async move { client::open(connection).await.unwrap() });
+    tokio::time::timeout(WAIT, signal.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let second = tokio::time::timeout(WAIT, client::connect(&script.path, 8))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(second.welcome.window);
+    script.events.send(text("during")).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while script.events.capacity() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    let mut link = opening.await.unwrap();
+    assert_eq!(event(&mut link).await, text("during"));
+}
+
+#[tokio::test]
 async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() {
     let (seen, mut batches) = mpsc::unbounded_channel();
     let omitted = ToClient::event(text("omit"));
@@ -1017,7 +1061,9 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
             if !matches!(frames, [ToClient::Welcome(_)]) {
                 seen.send(frames.to_vec()).unwrap();
             }
-            if frames != [skip.clone()] {
+            let hidden = matches!(frames.first(), Some(ToClient::Opened { view, .. })
+                if view.events.contains(&text("omit")));
+            if frames != [skip.clone()] && !hidden {
                 publish(frames);
                 publish(frames);
             }
@@ -1068,4 +1114,15 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
         None
     );
     assert_eq!(*second.ended.borrow(), Some(LinkEnd::Lost));
+
+    let connection = script.connection(8).await;
+    let third = tokio::spawn(async move { client::open(connection).await });
+    let request = script.describe().await;
+    let view = SessionView {
+        events: vec![text("omit")],
+        ..Default::default()
+    };
+    script.snapshot(request, view, vec![]).await;
+    assert!(third.await.unwrap().is_err());
+    assert_eq!(script.command().await, ClientCommand::WindowGone);
 }

@@ -1883,6 +1883,17 @@ fn registered_redaction_generation_changes_only_with_the_set() {
     assert!(after > before);
     register(&log_only);
     assert_eq!(held_generation(), after);
+    let guard = read_held();
+    let (done, finished) = std::sync::mpsc::channel();
+    let repeated = log_only.clone();
+    std::thread::spawn(move || {
+        register(&repeated);
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a repeated registration waited for the write lock");
+    drop(guard);
     let upgraded = Redactions::held_only([value.to_owned()]);
     register(&upgraded);
     assert!(held_generation() > after);
