@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -u
+[ "$#" -eq 3 ] && [ -n "$1" ] || { echo 'usage: create-mr.sh <branch> <title> <file>' >&2; exit 1; }
 BR=$1; TITLE=$2; DESC=$3
 . "$(dirname "${BASH_SOURCE[0]}")/github-api.sh" || exit 1
 GITHUB_ERROR_PREFIX='NOT OPENING:'

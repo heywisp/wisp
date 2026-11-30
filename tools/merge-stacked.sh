@@ -3,7 +3,6 @@ set -u
 IID=$1; BR=$2
 . "$(dirname "${BASH_SOURCE[0]}")/github-api.sh" || exit 1
 cd "$MAIN" || exit 1
-github_scrub_tokens 2>/dev/null || { echo "could not clear token overrides"; exit 1; }
 GIT_SSH_COMMAND="$SSH_OPTIONS" git fetch -q origin main "$BR" || { echo 'NOT MERGING: git fetch failed (network or auth); wait a minute and rerun'; exit 7; }
 CUR=$(git rev-parse "origin/$BR") || { echo "NOT MERGING: origin has no branch $BR"; exit 4; }
 MARKED=$(git rev-parse --verify -q "refs/wisp/reviewed/$BR^{commit}") || { echo "NOT MERGING: no review is marked for $BR"; exit 5; }
