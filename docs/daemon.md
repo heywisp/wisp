@@ -164,8 +164,9 @@ The local interface uses `ToDaemon` and `FromDaemon`, one JSON object per line:
 | `Open { session }` | `Linked` or `NotRunning` |
 | `Stop` | connection closes when the daemon stops |
 
-`DAEMON` versions this interface, independently of `CONTRACT`. `Hello`, `Welcome`,
-`Refused` and `Stop` have the permanent-frame fixture rule of the link below;
+`DAEMON` versions this interface, independently of `CONTRACT`. `DAEMON`'s frames
+pinned in `the_permanent_link_and_daemon_frames_match_their_fixtures`
+(`crates/wisp-protocol/tests/commands.rs`) are permanent, as for the link below;
 a client of another version can still send `Stop`. An undecodable request gets
 `Unknown`, containing none of its text. A version refusal changes nothing else.
 `Start` accepts only an absolute existing folder and a `valid_id` resume id;
@@ -222,9 +223,7 @@ sessions that are already running.
 
 One JSON object per line, encoded by `wisp_protocol::jsonl::line`. Link frames
 use `type` and an optional `data` object; all types are in `wisp_protocol::link`.
-Client frames are `Hello`, `Open`, `Command`, `End`, `EndIfWindowless` and `Restart`.
-Host frames are `Welcome`, `Refused`, `Opened`, `Event`, `Taken`, `WindowOpen`,
-`Restarting` and `Ended`.
+Client frames are `ToHost`'s variants, host frames `ToClient`'s.
 
 | Send | Receive |
 |---|---|
@@ -235,8 +234,8 @@ Host frames are `Welcome`, `Refused`, `Opened`, `Event`, `Taken`, `WindowOpen`,
 to the main agent; a window's `Command(GetReady)` is refused. A second restart
 peer gets `Rejected`. If the requesting peer leaves before the stop, the host
 cancels getting ready. Restart rows go only to that peer and the window, never
-to the replay. A window opened while finishing gets the latest row, aged since
-it was observed. These additive frames leave `CONTRACT` and `DAEMON` at 1.
+to the replay. A window opened with `Open` while finishing gets the latest row,
+aged since it was observed. These additive frames leave `CONTRACT` and `DAEMON` at 1.
 
 `Hello { contract, build }` changes nothing. `Open` takes the chat from its
 previous window, which gets `Taken`. A lost connection leaves the chat running;
@@ -244,12 +243,24 @@ only a connection that had opened it causes `WindowGone`. Probes, including a
 connection sending no frame, do not step a window out of a terminal program.
 No idle timer ends a session.
 
+`OpenLive` is for an external client that delivers a message and reads live
+events. It opens a chat that has no window, without its history. The host
+answers `OpenedLive`, or `WindowOpen` when a window already has the chat, the
+asking connection included. The connection is then the window, for commands,
+live events and `WindowGone`, until an `Open` takes it. It gets no view, state
+rows, replay, opening or the latest restart row, and the kernel is asked for no
+description; the chat's next `Open` gets one. `Open` from a live window is
+ignored, as from any window, so a client that wants the history reconnects and
+sends `Open`. An older host answers `OpenLive` with `Rejected`, and the client
+may send `Open` on the same connection.
+
 `CONTRACT` identifies the link's meanings, separately from Wisp's version and
 its executable's modification-time `build`. An incompatible contract gets
 `Refused`, but `End` still works, even without `Open`. Unknown lines are skipped
 by a client; the host answers one with `Rejected`, without any of its text.
 
-`Hello`, `Welcome`, `Refused` and `End` are permanent. Their golden fixtures
+The frames pinned in `the_permanent_link_and_daemon_frames_match_their_fixtures`
+(`crates/wisp-protocol/tests/commands.rs`) are permanent. Their golden fixtures
 pin their bytes. Re-bless a permanent frame only when the new fixture adds
 optional fields: never remove, rename or reinterpret an existing field.
 Additions elsewhere need no contract change; changed meanings do. One
@@ -322,8 +333,8 @@ use `EndpointSummary`; credentials are kinds, never values. `wisp` fills
 and a `Continued` account change; the TUI words that change from its facts.
 Every chat window maps the opening through `wisp_render::chrome::Facts::from`.
 
-The first window gets the start's `SessionView` once, including returned
-composer inputs. Each returned input carries its original id when known; a
+The first window opened with `Open`, unless an `OpenLive` came first, gets the
+start's `SessionView` once, including returned composer inputs. Each returned input carries its original id when known; a
 window that already holds it skips it. A client must not reuse the id of a
 returned message that no window has taken. Later windows get `DescribeSession`'s
 view, including returned messages no window took, current `Now`, then the state

@@ -274,7 +274,7 @@ impl Host {
                         }
                     }
                     Received::Frame { id, frame: Some(ToHost::Restart { wait }) }
-                        if self.peers.get(&id).is_some_and(|peer| peer.accepted) =>
+                        if self.accepted(id) =>
                     {
                         if self.restart.is_some_and(|peer| peer != id) {
                             self.send(id, vec![ToClient::event(AgentEvent::rejected("this chat is in another restart"))]);
@@ -396,13 +396,10 @@ impl Host {
                 };
                 self.send(id, vec![frame]);
             }
-            Some(ToHost::Open) if self.peers.get(&id).is_some_and(|peer| peer.accepted) => {
-                self.open(id)
-            }
+            Some(ToHost::Open) if self.accepted(id) => self.open(id),
+            Some(ToHost::OpenLive) if self.accepted(id) => self.open_live(id),
             Some(ToHost::Command(command))
-                if self.window == Some(id)
-                    && self.live
-                    && self.peers.get(&id).is_some_and(|peer| peer.accepted) =>
+                if self.window == Some(id) && self.live && self.accepted(id) =>
             {
                 if matches!(command, ClientCommand::GetReady { .. }) {
                     self.send(
@@ -432,6 +429,19 @@ impl Host {
         }
     }
 
+    fn accepted(&self, id: u64) -> bool {
+        self.peers.get(&id).is_some_and(|peer| peer.accepted)
+    }
+
+    fn startup(&mut self) -> Option<SessionView> {
+        std::mem::take(&mut self.first).then(|| std::mem::take(&mut self.session.view))
+    }
+
+    fn open_with(&mut self, id: u64, frames: Vec<ToClient>) {
+        self.send(id, frames);
+        self.live = self.window == Some(id);
+    }
+
     fn open(&mut self, id: u64) {
         if self.window == Some(id) {
             return;
@@ -450,10 +460,10 @@ impl Host {
         }
         self.window = Some(id);
         self.live = false;
-        if std::mem::take(&mut self.first) {
+        if let Some(view) = self.startup() {
             let mut frames = vec![ToClient::Opened {
                 opening: Box::new(self.session.opening.clone()),
-                view: std::mem::take(&mut self.session.view),
+                view,
                 now: None,
             }];
             frames.extend(
@@ -462,8 +472,7 @@ impl Host {
                     .into_iter()
                     .map(ToClient::event),
             );
-            self.send(id, frames);
-            self.live = self.window == Some(id);
+            self.open_with(id, frames);
         } else {
             let request = self.request;
             self.request.0 -= 1;
@@ -471,6 +480,16 @@ impl Host {
             self.queued
                 .push_back(ClientCommand::DescribeSession { request });
         }
+    }
+
+    fn open_live(&mut self, id: u64) {
+        if self.window.is_some() {
+            self.send(id, vec![ToClient::WindowOpen]);
+            return;
+        }
+        self.window = Some(id);
+        drop(self.startup());
+        self.open_with(id, vec![ToClient::OpenedLive]);
     }
 
     fn event(&mut self, event: AgentEvent) {
@@ -494,8 +513,7 @@ impl Host {
                         now: Some(now),
                     }];
                     frames.extend(state.into_iter().chain(replay).map(ToClient::event));
-                    self.send(id, frames);
-                    self.live = self.window == Some(id);
+                    self.open_with(id, frames);
                 } else {
                     self.gone(id);
                 }

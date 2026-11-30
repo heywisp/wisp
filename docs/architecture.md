@@ -994,8 +994,9 @@ Large payloads live in blobs. Compaction is an overlay event, never a rewrite [H
 
 Built: one host process per chat, one window at a time. `Hello` probes without
 changing a window; `Open` takes it, and the previous window gets `Taken`.
-An opening gives history through the last finished turn, current state, the
-events since that cut and then live events. Replay writes no log record or
+An `Open` gives history through the last finished turn, current state, the
+events since that cut and then live events; `OpenLive` opens without history
+(`docs/daemon.md`). Replay writes no log record or
 model request. A lost window leaves the chat working; a bound on waiting live
 lines closes a window that falls too far behind. Multi-client observation, approval broadcast and
 presence remain proposed. `docs/daemon.md` specifies the built link.

@@ -223,6 +223,10 @@ fn the_permanent_link_and_daemon_frames_match_their_fixtures() {
             build: 7,
         },
     );
+    golden("link_open", &ToHost::Open);
+    golden("link_open_live", &ToHost::OpenLive);
+    golden("link_opened_live", &ToClient::OpenedLive);
+    golden("link_window_open", &ToClient::WindowOpen);
     golden("link_end", &ToHost::End { forced: false });
     golden("link_restart", &ToHost::Restart { wait: true });
     golden("link_restarting", &ToClient::Restarting);
