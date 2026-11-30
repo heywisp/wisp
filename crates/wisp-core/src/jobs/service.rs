@@ -32,6 +32,7 @@ use super::write::{self, PipeRefusal, PipeWrite, SentEnd, TermRefusal, to_pipe_j
 use super::{Carrier, Handle, Processes, REGEX_LIMIT, Restored, StopRefusal};
 use crate::call::user::{SecretReply, UserChannel};
 use crate::call::{LineState, OutputSink};
+use crate::clock::millis;
 use wisp_tool_text::output::{INLINE_LIMIT, problem_record};
 
 pub const SEARCH_STOPPED: &str = "the search was stopped";
@@ -224,7 +225,7 @@ async fn live_info(id: Option<u32>, handle: &Handle, probe: Probe) -> JobInfo {
         full_screen,
         unread: complete.saturating_sub(live.cursor.line),
         limit_ms: live.limit_ms,
-        left_ms: left.map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX)),
+        left_ms: left.map(millis),
         size,
         keep: handle.state.log().is_some(),
         log: handle.state.log().map(|log| log.display().to_string()),
@@ -845,7 +846,7 @@ impl JobRef {
                 stop_events(&handle).await;
                 Waited::NeedsInput(HandedBack {
                     id: handle.id,
-                    quiet_ms: u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX),
+                    quiet_ms: millis(quiet),
                 })
             }
             Held::StillRunning(handle) => {

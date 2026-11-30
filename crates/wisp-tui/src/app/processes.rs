@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use wisp_protocol::{AgentEvent, AgentPath, ProcessEnd, StoppedBy, TermSize};
 use wisp_render::chrome::{ProcessRow, one_line};
+use wisp_render::motion::ms;
 use wisp_render::transcript::copy::ProcessName;
 use wisp_render::transcript::{CallCaption, Keeps, clean_line};
 
@@ -407,7 +408,7 @@ impl Processes {
                     command: p.command.clone(),
                     terminal: p.size.filter(|_| p.screen.is_some()),
                     end: p.end.as_ref().map(|(end, _)| end.clone()),
-                    clock_ms: u64::try_from(clock.as_millis()).unwrap_or(u64::MAX),
+                    clock_ms: ms(clock),
                     caption: p.caption.clone(),
                     waiting: p.waiting.is_some() && self.attached.as_ref() != Some(key),
                     restored: p.restored,

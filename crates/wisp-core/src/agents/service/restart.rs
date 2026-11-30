@@ -5,6 +5,7 @@ use wisp_protocol::{AgentEvent, RestartState, TurnOrigin, Unfinished, Unready};
 
 use super::{AgentsHandle, AgentsService, Tree};
 use crate::agents::state::Work;
+use crate::clock::millis;
 
 impl Tree {
     fn rows(&self) -> Vec<(wisp_protocol::AgentPath, Work)> {
@@ -82,7 +83,7 @@ impl AgentsService {
                 what: work.what,
                 title: work.title.clone(),
                 target: work.target.clone(),
-                running_ms: u64::try_from(work.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                running_ms: millis(work.started.elapsed()),
                 opening: work.opening,
             })
             .collect();

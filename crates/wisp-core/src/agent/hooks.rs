@@ -15,6 +15,7 @@ use wisp_protocol::{AgentEvent, ClientCommand, CompactionEngine, HookOutcome, Tu
 use super::Agent;
 use super::queue::plugin::{Asked, Reply};
 use crate::agents::endpoints::{plain, plain_setting};
+use crate::clock::millis;
 use crate::plugin::caller::At;
 use crate::plugin::commands::Commands;
 use crate::plugin::hooks::points::{
@@ -531,7 +532,7 @@ impl Agent {
                 point,
                 at,
                 outcome: HookOutcome::Cancelled,
-                ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                ms: millis(started.elapsed()),
             });
         }
         self.emit_runs(records, events).await;

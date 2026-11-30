@@ -10,6 +10,7 @@ use wisp_protocol::{
 };
 
 use super::{Agent, Failure, emit};
+use crate::clock::millis;
 use crate::pricing;
 use crate::provider::{ProviderError, ServerToolSpec, classify};
 use crate::tool::ToolSpec;
@@ -329,10 +330,6 @@ pub(super) enum AfterFailure {
     Cancelled,
     Stopped,
     GiveUp(GaveUp),
-}
-
-pub(super) fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn retry_reason(error: &ProviderError) -> String {

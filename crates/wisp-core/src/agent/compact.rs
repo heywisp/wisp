@@ -28,6 +28,7 @@ use super::sections::{HeadTexts, Room};
 use super::{
     Agent, Failure, Pending, Streamed, TurnTrack, add_usage, check_layout, emit, translate,
 };
+use crate::clock::millis;
 use crate::context::{Appended, SUMMARY_TOKENS_ESTIMATE, blocks_tokens, fork_request, text_tokens};
 use crate::plugin::hooks::points::COMPACTION_HEAD;
 use crate::provider::{
@@ -1799,8 +1800,7 @@ impl Agent {
                 list_usd: install.list_usd,
                 model: install.model,
                 lower_bound: install.lower_bound,
-                duration_ms: u64::try_from(install.started.elapsed().as_millis())
-                    .unwrap_or(u64::MAX),
+                duration_ms: millis(install.started.elapsed()),
             };
             return self.install_leading(leading, events).await.0;
         }
@@ -1863,7 +1863,7 @@ impl Agent {
             list_usd: install.list_usd,
             model: install.model,
             lower_bound: install.lower_bound,
-            duration_ms: u64::try_from(install.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            duration_ms: millis(install.started.elapsed()),
             switch: install.origin.switch,
             placement: Placement::Head,
             cut: None,

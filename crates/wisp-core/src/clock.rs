@@ -1,5 +1,11 @@
+use std::time::Duration;
+
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+
+pub(crate) fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;
@@ -109,5 +115,18 @@ impl Clock for ShiftedClock {
 
     fn local_zone(&self) -> Option<TimeZone> {
         self.zone.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::millis;
+
+    #[test]
+    fn millis_saturates() {
+        assert_eq!(millis(Duration::from_millis(1500)), 1500);
+        assert_eq!(millis(Duration::MAX), u64::MAX);
     }
 }

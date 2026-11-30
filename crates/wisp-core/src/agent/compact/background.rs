@@ -24,6 +24,7 @@ use crate::agent::epoch::PrefixKey;
 use crate::agent::retry::{Decision, RetryPolicy, RetryState, decide};
 use crate::agent::side::{Landed, Replies, Watch};
 use crate::agent::{Agent, Pending, check_layout, emit};
+use crate::clock::millis;
 use crate::context::{background_point_warning, blocks_tokens};
 use crate::lanes::{Lanes, Pass};
 use crate::plugin::caller::At;
@@ -625,8 +626,7 @@ impl Agent {
             cost_usd: cost.map(|c| c.turn_usd),
             list_usd: charged.list_usd,
             model: charged.model,
-            duration_ms: u64::try_from(precompute.started.elapsed().as_millis())
-                .unwrap_or(u64::MAX),
+            duration_ms: millis(precompute.started.elapsed()),
             lower_bound: charged.lower_bound,
         };
         self.log(events, record).await;
@@ -1177,8 +1177,7 @@ impl Agent {
             list_usd: None,
             model: None,
             lower_bound: false,
-            duration_ms: u64::try_from(ready.precompute.started.elapsed().as_millis())
-                .unwrap_or(u64::MAX),
+            duration_ms: millis(ready.precompute.started.elapsed()),
         };
         let (after, summary) = self.install_leading(leading, events).await;
         let event = AgentEvent::Compacted {
