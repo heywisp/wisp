@@ -1,6 +1,7 @@
 mod count;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
@@ -64,7 +65,12 @@ pub(super) fn used_of(usage: &Usage, iterations: &[Iteration]) -> u64 {
         .map_or_else(|| usage.prompt_tokens(), |i| i.usage.prompt_tokens())
 }
 
-fn call_label(name: &str, input: &Value, held: &crate::session::Redactions) -> String {
+fn call_label(
+    name: &str,
+    input: &Value,
+    held: &crate::session::Redactions,
+    is_safe: impl Fn(&str) -> bool,
+) -> Option<String> {
     let first = match input {
         Value::Object(map) => map.values().find_map(Value::as_str),
         _ => None,
@@ -74,7 +80,7 @@ fn call_label(name: &str, input: &Value, held: &crate::session::Redactions) -> S
         .as_deref()
         .and_then(|text| text.lines().map(str::trim).find(|l| !l.is_empty()))
         .unwrap_or(name);
-    cut_chars(line, LABEL_MAX)
+    is_safe(line).then(|| cut_chars(line, LABEL_MAX))
 }
 
 #[derive(Default)]
@@ -278,7 +284,7 @@ impl Agent {
         (resolved.window.map(|w| w.tokens), point)
     }
 
-    fn label(&self, id: &str, held: &crate::session::Redactions) -> String {
+    fn label(&self, id: &str, held: &crate::session::Redactions, home: Option<&Path>) -> String {
         self.history
             .iter()
             .rev()
@@ -289,7 +295,14 @@ impl Agent {
                     name,
                     input,
                     ..
-                } if call == id => Some(call_label(name, input, held)),
+                } if call == id => Some(
+                    call_label(name, input, held, |line| {
+                        crate::tool::display_text_is_safe_with_held(line, home, held)
+                    })
+                    .unwrap_or_else(|| {
+                        cut_chars(&self.shown_target(call, name, input, held), LABEL_MAX)
+                    }),
+                ),
                 _ => None,
             })
             .unwrap_or_else(|| id.to_owned())
@@ -351,7 +364,12 @@ impl Agent {
                             }
                             ContentBlock::Media { .. } => {
                                 let target = self.call_target(tool_use_id).unwrap_or_else(|| {
-                                    self.label(tool_use_id, &crate::session::held())
+                                    let home = self.secret_check_home();
+                                    self.label(
+                                        tool_use_id,
+                                        &crate::session::held(),
+                                        home.as_deref(),
+                                    )
                                 });
                                 tally.file(target, turn);
                             }
@@ -446,8 +464,9 @@ impl Agent {
             .sort_by_key(|item| std::cmp::Reverse(item.tokens));
         tally.results.truncate(TOOL_RESULT_ITEMS);
         let held = crate::session::held();
+        let home = self.secret_check_home();
         for item in &mut tally.results {
-            item.name = self.label(&item.name, &held);
+            item.name = self.label(&item.name, &held, home.as_deref());
         }
         let replies = row(Category::Replies, tally.replies, vec![]).map(|mut r| {
             if !tally.replies_estimated {

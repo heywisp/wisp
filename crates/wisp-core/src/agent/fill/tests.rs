@@ -202,13 +202,21 @@ fn a_tool_label_is_its_first_string_input() {
         "CANARYLabelSecretKey".to_owned(),
         "CANARYWrapped\nSecretKey".to_owned(),
     ]);
-    let label =
-        |command: &str| call_label("shell", &serde_json::json!({"command": command}), &held);
+    let home = std::path::Path::new("/srv/CANARY-label-home");
+    let safe = |line: &str| crate::tool::display_text_is_safe_with_held(line, Some(home), &held);
+    let input = |command: &str| serde_json::json!({"command": command});
+    let shown = |command: &str| call_label("shell", &input(command), &held, safe);
+    let label = |command: &str| shown(command).unwrap();
     assert_eq!(label("cargo test\nmore"), "cargo test");
     assert_eq!(
-        call_label("shell", &serde_json::json!({"n": 1}), &held),
-        "shell"
+        call_label("shell", &serde_json::json!({"n": 1}), &held, safe).as_deref(),
+        Some("shell")
     );
+    let email = ["CANARYbeta", "other.invalid"].join("@");
+    assert_eq!(shown("curl sk-ant-api03-CANARY-label-token-fixture"), None);
+    assert_eq!(shown(&format!("mail {email}\nmore")), None);
+    assert_eq!(shown("cat /srv/CANARY-label-home/inc"), None);
+    assert_eq!(shown("cat /home/CANARY/work"), None);
     assert_eq!(
         label("curl CANARYLabelSecretKey -v\nmore"),
         "curl [redacted] -v"
@@ -235,6 +243,7 @@ async fn a_report_masks_held_keys_in_tool_labels_early_late_and_cut() {
         format!("{pad}{early} tail"),
         format!("curl -H 'Authorization: {late}' https://example.invalid"),
         format!("{pad}{late} tail"),
+        "curl sk-ant-api03-CANARY-label-token-fixture".to_owned(),
     ]
     .into_iter()
     .enumerate()
@@ -273,8 +282,10 @@ async fn a_report_masks_held_keys_in_tool_labels_early_late_and_cut() {
         .flat_map(|c| &c.items)
         .map(|item| item.name.as_str())
         .collect();
-    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(names.len(), 5, "{names:?}");
     assert!(!names.join("\n").contains("CANARYE"), "{names:?}");
+    assert!(names.contains(&"{command}"), "{names:?}");
+    assert!(!names.join("\n").contains("sk-ant"), "{names:?}");
     assert!(names.contains(&"curl -H 'Authorization: [redacted]' https://example.invalid"));
 
     register_secrets([late.to_owned()]);
