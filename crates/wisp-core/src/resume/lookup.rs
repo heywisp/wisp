@@ -13,7 +13,9 @@ use wisp_protocol::log::{LogEvent, LogRecord};
 use super::{lookup_records, turns_seen};
 use crate::endpoints::goes::shown;
 use crate::runtime::in_parallel;
-use crate::session::{JsonlStore, Line, SessionStore, Stamp, newer, read_lines_where, short_id};
+use crate::session::{
+    JsonlStore, Line, SessionStore, Stamp, data_of, newer, read_lines_where, short_id,
+};
 
 pub(super) const LISTED: [&str; 13] = [
     "session_started",
@@ -403,10 +405,7 @@ fn chat(
         Err(e) => return Some(Err((short_id(id).to_owned(), e.to_string()))),
     };
     let hosted = open_elsewhere
-        && store
-            .dir()
-            .parent()
-            .is_some_and(|data| wisp_protocol::link::socket(data, id).exists());
+        && data_of(store.dir()).is_some_and(|data| wisp_protocol::link::socket(data, id).exists());
     if let Some((_, known)) = seen
         .get(&store.path(id))
         .filter(|(known, _)| Some(*known) == *stamp)

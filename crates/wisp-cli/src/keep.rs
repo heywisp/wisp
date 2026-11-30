@@ -167,8 +167,7 @@ pub(super) fn unavailable(path: &Path, error: &io::Error) -> String {
 }
 
 pub(super) fn data() -> Option<PathBuf> {
-    wisp_core::session::JsonlStore::default_dir(xdg_data_home(), home_dir())
-        .and_then(|dir| dir.parent().map(Path::to_owned))
+    wisp_core::session::JsonlStore::default_data_dir(xdg_data_home(), home_dir())
 }
 
 pub(super) fn wanted(args: &Args, log: bool) -> Result<PathBuf, String> {
