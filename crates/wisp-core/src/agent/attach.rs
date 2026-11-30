@@ -152,7 +152,9 @@ impl Agent {
         input: &Value,
         held: &crate::session::Redactions,
     ) -> String {
-        crate::tool::scrub_held_text(&self.target_of(call_id, name, input), held).into_owned()
+        let mut target = self.target_of(call_id, name, input);
+        crate::tool::scrub_held_in_place(&mut target, held);
+        target
     }
 
     pub(super) fn call_target(&self, call_id: &str) -> Option<String> {

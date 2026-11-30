@@ -399,6 +399,48 @@ async fn hook_input_audit_scrubs_unregistered_nested_keys_and_values_without_cha
 }
 
 #[tokio::test]
+async fn a_hook_result_cut_through_a_held_key_is_redacted_in_events_and_log() {
+    const KEY: &str = "CANARY-held-cut-hook-credential";
+    crate::session::register_secrets([KEY.to_owned()]);
+    let env = Env::new("hook-cut-result");
+    let provider = scripted(vec![uses(&[echo("c1", "plain")]), done("ok")]);
+    let store = MemoryStore::default();
+    let calls = Calls::default();
+    let cut = format!("{}\u{2026}", &KEY[..16]);
+    let script: HookScript = Arc::new(move |_, _, _| {
+        let reply = Reply::Rewrite(cut.clone());
+        Box::pin(async move { reply })
+    });
+    let mut agent = with_test_hooks(
+        logged(provider, &env, &store),
+        one("after-tool", script, &calls),
+    );
+    let (_, events) = turn(&mut agent, "go").await;
+    let live = applied(&events);
+    assert!(matches!(
+        &live[..],
+        [(_, HookChange::Result { after, .. })] if after.as_str() == crate::session::REDACTED
+    ));
+    let records = records(&store);
+    let logged = pick!(&records, LogRecord { event: LogEvent::HookApplied { hook, change, .. }, .. } => (hook.clone(), change.clone()));
+    assert_eq!(logged, live);
+}
+
+#[test]
+fn hook_prose_keeps_a_held_prefix_cut_and_rechecks_the_key() {
+    use crate::session::{HookAudit, REDACTED, Redactions};
+
+    const KEY: &str = "CANARY-held-cut-prose-credential";
+    let held = Redactions::new([KEY.to_owned()]);
+    let cut = format!("see {}\u{2026} for more", &KEY[..16]);
+    let split = format!("see {}\u{200B}{} for more", &KEY[..10], &KEY[10..]);
+    let (mut before, mut after) = (cut.clone(), split);
+    HookAudit::Held(Some(&mut before), &mut after).scrub(None, &held);
+    assert_eq!(before, cut);
+    assert_eq!(after, REDACTED);
+}
+
+#[tokio::test]
 async fn an_invalid_rewrite_is_the_calls_invalid_input_naming_the_hook() {
     let env = Env::new("hook-invalid");
     let provider = scripted(vec![uses(&[echo("c1", "A")]), done("ok")]);

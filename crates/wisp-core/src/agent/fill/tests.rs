@@ -228,6 +228,21 @@ fn a_tool_label_is_its_first_string_input() {
     assert!(!cut.contains("CANARY"));
 }
 
+#[test]
+fn a_recorded_target_cut_through_a_late_key_shows_redacted() {
+    let late = "CANARYLateTargetKeyOne";
+    let held = crate::session::Redactions::new([late.to_owned()]);
+    let mut agent = Agent::new(Mock::new(), default_session());
+    agent
+        .targets
+        .insert("t1".into(), format!("curl {}\u{2026}", &late[..12]));
+    agent.targets.insert("t2".into(), "curl -v".into());
+    let input = serde_json::json!({"command": "curl"});
+    let shown = |id: &str| agent.shown_target(id, "shell", &input, &held);
+    assert_eq!(shown("t1"), crate::session::REDACTED);
+    assert_eq!(shown("t2"), "curl -v");
+}
+
 #[tokio::test]
 async fn a_report_masks_held_keys_in_tool_labels_early_late_and_cut() {
     use wisp_protocol::link::ToClient;
