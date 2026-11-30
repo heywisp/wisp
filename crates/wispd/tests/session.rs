@@ -98,6 +98,44 @@ async fn a_second_window_takes_the_chat_without_resetting_its_live_state() {
 }
 
 #[tokio::test]
+async fn a_live_window_skips_the_history_and_never_takes_another_window() {
+    let mut script = Script::new().await;
+    let cancel = ToHost::Command(ClientCommand::Cancel);
+    let mut window = script.hello().await;
+    window.send(&ToHost::OpenLive).await;
+    assert_eq!(window.next::<ToClient>().await, ToClient::OpenedLive);
+    window.send(&cancel).await;
+    assert_eq!(script.command().await, ClientCommand::Cancel);
+    script.events.send(text("live")).await.unwrap();
+    assert_eq!(
+        window.next::<ToClient>().await,
+        ToClient::event(text("live"))
+    );
+    let mut second = script.hello().await;
+    second.send(&ToHost::OpenLive).await;
+    assert_eq!(second.next::<ToClient>().await, ToClient::WindowOpen);
+    second.send(&cancel).await;
+    let rejected = second.next::<ToClient>().await;
+    assert!(
+        matches!(&rejected, ToClient::Event(event) if matches!(event.as_ref(), AgentEvent::Rejected { .. }))
+    );
+    window.send(&ToHost::OpenLive).await;
+    assert_eq!(window.next::<ToClient>().await, ToClient::WindowOpen);
+    window.send(&cancel).await;
+    assert_eq!(script.command().await, ClientCommand::Cancel);
+    let (opening, _) = reopening(&script).await;
+    assert_eq!(window.next::<ToClient>().await, ToClient::Taken);
+    assert_eq!(script.command().await, ClientCommand::WindowGone);
+    let request = script.describe().await;
+    script
+        .snapshot(request, SessionView::default(), vec![])
+        .await;
+    let mut link = opening.await.unwrap();
+    assert!(link.opening.start.is_none());
+    script.close(&mut link, false).await;
+}
+
+#[tokio::test]
 async fn hello_and_a_frameless_probe_do_not_take_a_window_or_step_it_out_of_a_terminal() {
     let mut script = Script::new().await;
     let mut link = script.open().await;

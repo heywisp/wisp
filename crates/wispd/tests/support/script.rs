@@ -138,7 +138,7 @@ impl Script {
         client::open(self.connection(7).await).await.unwrap()
     }
 
-    pub(crate) async fn window(&self) -> Raw {
+    pub(crate) async fn hello(&self) -> Raw {
         let mut raw = Raw::connect(&self.path).await;
         raw.send(&ToHost::Hello {
             contract: CONTRACT,
@@ -146,6 +146,11 @@ impl Script {
         })
         .await;
         assert!(matches!(raw.next::<ToClient>().await, ToClient::Welcome(_)));
+        raw
+    }
+
+    pub(crate) async fn window(&self) -> Raw {
+        let mut raw = self.hello().await;
         raw.send(&ToHost::Open).await;
         assert!(matches!(
             raw.next::<ToClient>().await,

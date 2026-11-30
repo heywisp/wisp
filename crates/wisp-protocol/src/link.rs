@@ -16,6 +16,7 @@ pub const REQUEST_RANGE: u64 = 1 << 32;
 pub enum ToHost {
     Hello { contract: u32, build: u64 },
     Open,
+    OpenLive,
     Command(ClientCommand),
     End { forced: bool },
     EndIfWindowless,
@@ -48,6 +49,7 @@ pub enum ToClient {
         view: SessionView,
         now: Option<Now>,
     },
+    OpenedLive,
     Event(Box<AgentEvent>),
     Taken,
     WindowOpen,

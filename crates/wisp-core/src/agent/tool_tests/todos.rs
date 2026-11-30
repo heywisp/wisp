@@ -712,6 +712,7 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
         },
         opened(vec![checklist(vec![]), brief(canary, canary, false)]),
         ToClient::event(delta.clone()),
+        ToClient::OpenedLive,
         ToClient::Taken,
         ToClient::WindowOpen,
         ToClient::Restarting,
