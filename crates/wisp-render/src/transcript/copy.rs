@@ -1531,6 +1531,8 @@ pub const YOU_LOOKED_AT: &str = "You looked at";
 pub const WITHOUT_TYPING: &str = "without typing";
 pub const DECLINED_TAKE_OVER: &str = "Declined to take over";
 pub const ANSWER_ENDED_FIRST: &str = "ended first";
+pub const UNNAMED_TOOL: &str = "tool";
+pub const HIDDEN_TARGET: &str = "(details hidden)";
 
 pub fn screen_keys(attachable: bool) -> Vec<KeyHint> {
     let mut keys = Vec::new();

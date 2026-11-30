@@ -1566,7 +1566,8 @@ fn fallback_display_and_renderer_brace_corroboration_stay_in_agreement() {
     );
     assert_eq!(display.target, "{}");
     for rows in &rendered {
-        assert!(rows.contains("Used tool {}"), "{rows}");
+        assert!(rows.contains("Used tool (details hidden)"), "{rows}");
+        assert!(!rows.contains("tool {}"), "{rows}");
         for forbidden in ["user@", "example.invalid"] {
             assert!(!rows.contains(forbidden), "{forbidden}: {rows}");
         }
@@ -1686,7 +1687,8 @@ fn fallback_display_and_renderer_brace_corroboration_stay_in_agreement() {
         serde_json::Value::Null,
         raw_display("user\u{200B}@example.invalid", "{}"),
     ) {
-        assert!(rows.contains("Used tool {}"), "{rows}");
+        assert!(rows.contains("Used tool (details hidden)"), "{rows}");
+        assert!(!rows.contains("tool {}"), "{rows}");
         for forbidden in ["user@", "example.invalid"] {
             assert!(!rows.contains(forbidden), "{forbidden}: {rows}");
         }

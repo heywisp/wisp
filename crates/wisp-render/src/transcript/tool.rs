@@ -441,7 +441,7 @@ fn clean_display(display: &ToolDisplay, input: &Value) -> CleanDisplay {
                     name: if sanitized == *name {
                         sanitized
                     } else {
-                        "tool".to_owned()
+                        copy::UNNAMED_TOOL.to_owned()
                     },
                 }
             }
@@ -726,13 +726,18 @@ impl ToolCell {
     ) {
         self.name = one_line(tool);
         self.call_id = Some(call_id.to_owned());
-        let cleaned = clean_display(display, input);
+        let mut cleaned = clean_display(display, input);
         let input = if matches!(cleaned.action, ToolAction::Other { .. }) && cleaned.target == "{}"
         {
             &Value::Null
         } else {
             input
         };
+        if cleaned.target == "{}"
+            && matches!(&cleaned.action, ToolAction::Other { name } if name == copy::UNNAMED_TOOL)
+        {
+            cleaned.target = copy::HIDDEN_TARGET.to_owned();
+        }
         self.diff = display.view.as_ref().and_then(DiffBody::of).map(Box::new);
         self.process = display
             .view
