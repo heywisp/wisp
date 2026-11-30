@@ -48,17 +48,16 @@ impl Agent {
             .await;
             return;
         };
-        if !matches!(command, AuthCommand::Logout { gone: true, .. })
-            && let Some((_, true)) = host.auth_alias(&command)
+        if matches!(command, AuthCommand::Logout { .. }) {
+            return self.logout(host, command, events).await;
+        }
+        if let Some((_, true)) = host.auth_alias(&command)
             && !self.busy()
             && let Err(message) = self.apply_pending_binding()
         {
             self.auth_refused(command.request(), AuthFailureKind::Busy, message, events)
                 .await;
             return;
-        }
-        if matches!(command, AuthCommand::Logout { .. }) {
-            return self.logout(host, command, events).await;
         }
         self.queue.auth(host, command);
     }
@@ -819,6 +818,13 @@ impl Agent {
                     CHOICE_CHANGED.to_owned(),
                     events,
                 )
+                .await;
+        }
+        if !self.busy()
+            && let Err(message) = self.apply_pending_binding()
+        {
+            return self
+                .auth_refused(request, AuthFailureKind::Busy, message, events)
                 .await;
         }
         let selected = (confirmed || chat.is_some()).then_some(follow.as_slice());
@@ -1637,7 +1643,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preview_logout_does_not_settle_a_pending_root_or_call_auth() {
+    async fn a_sign_out_that_does_not_go_ahead_keeps_a_pending_root() {
         let host = AuthHost::new();
         host.load("plan");
         let connected = host.catalog.connect("/").unwrap();
@@ -1649,28 +1655,35 @@ mod tests {
         let mut pending = agent.session_pair();
         pending.endpoint = endpoint;
         agent.set_pending(Some(pending));
-        for (request, idle) in [(RequestId(10), true), (RequestId(11), false)] {
-            let command = ClientCommand::SubscriptionAuth {
-                command: AuthCommand::PreviewLogout {
-                    request,
-                    names: vec!["plan".into()],
-                },
+        agent.sync_catalog(&events).await;
+        while received.try_recv().is_ok() {}
+        for (first, idle) in [(10, true), (20, false)] {
+            let preview = AuthCommand::PreviewLogout {
+                request: RequestId(first),
+                names: vec!["plan".into()],
             };
-            if idle {
-                agent.idle_command(command, &events).await;
-            } else {
-                agent.on_command(Some(command), &events).await;
+            let logout = crate::endpoints::testing::logout(first + 1, "plan");
+            for command in [preview, logout] {
+                let request = command.request();
+                let command = ClientCommand::SubscriptionAuth { command };
+                if idle {
+                    agent.idle_command(command, &events).await;
+                } else {
+                    agent.on_command(Some(command), &events).await;
+                }
+                let AgentEvent::SubscriptionAuth { event } = received.recv().await.unwrap() else {
+                    panic!("expected sign-out response")
+                };
+                assert_eq!(event.request, request);
+                assert!(matches!(event.outcome, AuthOutcome::LogoutNeeds { .. }));
+                assert_eq!(agent.endpoint_name(), "env");
+                assert_eq!(agent.next_endpoint(), endpoint);
+                assert!(agent.settings.pending.is_some());
+                assert!(agent.signing_out.is_none());
+                assert!(host.calls.lock().unwrap().is_empty());
+                assert!(host.catalog.view().ready.iter().any(|c| c.name == "plan"));
+                assert!(received.try_recv().is_err());
             }
-            let AgentEvent::SubscriptionAuth { event } = received.recv().await.unwrap() else {
-                panic!("expected preview response")
-            };
-            assert_eq!(event.request, request);
-            assert!(matches!(event.outcome, AuthOutcome::LogoutNeeds { .. }));
-            assert_eq!(agent.endpoint_name(), "env");
-            assert_eq!(agent.next_endpoint(), endpoint);
-            assert!(host.calls.lock().unwrap().is_empty());
-            assert!(host.catalog.view().ready.iter().any(|c| c.name == "plan"));
-            assert!(received.try_recv().is_err());
         }
     }
 
