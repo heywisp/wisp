@@ -7105,7 +7105,7 @@ enum SensitiveEvent<'a> {
         spans: &'a mut Vec<TextSpan>,
     },
     ToolCall {
-        tool: &'a str,
+        tool: &'a mut String,
         input: &'a mut Value,
         display: &'a mut wisp_protocol::ToolDisplay,
         refused: bool,
@@ -7205,6 +7205,10 @@ fn visit_sensitive_event<'a>(
             display,
             refused: *refused,
         }),
+        AgentEvent::BlockStarted {
+            kind: BlockKind::ToolUse { name, .. },
+            ..
+        } => visit(SensitiveEvent::HeldText(name)),
         AgentEvent::Restart { open, .. } => open
             .iter_mut()
             .flat_map(|row| row.title.iter_mut().chain([&mut row.target]))

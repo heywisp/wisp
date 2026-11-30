@@ -3009,6 +3009,74 @@ async fn refused_braced_empty_with_clipped_title_and_verbs_scrubs_on_backpressur
 }
 
 #[test]
+fn with_scrubbed_link_frames_masks_a_held_value_in_a_tool_name_and_keeps_real_names() {
+    use wisp_protocol::link::ToClient;
+    use wisp_protocol::{AgentPath, BlockKind};
+
+    use crate::agent::with_scrubbed_link_frames;
+    use crate::session::register_secrets;
+
+    fn name_of(event: &AgentEvent) -> String {
+        match event {
+            AgentEvent::ToolCallRequested { tool, .. } => tool.clone(),
+            AgentEvent::BlockStarted {
+                kind: BlockKind::ToolUse { name, .. },
+                ..
+            } => name.clone(),
+            AgentEvent::Agent { event, .. } => name_of(event),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    let canary = "CANARYHeldValueInALinkedToolName";
+    register_secrets([canary.to_owned()]);
+    let invented = format!("run_{canary}");
+    let requested = |tool: &str, refused: bool| AgentEvent::ToolCallRequested {
+        step: 1,
+        block: 0,
+        call_id: "c1".to_owned(),
+        tool: tool.to_owned(),
+        input: json!({"k": 1}),
+        display: crate::tool::fallback_display(tool, &json!({"k": 1})),
+        refused,
+    };
+    let started = |name: &str| AgentEvent::BlockStarted {
+        index: 0,
+        kind: BlockKind::ToolUse {
+            name: name.to_owned(),
+            writing: None,
+        },
+    };
+    let mut frames = [
+        ToClient::event(requested(&invented, false)),
+        ToClient::event(requested(&invented, true)),
+        ToClient::event(started(&invented)),
+        ToClient::event(AgentEvent::Agent {
+            agent: AgentPath::new("/worker"),
+            event: Box::new(started(&invented)),
+        }),
+        ToClient::event(requested("bash", false)),
+        ToClient::event(started("bash")),
+    ];
+    with_scrubbed_link_frames(&mut frames, None, None, |frames| {
+        let json = serde_json::to_string(frames).unwrap();
+        assert!(!json.contains(canary), "{json}");
+        let names: Vec<_> = frames
+            .iter()
+            .map(|frame| match frame {
+                ToClient::Event(event) => name_of(event),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        for name in &names[..4] {
+            assert!(name.contains(crate::session::REDACTED), "{name}");
+        }
+        assert_eq!(&names[4..], ["bash", "bash"]);
+    })
+    .unwrap();
+}
+
+#[test]
 fn with_scrubbed_link_frames_scrubs_refused_read_write_and_empty_held_identities_while_preserving_benign()
  {
     use wisp_protocol::link::ToClient;

@@ -329,13 +329,13 @@ pub(crate) fn redact_display(display: &mut wisp_protocol::ToolDisplay, held: &Re
 }
 
 fn call(
-    tool: &str,
+    tool: &mut String,
     input: &mut Value,
     display: &mut wisp_protocol::ToolDisplay,
     refused: bool,
     redactions: &Scrub<'_>,
 ) {
-    let send = tool == wisp_protocol::agents::SEND_MESSAGE;
+    let send = tool.as_str() == wisp_protocol::agents::SEND_MESSAGE;
     let to = send.then(|| input.get("to").cloned()).flatten();
     let keep_code = !refused
         && !redactions.held.is_empty()

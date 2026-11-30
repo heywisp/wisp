@@ -1629,6 +1629,37 @@ fn transcript_scrubs_starting_brief_checklist_spans_fails_closed_and_prefers_rev
 }
 
 #[test]
+fn replay_masks_a_held_value_in_a_tool_name_and_keeps_real_names() {
+    const HELD: &str = "CANARYReplayToolNameSecret";
+    crate::session::register_secrets([HELD.to_owned()]);
+    let mut log = opening(1, "tui-1", "hi");
+    let tools = [format!("run_{HELD}"), "bash".to_owned()];
+    for (block, tool) in tools.into_iter().enumerate() {
+        log.push(LogEvent::ToolCallRequested {
+            turn: 1,
+            step: 1,
+            block,
+            call_id: format!("c{block}"),
+            display: crate::tool::fallback_display("bash", &json!({})),
+            tool,
+            input: json!({}),
+            refused: false,
+        });
+    }
+    let names: Vec<_> = transcript(&records(log), &Toolbox::default(), None)
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallRequested { tool, .. } => Some(tool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(!names[0].contains(HELD), "{names:?}");
+    assert!(names[0].contains(crate::session::REDACTED), "{names:?}");
+    assert_eq!(names[1], "bash");
+}
+
+#[test]
 fn replay_scrubs_clipped_tool_call_display_when_secret_is_held() {
     use wisp_protocol::{OutputKind, ToolAction, ToolDisplay, ToolPurpose};
 

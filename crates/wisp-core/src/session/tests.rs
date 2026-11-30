@@ -891,7 +891,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
             "status": "error", "kind": "other", "message": secret, "usage": null, "cost": null,
             "detail": detail, "offer": {"retry": true, "switch": false, "focus": "retry", "suggest": secret}
         }})),
-        ("tool_call_requested", json!({"input": {(secret): secret}, "display": {
+        ("tool_call_requested", json!({"tool": secret, "input": {(secret): secret}, "display": {
             "action": {"type": "other", "name": secret},
             "verbs": {"doing": secret, "done": secret, "failed": secret},
             "target": secret, "title": secret, "output": {"type": "code", "lang": secret},

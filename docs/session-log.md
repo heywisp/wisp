@@ -548,7 +548,7 @@ or Rust's `\u{…}` is caught too, nested up to four escape levels deep. A value
 non-whitespace Unicode characters to be masked; shorter values are left as-is,
 including their debug-escaped forms. Everyday values of three or more characters
 can still mask matching content. Record tags, enum values, structural wire keys,
-hashes, replay or pairing identifiers (such as call IDs and agent paths), tool,
+hashes, replay or pairing identifiers (such as call IDs and agent paths),
 plugin, hook and hook-point names, versions and timestamps are never scrubbed.
 In opaque JSON payloads, string values and object keys are scrubbed. Unchanged keys
 keep their names; colliding redacted keys get deterministic numbered suffixes.
@@ -619,6 +619,16 @@ viewed display that still holds a match afterwards (spelled apart by a zero-widt
 character, say) shows `{}` with no view, in the event and in the record.
 `message_committed` keeps the `tool_use` as the model sent it, and the tool
 runs with that input, so neither changes.
+
+The names of tool calls are names the model chose, so they are scrubbed: the
+`tool` field in the `tool_call_requested` event, record and replay, and the name
+in the event that starts a `tool_use` block, which is never logged or replayed
+and so is masked in the event only. A held value of 20 characters or more, in
+any spelling, and a shorter kept value only as a whole token, is replaced with
+`[redacted]`. A log-only value of three characters or more never masks a name by
+itself; once a held value matches, the scrub masks the log-only values in the
+same name too. `message_committed` keeps the name as the model sent it, and the
+call runs under that name, so neither changes.
 
 A native item's replay identity is one of the hashes that are never scrubbed: an
 unsalted SHA-256 over the account's whole URL, path included, a label, and its API key
