@@ -6,6 +6,7 @@ use wisp_protocol::{Ends, Fact, KEY_MAX, Secret, SecretRequestEnd};
 
 use super::attaching::{asking, background_terminal, logged, tool_text};
 use super::*;
+use crate::agent::testing::{script, texts, thinking};
 use crate::test_guard::has_ctty;
 
 const SECRET: &str = "hunter2-CANARY-0001";
@@ -423,6 +424,7 @@ const TWENTY: &str = "CANARY-twenty-chars!";
 const NEVER: &str = "CANARY-never-sent-value-0005";
 const SAID: &str =
     "I kept CANARY-seen-secret-value-0001 and CANARY-sent-by-command-value-0002 as CANARY-sent…";
+const MULLED: &str = "CANARY-signature-0006";
 const SHORT: &str = "CANARYSHORT";
 const PIN: &str = "CANARYPIN";
 const PIN_WORD: &str = "myCANARYPINcode";
@@ -540,6 +542,15 @@ async fn a_seen_secret_is_hidden_from_then_on_with_a_warning() {
     }
 }
 
+fn split_reply() -> Step {
+    let cut = SAID.find(SEEN).unwrap() + 10;
+    let thought = thinking(0, &format!("I weighed {SEEN}"), MULLED);
+    let mut reply = script(&[], StopReason::EndTurn);
+    let said = texts(1, &[&SAID[..cut], &SAID[cut..]]);
+    reply.splice(2..2, thought.into_iter().chain(said));
+    Step::from(reply)
+}
+
 fn history_of(records: &[LogRecord]) -> Vec<Message> {
     rebuild_history(records.iter().map(|r| &r.event), no_images)
         .unwrap()
@@ -551,12 +562,29 @@ async fn a_resumed_chat_hides_a_marked_secret_and_sends_the_same_request() {
     if !have_bash() {
         return;
     }
-    let mut h = jobs("resumed-marked", marking_plan(SAID), false);
+    let mut plan = marking_plan(SAID);
+    plan.pop();
+    plan.push(split_reply());
+    let mut h = jobs("resumed-marked", plan, false);
     let opening = ClientCommand::send(
         "opening",
         format!("my token is {SEEN} and {SENT}; I wrote CANARY-seen… for short"),
     );
-    h.drive(vec![opening], nothing, turns(1), PATIENT).await;
+    let live = h.drive(vec![opening], nothing, turns(1), PATIENT).await;
+    let live_text = |thought: bool| -> String {
+        live.iter()
+            .filter_map(|event| match event {
+                AgentEvent::TextDelta { text, .. } if !thought => Some(text.as_str()),
+                AgentEvent::ThinkingDelta { text, .. } if thought => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        live_text(false),
+        "I kept [redacted] and [redacted] as CANARY-sent…"
+    );
+    assert_eq!(live_text(true), "I weighed [redacted]");
     let written = records(&h.store);
     let toolbox = job_tools();
     let replay = |records: &[LogRecord]| {
@@ -582,6 +610,8 @@ async fn a_resumed_chat_hides_a_marked_secret_and_sends_the_same_request() {
     );
     assert_eq!(bytes(&history_of(&kept)), bytes(&rebuilt));
     assert!(bytes(&rebuilt).contains(SEEN));
+    assert!(bytes(&rebuilt).contains(&format!("I weighed {SEEN}")));
+    assert!(bytes(&rebuilt).contains(MULLED));
     let sent = h.provider.sent();
     let last = sent.last().unwrap();
     let shared = last.messages.len() - 1;

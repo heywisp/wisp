@@ -1106,6 +1106,44 @@ fn opaque_bookkeeping_is_recorded_without_display_events() {
 }
 
 #[test]
+fn live_deltas_without_held_secrets_are_the_provider_deltas() {
+    let delta = |index, text: &str| AgentEvent::TextDelta {
+        index,
+        text: text.into(),
+    };
+    let events = vec![
+        AgentEvent::BlockStarted {
+            index: 0,
+            kind: BlockKind::Thinking,
+        },
+        AgentEvent::ThinkingDelta {
+            index: 0,
+            text: "CANARY-live-".into(),
+        },
+        AgentEvent::ThinkingDelta {
+            index: 0,
+            text: String::new(),
+        },
+        AgentEvent::BlockStopped { index: 0 },
+        AgentEvent::BlockStarted {
+            index: 1,
+            kind: BlockKind::Text,
+        },
+        delta(1, "CANARY-live-"),
+        delta(1, "mask-0001"),
+        AgentEvent::BlockStopped { index: 1 },
+    ];
+    let mut tails = BTreeMap::new();
+    let shown: Vec<_> = events
+        .iter()
+        .cloned()
+        .flat_map(|event| mask_live(&mut tails, event))
+        .collect();
+    assert_eq!(shown, events);
+    assert!(tails.is_empty());
+}
+
+#[test]
 fn promoted_blocks_face_the_same_commit_rules() {
     let opaque = |raw| ContentBlock::opaque("anthropic", raw);
     let unsigned = opaque(json!({"type": "thinking", "thinking": "t", "signature": ""}));

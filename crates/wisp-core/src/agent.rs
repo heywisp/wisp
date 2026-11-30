@@ -5537,6 +5537,7 @@ impl Agent {
         let mut rendering = Some(initial_rendering);
         let mut asm = Assembler::default();
         let mut unshown = Some(Vec::new());
+        let mut tails = BTreeMap::new();
         let mut in_flight = false;
         let mut sent_at = None;
         let mut accepted = false;
@@ -5635,21 +5636,23 @@ impl Agent {
                                 self.keep_form(events).await;
                             }
                         }
-                        if let Some(out) = translate(&event, &self.toolbox, &asm) {
-                            match unshown.as_mut() {
-                                Some(held)
-                                    if !held.is_empty()
-                                        || matches!(
-                                            out,
-                                            AgentEvent::BlockStarted {
-                                                kind: BlockKind::Text,
-                                                ..
-                                            } | AgentEvent::TextDelta { .. }
-                                        ) =>
-                                {
-                                    held.push(out)
+                        if let Some(shown) = translate(&event, &self.toolbox, &asm) {
+                            for out in mask_live(&mut tails, shown) {
+                                match unshown.as_mut() {
+                                    Some(held)
+                                        if !held.is_empty()
+                                            || matches!(
+                                                out,
+                                                AgentEvent::BlockStarted {
+                                                    kind: BlockKind::Text,
+                                                    ..
+                                                } | AgentEvent::TextDelta { .. }
+                                            ) =>
+                                    {
+                                        held.push(out)
+                                    }
+                                    _ => self.emit(events, out).await,
                                 }
-                                _ => self.emit(events, out).await,
                             }
                         }
                         let finished = match &event {
@@ -7573,6 +7576,50 @@ fn block_of(event: &AgentEvent) -> Option<usize> {
         | AgentEvent::BlockStopped { index } => Some(*index),
         _ => None,
     }
+}
+
+struct LiveTail {
+    thinking: bool,
+    mask: crate::call::DeltaMask,
+}
+
+fn delta_event(index: usize, thinking: bool, text: String) -> AgentEvent {
+    if thinking {
+        AgentEvent::ThinkingDelta { index, text }
+    } else {
+        AgentEvent::TextDelta { index, text }
+    }
+}
+
+fn mask_live(tails: &mut BTreeMap<usize, LiveTail>, out: AgentEvent) -> Vec<AgentEvent> {
+    if let AgentEvent::BlockStarted { index, .. } = &out {
+        tails.remove(index);
+    }
+    let (index, text, thinking) = match out {
+        AgentEvent::TextDelta { index, text } => (index, text, false),
+        AgentEvent::ThinkingDelta { index, text } => (index, text, true),
+        AgentEvent::BlockStopped { index } => {
+            let mut events = Vec::new();
+            if let Some(mut tail) = tails.remove(&index) {
+                let text = tail.mask.release();
+                if !text.is_empty() {
+                    events.push(delta_event(index, tail.thinking, text));
+                }
+            }
+            events.push(AgentEvent::BlockStopped { index });
+            return events;
+        }
+        other => return vec![other],
+    };
+    let tail = tails.entry(index).or_insert_with(|| LiveTail {
+        thinking,
+        mask: crate::call::DeltaMask::default(),
+    });
+    let masked = tail.mask.feed(&text);
+    if masked.is_empty() && !text.is_empty() {
+        return Vec::new();
+    }
+    vec![delta_event(index, thinking, masked)]
 }
 
 fn translate(
