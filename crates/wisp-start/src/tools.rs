@@ -80,14 +80,15 @@ fn installed() -> (Vec<Source>, Vec<Problem>) {
 
 #[cfg(feature = "wasm")]
 fn dirs() -> Option<wisp_wasm_host::Dirs> {
-    let data = JsonlStore::default_dir(crate::paths::xdg_data_home(), crate::paths::home_dir())?;
+    let data =
+        JsonlStore::default_data_dir(crate::paths::xdg_data_home(), crate::paths::home_dir())?;
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| crate::paths::home_dir().map(|h| h.join(".cache")))
         .map(|cache| cache.join("wisp"));
     Some(wisp_wasm_host::Dirs {
-        data: data.parent()?.to_owned(),
+        data,
         cache,
         env: crate::paths::real_vars(),
     })

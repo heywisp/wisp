@@ -1210,6 +1210,13 @@ fn default_dir_follows_xdg() {
         Some(PathBuf::from("/home/u/.local/share/wisp/sessions"))
     );
     assert_eq!(JsonlStore::default_dir(None, None), None);
+    assert_eq!(
+        JsonlStore::default_data_dir(Some("/data".into()), Some("/home/u".into())),
+        Some(PathBuf::from("/data/wisp"))
+    );
+    assert_eq!(JsonlStore::default_data_dir(None, None), None);
+    assert_eq!(data_of(Path::new("/a/sessions")), Some(Path::new("/a")));
+    assert_eq!(data_of(Path::new("/")), None);
 }
 
 #[test]

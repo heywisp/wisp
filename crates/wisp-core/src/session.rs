@@ -647,10 +647,12 @@ const ATTACHMENTS: &str = "attachments";
 const MAX_PENDING_SPEND: usize = 64 * 1024;
 const SPEND_LOCK_RETRIES: u32 = 10;
 
+pub fn data_of(sessions: &Path) -> Option<&Path> {
+    sessions.parent()
+}
+
 pub fn beside(sessions: &Path, name: &str) -> PathBuf {
-    sessions
-        .parent()
-        .map_or_else(|| sessions.join(name), |p| p.join(name))
+    data_of(sessions).unwrap_or(sessions).join(name)
 }
 
 fn log_path(dir: &Path, session: &str) -> PathBuf {
@@ -671,6 +673,13 @@ pub struct JsonlStore {
 impl JsonlStore {
     pub fn default_dir(xdg_data_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
         Self::app_dir("wisp", xdg_data_home, home)
+    }
+
+    pub fn default_data_dir(
+        xdg_data_home: Option<PathBuf>,
+        home: Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        Self::default_dir(xdg_data_home, home).and_then(|dir| data_of(&dir).map(Path::to_owned))
     }
 
     pub fn app_dir(
