@@ -29,8 +29,8 @@ use crate::pricing::ModelInfo;
 use crate::provider::{Provider, RequestOptions};
 use crate::resume::{LoggedSession, Recovered, ended_records};
 use crate::session::{
-    FreshLog, JsonlStore, Line, Reopened, ResumeLock, SessionLog, Stamp, create_private_dir,
-    new_session_id, read_lines, short_id,
+    FreshLog, JsonlStore, Line, Reopened, ResumeLock, SessionLog, Stamp, beside,
+    create_private_dir, new_session_id, read_lines, short_id,
 };
 use crate::settings::host::{SettingsHost, StartLayers};
 use crate::settings::{Current, Layers, resolve_one};
@@ -169,12 +169,7 @@ impl JsonlLogs {
 
     fn ended_file(&self, session_id: &str) -> Option<PathBuf> {
         valid_id(session_id).then_some(())?;
-        Some(
-            self.dir
-                .as_ref()?
-                .with_file_name("ended")
-                .join(format!("{session_id}.jsonl")),
-        )
+        Some(beside(self.dir.as_ref()?, "ended").join(format!("{session_id}.jsonl")))
     }
 
     pub(crate) fn store(&self) -> Result<JsonlStore, String> {

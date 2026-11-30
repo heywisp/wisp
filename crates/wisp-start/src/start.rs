@@ -14,7 +14,7 @@ use wisp_core::endpoints::host::EndpointHost;
 use wisp_core::endpoints::{EndpointBook, StartReason};
 use wisp_core::kit::{self, BuildTools, Kit};
 use wisp_core::plugin::{KernelHost, Prestarted, Problem, Tools};
-use wisp_core::session::JsonlStore;
+use wisp_core::session::{JsonlStore, beside};
 use wisp_core::settings::host::StartLayers;
 use wisp_core::settings::{Given, START_ORIGIN};
 use wisp_protocol::agents::Preset;
@@ -721,7 +721,7 @@ pub fn mcp_service(
     use wisp_core::mcp::Service;
     let servers = sources.mcp_servers();
     let folder =
-        JsonlStore::default_dir(xdg_data_home(), home_dir()).map(|dir| dir.with_file_name("mcp"));
+        JsonlStore::default_dir(xdg_data_home(), home_dir()).map(|dir| beside(&dir, "mcp"));
     let service = match sources.run_config.as_deref() {
         Some(run) => Service::new_with_run_config(
             servers,

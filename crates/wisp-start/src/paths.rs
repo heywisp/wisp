@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use wisp_core::session::JsonlStore;
+use wisp_core::session::{JsonlStore, beside};
 
 pub fn xdg_config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
@@ -20,7 +20,7 @@ pub fn models_folder() -> Option<PathBuf> {
 
 pub fn used_settings() -> Option<PathBuf> {
     JsonlStore::default_dir(xdg_data_home(), home_dir())
-        .map(|dir| dir.with_file_name("settings-used.json"))
+        .map(|dir| beside(&dir, "settings-used.json"))
 }
 
 pub fn usage_cache() -> wisp_core::plan_usage::PlanUsageCache {
@@ -33,11 +33,7 @@ pub fn usage_cache() -> wisp_core::plan_usage::PlanUsageCache {
 pub fn remembered() -> wisp_core::settings::remembered::RememberedStore {
     JsonlStore::default_dir(xdg_data_home(), home_dir()).map_or_else(
         wisp_core::settings::remembered::RememberedStore::default,
-        |dir| {
-            wisp_core::settings::remembered::RememberedStore::shared(
-                dir.with_file_name("remembered"),
-            )
-        },
+        |dir| wisp_core::settings::remembered::RememberedStore::shared(beside(&dir, "remembered")),
     )
 }
 
