@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::home::Home;
 use support::prefix::assert_gemini_prefix_stable;
-use support::pty::{self, Pty};
+use support::pty::{self, PATIENCE, Pty};
 use support::server::{is_naming, not_named, read_request};
 use wisp_protocol::agents::MAIL_OPEN;
 use wisp_tool_text::{CONTEXT_PREFIX, SENT_PREFIX};
@@ -825,7 +825,7 @@ fn serve_http(
     let heads = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&heads);
     let handle = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + PATIENCE;
         for (expected_prefix, body) in replies {
             let (mut socket, request) = loop {
                 match listener.accept() {

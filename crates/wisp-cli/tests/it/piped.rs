@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
-use support::pty::{wait_for_exit, wait_until};
+use support::pty::{PATIENCE, wait_for_exit, wait_until};
 use support::server::{Server, json, text_reply};
 use support::{
     WISP,
@@ -65,7 +65,7 @@ fn piped_input_reaches_the_session_unchanged() {
         &format!("{LINE}\n"),
     );
     listener.set_nonblocking(true).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PATIENCE;
     let mut request = vec![];
     let stream = loop {
         match listener.accept() {
@@ -193,7 +193,7 @@ fn the_working_directory_agents_md_is_announced_and_sent() {
         "hello\n",
     );
     listener.set_nonblocking(true).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PATIENCE;
     let mut stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -249,7 +249,7 @@ fn one_request(home: &Home, args: &[&str]) -> (String, Output) {
         "hello\n",
     );
     listener.set_nonblocking(true).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PATIENCE;
     let mut stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -738,7 +738,7 @@ fn sigterm_mid_turn_and_sighup_when_idle_end_a_jsonl_session_cleanly_and_die_by_
         let mut child = command.args(["--output", "jsonl"]).spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(b"hello\n").unwrap();
-        let ready = wait_until(Duration::from_secs(20), || match signal {
+        let ready = wait_until(PATIENCE, || match signal {
             Signal::TERM => asked.load(Ordering::SeqCst),
             _ => home.logs().contains(r#""type":"turn_ended""#),
         });
@@ -771,7 +771,7 @@ fn sigint_mid_turn_ends_the_turn_cancelled_and_the_run_goes_on() {
         }
         if request.body.contains("first line") && !request.body.contains("second line") {
             held.store(true, Ordering::SeqCst);
-            wait_until(Duration::from_secs(20), || freed.load(Ordering::SeqCst));
+            wait_until(PATIENCE, || freed.load(Ordering::SeqCst));
         }
         text_reply("msg_piped", "claude-opus-5-5", "PIPED-DONE", (1, 5))
     });
@@ -783,11 +783,11 @@ fn sigint_mid_turn_ends_the_turn_cancelled_and_the_run_goes_on() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(b"first line\n").unwrap();
-    assert!(wait_until(Duration::from_secs(20), || asked.load(Ordering::SeqCst)));
+    assert!(wait_until(PATIENCE, || asked.load(Ordering::SeqCst)));
     let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
     kill_process(pid, Signal::INT).unwrap();
     assert!(
-        wait_until(Duration::from_secs(20), || {
+        wait_until(PATIENCE, || {
             home.records()
                 .iter()
                 .any(|e| e["type"] == "turn_ended" && e["outcome"]["status"] == "cancelled")
@@ -846,11 +846,7 @@ fn a_hangup_ignored_at_start_stays_ignored_in_jsonl() {
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(b"hello\n").unwrap();
     let ended = || home.logs().contains(r#""type":"turn_ended""#);
-    assert!(
-        wait_until(Duration::from_secs(20), ended),
-        "{}",
-        home.logs()
-    );
+    assert!(wait_until(PATIENCE, ended), "{}", home.logs());
     let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
     kill_process(pid, Signal::HUP).unwrap();
     std::thread::sleep(Duration::from_millis(300));

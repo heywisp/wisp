@@ -87,7 +87,7 @@ impl Pty {
         let screen = Arc::clone(&self.screen);
         let (status, _) = self.finish();
         assert!(status.success(), "{status:?}");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let bytes = screen.lock().unwrap().clone();
             let leave = bytes.windows(8).rposition(|w| w == b"\x1b[?1049l");
@@ -341,7 +341,7 @@ fn esc_on_the_start_picker_keeps_the_accounts_own_model() {
     s.wait_shown("No account offers opus-55");
     s.send(b"\x1b");
     assert!(
-        wait_until(Duration::from_secs(20), || !s
+        wait_until(PATIENCE, || !s
             .shown()
             .contains("No account offers opus-55")),
         "the start picker never closed"
@@ -415,7 +415,7 @@ fn sign_in(name: &str, words: &[&str], config_text: &str, extra: &[(&str, OsStri
 
 impl SignIn {
     fn state(&self) -> String {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if let Ok(url) = std::fs::read_to_string(&self.opened)
                 && let Some((_, rest)) = url.split_once("&state=")

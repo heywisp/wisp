@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use dependencies::cargo_metadata;
+use support::pty::PATIENCE;
 use support::{
     WISP,
     home::{Home, both, command_in, fed},
@@ -111,7 +112,7 @@ fn refused_turn(home: &Home, testkit: Option<&str>) {
         "hello\n",
     );
     listener.set_nonblocking(true).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PATIENCE;
     let mut stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
