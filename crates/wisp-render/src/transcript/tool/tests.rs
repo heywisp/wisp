@@ -777,7 +777,8 @@ fn a_scrubbed_or_truncated_other_display_never_re_exposes_raw_input_keys() {
     t.apply(&AgentEvent::turn_started(1), ms(0));
     let raw_secret_input = json!({
         "sk-ant-CANARY0123456789012345": "secret-val",
-        "user@example.invalid": 1
+        "user@example.invalid": 1,
+        "description": "CANARY-desc"
     });
     t.apply(
         &tool_requested(Requested {
@@ -1051,7 +1052,8 @@ fn a_scrubbed_or_truncated_other_display_never_re_exposes_raw_input_keys() {
     );
     for detail in [Detail::Scrollback, Detail::Full] {
         let rows = text(&t.rows(&r(80), detail));
-        assert!(rows.contains("tool {}"), "{rows}");
+        assert!(rows.contains("tool (details hidden)"), "{rows}");
+        assert!(!rows.contains("tool {}"), "{rows}");
         assert!(rows.contains("wiped {}"), "{rows}");
         assert!(!rows.contains("(+"), "{rows}");
         assert!(rows.contains("gadget {}"), "{rows}");
@@ -1072,7 +1074,8 @@ fn a_scrubbed_or_truncated_other_display_never_re_exposes_raw_input_keys() {
         assert!(rows.contains("malformed_after_key {}"), "{rows}");
         assert!(rows.contains("bom_brace_redacted {}"), "{rows}");
         assert!(rows.contains("zwsp_brace_intact {}"), "{rows}");
-        assert!(rows.contains("Using tool {}"), "{rows}");
+        assert!(rows.contains("Using tool (details hidden)"), "{rows}");
+        assert!(!rows.contains("tool {}"), "{rows}");
         for forbidden in [
             "sk-ant-",
             "CANARY",
