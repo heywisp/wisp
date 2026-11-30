@@ -27,7 +27,7 @@ use wisp_render::chrome::{
 };
 use wisp_render::highlight::Highlighter;
 use wisp_render::markdown::{CodeStyle, Layout, Renderer};
-use wisp_render::motion::{MotionCtx, MotionPolicy, OrbFrame, Pacing};
+use wisp_render::motion::{MotionCtx, MotionPolicy, OrbFrame, Pacing, ms};
 use wisp_render::picture::{ramps, raster};
 use wisp_render::styled::{Look, StyledLine, StyledSpan};
 use wisp_render::text::{width as text_width, wrap_words};
@@ -1296,7 +1296,7 @@ impl Presenter {
         Summary {
             turns: self.turns,
             stopped: self.stopped.unwrap_or_else(|| self.agents_busy()),
-            duration_ms: u64::try_from(self.at(Instant::now()).as_millis()).unwrap_or(u64::MAX),
+            duration_ms: ms(self.at(Instant::now())),
             total: wisp_render::chrome::shown_total(
                 self.agents.main_spend(),
                 self.agents.rows(),

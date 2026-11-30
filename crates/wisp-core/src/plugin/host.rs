@@ -42,7 +42,7 @@ use super::imports::{Import, Inside};
 use crate::agents::{AgentsHandle, PresetProblem, Reach, endpoints, still_working};
 use crate::call::OutputSink;
 use crate::call::user::UserChannel;
-use crate::clock::{Clock as KernelClock, SystemClock};
+use crate::clock::{Clock as KernelClock, SystemClock, millis};
 use crate::jobs::Processes;
 use crate::policy::{AllowAll, Gate};
 use crate::pricing::{self, ModelInfo};
@@ -203,10 +203,6 @@ impl Default for KernelHost {
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 pub(crate) fn lookup_is_safe(

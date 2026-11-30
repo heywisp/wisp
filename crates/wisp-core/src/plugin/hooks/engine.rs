@@ -30,6 +30,7 @@ use super::points::{
 };
 use super::resolve::{self, Kind, Name, Node, Order};
 use super::sections::{Limits, SECTION_TIMEOUT, SectionCall};
+use crate::clock::millis;
 use crate::plugin::caller::{At, Caller};
 use crate::plugin::slots::Signals;
 use crate::plugin::{KernelHost, panicked};
@@ -38,10 +39,6 @@ const SYSTEM_NODE: &str = "system";
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -444,7 +441,7 @@ impl Table {
             .iter()
             .chain(&AGENT_POINTS)
             .any(|p| *p == hook.point);
-            let budget = u64::try_from(OUTSIDE_BUDGET.as_millis()).unwrap_or(u64::MAX);
+            let budget = millis(OUTSIDE_BUDGET);
             if outside && !hook.background && hook.timeout_ms.is_some_and(|ms| ms > budget) {
                 out.push(HookProblem {
                     plugin: name.plugin.clone(),

@@ -172,7 +172,7 @@ fn wisp() -> char {
     first(glyphs::UNICODE.wisp)
 }
 
-pub(crate) fn ms(t: Duration) -> u64 {
+pub fn ms(t: Duration) -> u64 {
     u64::try_from(t.as_millis()).unwrap_or(u64::MAX)
 }
 

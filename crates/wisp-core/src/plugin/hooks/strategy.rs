@@ -10,6 +10,7 @@ use wisp_protocol::HookOutcome;
 
 use super::engine::{Engine, Ran};
 use super::sections::Limits;
+use crate::clock::millis;
 use crate::plugin::caller::Caller;
 use crate::plugin::panicked;
 
@@ -102,10 +103,6 @@ impl Answer {
 
 pub fn strategy_hook(plugin: &str) -> String {
     format!("{plugin}/{STRATEGY_NODE}")
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl Engine {

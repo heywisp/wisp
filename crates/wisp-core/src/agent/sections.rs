@@ -21,6 +21,7 @@ use wisp_instructions::delta;
 use super::Agent;
 use super::compact::strategy::HeadAsk;
 use super::hooks::{Busy, Mode};
+use crate::clock::millis;
 use crate::context::text_tokens;
 use crate::plugin::Problem;
 use crate::plugin::caller::{At, Caller};
@@ -490,7 +491,7 @@ impl Agent {
                     point: crate::plugin::hooks::sections::point_of(at).to_owned(),
                     at: at_turn,
                     outcome: HookOutcome::Cancelled,
-                    ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    ms: millis(started.elapsed()),
                 },
             ),
         }

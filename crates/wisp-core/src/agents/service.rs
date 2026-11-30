@@ -30,6 +30,7 @@ use super::report;
 use super::state::{self, Change, Watch};
 use super::{CheckedPresets, Limits, PresetProblem, tool_off};
 use crate::agent::{self, Agent, AgentTask, Mail, send_scrubbed};
+use crate::clock::millis;
 use crate::kit::{ChildSpec, InstructionsChoice, Kit, KitError, PresetSource};
 use crate::secrets::scan::{scrub_checklist_spans, scrub_todos};
 
@@ -297,7 +298,7 @@ impl Entry {
         }
         let total =
             self.ran.unwrap_or_default() + self.since.map(|at| at.elapsed()).unwrap_or_default();
-        Some(u64::try_from(total.as_millis()).unwrap_or(u64::MAX))
+        Some(millis(total))
     }
 
     fn shown(&self) -> AgentEntry {

@@ -11,6 +11,7 @@ use wisp_plugin_api::prompt::EndedJob;
 use wisp_protocol::{AgentEvent, BackgroundReason, ProcessEnd, StoppedBy, TermSize};
 
 use super::screen::{Terminal, Written};
+use crate::clock::millis;
 
 pub const PENDING_BYTES: usize = 64 * 1024;
 pub const EMIT_EVERY: Duration = Duration::from_millis(250);
@@ -630,7 +631,7 @@ impl JobState {
     }
 
     pub fn duration_ms(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        millis(self.started.elapsed())
     }
 
     fn started_note(&self, id: u32, reason: BackgroundReason) -> Note {

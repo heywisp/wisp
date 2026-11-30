@@ -3,8 +3,8 @@ use std::pin::Pin;
 use tokio::sync::mpsc;
 use wisp_protocol::{AgentEvent, ClientCommand, QueueReason};
 
-use super::retry::millis;
 use super::{Agent, emit};
+use crate::clock::millis;
 use crate::lanes::Pass;
 
 impl Agent {

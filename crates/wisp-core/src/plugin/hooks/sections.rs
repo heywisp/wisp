@@ -12,6 +12,7 @@ use wisp_protocol::HookOutcome;
 use super::engine::{Engine, Ran};
 use super::points::{BEFORE_TURN, MAX_APPEND_CHARS};
 use super::resolve::Name;
+use crate::clock::millis;
 use crate::plugin::caller::{At, Caller, Render};
 use crate::plugin::panicked;
 
@@ -45,10 +46,6 @@ pub fn point_of(at: PromptAt) -> &'static str {
         PromptAt::Turn => BEFORE_TURN,
         PromptAt::Head => HEAD_POINT,
     }
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn checked(rendered: Rendered, bundled: bool) -> Result<Rendered, HookOutcome> {

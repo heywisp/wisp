@@ -29,7 +29,7 @@ use wisp_protocol::{
 };
 use wisp_tool_text::output::{Captured, failed_text, invalid_input_text};
 
-use crate::clock::{Clock, SystemClock};
+use crate::clock::{Clock, SystemClock, millis};
 use crate::context::{ListedRow, ModelSettings};
 use crate::instructions::{Extra, PresetFiles};
 
@@ -668,7 +668,7 @@ impl TurnTrack {
     }
 
     fn elapsed_ms(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+        millis(self.start.elapsed())
     }
 }
 
@@ -5351,7 +5351,7 @@ impl Agent {
                 .or(unsent)
                 .unwrap_or_default(),
             prefix: logged.and_then(|l| l.prefix),
-            queued_ms: Some(retry::millis(queued)).filter(|ms| *ms > 0),
+            queued_ms: Some(millis(queued)).filter(|ms| *ms > 0),
             thread,
             thread_error,
         };
@@ -6281,7 +6281,7 @@ impl Agent {
             output: finished.view,
             facts: finished.facts,
             state: finished.state,
-            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            duration_ms: millis(started.elapsed()),
             result: finished.result,
             process: self.processes.take_number(&call.id),
             attachments: attached.refs,
@@ -6518,7 +6518,7 @@ impl Agent {
         let captured = capture(&self.processes, call_id, run.is_none(), &mut sink).await;
         self.drain_processes(events).await;
 
-        let max_ms = max.map_or(0, |max| u64::try_from(max.as_millis()).unwrap_or(u64::MAX));
+        let max_ms = max.map_or(0, millis);
         let mut notes: Vec<String> = note.into_iter().collect();
         let ran = run.is_some();
         if ran && !token.is_cancelled() {

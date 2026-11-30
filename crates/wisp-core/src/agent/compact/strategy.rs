@@ -12,6 +12,7 @@ use super::{CompactionEngine, text_tokens};
 use crate::agent::Agent;
 use crate::agent::hooks::Mode;
 use crate::agent::sections::{HeadTexts, StrategyHead};
+use crate::clock::millis;
 use crate::plugin::caller::At;
 use crate::plugin::hooks::Ran;
 use crate::plugin::hooks::sections::Limits;
@@ -234,7 +235,7 @@ impl Agent {
                 point: point.to_owned(),
                 at,
                 outcome: HookOutcome::Cancelled,
-                ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                ms: millis(started.elapsed()),
             };
             self.emit_runs(vec![ran], events).await;
             return None;
