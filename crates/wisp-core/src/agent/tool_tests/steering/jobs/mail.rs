@@ -417,6 +417,69 @@ async fn letters_hide_values_held_after_they_were_posted() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn letters_waiting_at_the_turn_end_are_masked_before_it_ends() {
+    let value = "CANARY-held-at-the-turn-end-0004";
+    let peer = Mail {
+        text: format!("note {value}"),
+        ..letter("m1", SIBLING, true)
+    };
+    let child = Mail {
+        kind: MailKind::Report,
+        text: format!("report {value}"),
+        ..letter("m2", CHILD, true)
+    };
+    let brief = Mail {
+        from: AgentPath::new(SIBLING),
+        ..crate::agent::testing::checklist_mail("m3", &format!("Task {value}"), &["a step"])
+    };
+    let (mut h, mail) = mailed(
+        "mail-held-at-end",
+        vec![
+            done("first").held(Wait::Sleep(Duration::from_millis(500))),
+            done("woke"),
+        ],
+    );
+    let events = h
+        .drive(
+            vec![steer("go")],
+            |e| {
+                if matches!(e, AgentEvent::TurnStarted { turn: 1, .. }) {
+                    for posted in [peer.clone(), child.clone(), brief.clone()] {
+                        mail.send(posted).unwrap();
+                    }
+                }
+                if matches!(e, AgentEvent::InputAccepted { id, .. } if *id == mid("m3")) {
+                    crate::session::register_secrets([value.to_owned()]);
+                }
+                Vec::new()
+            },
+            turns(2),
+            PATIENT,
+        )
+        .await;
+    assert_eq!(origins(&events), [None, Some(TurnOrigin::Mail)]);
+    let first_end = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::TurnEnded { .. }))
+        .unwrap();
+    let masked = events[..first_end]
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::InputAccepted { from: Some(_), text, .. } if text.contains(crate::session::REDACTED) && !text.contains(value)))
+        .count();
+    assert_eq!(masked, 3, "{events:#?}");
+    let revised = log_events(&h.store)
+        .iter()
+        .filter(|e| matches!(e, LogEvent::InputRevised { turn: None, .. }))
+        .count();
+    assert_eq!(revised, 3);
+    let body = h.provider.texts().pop().unwrap();
+    assert!(!body.contains(value));
+    assert_eq!(body.matches(crate::session::REDACTED).count(), 3);
+    assert_each_request_extends_the_last(&h.requests());
+    h.assert_rebuilds();
+}
+
+#[tokio::test(start_paused = true)]
 async fn two_mails_a_second_apart_share_one_wake() {
     let (mut h, mail) = mailed("mail-batch", vec![done("woke")]);
     let first = letter("m1", SIBLING, true);

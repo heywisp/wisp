@@ -9,7 +9,7 @@ use crate::agent::testing::{
     B, BriefFailStore, Fake, Step, assert_resumed_brief, brief_announcements, brief_turn,
     checklist_mail, done, prime_brief, run_brief_turn, script,
 };
-use crate::agent::{send_scrubbed, spawn};
+use crate::agent::{Mail, send_scrubbed, spawn};
 use crate::session::{JsonlStore, MemoryStore, ResumeLock, SessionStore, register_secrets};
 use crate::test_guard::{continued, log_context, records, until_event, within};
 
@@ -117,6 +117,39 @@ async fn accepted_but_uncommitted_briefs_suppress_delayed_relays_and_refuse_snap
     turn.abort();
     assert!(turn.await.unwrap_err().is_cancelled());
     assert_resumed_brief(&before, TASK, earlier).await;
+}
+
+#[tokio::test]
+async fn a_relay_masks_a_letter_held_after_take_in() {
+    let value = "CANARY-held-after-take-in-relay-0003";
+    for owned in [true, false] {
+        crate::session::reset_held_for_test();
+        let store = MemoryStore::default();
+        let mut agent = memory_agent(Fake::new(Vec::new()), store.clone());
+        let plain = Mail {
+            text: format!("Plain prose {value}"),
+            checklist_spans: Vec::new(),
+            ..checklist_mail("relay", "", &[])
+        };
+        let input = prime_brief(&mut agent, plain)
+            .await
+            .into_iter()
+            .find(|event| matches!(event, AgentEvent::InputAccepted { .. }))
+            .unwrap();
+        let before = records(&store);
+        register_secrets([value.into()]);
+        let owner = agent.brief_owner();
+        let (relay, mut relayed) = mpsc::channel(4);
+        send_scrubbed(&relay, input, None, |_| owned.then(|| owner.clone())).await;
+        let Ok(AgentEvent::InputAccepted { text, .. }) = relayed.try_recv() else {
+            panic!("{owned}");
+        };
+        assert!(
+            text.contains("Plain prose") && text.contains("[redacted]") && !text.contains(value)
+        );
+        assert!(relayed.try_recv().is_err());
+        assert_eq!(records(&store), before);
+    }
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use wisp_protocol::log::{
-    FeatureState, LogEvent, LogRecord, LoggedBlock, LoggedInput, LoggedRequest, ToolsCopy,
+    FeatureState, Letters, LogEvent, LogRecord, LoggedBlock, LoggedInput, LoggedRequest, ToolsCopy,
     TurnLead, rewind_mask,
 };
 use wisp_protocol::settings::{
@@ -49,8 +49,8 @@ pub use repair::{
 };
 pub use transcript::transcript;
 pub(crate) use transcript::{
-    LatestBriefs, apply_latest_spanned_mail, confirmed_prepared_calls, latest_spanned_mail,
-    replayed, scrub_replayed_tool_call, transcript_with_home, transcript_with_latest,
+    LatestMail, apply_latest_mail, confirmed_prepared_calls, latest_mail, replayed,
+    scrub_replayed_tool_call, transcript_with_home, transcript_with_latest,
 };
 
 pub const STILL_OPEN_MINUTES: i64 = 10;
@@ -665,6 +665,7 @@ struct Fold {
     compaction_retry_bound: bool,
     compaction_retries: u32,
     posted: PostedFold,
+    letters: Letters,
 }
 
 struct CompactionSpend {
@@ -874,6 +875,7 @@ impl Fold {
             compaction_retry_bound: false,
             compaction_retries: 0,
             posted: PostedFold::default(),
+            letters: Letters::default(),
         }
     }
 
@@ -889,6 +891,7 @@ impl Fold {
 
     fn apply(&mut self, index: usize, record: &LogRecord, masked: bool) {
         self.at = index;
+        self.letters.see(&record.event);
         if !masked {
             self.posted.see(&record.event);
         }
@@ -1052,10 +1055,7 @@ impl Fold {
                     self.undelivered.remove(id);
                     self.out.open_inputs.retain(|open| open != id);
                 }
-                for input in inputs
-                    .iter()
-                    .filter(|input| !input.checklist_spans.is_empty())
-                {
+                for input in inputs.iter().filter(|input| self.letters.holds(&input.id)) {
                     if let Some(accepted) = self.out.accepted.get_mut(&input.id) {
                         accepted.input = input.clone();
                     }
@@ -1757,7 +1757,7 @@ impl Fold {
             }
             LogEvent::InputRevised { turn, inputs } => {
                 for input in inputs {
-                    if input.checklist_spans.is_empty() {
+                    if !self.letters.holds(&input.id) {
                         continue;
                     }
                     if let Some(accepted) = self.out.accepted.get_mut(&input.id) {

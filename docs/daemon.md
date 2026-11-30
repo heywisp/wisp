@@ -334,6 +334,10 @@ later windows; `Now`, not the start's settings, is authoritative. A rejected
 description closes that opening without sending the host's internal answer to
 the window.
 
+A mail `InputAccepted` may come again with the same `id` while the letter
+waits, carrying its masked text; a client shows the latest text of a letter it
+hasn't shown yet.
+
 A host enables opening replay for its whole agent tree before starting it.
 Only an opted-in session emits `InputAccepted { opening: true }` for a direct
 idle send, before `TurnStarted`, without appending an acceptance log record.

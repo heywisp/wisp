@@ -908,22 +908,23 @@ fn mail_from_another_agent_never_joins_your_waiting_messages() {
         wake: true,
         plugin: None,
     };
-    let event = AgentEvent::InputAccepted {
+    let event = |body: &str| AgentEvent::InputAccepted {
         opening: false,
         front: false,
         id: mail.clone(),
         mode: DeliveryMode::Steer,
-        text: "<wisp:message>".to_owned(),
+        text: wisp_protocol::render_mail(&from.agent, from.kind, body),
         images: Vec::new(),
         replaces: None,
         held: false,
-        from: Some(from),
+        from: Some(from.clone()),
         checklist_spans: Vec::new(),
     };
-    inputs.apply(&event, &mut t);
+    inputs.apply(&event("first words"), &mut t);
     assert!(inputs.rows(GlyphSet::Unicode).is_empty());
     assert_eq!(inputs.waiting(), 0);
     assert!(inputs.tracked_by(&mail).is_none());
+    inputs.apply(&event("second words"), &mut t);
     inputs.apply(
         &AgentEvent::InputDelivered {
             ids: vec![mail.clone()],
@@ -931,6 +932,10 @@ fn mail_from_another_agent_never_joins_your_waiting_messages() {
         },
         &mut t,
     );
+    inputs.apply(&event("third words"), &mut t);
+    let drawn = rendered(&mut t);
+    assert!(drawn.contains("second words"), "{drawn}");
+    assert!(!drawn.contains("first words") && !drawn.contains("third words"));
     inputs.apply(&ended(completed()), &mut t);
     assert!(inputs.tracked().is_empty());
     assert!(inputs.editable().is_none());

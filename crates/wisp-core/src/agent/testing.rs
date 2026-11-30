@@ -1325,7 +1325,7 @@ pub(crate) async fn prime_brief(agent: &mut Agent, letter: Mail) -> Vec<AgentEve
 
 pub(crate) async fn brief_announcements(agent: &mut Agent) -> Vec<AgentEvent> {
     let (events, mut received) = mpsc::channel(32);
-    agent.announce_waiting_mail(&events).await;
+    agent.announce_waiting_mail(&events, true).await;
     std::iter::from_fn(|| received.try_recv().ok()).collect()
 }
 

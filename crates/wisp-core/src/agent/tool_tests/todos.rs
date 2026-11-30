@@ -587,7 +587,7 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
     use wisp_protocol::SessionView;
     use wisp_protocol::link::{CONTRACT, ToClient, Welcome};
 
-    use crate::session::{count_held_loads, register_secrets, reset_held_for_test};
+    use crate::session::{REDACTED, count_held_loads, register_secrets, reset_held_for_test};
 
     reset_held_for_test();
     let canary = "CANARYOpaqueInChecklistBatch";
@@ -606,8 +606,8 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
         call_id: Some("t1".into()),
         items,
     };
-    let brief = |step: &str, spanned: bool| {
-        let prose = format!("Keep prose {canary}\n- [ ] ");
+    let brief = |prose: &str, step: &str, spanned: bool| {
+        let prose = format!("Keep prose {prose}\n- [ ] ");
         let text = format!("{prose}{step}");
         let checklist_spans = if spanned {
             vec![wisp_protocol::TextSpan {
@@ -658,10 +658,13 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
         },
         child(delta.clone()),
         checklist(vec![]),
-        brief(canary, false),
+        brief(canary, canary, false),
         snapshot(
-            vec![delta.clone(), brief(canary, false)],
-            vec![child(checklist(vec![])), child(brief(canary, false))],
+            vec![delta.clone(), brief(canary, canary, false)],
+            vec![
+                child(checklist(vec![])),
+                child(brief(canary, canary, false)),
+            ],
         ),
     ] {
         let (polled, snapshots, reads) = count_held_loads(|| {
@@ -707,7 +710,7 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
             contract: CONTRACT,
             wisp: "test".into(),
         },
-        opened(vec![checklist(vec![]), brief(canary, false)]),
+        opened(vec![checklist(vec![]), brief(canary, canary, false)]),
         ToClient::event(delta.clone()),
         ToClient::Taken,
         ToClient::WindowOpen,
@@ -770,13 +773,10 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
             ToClient::event(delta.clone()),
         ]
     };
-    let mut frames = batch(raw, brief(home_field, true));
+    let mut frames = batch(raw, brief(canary, home_field, true));
     let (published, snapshots, reads) = count_held_loads(|| {
         with_scrubbed_link_frames(&mut frames, Some(home), None, |frames| {
-            assert_eq!(
-                frames,
-                &batch(scrubbed, brief(crate::session::REDACTED, true))
-            );
+            assert_eq!(frames, &batch(scrubbed, brief(REDACTED, REDACTED, true)));
         })
     });
     assert!(published.is_some());
@@ -830,8 +830,8 @@ fn scrubbed_link_publish_orders_secret_registration_against_synchronous_enqueue(
             stats: TurnStats::default(),
         })
     };
-    let brief = |step: &str, spanned: bool| {
-        let prose = format!("Keep prose {canary}\n- [ ] ");
+    let brief = |prose: &str, step: &str, spanned: bool| {
+        let prose = format!("Keep prose {prose}\n- [ ] ");
         let text = format!("{prose}{step}");
         let checklist_spans = if spanned {
             vec![wisp_protocol::TextSpan {
@@ -858,7 +858,7 @@ fn scrubbed_link_publish_orders_secret_registration_against_synchronous_enqueue(
         ToClient::event(checklist(canary)),
         child_audit(canary),
         terminal(canary),
-        ToClient::event(brief(canary, true)),
+        ToClient::event(brief(canary, canary, true)),
     ];
     let in_publish = Barrier::new(2);
     let probed = Barrier::new(2);
@@ -897,7 +897,7 @@ fn scrubbed_link_publish_orders_secret_registration_against_synchronous_enqueue(
                 ToClient::event(checklist(REDACTED)),
                 child_audit(REDACTED),
                 terminal(REDACTED),
-                ToClient::event(brief(REDACTED, true)),
+                ToClient::event(brief(REDACTED, REDACTED, true)),
             ]
         );
     })
@@ -944,22 +944,22 @@ fn scrubbed_link_publish_orders_secret_registration_against_synchronous_enqueue(
     )
     .unwrap();
     with_scrubbed_link_frames(
-        &mut [ToClient::event(brief(canary, true))],
+        &mut [ToClient::event(brief(canary, canary, true))],
         None,
         None,
         |frames| {
             assert!(secrets_write_blocked());
-            assert_eq!(frames, &[ToClient::event(brief(REDACTED, true))]);
+            assert_eq!(frames, &[ToClient::event(brief(REDACTED, REDACTED, true))]);
         },
     )
     .unwrap();
     with_scrubbed_link_frames(
-        &mut [ToClient::event(brief(canary, false))],
+        &mut [ToClient::event(brief(canary, canary, false))],
         None,
         None,
         |frames| {
             assert!(!secrets_write_blocked());
-            assert_eq!(frames, &[ToClient::event(brief(canary, false))]);
+            assert_eq!(frames, &[ToClient::event(brief(canary, canary, false))]);
         },
     )
     .unwrap();

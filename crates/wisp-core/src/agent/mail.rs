@@ -341,7 +341,7 @@ impl Agent {
         if let Some(reason) = failure {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
-        persisted
+        persisted || input.checklist_spans.is_empty()
     }
 
     async fn publish_letter_event(
@@ -355,12 +355,6 @@ impl Agent {
             let Ok(permit) = events.reserve().await else {
                 return false;
             };
-            if input.checklist_spans.is_empty() {
-                #[cfg(test)]
-                before_mail_send();
-                permit.send(input.accepted(None, false, false, Some(from)));
-                return true;
-            }
             self.brief_owner.read(input);
             if !input.revision_unlogged {
                 let guard = crate::session::read_held();
@@ -468,16 +462,11 @@ impl Agent {
         let turn = self.running_turn();
         let persisted = self
             .record_event_fresh(events, turn, |_| {
-                let generation = if input.checklist_spans.is_empty() {
-                    None
-                } else {
-                    let (held, generation) = crate::session::held_with_generation();
-                    scrub_input_brief_at(&mut input, home.as_deref(), &held);
-                    Some(generation)
-                };
+                let (held, generation) = crate::session::held_with_generation();
+                scrub_input_brief_at(&mut input, home.as_deref(), &held);
                 (
                     input.accepted(None, false, false, Some(from.clone())),
-                    generation,
+                    Some(generation),
                 )
             })
             .await;
@@ -494,7 +483,11 @@ impl Agent {
         self.inbox.push_mail(Input { arrival, ..input });
     }
 
-    pub(super) async fn announce_waiting_mail(&mut self, events: &mpsc::Sender<AgentEvent>) {
+    pub(super) async fn announce_waiting_mail(
+        &mut self,
+        events: &mpsc::Sender<AgentEvent>,
+        every: bool,
+    ) {
         let home = self.secret_check_home();
         for index in 0..self.inbox.waiting_mail_len() {
             let Some(mut input) = self.inbox.waiting_mail_cloned(index) else {
@@ -516,6 +509,8 @@ impl Agent {
                 if !persisted {
                     continue;
                 }
+            } else if !every {
+                continue;
             }
             let published = self
                 .publish_letter_event(events, &mut input, from, home.as_deref())
@@ -684,7 +679,7 @@ fn before_mail_send() {
 mod tests;
 
 pub(super) fn scrub_input_brief(input: &mut Input, home: Option<&Path>) -> bool {
-    !input.checklist_spans.is_empty() && scrub_input_brief_at(input, home, &crate::session::held())
+    scrub_input_brief_at(input, home, &crate::session::held())
 }
 
 pub(super) fn scrub_input_brief_at(
@@ -692,6 +687,5 @@ pub(super) fn scrub_input_brief_at(
     home: Option<&Path>,
     held: &crate::session::Redactions,
 ) -> bool {
-    !input.checklist_spans.is_empty()
-        && scrub_letter(&mut input.text, &mut input.checklist_spans, home, held)
+    input.is_mail() && scrub_letter(&mut input.text, &mut input.checklist_spans, home, held)
 }

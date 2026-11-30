@@ -48,7 +48,7 @@ use crate::provider::{
     ProviderError, ProviderEvent, Refused, Rendering, Request, RequestOptions, SearchSignal,
     ServerToolSpec, View, has_content, may_end_quietly, quiet_end, reply_text, view,
 };
-use crate::secrets::scan::{scrub_checklist_spans, scrub_letter, scrub_todos};
+use crate::secrets::scan::{scrub_checklist_spans, scrub_letter, scrub_shown, scrub_todos};
 use crate::session::mirror::log_record;
 use crate::session::{Redactions, SessionLog, new_session_id, now_rfc3339, rfc3339, sha256_hex};
 use crate::tool::{AskRequest, Attachment, PluginTool, Prepared, ToolRun, Toolbox, UserChannel};
@@ -437,7 +437,7 @@ fn collect_pending_briefs(inputs: &[Input], mut index: usize, in_after: bool) ->
     let mut briefs = Vec::new();
     for input in inputs {
         for slot in input_slots(input.images.len(), input.note.is_some()) {
-            if slot == Slot::Text && !input.checklist_spans.is_empty() {
+            if slot == Slot::Text && input.is_mail() {
                 briefs.push(PendingBrief {
                     id: input.id.clone(),
                     place: if in_after {
@@ -495,6 +495,10 @@ impl Pending {
                 brief.place = BriefPlace::User(index);
             }
         }
+    }
+
+    fn holds_checklist(&self) -> bool {
+        self.briefs.iter().any(|brief| !brief.spans.is_empty())
     }
 
     fn has_unlogged_revisions(&self) -> bool {
@@ -1979,7 +1983,7 @@ impl Agent {
             if self.resumed.as_ref().is_some_and(|r| r.switched) {
                 self.connection_replaced(events).await;
             }
-            self.announce_waiting_mail(events).await;
+            self.announce_waiting_mail(events, true).await;
             self.announce_posted(events).await;
             self.apply_repair(events).await;
             self.log_restarted(events).await;
@@ -2910,9 +2914,7 @@ impl Agent {
                     let generation = agent.scrub_brief_inputs(&mut inputs);
                     let revised: Vec<_> = inputs
                         .iter()
-                        .filter(|input| {
-                            input.revision_unlogged && !input.checklist_spans.is_empty()
-                        })
+                        .filter(|input| input.revision_unlogged && input.is_mail())
                         .map(Input::logged)
                         .collect();
                     if revised.is_empty() {
@@ -2993,7 +2995,7 @@ impl Agent {
                 }
                 if let Some(owner) = owner.as_mut() {
                     for input in &inputs {
-                        if !input.checklist_spans.is_empty() {
+                        if input.is_mail() {
                             owner.update(input.logged(), Some(turn), !result.0);
                             agent.sync_track_brief(
                                 &input.id,
@@ -3438,6 +3440,7 @@ impl Agent {
         let stats = self.last_turn_stats().cloned().unwrap_or_default();
         let ended = outcome.clone();
         let settled = self.child_ended(&outcome, &stats, events).await;
+        self.announce_waiting_mail(events, false).await;
         self.publish_event(events, AgentEvent::TurnEnded { outcome, stats })
             .await;
         self.child_moved(events).await;
@@ -3830,6 +3833,7 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Vec<InputId> {
+        self.announce_waiting_mail(events, false).await;
         let steers = self.inbox.take(DeliveryMode::Steer);
         let mail = self.inbox.take_mail(last_step);
         let (mut steers, applied) = Box::pin(self.take_steers(steers, commands, events)).await;
@@ -3873,7 +3877,7 @@ impl Agent {
     }
 
     fn scrub_brief_inputs(&self, inputs: &mut [Input]) -> Option<u64> {
-        if !inputs.iter().any(|input| !input.checklist_spans.is_empty()) {
+        if !inputs.iter().any(Input::is_mail) {
             return None;
         }
         let home = self.secret_check_home();
@@ -5807,10 +5811,13 @@ impl Agent {
                     *messages = self.request_messages(pending);
                 }
                 if !self.log_is_on() {
-                    return Err(ProviderError::new(
-                        ErrorKind::Other,
-                        "session log is unavailable; cannot send an unaccepted checklist brief",
-                    ));
+                    if pending.holds_checklist() {
+                        return Err(ProviderError::new(
+                            ErrorKind::Other,
+                            "session log is unavailable; cannot send an unaccepted checklist brief",
+                        ));
+                    }
+                    pending.mark_revisions_logged();
                 }
                 if pending.has_unlogged_revisions() {
                     None
@@ -5872,10 +5879,13 @@ impl Agent {
                 emit(events, AgentEvent::LogDisabled { reason }).await;
             }
             if !persisted {
-                return Err(ProviderError::new(
-                    ErrorKind::Other,
-                    "session log write failed; cannot send a revised checklist brief",
-                ));
+                if pending.holds_checklist() {
+                    return Err(ProviderError::new(
+                        ErrorKind::Other,
+                        "session log write failed; cannot send a revised checklist brief",
+                    ));
+                }
+                pending.mark_revisions_logged();
             }
         }
     }
@@ -7169,9 +7179,10 @@ fn visit_sensitive_event<'a>(
             id,
             text,
             checklist_spans,
+            from,
             ..
         } => {
-            if checklist_spans.is_empty() {
+            if from.is_none() && checklist_spans.is_empty() {
                 ControlFlow::Continue(())
             } else {
                 visit(SensitiveEvent::Brief {
@@ -7266,6 +7277,8 @@ fn collect_sensitive_changes<'a>(
                                 text,
                                 spans,
                             });
+                        } else {
+                            scrub_shown(text, spans, home, held);
                         }
                     } else if scrub_checklist_spans(text, spans, home, held) {
                         changes.push(BriefChange {
@@ -7278,10 +7291,12 @@ fn collect_sensitive_changes<'a>(
                             text,
                             spans,
                         });
+                    } else {
+                        scrub_shown(text, spans, home, held);
                     }
                 }
                 None => {
-                    scrub_checklist_spans(text, spans, home, held);
+                    scrub_shown(text, spans, home, held);
                 }
             },
             SensitiveEvent::ToolCall {

@@ -83,6 +83,17 @@ pub(crate) fn scrub_letter(
     scrub_spans_with(text, spans, home, held, |prose| held.mask(prose))
 }
 
+pub(crate) fn scrub_shown(
+    text: &mut String,
+    spans: &mut Vec<TextSpan>,
+    home: Option<&Path>,
+    held: &session::Redactions,
+) -> bool {
+    scrub_spans_with(text, spans, home, held, |prose| {
+        crate::tool::scrub_held_text(prose, held).into_owned()
+    })
+}
+
 fn scrub_spans_with(
     text: &mut String,
     spans: &mut Vec<TextSpan>,
