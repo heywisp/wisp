@@ -16,6 +16,7 @@ use crate::plugin::hooks::strategy::STRATEGY_REFUSED;
 use crate::secrets::scan::{
     os_detection_home, scrub_checklist_spans, scrub_field, scrub_todo_fields,
 };
+use crate::tool::{scrub_held_in_place, scrub_held_values_in_place};
 
 struct Scrub<'a> {
     held: &'a Redactions,
@@ -146,6 +147,7 @@ pub(crate) enum HookAudit<'a> {
     Text(&'a mut String),
     Formatted(&'a mut String),
     BlockedTool(Option<&'a mut String>, Option<&'a mut String>),
+    Result(Option<&'a mut String>, &'a mut String),
     Held(Option<&'a mut String>, &'a mut String),
 }
 
@@ -157,7 +159,11 @@ macro_rules! hook_audit {
                 ..
             } => Some(HookAudit::Input(before, after)),
             $event_type::HookApplied {
-                change: HookChange::Result { before, after } | HookChange::Text { before, after },
+                change: HookChange::Result { before, after },
+                ..
+            } => Some(HookAudit::Result(Some(before), after)),
+            $event_type::HookApplied {
+                change: HookChange::Text { before, after },
                 ..
             } => Some(HookAudit::Held(Some(before), after)),
             $event_type::HookApplied {
@@ -229,13 +235,26 @@ impl HookAudit<'_> {
                 }
                 return audited_message;
             }
+            Self::Result(before, after) => {
+                scrub_held_audit(before, after, held, scrub_held_in_place);
+            }
             Self::Held(before, after) => {
-                for text in before.into_iter().chain([after]) {
-                    *text = held.scrub(text);
-                }
+                scrub_held_audit(before, after, held, scrub_held_values_in_place);
             }
         }
         true
+    }
+}
+
+fn scrub_held_audit(
+    before: Option<&mut String>,
+    after: &mut String,
+    held: &Redactions,
+    finish: fn(&mut String, &Redactions),
+) {
+    for text in before.into_iter().chain([after]) {
+        *text = held.scrub(text);
+        finish(text, held);
     }
 }
 
