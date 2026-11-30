@@ -725,8 +725,11 @@ async fn filed_call(s: &Stage, block: usize, path: &str) {
 }
 
 async fn landed(s: &Stage, needle: &str) {
-    let held = eventually(|| hint(s).contains(needle)).await;
-    assert!(held, "never landed: {:#?}", s.screen.visible());
+    s.screen
+        .until(needle, |rows| {
+            rows.last().is_some_and(|row| row.contains(needle))
+        })
+        .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1100,8 +1103,9 @@ fn append(path: &str, text: &str) {
 }
 
 async fn shows(s: &Stage, needle: &str) {
-    let held = eventually(|| s.screen.visible().iter().any(|row| row.contains(needle))).await;
-    assert!(held, "never showed {needle:?}: {:#?}", s.screen.visible());
+    s.screen
+        .until(needle, |rows| crate::shows(rows, needle))
+        .await;
 }
 
 #[tokio::test(start_paused = true)]

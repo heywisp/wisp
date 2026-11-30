@@ -15,7 +15,7 @@ use wisp_tui::term::{Input, Key, KeyCode, Mouse, MouseKind};
 use super::steering::{
     Agent, attached, cancelled, position, row_with, steering, steering_finished, steering_on,
 };
-use super::{Screen, ctrl, ctrl_key, eventually, key, options, real_wait, session};
+use super::{Screen, ctrl, ctrl_key, key, options, real_wait, session};
 use crate::Drive;
 use crate::events::{Requested, tool_requested};
 use crate::processes::finish;
@@ -1217,9 +1217,7 @@ async fn a_card_settles_while_each_frame_outlasts_the_next_timer() {
             questions: vec![database()],
         })
         .await;
-        let held =
-            eventually(|| row_with(&a.screen.visible(), "1\u{2013}3 choose").is_some()).await;
-        assert!(held, "{:#?}", a.screen.visible());
+        a.shows("1\u{2013}3 choose").await;
         a.screen.slow_frames(Duration::ZERO);
         finish(&a).await;
     })

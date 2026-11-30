@@ -1656,12 +1656,7 @@ async fn right_click_copies_a_selection_like_ctrl_c_and_clears_it_with_or_withou
                 copied(&run, &fake, before + 2 + before).await;
                 assert_eq!(fake.copies().last().map(String::as_str), Some("echo"));
                 run.send(right_at(col, row));
-                eventually(|| run.screen.caret_line().contains("from the clipboard")).await;
-                assert!(
-                    run.screen.caret_line().contains("from the clipboard"),
-                    "{:?}",
-                    run.screen.caret_line()
-                );
+                run.screen.caret_on("from the clipboard").await;
                 assert_eq!(clipboard_reads(&fake), 1);
                 run.send(ctrl('c'));
                 run.send(ctrl('d'));
@@ -1777,12 +1772,7 @@ async fn losing_focus_mid_drag_ends_the_drag_so_right_click_works_again() {
             run.send(Input::Focus(false));
             run.send(Input::Focus(true));
             run.send(right_at(col, row));
-            eventually(|| run.screen.caret_line().contains("from the clipboard")).await;
-            assert!(
-                run.screen.caret_line().contains("from the clipboard"),
-                "{:?}",
-                run.screen.caret_line()
-            );
+            run.screen.caret_on("from the clipboard").await;
             assert_eq!(clipboard_reads(&fake), 1);
             run.send(at(MouseKind::Drag, col + 4, row));
             sleep(Duration::from_millis(50)).await;

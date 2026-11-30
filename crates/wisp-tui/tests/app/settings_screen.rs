@@ -155,14 +155,7 @@ impl Stage {
     }
 
     async fn until(&self, done: impl Fn(&[String]) -> bool) -> Vec<String> {
-        let mut rows = Vec::new();
-        let held = eventually(|| {
-            rows = self.screen.visible();
-            done(&rows)
-        })
-        .await;
-        assert!(held, "never reached: {rows:#?}");
-        rows
+        self.screen.until("the expected rows", done).await
     }
 
     async fn unchanged_for_a_while(&self) -> Vec<String> {

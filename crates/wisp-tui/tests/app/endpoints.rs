@@ -19,7 +19,7 @@ use wisp_tui::app::setup::{self, Ask, Opened, Opening, SessionStart, SetupChanne
 use wisp_tui::app::{Exit, Options, Session, SessionFacts, run};
 use wisp_tui::term::{Input, Key, KeyCode, Mouse, MouseKind};
 
-use super::{Screen, eventually, facts, key, options, real_wait};
+use super::{Screen, facts, key, options, real_wait};
 use crate::Drive;
 
 pub(super) const KEY: &str = "sk-ant-api03-CANARYCARDKEY0123456789";
@@ -1274,12 +1274,7 @@ async fn right_click_never_pastes_into_the_add_an_endpoint_card() {
         s.key(KeyCode::Esc);
         settle().await;
         s.input(super::images::right_click());
-        eventually(|| s.screen.caret_line().contains("pasted words")).await;
-        assert!(
-            s.screen.caret_line().contains("pasted words"),
-            "{}",
-            s.visible()
-        );
+        s.screen.caret_on("pasted words").await;
         s.input(Input::Key(Key::ctrl('c')));
         s.input(Input::Key(Key::ctrl('c')));
         s.input(Input::Key(Key::ctrl('c')));

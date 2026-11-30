@@ -48,14 +48,7 @@ fn edit_of(command: ClientCommand) -> Edit {
 
 impl Agent {
     pub(super) async fn until(&self, what: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
-        let mut lines = Vec::new();
-        let held = eventually(|| {
-            lines = self.screen.visible();
-            done(&lines)
-        })
-        .await;
-        assert!(held, "never saw {what}: {lines:#?}");
-        lines
+        self.screen.until(what, done).await
     }
 
     pub(super) async fn shows(&self, needle: &str) -> Vec<String> {
@@ -64,9 +57,7 @@ impl Agent {
     }
 
     async fn caret_on(&self, needle: &str) {
-        let held = eventually(|| self.screen.caret_line().contains(needle)).await;
-        let caret = self.screen.caret_line();
-        assert!(held, "the caret never reached {needle}: {caret:?}");
+        self.screen.caret_on(needle).await;
     }
 
     async fn command(&mut self) -> ClientCommand {
