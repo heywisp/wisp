@@ -270,6 +270,16 @@ fn the_fallback_display_lists_the_inputs_keys_and_never_a_value() {
 }
 
 #[test]
+fn a_lookup_home_path_split_by_a_display_separator_is_unsafe() {
+    let home = Path::new("/srv/wisp-lookup-split");
+    let lookup = |text: &str| crate::plugin::host::lookup_is_safe(text, None, Some(home));
+    assert!(!lookup("/srv/wisp-lookup-split/note"));
+    assert!(!lookup("/srv/wisp-lookup\u{200B}-split/note"));
+    assert!(!lookup("/srv/wisp-lookup-split\u{FEFF}/note"));
+    assert!(lookup("plain\u{200B}text"));
+}
+
+#[test]
 fn canonical_fallback_and_clipping_cover_other_name_code_lang_and_view_fields() {
     use crate::session::REDACTED;
     use wisp_protocol::SignalKind;

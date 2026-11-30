@@ -82,7 +82,7 @@ fn blocks(content: &[B]) -> Script {
             B::Text(words) => text(index, words),
             B::Call(id, name, input) => {
                 let json = serde_json::to_string(input).unwrap();
-                let (a, b) = json.split_at(json.len() / 2);
+                let (a, b) = json.split_at(json.floor_char_boundary(json.len() / 2));
                 tool_use(index, id, name, &[a, b])
             }
         });

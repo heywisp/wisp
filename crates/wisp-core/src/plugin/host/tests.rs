@@ -1875,6 +1875,25 @@ fn secret_check_uses_live_held_credentials_and_bound_or_unbound_home() {
     assert_eq!(check(&format!("_{SHORT}_")), Verdict::Safe);
 }
 
+#[test]
+fn secret_check_refuses_secrets_split_by_display_separators() {
+    const HOME: &str = "/srv/wisp-check-split";
+    let kernel = Arc::new(KernelHost::new());
+    let host = PluginHost::new("probe", "0.4.0", &[], kernel.clone());
+    kernel.set_fallback_home(Some(HOME.into()));
+    let check = |text: &str| host.secret_check().check(text);
+    for split in [
+        "sk-ant-\u{200B}CANARY0123456789012345",
+        "sk-ant-\u{FEFF}CANARY0123456789012345",
+        "user\u{200B}@example.invalid",
+        "user\u{FEFF}@example.invalid",
+        "/srv/wisp-check\u{200B}-split/note",
+    ] {
+        assert_eq!(check(split), Verdict::Refused, "{split:?}");
+    }
+    assert_eq!(check("plain\u{200B}text\u{FEFF}note"), Verdict::Safe);
+}
+
 #[tokio::test]
 async fn secret_checked_index_source_hides_stale_entries_and_dirties_on_late_credential_or_home_change()
  {

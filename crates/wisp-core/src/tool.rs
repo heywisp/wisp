@@ -1114,7 +1114,7 @@ pub(crate) fn fallback_keys_safe(input: &Value, mut is_safe: impl FnMut(&str) ->
 
 fn strip_display_separators(text: &str) -> String {
     text.chars()
-        .filter(|c| !matches!(c, '\u{200B}' | '\u{FEFF}'))
+        .filter(|c| !wisp_protocol::jsonl::is_display_separator(*c))
         .map(|c| match c {
             '\n' | '\t' | '\r' => ' ',
             other => other,

@@ -1406,18 +1406,22 @@ async fn a_skill_installed_mid_turn_is_found_by_the_next_turns_first_search() {
 async fn an_unsafe_forwarded_use_target_never_appears_in_display_or_result() {
     const HELD: &str = "CANARY-use-target-not-for-display";
     crate::session::register_secrets([HELD.to_owned()]);
-    let env = Env::new("held-use-target");
-    let provider = scripted(vec![
-        uses(&[call("lookup", "use", json!({"name": HELD}))]),
-        done("Done."),
-    ]);
-    let mut agent = searchable(provider.clone(), &env, Vec::new(), &["echo"]).await;
-    let (_, events) = turn(&mut agent, "Look up the entry.").await;
-    assert!(started_ids(&events).is_empty());
-    assert!(events.iter().any(|event| matches!(event, AgentEvent::ToolCallRequested { display, .. } if display.target == "entry")));
-    let results = last_results(&provider);
-    assert!(results[0].1.contains(wisp_tool_text::index::INVALID_TARGET));
-    assert!(!results[0].1.contains(HELD));
+    let split = format!("{}\u{200B}{}", &HELD[..12], &HELD[12..]);
+    for target in [HELD, split.as_str()] {
+        let env = Env::new("held-use-target");
+        let provider = scripted(vec![
+            uses(&[call("lookup", "use", json!({"name": target}))]),
+            done("Done."),
+        ]);
+        let mut agent = searchable(provider.clone(), &env, Vec::new(), &["echo"]).await;
+        let (_, events) = turn(&mut agent, "Look up the entry.").await;
+        assert!(started_ids(&events).is_empty());
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::ToolCallRequested { display, .. } if display.target == "entry")));
+        let results = last_results(&provider);
+        assert!(results[0].1.contains(wisp_tool_text::index::INVALID_TARGET));
+        assert!(!results[0].1.contains(target));
+        assert!(!results[0].1.contains(HELD));
+    }
 }
 
 #[tokio::test]

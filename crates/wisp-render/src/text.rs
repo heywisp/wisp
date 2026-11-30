@@ -4,7 +4,7 @@ mod wrap;
 use std::fmt::Write as _;
 
 use unicode_segmentation::UnicodeSegmentation;
-use wisp_protocol::jsonl::hidden_format;
+use wisp_protocol::jsonl::{hidden_format, is_display_separator};
 
 use crate::styled::StyledSpan;
 
@@ -59,7 +59,7 @@ pub fn sanitize(text: &str) -> String {
         }
         i += 1;
         match c {
-            '\u{200B}' | '\u{FEFF}' => {}
+            c if is_display_separator(c) => {}
             c if hidden_format(c) => {
                 let _ = write!(out, "<U+{:04X}>", u32::from(c));
             }

@@ -1761,6 +1761,7 @@ async fn a_fresh_compaction_head_rechecks_manifest_lookup_targets_after_switch_o
     assert!(absent.lookup_is_safe(HELD));
     crate::session::register_secrets([HELD.to_owned()]);
     assert!(!absent.lookup_is_safe(HELD));
+    assert!(!absent.lookup_is_safe(&format!("{}\u{FEFF}{}", &HELD[..9], &HELD[9..])));
     for view in [&agent, &resumed, &absent, &toolbox_only] {
         check(view);
     }
