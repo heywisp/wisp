@@ -1464,14 +1464,7 @@ mod retries;
 pub(in crate::agent) mod transcript;
 
 fn attachment_refused() -> Step {
-    let error = classified(
-        ErrorKind::InvalidRequest,
-        "Could not process image",
-        FailurePhase::Response,
-        RetryClass::Never,
-    )
-    .refusing(Refused::Attachment);
-    Step::from(vec![Ok(ProviderEvent::Sending), Err(error)])
+    super::attachments::attachment_refused_with("Could not process image")
 }
 
 fn image_count(messages: &[Message]) -> usize {

@@ -50,9 +50,13 @@ fn media(media_type: &str, data: String) -> ContentBlock {
 }
 
 fn attachment_refused() -> Step {
+    attachment_refused_with(REFUSED)
+}
+
+pub(super) fn attachment_refused_with(message: &str) -> Step {
     let error = classified(
         ErrorKind::InvalidRequest,
-        REFUSED,
+        message,
         FailurePhase::Response,
         RetryClass::Never,
     )
@@ -522,6 +526,53 @@ or cut it with bash into something you can read, then view or read that.]";
     assert_eq!(result_blocks(resent)[0].1[1], text(note));
     let rebuilt = rebuild(&store, log_events(&store).iter()).unwrap();
     assert_eq!(rebuilt.messages, &*agent.history());
+}
+
+#[tokio::test]
+async fn a_secret_registered_after_a_withdrawal_is_hidden_from_its_replayed_event() {
+    let secret = "CANARY-late-withdrawn-target-secret";
+    let env = Env::new("attach-withdraw-late");
+    let scripted = scripted(vec![
+        uses(&[snap("a", json!({"name": format!("shots/{secret}.png")}))]),
+        attachment_refused_with(&format!("{REFUSED} {secret}")),
+        done("ok"),
+    ]);
+    let mut agent = snap_agent(scripted, &env, None);
+    let (outcome, events) = turn(&mut agent, "snap").await;
+    assert!(
+        matches!(outcome, TurnOutcome::Completed { .. }),
+        "{events:#?}"
+    );
+    let event = events
+        .into_iter()
+        .find(|e| matches!(e, AgentEvent::AttachmentsWithdrawn { .. }))
+        .unwrap();
+    let AgentEvent::AttachmentsWithdrawn { items, .. } = &event else {
+        panic!("expected the withdrawal: {event:?}");
+    };
+    assert_eq!(items[0].label, format!("shots/{secret}.png"));
+    assert!(items[0].reason.contains(secret), "{:?}", items[0].reason);
+    crate::session::register_secrets([secret.to_owned()]);
+    let mut frames = [wisp_protocol::link::ToClient::event(event)];
+    let replayed =
+        crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |out| out.to_vec())
+            .unwrap();
+    let [wisp_protocol::link::ToClient::Event(event)] = replayed.as_slice() else {
+        panic!("expected one event frame: {replayed:?}");
+    };
+    let AgentEvent::AttachmentsWithdrawn { items, .. } = event.as_ref() else {
+        panic!("expected the withdrawal: {event:?}");
+    };
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].label, "shots/[redacted].png");
+    assert!(
+        items[0].reason.contains("[redacted]"),
+        "{:?}",
+        items[0].reason
+    );
+    for field in [&items[0].label, &items[0].reason, &items[0].note] {
+        assert!(!field.contains(secret), "{field}");
+    }
 }
 
 #[tokio::test]
