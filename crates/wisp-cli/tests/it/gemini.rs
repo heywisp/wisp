@@ -866,7 +866,7 @@ fn serve_http(
 #[test]
 fn startup_fetches_a_model_missing_from_a_fresh_saved_list_before_selecting_it() {
     use support::WISP;
-    use support::home::{CONFIG, both, command_in, run};
+    use support::home::{CONFIG, both, command_in, out, run};
     use support::server::{Server, json as http_json};
     use wisp_core::models::list::{SavedList, key};
     use wisp_core::provider::credential::{Credential, SubscriptionKind};
@@ -942,7 +942,13 @@ fn startup_fetches_a_model_missing_from_a_fresh_saved_list_before_selecting_it()
             .args(flags);
         let output = run(&mut command, "hello\n");
         assert!(output.status.success(), "{flags:?}: {}", both(&output));
-        assert!(both(&output).contains("GEMINI-STARTUP-FIXTURE"));
+        let text: String = out(&output)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["type"] == "text_delta")
+            .filter_map(|event| event["text"].as_str().map(str::to_owned))
+            .collect();
+        assert!(text.contains("GEMINI-STARTUP-FIXTURE"), "{text}");
         let seen = std::mem::take(&mut *server.seen.lock().unwrap());
         assert_eq!(seen.len(), fetches + 1, "{flags:?}: {}", both(&output));
         for request in &seen[..fetches] {

@@ -26,6 +26,7 @@ A long id under such a name also reads `[redacted]`.
 A process's output is masked as it is captured, before the output file, live output, terminal screen and process reads receive it.
 This also masks a held key before a result window cuts it or a terminal wraps it across rows.
 Characters that could start a held value, its escaped spelling included, show only when more output or the end settles them; no timer releases them. So does output that ends in an unfinished escape: a lone `\`, or the start of `\uXXXX`, `\u{…}` or a surrogate pair; a backslash that no later byte can turn into an escape, as in `C:\Users\me> `, shows at once. A possible start is held back for up to about 16 times the longest held spelling's length, so an escaped spelling longer than that, split across output, can show in the live output and output file, and is masked in the result only when the result holds it whole; with an already masked tail, at most 17 times that length is held. Newly held values apply only to retained bytes, not output already released, including a capped run.
+The model's replies and thinking are masked the same way as they stream on screen (the same 20-character rule, and a possible start held back until more text or the block's end settles it; a stopped or failed reply never shows it), while the conversation keeps them as sent.
 
 A masked result ends with this line for the model, kept unchanged on later turns and resume:
 `[redacted] marks a key Wisp holds; the original is unchanged.`

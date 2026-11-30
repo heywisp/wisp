@@ -381,6 +381,24 @@ impl Masker {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct DeltaMask {
+    mask: Masker,
+    carry: Vec<u8>,
+}
+
+impl DeltaMask {
+    pub(crate) fn feed(&mut self, text: &str) -> String {
+        let bytes = self.mask.feed(text.as_bytes());
+        decode_utf8(&mut self.carry, &bytes, false)
+    }
+
+    pub(crate) fn release(&mut self) -> String {
+        let bytes = self.mask.release();
+        decode_utf8(&mut self.carry, &bytes, true)
+    }
+}
+
 pub struct OutputSink {
     call_id: String,
     events: Option<mpsc::Sender<AgentEvent>>,

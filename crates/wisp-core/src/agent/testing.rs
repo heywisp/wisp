@@ -925,19 +925,24 @@ pub(crate) fn ended(stop: StopReason, usage: Usage, iterations: Vec<Iteration>) 
 }
 
 pub(crate) fn text(index: usize, text: &str) -> Script {
-    vec![
-        Ok(ProviderEvent::BlockStart {
-            index,
-            block: ContentBlock::Text {
-                text: String::new(),
-            },
-        }),
+    texts(index, &[text])
+}
+
+pub(crate) fn texts(index: usize, parts: &[&str]) -> Script {
+    let mut script = vec![Ok(ProviderEvent::BlockStart {
+        index,
+        block: ContentBlock::Text {
+            text: String::new(),
+        },
+    })];
+    script.extend(parts.iter().map(|part| {
         Ok(ProviderEvent::BlockDelta {
             index,
-            delta: Delta::Text(text.into()),
-        }),
-        Ok(ProviderEvent::BlockStop { index }),
-    ]
+            delta: Delta::Text((*part).into()),
+        })
+    }));
+    script.push(Ok(ProviderEvent::BlockStop { index }));
+    script
 }
 
 pub(crate) fn thinking(index: usize, thought: &str, signature: &str) -> Script {
