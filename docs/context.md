@@ -163,7 +163,7 @@ The layout is the largest form that fits: 20×10 beside the legend with its sour
 | Environment | The `<environment>` block |
 | Your messages | Your text, outside tool results and images |
 | Replies and thinking | Each reply's measured output tokens |
-| Tool results | Each result's text; its items are the five largest, named by the first line of the call's first text input (cut with `…` at 80 characters), with their turns; a key Wisp holds reads `[redacted]` in a name, also one registered later or cut through, except a later key that spans lines |
+| Tool results | Each result's text; its items are the five largest, named by the first line of the call's first text input (cut with `…` at 80 characters), with their turns; a key Wisp holds reads `[redacted]` in a name, also one registered later or cut through, except a later key that spans lines; a line holding any other secret, an email or a home path reads as the call's target instead |
 | Attachments (n) | Each pasted image, named `image n`, and each file a tool attached, named by its call's target (`docs/spec.pdf`), with its turn; after a compaction, only those after the compacted head. A file has no local estimate: it counts 0 here and its item reads `not estimated`, while a measured or counted total still includes it. Logs and clients before this row called it `images`, which still reads as this row |
 
 Each figure is marked by where it comes from, in the source column when it fits:
