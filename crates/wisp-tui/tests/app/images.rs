@@ -90,25 +90,11 @@ fn alt_v() -> Input {
 }
 
 async fn until(screen: &Screen, what: &str) -> Vec<String> {
-    let mut lines = Vec::new();
-    let held = eventually(|| {
-        lines = screen.visible();
-        lines.iter().any(|l| l.contains(what))
-    })
-    .await;
-    assert!(held, "no {what:?} in {lines:#?}");
-    lines
+    screen.until(what, |rows| shows(rows, what)).await
 }
 
 async fn until_caret(screen: &Screen, what: &str) -> String {
-    let mut line = String::new();
-    let held = eventually(|| {
-        line = screen.caret_line();
-        line.contains(what)
-    })
-    .await;
-    assert!(held, "no {what:?} at the caret: {line:?}");
-    line
+    screen.caret_on(what).await
 }
 
 #[derive(Clone)]
@@ -1058,13 +1044,9 @@ pub(super) fn calls(dir: &Dir) -> Vec<String> {
 
 pub(super) async fn land_held_read(dir: &Dir, screen: &Screen) {
     let reading = copy::reading_clipboard("");
-    eventually(|| shows(&screen.visible(), &reading)).await;
-    let lines = screen.visible();
-    assert!(shows(&lines, &reading), "{lines:#?}");
+    screen.until(&reading, |rows| shows(rows, &reading)).await;
     dir.put("go", b"");
-    eventually(|| !shows(&screen.visible(), &reading)).await;
-    let lines = screen.visible();
-    assert!(!shows(&lines, &reading), "the hint never went: {lines:#?}");
+    screen.until("gone", |rows| !shows(rows, &reading)).await;
 }
 
 pub(super) const PASTED: &str = "PASTED";

@@ -526,6 +526,28 @@ impl Screen {
         pager_hint(&self.visible())
     }
 
+    async fn until(&self, what: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let mut rows = Vec::new();
+        let held = eventually(|| {
+            rows = self.visible();
+            done(&rows)
+        })
+        .await;
+        assert!(held, "never saw {what}: {rows:#?}");
+        rows
+    }
+
+    async fn caret_on(&self, what: &str) -> String {
+        let mut line = String::new();
+        let held = eventually(|| {
+            line = self.caret_line();
+            line.contains(what)
+        })
+        .await;
+        assert!(held, "the caret never reached {what}: {line:?}");
+        line
+    }
+
     fn fg(&self) {
         let mut state = self.0.borrow_mut();
         state.parser.process(b"fg\r\n");
@@ -2838,8 +2860,8 @@ async fn the_checklist_replay_draws_the_list_in_its_row_and_no_progress_in_the_s
         |run| async move {
             sleep(Duration::from_millis(100)).await;
             run.say("plan it");
-            eventually(|| shows(&run.screen.visible(), "\u{2212} Keep the old renderer")).await;
-            let lines = run.screen.visible();
+            let text = "\u{2212} Keep the old renderer";
+            let lines = run.screen.until(text, |rows| shows(rows, text)).await;
             let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
             assert!(
                 has("\u{2713} Used write_todos 2 of 5 completed"),
@@ -2872,15 +2894,8 @@ async fn a_diff_cell_finished_before_the_grammars_arrive_is_highlighted_when_the
         |run| async move {
             sleep(Duration::from_millis(100)).await;
             run.say("show me");
-            eventually(|| shows(&run.screen.visible(), "say the word and I'll apply it")).await;
-            assert!(
-                run.screen
-                    .visible()
-                    .iter()
-                    .any(|l| l.contains("say the word and I'll apply it")),
-                "{:#?}",
-                run.screen.visible()
-            );
+            let text = "say the word and I'll apply it";
+            run.screen.until(text, |rows| shows(rows, text)).await;
             assert_eq!(run.screen.colours_of("fn key(req").len(), 2);
             arrive.send(grammars()).unwrap();
             eventually(|| run.screen.colours_of("fn key(req").len() > 2).await;
@@ -2940,20 +2955,12 @@ async fn esc_during_the_turn_leaves_a_diff_cell_to_be_highlighted() {
         |run| async move {
             sleep(Duration::from_millis(100)).await;
             run.say("show me");
-            eventually(|| shows(&run.screen.visible(), "Rename the cache key")).await;
-            let shown = run.screen.visible();
-            assert!(
-                shown.iter().any(|l| l.contains("Rename the cache key")),
-                "{shown:#?}"
-            );
+            let text = "Rename the cache key";
+            let shown = run.screen.until(text, |rows| shows(rows, text)).await;
             assert!(!shown.iter().any(|l| l.contains("Stopped.")), "{shown:#?}");
             run.send(key(KeyCode::Esc));
-            eventually(|| shows(&run.screen.visible(), "Stopped.")).await;
-            assert!(
-                run.screen.visible().iter().any(|l| l.contains("Stopped.")),
-                "{:#?}",
-                run.screen.visible()
-            );
+            let text = "Stopped.";
+            run.screen.until(text, |rows| shows(rows, text)).await;
             assert_eq!(run.screen.colours_of("fn key(req").len(), 2);
             arrive.send(grammars()).unwrap();
             eventually(|| run.screen.colours_of("fn key(req").len() > 2).await;
@@ -3011,12 +3018,8 @@ async fn a_fence_finished_before_the_grammars_arrive_is_highlighted_when_they_do
         |run| async move {
             sleep(Duration::from_millis(100)).await;
             run.say("code please");
-            eventually(|| shows(&run.screen.visible(), "Done.")).await;
-            assert!(
-                run.screen.visible().iter().any(|l| l.contains("Done.")),
-                "{:#?}",
-                run.screen.visible()
-            );
+            let text = "Done.";
+            run.screen.until(text, |rows| shows(rows, text)).await;
             assert_eq!(run.screen.colours_of("println!").len(), 1);
             arrive.send(grammars()).unwrap();
             eventually(|| run.screen.colours_of("println!").len() > 1).await;
@@ -3050,14 +3053,11 @@ async fn a_fence_esc_stopped_mid_highlight_ends_fully_highlighted() {
             let _open = OpenOnDrop(Arc::clone(&open));
             sleep(Duration::from_millis(100)).await;
             run.say("code please");
-            eventually(|| shows(&run.screen.visible(), "let v39 =")).await;
+            let text = "let v39 =";
+            run.screen.until(text, |rows| shows(rows, text)).await;
             run.send(key(KeyCode::Esc));
-            eventually(|| shows(&run.screen.visible(), "Stopped.")).await;
-            assert!(
-                run.screen.visible().iter().any(|l| l.contains("Stopped.")),
-                "{:#?}",
-                run.screen.visible()
-            );
+            let text = "Stopped.";
+            run.screen.until(text, |rows| shows(rows, text)).await;
             assert_eq!(run.screen.colours_of("let v39 =").len(), 1);
             open.store(true, Ordering::SeqCst);
             eventually(|| run.screen.colours_of("let v39 =").len() > 1).await;

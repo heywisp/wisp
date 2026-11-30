@@ -23,7 +23,7 @@ use wisp_tui::term::{Input, KeyCode, Mouse, MouseKind};
 
 use super::scenes::on_accounts;
 use super::steering::{Agent, position, row_with, sent_id, steering_facts};
-use super::{Screen, eventually, facts, options, real_wait};
+use super::{Screen, facts, options, real_wait};
 use crate::Drive;
 use crate::events::{Changed, End, Ending, settings_changed, turn_ended};
 use crate::shared::offer;
@@ -1408,12 +1408,7 @@ async fn right_click_pastes_into_the_composer_while_the_retry_choice_is_open() {
         let lines = a.settle().await;
         assert!(row_with(&lines, "› Retry").is_some(), "{lines:#?}");
         a.inputs.send(super::images::right_click()).unwrap();
-        eventually(|| a.screen.caret_line().contains("pasted words")).await;
-        assert!(
-            a.screen.caret_line().contains("pasted words"),
-            "{:#?}",
-            a.screen.visible()
-        );
+        a.screen.caret_on("pasted words").await;
         a.nothing_sent().await;
     })
     .await;
