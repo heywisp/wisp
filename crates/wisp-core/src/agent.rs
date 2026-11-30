@@ -7198,6 +7198,10 @@ fn visit_sensitive_event<'a>(
         AgentEvent::ProcessStarted { target, .. } | AgentEvent::ProcessRestored { target, .. } => {
             visit(SensitiveEvent::HeldText(target))
         }
+        AgentEvent::Compacted {
+            summary: Some(summary),
+            ..
+        } => visit(SensitiveEvent::HeldText(summary)),
         AgentEvent::ContextReport(report) => report
             .categories
             .iter_mut()

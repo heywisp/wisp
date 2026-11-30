@@ -207,6 +207,53 @@ fn replay_scrubs_terminal_compaction_refusals_even_without_a_visible_failure() {
     assert_eq!(serde_json::to_string(&logs).unwrap(), original);
 }
 
+#[test]
+fn replayed_native_compaction_summary_is_masked_for_a_secret_registered_after_the_write() {
+    use wisp_protocol::{SessionView, link::ToClient};
+
+    let canary = "CANARYOpaqueReplayCompactionSummary";
+    let record = logged(json!({
+        "type": "context_compacted",
+        "turn": 1,
+        "epoch": 1,
+        "trigger": "manual",
+        "engine": "native",
+        "before": 9000,
+        "after": 900,
+        "from": 2,
+        "head": {"role": "user", "content": [{"type": "text", "text": "s"}]},
+        "block": {"type": "compaction", "content": format!("So far: {canary}")},
+        "duration_ms": 5,
+    }));
+    let logs = records(vec![record]);
+    let original = serde_json::to_string(&logs).unwrap();
+    let shown = transcript(&logs, &Toolbox::default(), None);
+    let summary = |events: &[AgentEvent]| pick!(events, AgentEvent::Compacted { summary, .. } => summary.clone());
+    assert_eq!(summary(&shown), [Some(format!("So far: {canary}"))]);
+    let opening = serde_json::from_str(include_str!(
+        "../../../../wisp-protocol/tests/fixtures/opening.json"
+    ))
+    .unwrap();
+    let mut frames = [ToClient::Opened {
+        opening,
+        view: SessionView {
+            events: shown,
+            ..SessionView::default()
+        },
+        now: None,
+    }];
+    crate::session::register_secrets([canary.to_owned()]);
+    crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |frames| {
+        let [ToClient::Opened { view, .. }] = frames else {
+            panic!("expected opening replay frame")
+        };
+        assert_eq!(summary(&view.events), [Some(format!("So far: {REDACTED}"))]);
+    })
+    .unwrap();
+    assert_eq!(serde_json::to_string(&logs).unwrap(), original);
+    assert!(original.contains(canary));
+}
+
 fn started(value: serde_json::Value) -> LogEvent {
     let mut value = value;
     value["type"] = json!("turn_started");

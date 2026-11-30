@@ -2100,9 +2100,12 @@ async fn refused_tool_call_publication_scrubs_secret_registered_after_rejected_d
 }
 
 #[test]
-fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_and_process_targets() {
+fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_targets_and_summaries() {
     use wisp_protocol::link::ToClient;
-    use wisp_protocol::{AgentPath, BackgroundReason, RestartState, Unfinished, Unready};
+    use wisp_protocol::{
+        AgentPath, BackgroundReason, CacheEffect, CompactionEngine, CompactionTrigger,
+        RebuildReason, RestartState, Unfinished, Unready,
+    };
 
     use crate::agent::with_scrubbed_link_frames;
     use crate::session::{REDACTED, register_secrets};
@@ -2118,6 +2121,25 @@ fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_and_process_targ
         opening: false,
     };
     let target = format!("run {canary}");
+    let compacted = |summary| {
+        ToClient::event(AgentEvent::Compacted {
+            trigger: CompactionTrigger::Manual,
+            engine: CompactionEngine::Native,
+            before: 9_000,
+            after: 900,
+            partial: false,
+            converted: false,
+            cache_effect: CacheEffect::Rebuilt {
+                reason: RebuildReason::Compaction,
+            },
+            usage: None,
+            cost: None,
+            answers: None,
+            turn: None,
+            summary,
+            paused: false,
+        })
+    };
     let mut frames = [
         ToClient::event(AgentEvent::Restart {
             state: RestartState::GettingReady,
@@ -2151,14 +2173,18 @@ fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_and_process_targ
             pid: None,
             log: None,
         }),
+        compacted(Some(format!("So far: {canary}"))),
+        compacted(None),
     ];
     let sent = with_scrubbed_link_frames(&mut frames, None, None, |out| {
         serde_json::to_string(out).unwrap()
     })
     .unwrap();
     assert!(!sent.contains(canary), "{sent}");
-    assert_eq!(sent.matches(REDACTED).count(), 4, "{sent}");
+    assert_eq!(sent.matches(REDACTED).count(), 5, "{sent}");
     assert!(sent.contains("run benign"), "{sent}");
+    assert!(sent.contains("So far: [redacted]"), "{sent}");
+    assert_eq!(sent.matches("\"summary\"").count(), 1, "{sent}");
 }
 
 #[test]
