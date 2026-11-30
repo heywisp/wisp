@@ -903,7 +903,7 @@ impl Agent {
         let mut shown = display.clone();
         let home = self.secret_check_home();
         crate::tool::scrub_tool_call(
-            tool,
+            &mut tool.to_owned(),
             &mut input.clone(),
             &mut shown,
             home.as_deref(),

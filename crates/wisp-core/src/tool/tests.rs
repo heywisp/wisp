@@ -1003,7 +1003,7 @@ fn canonical_fallback_and_clipping_cover_other_name_code_lang_and_view_fields() 
     let held_now = crate::session::read_held();
     let mut canonical_other = canonical("plug");
     scrub_refused_tool_call(
-        "plug",
+        &mut "plug".to_owned(),
         &mut json!({"k": held_late}),
         &mut canonical_other,
         None,
@@ -1016,7 +1016,7 @@ fn canonical_fallback_and_clipping_cover_other_name_code_lang_and_view_fields() 
 
     let mut invented_other = canonical("other_plug");
     scrub_refused_tool_call(
-        "plug",
+        &mut "plug".to_owned(),
         &mut json!({"k": held_late}),
         &mut invented_other,
         None,
@@ -1072,11 +1072,51 @@ fn scrubbed_call(
 ) -> Value {
     let home = Some(std::path::Path::new("/home/alice"));
     let mut display = fallback_display_with_held(tool, &input, home, held);
-    scrub_tool_call(tool, &mut input, &mut display, home, held, refused);
-    let once = (input.clone(), display.clone());
-    scrub_tool_call(tool, &mut input, &mut display, home, held, refused);
-    assert_eq!((input.clone(), display), once);
+    let mut name = tool.to_owned();
+    scrub_tool_call(&mut name, &mut input, &mut display, home, held, refused);
+    let once = (input.clone(), display.clone(), name.clone());
+    scrub_tool_call(&mut name, &mut input, &mut display, home, held, refused);
+    assert_eq!((input.clone(), display, name), once);
     input
+}
+
+#[test]
+fn a_held_value_in_a_tool_name_is_masked_and_registered_names_stay() {
+    let canary = "CANARYHeldValueInAToolName";
+    let held = crate::session::Redactions::new([canary.to_owned()]);
+    let none = crate::session::Redactions::default();
+    let invented = format!("run_{canary}");
+    let named = |tool: &str, held: &crate::session::Redactions, refused: bool| {
+        let mut name = tool.to_owned();
+        let mut input = json!({"k": 1});
+        let mut display = fallback_display_with_held(tool, &input, None, held);
+        scrub_tool_call(&mut name, &mut input, &mut display, None, held, refused);
+        name
+    };
+    for refused in [false, true] {
+        let masked = named(&invented, &held, refused);
+        assert!(!masked.contains(canary), "{masked}");
+        assert!(masked.contains(crate::session::REDACTED), "{masked}");
+        assert_eq!(named(&masked, &held, refused), masked);
+        assert_eq!(named(&invented, &none, refused), invented);
+        for real in ["bash", "view_file", "send_message"] {
+            assert_eq!(named(real, &held, refused), real);
+        }
+    }
+    let mut name = invented.clone();
+    let mut input = json!({"k": 1});
+    let mut display = fallback_display_with_held(&name, &input, None, &held);
+    scrub_refused_tool_call(
+        &mut name,
+        &mut input,
+        &mut display,
+        None,
+        &held,
+        false,
+        1,
+        2,
+    );
+    assert!(!name.contains(canary), "{name}");
 }
 
 #[test]
@@ -1236,7 +1276,8 @@ fn a_todos_string_hidden_for_an_identity_wipes_a_clipped_viewless_display_in_the
         let mut input = json!({"todos": [{"text": text, "status": "pending"}]});
         let mut now = display.clone();
         for held in [&none, &late] {
-            scrub_tool_call("plug", &mut input, &mut now, None, held, false);
+            let mut name = "plug".to_owned();
+            scrub_tool_call(&mut name, &mut input, &mut now, None, held, false);
             assert_eq!(&now, expected, "{text}");
         }
     }

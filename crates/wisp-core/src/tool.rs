@@ -1482,7 +1482,7 @@ fn scrub_tool_call_input(
 }
 
 pub(crate) fn scrub_tool_call(
-    tool: &str,
+    tool: &mut String,
     input: &mut Value,
     display: &mut ToolDisplay,
     home: Option<&Path>,
@@ -1494,6 +1494,7 @@ pub(crate) fn scrub_tool_call(
     if todos_hidden && display.view.is_none() && display_is_clipped(display) {
         wipe_display(display);
     }
+    scrub_held_in_place(tool, held);
 }
 
 fn scrub_tool_call_display(
@@ -1578,7 +1579,7 @@ fn scrub_tool_call_display(
     reason = "tool refusal display fields, redaction snapshot, and checked/current generation"
 )]
 pub(crate) fn scrub_refused_tool_call(
-    tool: &str,
+    tool: &mut String,
     input: &mut Value,
     display: &mut ToolDisplay,
     home: Option<&Path>,
@@ -1608,6 +1609,7 @@ pub(crate) fn scrub_refused_tool_call(
         display.purpose = purpose;
     }
     scrub_tool_call_input(input, home, held, true);
+    scrub_held_in_place(tool, held);
 }
 
 pub fn fallback_display(name: &str, input: &Value) -> ToolDisplay {
