@@ -14,7 +14,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use support::pty::{Pty, READY, Stdout, usable, wait_until};
+use support::pty::{PATIENCE, Pty, READY, Stdout, usable, wait_until};
 use support::server::{Server, counted, text_reply};
 use support::{
     WISP,
@@ -244,7 +244,7 @@ fn opened_elsewhere(path: &Path) -> bool {
 
 fn wait_save_on_lock(home: &Home) {
     let path = std::fs::canonicalize(home.0.join(".config/wisp/.wisp.lock")).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         if opened_elsewhere(&path) {
             return;

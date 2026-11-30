@@ -640,7 +640,7 @@ fn jsonl_sessions_send_no_tools() {
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(input.as_bytes()).unwrap();
-        let sent = wait_until(Duration::from_secs(20), || !server.bodies().is_empty());
+        let sent = wait_until(PATIENCE, || !server.bodies().is_empty());
         drop(stdin);
         let status = wait_for_exit(&mut child);
         let mut stderr = String::new();
@@ -906,7 +906,7 @@ fn members(leader: rustix::process::Pid) -> Vec<rustix::process::Pid> {
 
 fn leader(marker: &Path) -> rustix::process::Pid {
     let leader = std::cell::Cell::new(None);
-    let started = wait_until(Duration::from_secs(20), || {
+    let started = wait_until(PATIENCE, || {
         let pid = std::fs::read_to_string(marker)
             .ok()
             .and_then(|text| text.trim().parse::<i32>().ok())
@@ -1135,7 +1135,7 @@ impl Pty {
     fn wait_for_card(&self, question: &str) {
         let settling = wisp_render::transcript::copy::CARD_SETTLING;
         let held = |shown: &str| shown.contains(question) && !shown.contains(settling);
-        if !wait_until(Duration::from_secs(20), || held(&self.shown())) {
+        if !wait_until(PATIENCE, || held(&self.shown())) {
             panic!("the card never held the keys: {}", self.shown());
         }
     }
@@ -1405,7 +1405,7 @@ fn sidebar_session(cols: u16) -> (Vec<String>, Vec<serde_json::Value>) {
     pty.wait_for(READY);
     if cols >= 120 {
         assert!(
-            wait_until(Duration::from_secs(20), || docked(&pty)),
+            wait_until(PATIENCE, || docked(&pty)),
             "the busy section never docked: {}",
             pty.shown()
         );
@@ -1418,7 +1418,7 @@ fn sidebar_session(cols: u16) -> (Vec<String>, Vec<serde_json::Value>) {
         for _ in 0..3 {
             pty.send(b"\x1b[<65;140;6M");
         }
-        let scrolled = wait_until(Duration::from_secs(20), || {
+        let scrolled = wait_until(PATIENCE, || {
             let rows = panel_rows(&pty.shown());
             rows != top
                 && rows
@@ -1559,7 +1559,7 @@ fn folded_session(cols: u16) -> (Vec<String>, Vec<serde_json::Value>) {
     pty.wait_shown(READY);
     if cols >= 120 {
         assert!(
-            wait_until(Duration::from_secs(20), || docked(&pty)),
+            wait_until(PATIENCE, || docked(&pty)),
             "the busy section never docked: {}",
             pty.shown()
         );
@@ -1569,20 +1569,20 @@ fn folded_session(cols: u16) -> (Vec<String>, Vec<serde_json::Value>) {
     pty.wait_idle();
     if cols >= 120 {
         let mut title = None;
-        let docked = wait_until(Duration::from_secs(20), || {
+        let docked = wait_until(PATIENCE, || {
             title = busy_title(&pty, true);
             title.is_some()
         });
         assert!(docked, "the busy section never docked: {}", pty.shown());
         click_row(&mut pty, title.unwrap_or_default());
-        let folded = wait_until(Duration::from_secs(20), || {
+        let folded = wait_until(PATIENCE, || {
             title = busy_title(&pty, false);
             title.is_some()
         });
         assert!(folded, "the busy section never folded: {}", pty.shown());
         std::thread::sleep(Duration::from_millis(500));
         click_row(&mut pty, title.unwrap_or_default());
-        let opened = wait_until(Duration::from_secs(20), || busy_title(&pty, true).is_some());
+        let opened = wait_until(PATIENCE, || busy_title(&pty, true).is_some());
         assert!(
             opened,
             "the busy section never opened again: {}",
@@ -1659,7 +1659,7 @@ fn page_session(open: bool) -> (Vec<String>, Vec<serde_json::Value>) {
     );
     pty.wait_shown(READY);
     assert!(
-        wait_until(Duration::from_secs(20), || docked(&pty)),
+        wait_until(PATIENCE, || docked(&pty)),
         "the busy section never docked: {}",
         pty.shown()
     );
@@ -1677,13 +1677,13 @@ fn page_session(open: bool) -> (Vec<String>, Vec<serde_json::Value>) {
         assert!(page.contains(PAGE_KEYS), "{page}");
         let before = key_row(&page);
         pty.send(b"\x1b[<65;60;10M");
-        let scrolled = wait_until(Duration::from_secs(20), || {
+        let scrolled = wait_until(PATIENCE, || {
             let row = key_row(&pty.shown());
             !row.is_empty() && row != before
         });
         assert!(scrolled, "the page never scrolled: {}", pty.shown());
         pty.send(b"\x1b");
-        let closed = wait_until(Duration::from_secs(20), || {
+        let closed = wait_until(PATIENCE, || {
             let shown = pty.shown();
             !shown.contains(PAGE_KEYS) && panel_rows(&shown).iter().any(|r| r.contains(CANARY))
         });
@@ -1878,7 +1878,7 @@ fn a_sidebar_plugin_switched_off_in_config_undocks_at_the_next_turn_and_adds_one
     pty.wait_shown("first answer");
     pty.wait_idle();
     assert!(
-        wait_until(Duration::from_secs(20), || docked(&pty)),
+        wait_until(PATIENCE, || docked(&pty)),
         "the busy section never docked: {}",
         pty.shown()
     );
@@ -1896,7 +1896,7 @@ fn a_sidebar_plugin_switched_off_in_config_undocks_at_the_next_turn_and_adds_one
     pty.wait_for(DONE.as_bytes());
     pty.wait_idle();
     assert!(
-        wait_until(Duration::from_secs(20), || !docked(&pty)),
+        wait_until(PATIENCE, || !docked(&pty)),
         "the panel never undocked: {}",
         pty.shown()
     );
