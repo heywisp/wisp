@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Agent, PairState, send_scrubbed};
+use super::{Agent, PairState, send_scrubbed_with_owners};
 use crate::provider::pair_features;
 use crate::resume::{LatestMail, apply_latest_mail, latest_mail, transcript_with_latest};
 use tokio::sync::mpsc;
@@ -8,6 +8,8 @@ use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
     AgentEvent, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage, SessionView,
 };
+
+pub(super) const UNREAD: &str = "couldn't read the session log";
 
 impl Agent {
     pub fn view(&self, records: &[LogRecord]) -> SessionView {
@@ -255,19 +257,10 @@ impl Agent {
             };
             let event = match records {
                 Ok(records) => snapshot(records),
-                Err(_) => AgentEvent::refused(answers, "couldn't read the session log"),
+                Err(_) => AgentEvent::refused(answers, UNREAD),
             };
-            let owner = self.brief_owner();
-            let agents = self.agents.clone();
-            send_scrubbed(
-                events,
-                event,
-                self.secret_check_home().as_deref(),
-                |target| {
-                    target.map_or_else(|| Some(owner.clone()), |path| agents.brief_owner(path))
-                },
-            )
-            .await;
+            let home = self.secret_check_home();
+            send_scrubbed_with_owners(events, event, home.as_deref(), &self.brief_owners()).await;
         }
     }
 

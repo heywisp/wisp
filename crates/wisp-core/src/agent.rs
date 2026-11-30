@@ -2269,13 +2269,9 @@ impl Agent {
 
         if has_sensitive_event(&mut event) {
             let home = self.secret_check_home();
-            let owner = self.brief_owner();
-            let agents = self.agents.clone();
+            let owners = self.brief_owners();
             Either::Left(Box::pin(async move {
-                send_scrubbed(events, event, home.as_deref(), |target| {
-                    target.map_or_else(|| Some(owner.clone()), |path| agents.brief_owner(path))
-                })
-                .await;
+                send_scrubbed_with_owners(events, event, home.as_deref(), &owners).await;
             }))
         } else {
             Either::Right(emit(events, event))
@@ -7120,8 +7116,7 @@ pub struct BriefOwners {
 }
 
 impl BriefOwners {
-    #[cfg(test)]
-    pub(crate) fn for_test(
+    pub(crate) fn new(
         root: Option<BriefOwner>,
         tree: Option<crate::agents::AgentsService>,
     ) -> Self {
@@ -7483,9 +7478,46 @@ fn at_agent(path: Option<wisp_protocol::AgentPath>, event: AgentEvent) -> AgentE
     }
 }
 
+struct Scrubbed(Option<u64>);
+
+fn sensitive_changes<'a>(
+    event: &'a mut AgentEvent,
+    home: Option<&Path>,
+    resolve: ResolveOwner<'_>,
+) -> (Vec<BriefChange<'a>>, Option<u64>) {
+    let target = FrameTarget {
+        frame: 0,
+        opened: false,
+        reply: snapshot_reply(event),
+    };
+    let mut found = Vec::new();
+    let mut held = None;
+    collect_sensitive_changes(&target, event, home, &mut held, Some(resolve), &mut found);
+    (found, held.map(|(_, generation)| generation))
+}
+
+fn scrub_ahead(
+    event: &mut AgentEvent,
+    home: Option<&Path>,
+    resolve: ResolveOwner<'_>,
+) -> Option<Scrubbed> {
+    let (changes, generation) = sensitive_changes(event, home, resolve);
+    changes.is_empty().then_some(Scrubbed(generation))
+}
+
 pub(crate) async fn send_scrubbed(
     events: &mpsc::Sender<AgentEvent>,
+    event: AgentEvent,
+    home: Option<&Path>,
+    resolve: impl Fn(Option<&wisp_protocol::AgentPath>) -> Option<BriefOwner>,
+) {
+    send_scrubbed_from(events, event, None, home, resolve).await;
+}
+
+async fn send_scrubbed_from(
+    events: &mpsc::Sender<AgentEvent>,
     mut event: AgentEvent,
+    mut ahead: Option<Scrubbed>,
     home: Option<&Path>,
     resolve: impl Fn(Option<&wisp_protocol::AgentPath>) -> Option<BriefOwner>,
 ) {
@@ -7493,23 +7525,12 @@ pub(crate) async fn send_scrubbed(
         let Ok(permit) = events.reserve().await else {
             return;
         };
-        let target = FrameTarget {
-            frame: 0,
-            opened: false,
-            reply: snapshot_reply(&event),
+        let (changes, generation) = match ahead.take() {
+            Some(Scrubbed(generation)) => (Vec::new(), generation),
+            None => sensitive_changes(&mut event, home, &resolve),
         };
-        let mut changes = Vec::new();
-        let mut held = None;
-        collect_sensitive_changes(
-            &target,
-            &mut event,
-            home,
-            &mut held,
-            Some(&resolve),
-            &mut changes,
-        );
         if changes.is_empty() {
-            let Some((_, generation)) = held else {
+            let Some(generation) = generation else {
                 permit.send(event);
                 return;
             };
@@ -7559,7 +7580,25 @@ pub async fn send_scrubbed_with_owners(
     home: Option<&Path>,
     owners: &BriefOwners,
 ) {
-    send_scrubbed(events, event, home, |path| owners.resolve(path)).await;
+    let resolve = |path: Option<&wisp_protocol::AgentPath>| owners.resolve(path);
+    let AgentEvent::SessionSnapshot { answers, .. } = &event else {
+        send_scrubbed_from(events, event, None, home, &resolve).await;
+        return;
+    };
+    let answers = *answers;
+    let (owned_home, owned) = (home.map(Path::to_path_buf), owners.clone());
+    let scanned = tokio::task::spawn_blocking(move || {
+        let mut event = event;
+        let resolve = |path: Option<&wisp_protocol::AgentPath>| owned.resolve(path);
+        let ahead = scrub_ahead(&mut event, owned_home.as_deref(), &resolve);
+        (event, ahead)
+    })
+    .await;
+    let Ok((event, ahead)) = scanned else {
+        emit(events, AgentEvent::refused(answers, view::UNREAD)).await;
+        return;
+    };
+    send_scrubbed_from(events, event, ahead, home, &resolve).await;
 }
 
 type StepStream = BoxStream<'static, Result<ProviderEvent, ProviderError>>;
@@ -7813,10 +7852,7 @@ pub struct AgentTask {
 
 impl AgentTask {
     pub fn brief_owners(&self) -> BriefOwners {
-        BriefOwners {
-            root: Some(self.brief_owner.clone()),
-            tree: self.owner_tree.clone(),
-        }
+        BriefOwners::new(Some(self.brief_owner.clone()), self.owner_tree.clone())
     }
 
     pub fn limit(&self) -> Duration {

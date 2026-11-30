@@ -784,6 +784,68 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
     assert_eq!((snapshots, reads), (1, 2));
 }
 
+#[tokio::test]
+async fn a_snapshot_scanned_ahead_is_sent_without_a_rescan_unless_a_secret_arrived() {
+    use std::future::Future;
+
+    use wisp_protocol::SessionView;
+
+    use crate::agent::{BriefOwners, scrub_ahead, send_scrubbed_from, send_scrubbed_with_owners};
+    use crate::session::{REDACTED, count_held_loads, register_secrets, reset_held_for_test};
+
+    reset_held_for_test();
+    let (known, later) = (
+        "CANARYOpaqueKnownBeforeScan",
+        "CANARYOpaqueLearnedAfterScan",
+    );
+    let home = Path::new("/opt/wisp-test-home");
+    let AgentEvent::SessionSnapshot { now, .. } = serde_json::from_str(include_str!(
+        "../../../../wisp-protocol/tests/fixtures/event_session_snapshot.json"
+    ))
+    .unwrap() else {
+        panic!("expected a session snapshot fixture");
+    };
+    let snapshot = |texts: &[&str]| AgentEvent::SessionSnapshot {
+        answers: RequestId(1),
+        view: SessionView::default(),
+        state: vec![AgentEvent::TodosUpdated {
+            call_id: None,
+            items: texts
+                .iter()
+                .map(|text| item(text, TodoStatus::InProgress))
+                .collect(),
+        }],
+        now: now.clone(),
+    };
+    let (tx, mut rx) = mpsc::channel(4);
+    let send_ahead = |texts: &[&str], arrives: Option<&str>| {
+        let mut event = snapshot(texts);
+        let ahead = scrub_ahead(&mut event, Some(home), &|_| None);
+        assert!(ahead.is_some());
+        register_secrets(arrives.map(str::to_owned));
+        count_held_loads(|| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut fut = Box::pin(send_scrubbed_from(&tx, event, ahead, Some(home), |_| None));
+            fut.as_mut().poll(&mut cx)
+        })
+    };
+
+    register_secrets([known.to_owned()]);
+    let (polled, loads, reads) = send_ahead(&[known], None);
+    assert!(polled.is_ready());
+    assert_eq!(rx.try_recv().unwrap(), snapshot(&[REDACTED]));
+    assert_eq!((loads, reads), (0, 1));
+
+    let (polled, loads, reads) = send_ahead(&[known, later], Some(later));
+    assert!(polled.is_ready());
+    assert_eq!(rx.try_recv().unwrap(), snapshot(&[REDACTED, REDACTED]));
+    assert_eq!((loads, reads), (1, 3));
+
+    let owners = BriefOwners::default();
+    send_scrubbed_with_owners(&tx, snapshot(&[known, later]), Some(home), &owners).await;
+    assert_eq!(rx.try_recv().unwrap(), snapshot(&[REDACTED, REDACTED]));
+}
+
 #[test]
 fn scrubbed_link_publish_orders_secret_registration_against_synchronous_enqueue() {
     use std::sync::Barrier;
