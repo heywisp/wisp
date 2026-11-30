@@ -29,7 +29,11 @@ impl MailBook {
         if from.kind == MailKind::Question && !from.wake {
             return;
         }
-        if !self.mail.iter().any(|m| &m.id == id) {
+        if let Some(m) = self.mail.iter_mut().find(|m| &m.id == id) {
+            if !self.drawn.contains(id) {
+                text.clone_into(&mut m.text);
+            }
+        } else {
             self.mail.push(Mailed {
                 id: id.clone(),
                 from: from.clone(),

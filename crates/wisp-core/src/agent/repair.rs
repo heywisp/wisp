@@ -358,11 +358,7 @@ impl Agent {
                 let accepted = logged.accepted.get(&input.id);
                 let mode = accepted.map_or(DeliveryMode::Steer, |a| a.mode);
                 let from = accepted.and_then(|a| a.from.clone());
-                let canonical = accepted.filter(|a| {
-                    a.from.is_some()
-                        && !a.input.checklist_spans.is_empty()
-                        && logged.waiting_mail.contains(&input.id)
-                });
+                let canonical = accepted.filter(|_| logged.waiting_mail.contains(&input.id));
                 self.input_of(canonical.map_or(input, |a| &a.input), mode, from)
             })
             .collect()

@@ -299,16 +299,33 @@ fn input_revised_updates_opening_brief_without_materializing_or_affecting_steers
     use wisp_protocol::log::rebuild_log_with;
 
     let brief = |id, text: &str| json!({"id": id, "text": text, "checklist_spans": [{"start": 0, "end": text.len()}]});
+    let accepted = |id: &str| {
+        serde_json::to_value(LogEvent::InputAccepted {
+            turn: None,
+            id: InputId(id.into()),
+            mode: DeliveryMode::Steer,
+            text: id.into(),
+            images: Vec::new(),
+            replaces: None,
+            held: false,
+            from: Some(from()),
+            checklist_spans: Vec::new(),
+        })
+        .unwrap()
+    };
     let image = json!({"sha256": "ab".repeat(32), "media_type": "image/png", "bytes": 3, "width": 1, "height": 1});
     let marker = wisp_protocol::EffortMarker {
         level: wisp_protocol::Effort::Low,
         rendered: true,
     };
-    for version in [0, 43, LOG_SCHEMA_VERSION] {
+    for version in [0, 43, 45, LOG_SCHEMA_VERSION] {
         let rows = [
-            json!({"type": "turn_started", "turn": 1, "effort_marker": marker, "tool_message": [{"type": "text", "text": "tools"}], "inputs": [brief("mail-opening", "opening"), {"id": "typed", "text": "typed", "images": [image]}]}),
+            accepted("mail-opening"),
+            accepted("mail-plain"),
+            accepted("mail-steer"),
+            json!({"type": "turn_started", "turn": 1, "effort_marker": marker, "tool_message": [{"type": "text", "text": "tools"}], "inputs": [brief("mail-opening", "opening"), {"id": "typed", "text": "typed", "images": [image]}, {"id": "mail-plain", "text": "plain"}]}),
             json!({"type": "input_committed", "turn": 1, "step": 2, "inputs": [{"note": "steer note", "id": "mail-steer", "text": "steer", "checklist_spans": [{"start": 0, "end": 5}]}]}),
-            json!({"type": "input_revised", "turn": 1, "inputs": [brief("mail-opening", "latest"), brief("typed", "must not replace typed"), brief("mail-steer", "must not replace steer")]}),
+            json!({"type": "input_revised", "turn": 1, "inputs": [brief("mail-opening", "latest"), brief("typed", "must not replace typed"), brief("mail-steer", "must not replace steer"), {"id": "mail-plain", "text": "plain latest"}]}),
             json!({"type": "input_revised", "turn": 2, "inputs": [brief("mail-opening", "other turn")]}),
             json!({"type": "input_revised", "inputs": [brief("mail-opening", "waiting mail")]}),
             json!({"type": "input_revised", "turn": 1, "inputs": [{"id": "mail-opening", "text": "notes excluded", "note": "note", "checklist_spans": [{"start": 0, "end": 14}]}]}),
@@ -329,7 +346,7 @@ fn input_revised_updates_opening_brief_without_materializing_or_affecting_steers
             })
             .collect();
         assert!(
-            rebuild_log_with(&records[..7], wisp_protocol::log::ImagesOnly(no_images))
+            rebuild_log_with(&records[..10], wisp_protocol::log::ImagesOnly(no_images))
                 .unwrap()
                 .messages
                 .is_empty()
@@ -357,10 +374,22 @@ fn input_revised_updates_opening_brief_without_materializing_or_affecting_steers
                 _ => None,
             })
             .collect();
-        let opening = if version == 43 { "opening" } else { "latest" };
+        let (opening, plain) = if version == 43 {
+            ("opening", "plain")
+        } else {
+            ("latest", "plain latest")
+        };
         assert_eq!(
             text,
-            [opening, "typed", "tools", "steer", "steer note", "reply"]
+            [
+                opening,
+                "typed",
+                plain,
+                "tools",
+                "steer",
+                "steer note",
+                "reply"
+            ]
         );
     }
 }

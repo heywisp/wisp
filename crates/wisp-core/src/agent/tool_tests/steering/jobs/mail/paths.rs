@@ -8,6 +8,14 @@ enum Act {
     Crash,
 }
 
+fn plain_mail(id: &str, prose: &str) -> Mail {
+    Mail {
+        text: prose.to_owned(),
+        checklist_spans: Vec::new(),
+        ..crate::agent::testing::checklist_mail(id, "", &[])
+    }
+}
+
 fn quiet_tools() -> (Toolbox, mpsc::Receiver<ClientCommand>) {
     let (tx, rx) = mpsc::channel(16);
     (
@@ -386,6 +394,87 @@ async fn a_log_with_mail_resumes_to_the_same_history_and_only_extends_it() {
     again.assert_rebuilds();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_letter_masked_after_take_in_resumes_to_the_same_history_and_only_extends_it() {
+    let value = "CANARY-held-after-take-in-0002";
+    let note = Mail {
+        text: format!("note {value}"),
+        ..letter("m1", SIBLING, true)
+    };
+    let (mut h, mail) = mailed(
+        "mail-masked-resume",
+        vec![uses(&[steps("a", &["sleep:500"])]), done("ok")],
+    );
+    let events = h
+        .drive(
+            vec![steer("go")],
+            |e| {
+                match e {
+                    AgentEvent::ToolCallStarted { .. } => mail.send(note.clone()).unwrap(),
+                    AgentEvent::InputAccepted {
+                        text,
+                        from: Some(_),
+                        ..
+                    } if text.contains(value) => {
+                        crate::session::register_secrets([value.to_owned()]);
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            },
+            turns(1),
+            PATIENT,
+        )
+        .await;
+    let masked = Mail {
+        text: format!("note {}", crate::session::REDACTED),
+        ..note.clone()
+    };
+    assert_eq!(delivered(&events)[1], (vec![mid("m1")], 2));
+    ends_with(&last_texts(&h), &[shown(&masked)]);
+    let repeat = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::InputAccepted { id, text, .. } if *id == mid("m1") && !text.contains(value)))
+        .unwrap();
+    let delivery = events
+        .iter()
+        .position(
+            |e| matches!(e, AgentEvent::InputDelivered { ids, .. } if ids.contains(&mid("m1"))),
+        )
+        .unwrap();
+    assert!(repeat < delivery, "{events:#?}");
+    let logged = log_events(&h.store);
+    let taken = logged
+        .iter()
+        .position(|e| matches!(e, LogEvent::InputAccepted { from: Some(_), .. }))
+        .unwrap();
+    let revised = logged
+        .iter()
+        .position(|e| matches!(e, LogEvent::InputRevised { turn: None, inputs } if inputs[0].id == mid("m1") && !inputs[0].text.contains(value)))
+        .unwrap();
+    let committed = logged
+        .iter()
+        .position(|e| matches!(e, LogEvent::InputCommitted { inputs, .. } if inputs.iter().any(|i| i.id == mid("m1"))))
+        .unwrap();
+    assert!(taken < revised && revised < committed);
+    assert!(!format!("{:?}", &logged[taken + 1..]).contains(value));
+    assert_each_request_extends_the_last(&h.requests());
+    h.assert_rebuilds();
+    crate::session::reset_held_for_test();
+    let (mut again, _mail) = resumed(
+        "mail-masked-resume-again",
+        vec![done("more")],
+        &records(&h.store),
+    );
+    assert_eq!(again.agent.history(), h.agent.history());
+    again.run(vec![steer("more")], 1).await;
+    extends(
+        &h.requests().pop().unwrap(),
+        &again.requests().pop().unwrap(),
+    );
+    again.assert_rebuilds();
+}
+
 fn quoted(agent: &Agent) -> Vec<(u64, String)> {
     agent
         .history_view()
@@ -441,7 +530,7 @@ async fn push_letter_and_announce_waiting_mail_refresh_brief_across_event_backpr
             .unwrap();
         let mut publish = std::pin::pin!(async {
             if announce {
-                built.agent.announce_waiting_mail(&events).await;
+                built.agent.announce_waiting_mail(&events, true).await;
             } else {
                 built.agent.accept_mail(&events).await;
             }
@@ -484,8 +573,8 @@ async fn push_letter_and_announce_waiting_mail_refresh_brief_across_event_backpr
         assert_eq!(!logless, persisted.iter().any(|row| matches!(&row.event, LogEvent::InputRevised { turn: None, inputs } if inputs[0].text == text)));
     }
 
-    for provider in [false, true] {
-        brief_revision_after_spend_wait(provider).await;
+    for (provider, plain) in [(false, false), (true, false), (false, true), (true, true)] {
+        brief_revision_after_spend_wait(provider, plain).await;
     }
 
     let canary = "CANARYOpaqueWithCorruptWaitingSpans";
@@ -507,7 +596,7 @@ async fn push_letter_and_announce_waiting_mail_refresh_brief_across_event_backpr
     }
     let (mut again, _) = resumed("brief-corrupt-resume", Vec::new(), &rows);
     let (events, mut received) = mpsc::channel(16);
-    again.agent.announce_waiting_mail(&events).await;
+    again.agent.announce_waiting_mail(&events, true).await;
     assert!(
         matches!(received.try_recv(), Ok(AgentEvent::InputAccepted { id, text, checklist_spans, .. }) if id == mid("corrupt") && text == "[redacted]" && !checklist_spans.is_empty())
     );
@@ -545,12 +634,12 @@ async fn prepare_brief(
     drop(stream);
 }
 
-async fn brief_revision_after_spend_wait(provider: bool) {
+async fn brief_revision_after_spend_wait(provider: bool, plain: bool) {
     use crate::agent::testing::{checklist_mail, prime_brief};
     use crate::agent::{Pending, TurnTrack, collect_pending_briefs};
 
-    let first = format!("CANARYOpaqueBeforeSpendWait-{provider}");
-    let second = format!("CANARYOpaqueDuringSpendWait-{provider}");
+    let first = format!("CANARYOpaqueBeforeSpendWait-{provider}-{plain}");
+    let second = format!("CANARYOpaqueDuringSpendWait-{provider}-{plain}");
     let (tools, _commands) = quiet_tools();
     let mut built = build(
         "brief-spend-wait",
@@ -559,11 +648,12 @@ async fn brief_revision_after_spend_wait(provider: bool) {
         None,
         None,
     );
-    prime_brief(
-        &mut built.agent,
-        checklist_mail("spend", "Task prose", &[&first, &second]),
-    )
-    .await;
+    let waiting = if plain {
+        plain_mail("spend", &format!("Task prose {first} {second}"))
+    } else {
+        checklist_mail("spend", "Task prose", &[&first, &second])
+    };
+    prime_brief(&mut built.agent, waiting).await;
     let (agent, _tree) = crate::agents::attach_test_tree(built.agent);
     built.agent = agent;
     let agent = &mut built.agent;
@@ -596,7 +686,7 @@ async fn brief_revision_after_spend_wait(provider: bool) {
             };
             prepare_brief(agent, &mut pending, &events).await;
         } else {
-            agent.announce_waiting_mail(&events).await;
+            agent.announce_waiting_mail(&events, true).await;
         }
     });
     assert!(futures::poll!(revision.as_mut()).is_pending());
@@ -620,12 +710,13 @@ async fn brief_revision_after_spend_wait(provider: bool) {
         assert!(!encoded.contains(&first) && !encoded.contains(&second));
     }
     assert!(after[before.len()..].iter().any(|row| matches!(&row.event, LogEvent::InputRevised { turn, inputs } if *turn == provider.then_some(1) && inputs[0].text.matches("[redacted]").count() == 2)));
+    crate::agent::testing::assert_resumed_brief(&after, "Task prose", &first).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn opening_brief_revision_crash_cancel_and_late_system_commit() {
     use crate::agent::testing::checklist_mail;
-    for cancel in [false, true] {
+    for (cancel, plain) in [(false, false), (true, false), (false, true), (true, true)] {
         crate::session::reset_held_for_test();
         let canary = "CANARYOpaqueAtCrashDuringBrief";
         let (tools, _commands) = quiet_tools();
@@ -637,7 +728,11 @@ async fn opening_brief_revision_crash_cancel_and_late_system_commit() {
             None,
         );
         let mut lane = Some(hold_brief_lane(&mut built));
-        let mut letter = checklist_mail("crash", "Keep this task", &[canary]);
+        let mut letter = if plain {
+            plain_mail("crash", &format!("Keep this task {canary}"))
+        } else {
+            checklist_mail("crash", "Keep this task", &[canary])
+        };
         letter.wake = false;
         built.mail.send(letter).unwrap();
         let before = serve_until(&mut built, vec![steer("go")], |event| match event {
@@ -875,8 +970,9 @@ async fn late_system_commits_the_revised_mixed_opening() {
 async fn failed_or_disabled_log_stops_revised_brief_handoff_and_publication() {
     use crate::agent::testing::checklist_mail;
     use wisp_protocol::{ErrorKind, GaveUp};
-    for point in ["append", "sync", "disabled", "logless"] {
-        let canary = format!("CANARYOpaqueForDisabledWriter-{point}");
+    let points = ["append", "sync", "disabled", "logless"];
+    for (point, plain) in points.into_iter().flat_map(|p| [(p, false), (p, true)]) {
+        let canary = format!("CANARYOpaqueForDisabledWriter-{point}-{plain}");
         let (tools, _commands) = quiet_tools();
         let mut built = build("brief-failing-store", vec![done("done")], tools, None, None);
         if point == "logless" {
@@ -891,7 +987,11 @@ async fn failed_or_disabled_log_stops_revised_brief_handoff_and_publication() {
             );
         }
         let mut lane = Some(hold_brief_lane(&mut built));
-        let mut letter = checklist_mail("store", "Keep this task", &[&canary]);
+        let mut letter = if plain {
+            plain_mail("store", &format!("Keep this task {canary}"))
+        } else {
+            checklist_mail("store", "Keep this task", &[&canary])
+        };
         letter.wake = false;
         built.mail.send(letter).unwrap();
         let mut ended = 0;
@@ -901,7 +1001,7 @@ async fn failed_or_disabled_log_stops_revised_brief_handoff_and_publication() {
                 drop(lane.take());
                 Vec::new()
             }
-            AgentEvent::TurnEnded { outcome, .. } if point == "append" => {
+            AgentEvent::TurnEnded { outcome, .. } if point == "append" && !plain => {
                 ended += 1;
                 assert!(matches!(
                     outcome,
@@ -922,7 +1022,7 @@ async fn failed_or_disabled_log_stops_revised_brief_handoff_and_publication() {
             _ => Vec::new(),
         })
         .await;
-        if point == "logless" {
+        if plain || point == "logless" {
             assert_eq!(built.provider.sent().len(), 1);
             let body = built.provider.texts().pop().unwrap();
             assert!(!body.contains(&canary) && body.contains("[redacted]"));
@@ -999,7 +1099,7 @@ async fn failed_or_disabled_log_stops_revised_brief_handoff_and_publication() {
     crate::session::register_secrets([canary.to_owned()]);
     let (events, mut received) = mpsc::channel(16);
     for attempt in 0..2 {
-        built.agent.announce_waiting_mail(&events).await;
+        built.agent.announce_waiting_mail(&events, true).await;
         if attempt == 0 {
             assert!(matches!(
                 received.try_recv(),
@@ -1016,6 +1116,37 @@ async fn failed_or_disabled_log_stops_revised_brief_handoff_and_publication() {
                 .revision_unlogged
         );
     }
+
+    let canary = "CANARYOpaqueFailedPlainWaitingRevision";
+    let (tools, _commands) = quiet_tools();
+    let mut built = build("plain-failing-announcement", Vec::new(), tools, None, None);
+    built.agent = built.agent.with_log(
+        SessionLog::new(
+            Box::new(BriefFailStore::new(built.store.clone(), "append")),
+            "s1",
+        ),
+        log_context(),
+    );
+    let waiting = plain_mail("plain-waiting", &format!("Task prose {canary}"));
+    crate::agent::testing::prime_brief(&mut built.agent, waiting).await;
+    crate::session::register_secrets([canary.to_owned()]);
+    let (events, mut received) = mpsc::channel(16);
+    built.agent.announce_waiting_mail(&events, true).await;
+    assert!(matches!(
+        received.try_recv(),
+        Ok(AgentEvent::LogDisabled { .. })
+    ));
+    assert!(
+        matches!(received.try_recv(), Ok(AgentEvent::InputAccepted { text, .. }) if text.contains("Task prose") && text.contains("[redacted]") && !text.contains(canary))
+    );
+    assert!(
+        !built
+            .agent
+            .inbox
+            .waiting_mail_cloned(0)
+            .unwrap()
+            .revision_unlogged
+    );
 
     let canary = "CANARYOpaqueFailedPostReserveRevision";
     let (tools, _commands) = quiet_tools();
@@ -1069,8 +1200,7 @@ fn hold_brief_lane(built: &mut Built) -> crate::lanes::Pass {
 }
 
 #[tokio::test]
-async fn publish_letter_event_orders_spanned_brief_send_against_secret_registration_while_keeping_plain_mail_lock_free()
- {
+async fn publish_letter_event_orders_every_letter_send_against_secret_registration() {
     use crate::agent::mail::BEFORE_MAIL_SEND;
     use crate::agent::testing::{assert_resumed_brief, checklist_mail, prime_brief};
     use crate::session::{register_secrets, reset_held_for_test, secrets_write_blocked};
@@ -1128,7 +1258,7 @@ async fn publish_letter_event_orders_spanned_brief_send_against_secret_registrat
         at_send_tx.send(()).unwrap();
         probed_rx.recv().unwrap();
     })));
-    built.agent.announce_waiting_mail(&events).await;
+    built.agent.announce_waiting_mail(&events, true).await;
     assert!(worker.join().unwrap());
     assert!(
         matches!(received.try_recv(), Ok(AgentEvent::InputAccepted { text, .. }) if text.contains("Task prose") && text.contains(canary_wait))
@@ -1142,7 +1272,7 @@ async fn publish_letter_event_orders_spanned_brief_send_against_secret_registrat
         })
         .unwrap();
     {
-        let mut announce = std::pin::pin!(built.agent.announce_waiting_mail(&events));
+        let mut announce = std::pin::pin!(built.agent.announce_waiting_mail(&events, true));
         assert!(futures::poll!(announce.as_mut()).is_pending());
         register_secrets([late.to_owned()]);
         assert!(matches!(
@@ -1158,7 +1288,7 @@ async fn publish_letter_event_orders_spanned_brief_send_against_secret_registrat
     assert_resumed_brief(&records(&built.store), "Task prose", late).await;
 
     let (tools, _commands) = quiet_tools();
-    let mut built = build("mail-plain-fast-path", Vec::new(), tools, None, None);
+    let mut built = build("mail-plain-ordered", Vec::new(), tools, None, None);
     built.mail.send(letter("plain", SIBLING, false)).unwrap();
     let (events, mut received) = mpsc::channel(4);
     let (at_send_tx, at_send_rx) = std::sync::mpsc::channel();
@@ -1174,7 +1304,7 @@ async fn publish_letter_event_orders_spanned_brief_send_against_secret_registrat
         probed_rx.recv().unwrap();
     })));
     built.agent.accept_mail(&events).await;
-    assert!(!worker.join().unwrap());
+    assert!(worker.join().unwrap());
     assert!(matches!(
         received.try_recv(),
         Ok(AgentEvent::InputAccepted {

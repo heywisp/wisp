@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Agent, PairState, send_scrubbed};
 use crate::provider::pair_features;
-use crate::resume::{
-    LatestBriefs, apply_latest_spanned_mail, latest_spanned_mail, transcript_with_latest,
-};
+use crate::resume::{LatestMail, apply_latest_mail, latest_mail, transcript_with_latest};
 use tokio::sync::mpsc;
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
@@ -13,13 +11,13 @@ use wisp_protocol::{
 
 impl Agent {
     pub fn view(&self, records: &[LogRecord]) -> SessionView {
-        let latest = latest_spanned_mail(records);
+        let latest = latest_mail(records);
         self.view_builder()(records, &latest)
     }
 
     fn view_builder(
         &self,
-    ) -> impl FnOnce(&[LogRecord], &LatestBriefs) -> SessionView + Send + 'static {
+    ) -> impl FnOnce(&[LogRecord], &LatestMail) -> SessionView + Send + 'static {
         let returned = self
             .returned_inputs()
             .iter()
@@ -220,11 +218,11 @@ impl Agent {
             let mut ids = input_ids(&records);
             let mut seen = ids.iter().cloned().collect::<BTreeSet<_>>();
             ids.extend(held.into_iter().filter(|id| seen.insert(id.clone())));
-            let latest = latest_spanned_mail(&records);
+            let latest = latest_mail(&records);
             records.retain(|record| record.seq < cut);
             let mut view = build(&records, &latest);
             for event in &mut waiting {
-                apply_latest_spanned_mail(event, &latest);
+                apply_latest_mail(event, &latest);
             }
             view.input_ids = ids;
             view.events.extend(waiting);

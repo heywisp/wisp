@@ -17,7 +17,7 @@ use crate::{
 };
 use crate::{Dropped, MissCause, RewindPoint, RewindReason, SourceChange};
 
-pub const LOG_SCHEMA_VERSION: u16 = 45;
+pub const LOG_SCHEMA_VERSION: u16 = 46;
 
 pub const PROVISIONAL_SINCE: u16 = 15;
 
@@ -39,6 +39,24 @@ pub struct LoggedInput {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checklist_spans: Vec<TextSpan>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Letters(BTreeSet<InputId>);
+
+impl Letters {
+    pub fn see(&mut self, event: &LogEvent) {
+        if let LogEvent::InputAccepted {
+            id, from: Some(_), ..
+        } = event
+        {
+            self.0.insert(id.clone());
+        }
+    }
+
+    pub fn holds(&self, id: &InputId) -> bool {
+        self.0.contains(id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1789,7 +1807,7 @@ impl RequestList {
 
 struct Part<'a> {
     id: Option<&'a InputId>,
-    opening_brief: bool,
+    opening: bool,
     images: &'a [ImageRef],
     text: &'a str,
     note: Option<&'a str>,
@@ -1958,7 +1976,7 @@ fn part_blocks(
 fn part(input: &LoggedInput, opening: bool) -> Part<'_> {
     Part {
         id: Some(&input.id),
-        opening_brief: opening && !input.checklist_spans.is_empty(),
+        opening,
         images: &input.images,
         text: &input.text,
         note: input.note.as_deref(),
@@ -2233,6 +2251,7 @@ fn rebuild_versioned<'a>(
     let mut points = rewind::Points::default();
     let mut seen = Seen::default();
     let mut at_head: Option<(usize, usize)> = None;
+    let mut letters = Letters::default();
     let events: Vec<(u16, bool, Option<u64>, &'a LogEvent)> = events.collect();
     let lost: LostImages<'a> = events
         .iter()
@@ -2244,6 +2263,7 @@ fn rebuild_versioned<'a>(
         })
         .collect();
     for (source, (version, masked, seq, event)) in events.into_iter().enumerate() {
+        letters.see(event);
         if source < seed.start && !global(event) {
             continue;
         }
@@ -2378,7 +2398,7 @@ fn rebuild_versioned<'a>(
                     (true, true) if text.is_empty() && images.is_empty() => Vec::new(),
                     (true, _) => vec![Part {
                         id: input_id.as_ref(),
-                        opening_brief: false,
+                        opening: false,
                         images,
                         text,
                         note: None,
@@ -2386,7 +2406,7 @@ fn rebuild_versioned<'a>(
                 };
                 parts.extend(lead.tail().map(|text| Part {
                     id: None,
-                    opening_brief: false,
+                    opening: false,
                     images: &[],
                     text,
                     note: None,
@@ -2434,13 +2454,13 @@ fn rebuild_versioned<'a>(
             LogEvent::InputRevised { turn, inputs } if version == UNVERSIONED || version >= 44 => {
                 if let Some(user) = pending.as_mut().filter(|user| Some(user.turn) == *turn) {
                     for input in inputs {
-                        if !input.checklist_spans.is_empty()
+                        if letters.holds(&input.id)
                             && input.images.is_empty()
                             && input.note.is_none()
                             && let Some(existing) = user
                                 .parts
                                 .iter_mut()
-                                .find(|part| part.opening_brief && part.id == Some(&input.id))
+                                .find(|part| part.opening && part.id == Some(&input.id))
                         {
                             existing.text = &input.text;
                         }

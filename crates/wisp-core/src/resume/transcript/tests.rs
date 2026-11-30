@@ -1578,35 +1578,54 @@ fn transcript_scrubs_starting_brief_checklist_spans_fails_closed_and_prefers_rev
         row["from"] = json!({"agent":"/","kind":"task","mail":"brief"});
         serde_json::from_value(row).unwrap()
     };
+    let note = |text: &str| json!({"id":"mail-note", "text":text});
     let log = records(vec![
         accepted(input(&raw)),
-        started(json!({"turn":1,"inputs":[input(&raw),{"id":"tui-1","text":"run A"}]})),
+        accepted(note("note one")),
+        started(json!({"turn":1,"inputs":[input(&raw),{"id":"tui-1","text":"run A"},note("note one")]})),
         LogEvent::TurnEnded { turn: 1, outcome: TurnOutcome::Cancelled { usage: None, cost: None, committed_steps: 0 }, stats: TurnStats::default(), partial_output: None },
         serde_json::from_value(json!({"type":"session_resumed","wisp_version":"test","endpoint":"test","endpoint_name":"test","gap_ms":null})).unwrap(),
-        serde_json::from_value(json!({"type":"input_revised","inputs":[input(safe)]})).unwrap(),
-        started(json!({"turn":2,"retry_of":1,"inputs":[input(safe),{"id":"tui-1","text":"run B"},{"id":"mail-corrupt","text":canary,"checklist_spans":[{"start":100,"end":99}]}]})),
+        serde_json::from_value(json!({"type":"input_revised","inputs":[input(safe),note("note revised")]})).unwrap(),
+        started(json!({"turn":2,"retry_of":1,"inputs":[input(safe),{"id":"tui-1","text":"run B"},note("note revised"),{"id":"mail-corrupt","text":canary,"checklist_spans":[{"start":100,"end":99}]}]})),
     ]);
-    let before = serde_json::to_vec(&log).unwrap();
+    for version in [LOG_SCHEMA_VERSION, 45] {
+        let mut log = log.clone();
+        for record in &mut log {
+            record.schema_version = version;
+        }
+        let before = serde_json::to_vec(&log).unwrap();
+        let events = transcript_with_home(&log, &Toolbox::default(), None, None);
+        let of = |wanted: &str| {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::InputAccepted { id, text, .. } if id.as_str() == wanted => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("mail-brief"), [safe, safe]);
+        assert_eq!(of("mail-note"), ["note revised", "note revised"]);
+        assert_eq!(of("tui-1"), ["run A", "run B"]);
+        assert_eq!(of("mail-corrupt"), ["[redacted]"]);
+        assert!(!serde_json::to_string(&events).unwrap().contains(canary));
+        assert_eq!(serde_json::to_vec(&log).unwrap(), before);
+    }
+    let prose = "CANARYProseHeldValue0123";
+    crate::session::register_secrets([prose.to_owned()]);
+    let held_brief = format!("task {prose}\n- [ ] step");
+    let held_row = json!({"id":"mail-brief", "text":held_brief, "checklist_spans":[{"start":held_brief.len() - 4,"end":held_brief.len()}]});
+    let log = records(vec![
+        accepted(held_row.clone()),
+        accepted(note(prose)),
+        started(json!({"turn":1,"inputs":[held_row,note(prose)]})),
+    ]);
     let events = transcript_with_home(&log, &Toolbox::default(), None, None);
-    let texts: Vec<_> =
-        pick!(&events, AgentEvent::InputAccepted { id, text, .. } => (id.as_str(),text.as_str()));
-    assert_eq!(
-        texts
-            .iter()
-            .filter_map(|(id, text)| (*id == "mail-brief").then_some(*text))
-            .collect::<Vec<_>>(),
-        [safe, safe]
-    );
-    assert_eq!(
-        texts
-            .iter()
-            .filter_map(|(id, text)| (*id == "tui-1").then_some(*text))
-            .collect::<Vec<_>>(),
-        ["run A", "run B"]
-    );
-    assert!(texts.contains(&("mail-corrupt", "[redacted]")));
-    assert!(!serde_json::to_string(&events).unwrap().contains(canary));
-    assert_eq!(serde_json::to_vec(&log).unwrap(), before);
+    let shown = serde_json::to_string(&events).unwrap();
+    assert!(shown.contains("task [redacted]"), "{shown}");
+    assert!(!shown.contains(prose), "{shown}");
 }
 
 #[test]
