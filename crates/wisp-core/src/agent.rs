@@ -7242,6 +7242,10 @@ fn visit_sensitive_event<'a>(
             .iter_mut()
             .flat_map(|category| &mut category.items)
             .try_for_each(|item| visit(SensitiveEvent::HeldText(&mut item.name))),
+        AgentEvent::AttachmentsWithdrawn { items, .. } => items
+            .iter_mut()
+            .flat_map(|item| [&mut item.label, &mut item.reason, &mut item.note])
+            .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
         AgentEvent::Agent { agent, event } => visit_sensitive_event(event, Some(agent), visit),
         AgentEvent::SessionSnapshot { view, state, .. } => view
             .events
