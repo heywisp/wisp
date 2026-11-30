@@ -775,6 +775,57 @@ async fn inside_a_render_a_jobs_signal_does_nothing_and_outside_it_stops_the_job
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_jobs_label_and_failure_are_masked_for_a_secret_held_after_the_job_started() {
+    use crate::session::{REDACTED, register_secrets};
+    use wisp_plugin_api::types::SignalKind;
+    let secret = "CANARYLateJobLabelSecret";
+    let kernel = Arc::new(KernelHost::new());
+    let root = std::env::temp_dir();
+    kernel.bind(
+        &Processes::default(),
+        &KernelWorkspace {
+            root: root.clone(),
+            home: None,
+            temp: root,
+        },
+    );
+    let host = plugin_host(&[], &kernel);
+    let _call = open_call(&kernel, "toolu_label", "probe");
+    let ctx = FakeCall {
+        id: "toolu_label".to_owned(),
+        ..FakeCall::default()
+    };
+    let spec = SpawnSpec {
+        program: "sleep".to_owned(),
+        args: vec!["30".to_owned()],
+        label: format!("sleep 30 {secret}"),
+        background: true,
+        ..spawn_spec()
+    };
+    let job = host.spawn(spec, &ctx).await.unwrap();
+    assert!(job.info().await.label.contains(secret));
+    register_secrets([secret.to_owned()]);
+    let label = format!("sleep 30 {REDACTED}");
+    assert_eq!(job.info().await.label, label);
+    assert_eq!(host.all().await[0].label, label);
+    let failed = JobInfo {
+        end: Some(JobEnd::Failed(format!("could not wait for {secret}"))),
+        ..idle::info()
+    };
+    assert_eq!(
+        scrubbed(failed).end,
+        Some(JobEnd::Failed(format!("could not wait for {REDACTED}")))
+    );
+    let ended = wisp_plugin_api::host::Waited::Ended(JobEnd::Failed(format!("lost {secret}")));
+    assert_eq!(
+        masked(ended),
+        wisp_plugin_api::host::Waited::Ended(JobEnd::Failed(format!("lost {REDACTED}")))
+    );
+    job.signal(SignalKind::Kill, 1_000).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
     use super::super::imports::{ALL, Import, Inside};
     use wisp_plugin_api::host::{HoldSpec, Size, Typing, WaitFor};
@@ -1389,6 +1440,44 @@ fn news() -> wisp_plugin_api::prompt::News {
         wake: false,
         items: vec![wisp_plugin_api::prompt::Item::Typed(3)],
     }
+}
+
+#[test]
+fn job_news_masks_a_secret_held_after_the_news_was_offered() {
+    use crate::session::{REDACTED, register_secrets};
+    use wisp_plugin_api::prompt::{EndedJob, LostJob, RewoundJob};
+    let secret = "CANARYLateJobNewsSecret";
+    let kernel = Arc::new(KernelHost::new());
+    let shell = PluginHost::new("shell", "0.2.0", &[], kernel.clone());
+    let failed = || JobEnd::Failed(format!("could not wait for {secret}"));
+    let target = || format!("run {secret}");
+    kernel.offer_news(
+        "shell",
+        News {
+            wake: false,
+            items: vec![
+                Item::Ended(EndedJob {
+                    id: 1,
+                    target: target(),
+                    end: failed(),
+                    unread: 0,
+                }),
+                Item::Lost(LostJob {
+                    id: 2,
+                    target: Some(target()),
+                    end: failed(),
+                }),
+                Item::Rewound(RewoundJob {
+                    id: 3,
+                    target: target(),
+                }),
+            ],
+        },
+    );
+    register_secrets([secret.to_owned()]);
+    let seen = format!("{:?}", shell.opening());
+    assert!(!seen.contains(secret), "{seen}");
+    assert_eq!(seen.matches(REDACTED).count(), 5, "{seen}");
 }
 
 #[test]

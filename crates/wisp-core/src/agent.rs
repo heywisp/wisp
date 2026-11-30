@@ -3040,7 +3040,7 @@ impl Agent {
             },
         }
         .reporting(ends);
-        emit(events, started).await;
+        self.publish_event(events, started).await;
         let mut pending = Pending {
             opening: user.as_ref().map_or(0, Vec::len),
             user,
@@ -7209,13 +7209,35 @@ fn visit_sensitive_event<'a>(
             .iter_mut()
             .flat_map(|row| row.title.iter_mut().chain([&mut row.target]))
             .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
-        AgentEvent::ProcessStarted { target, .. } | AgentEvent::ProcessRestored { target, .. } => {
-            visit(SensitiveEvent::HeldText(target))
+        AgentEvent::ProcessStarted { target, .. } => visit(SensitiveEvent::HeldText(target)),
+        AgentEvent::ProcessRestored { target, end, .. } => {
+            [Some(target), failure_text(end.as_mut())]
+                .into_iter()
+                .flatten()
+                .try_for_each(|text| visit(SensitiveEvent::HeldText(text)))
         }
         AgentEvent::Compacted {
             summary: Some(summary),
             ..
         } => visit(SensitiveEvent::HeldText(summary)),
+        AgentEvent::ProcessEnded { end, .. } => failure_text(Some(end))
+            .into_iter()
+            .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
+        AgentEvent::TurnStarted { ends, .. } => ends
+            .iter_mut()
+            .filter_map(|reported| failure_text(Some(&mut reported.end)))
+            .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
+        AgentEvent::AttachRequested { reason, .. } => visit(SensitiveEvent::HeldText(reason)),
+        AgentEvent::SecretRequested {
+            destination,
+            name,
+            reason,
+            ..
+        } => destination
+            .iter_mut()
+            .filter_map(|destination| destination.command.as_mut())
+            .chain([name, reason])
+            .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
         AgentEvent::ContextReport(report) => report
             .categories
             .iter_mut()
@@ -7231,6 +7253,13 @@ fn visit_sensitive_event<'a>(
             Some(audit) => visit(SensitiveEvent::Hook(audit)),
             None => ControlFlow::Continue(()),
         },
+    }
+}
+
+fn failure_text(end: Option<&mut wisp_protocol::ProcessEnd>) -> Option<&mut String> {
+    match end {
+        Some(wisp_protocol::ProcessEnd::Failed { message }) => Some(message),
+        _ => None,
     }
 }
 

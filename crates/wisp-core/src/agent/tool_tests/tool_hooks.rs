@@ -2100,11 +2100,11 @@ async fn refused_tool_call_publication_scrubs_secret_registered_after_rejected_d
 }
 
 #[test]
-fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_targets_and_summaries() {
+fn with_scrubbed_link_frames_masks_held_secrets_in_rows_targets_summaries_and_process_texts() {
     use wisp_protocol::link::ToClient;
     use wisp_protocol::{
-        AgentPath, BackgroundReason, CacheEffect, CompactionEngine, CompactionTrigger,
-        RebuildReason, RestartState, Unfinished, Unready,
+        AgentPath, BackgroundReason, CacheEffect, CompactionEngine, CompactionTrigger, Ends,
+        ProcessEnd, RebuildReason, RestartState, SecretDestination, Unfinished, Unready,
     };
 
     use crate::agent::with_scrubbed_link_frames;
@@ -2140,6 +2140,9 @@ fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_targets_and_summ
             paused: false,
         })
     };
+    let failed = || ProcessEnd::Failed {
+        message: format!("could not wait for {canary}"),
+    };
     let mut frames = [
         ToClient::event(AgentEvent::Restart {
             state: RestartState::GettingReady,
@@ -2166,7 +2169,7 @@ fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_targets_and_summ
             call_id: None,
             target,
             tty: false,
-            end: None,
+            end: Some(failed()),
             duration_ms: 0,
             keeps_running: false,
             unchecked: false,
@@ -2175,13 +2178,47 @@ fn with_scrubbed_link_frames_masks_held_secrets_in_restart_rows_targets_and_summ
         }),
         compacted(Some(format!("So far: {canary}"))),
         compacted(None),
+        ToClient::event(AgentEvent::ProcessEnded {
+            id: 1,
+            end: failed(),
+            bytes: 0,
+            lines: 0,
+            duration_ms: 0,
+        }),
+        ToClient::event(AgentEvent::TurnStarted {
+            turn: 1,
+            origin: None,
+            retry_of: None,
+            answers: None,
+            ends: vec![wisp_protocol::ReportedEnd {
+                id: 1,
+                end: failed(),
+            }],
+        }),
+        ToClient::event(AgentEvent::AttachRequested {
+            call_id: "c1".into(),
+            id: 1,
+            reason: format!("to read {canary}"),
+        }),
+        ToClient::event(AgentEvent::SecretRequested {
+            call_id: "c2".into(),
+            id: None,
+            destination: Some(SecretDestination {
+                server: "files".into(),
+                command: Some(format!("files --token {canary}")),
+            }),
+            asked_by: None,
+            name: format!("token {canary}"),
+            reason: format!("for {canary}"),
+            show: Ends::default(),
+        }),
     ];
     let sent = with_scrubbed_link_frames(&mut frames, None, None, |out| {
         serde_json::to_string(out).unwrap()
     })
     .unwrap();
     assert!(!sent.contains(canary), "{sent}");
-    assert_eq!(sent.matches(REDACTED).count(), 5, "{sent}");
+    assert_eq!(sent.matches(REDACTED).count(), 12, "{sent}");
     assert!(sent.contains("run benign"), "{sent}");
     assert!(sent.contains("So far: [redacted]"), "{sent}");
     assert_eq!(sent.matches("\"summary\"").count(), 1, "{sent}");

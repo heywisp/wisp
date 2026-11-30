@@ -81,7 +81,9 @@ impl Restarted {
     }
 
     fn lines(&self, processes: &Processes) -> Vec<String> {
-        self.items(processes).iter().filter_map(item_line).collect()
+        let mut items = self.items(processes);
+        crate::plugin::host::scrub_items(&mut items);
+        items.iter().filter_map(item_line).collect()
     }
 
     fn ends(&self) -> Vec<ReportedEnd> {
@@ -935,7 +937,7 @@ impl Agent {
                     };
                     self.log(events, record).await;
                     if let Some(event) = started {
-                        emit(events, event).await;
+                        self.publish_event(events, event).await;
                     }
                     counts = true;
                 }
@@ -989,3 +991,6 @@ impl Agent {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -11,10 +11,10 @@ use wisp_plugin_api::config::{AccountList, Accounts, Config, SettingRow};
 use wisp_plugin_api::hooks::{Answer as PointAnswer, Points};
 use wisp_plugin_api::host::{
     AgentRename, AgentRow, Agents, CallContext, Captured, Clock, Context, Facts, FileKind, Fill,
-    Host, Instant, Job, JobError, JobInfo, Jobs, Log, Media, OutputSummary, Progress, Relation,
-    Renamed, ScreenReport, ScreenReports, SecretAsk, SecretEnd, SecretRefusal, Secrets, Sent,
-    Session, Settings, Size, SpawnInput, SpawnSpec, StartedAgent, Stopped, Todo, Todos, TokenCount,
-    WarmMark, Workspace,
+    Host, Instant, Job, JobEnd, JobError, JobInfo, Jobs, Log, Media, OutputSummary, Progress,
+    Relation, Renamed, ScreenReport, ScreenReports, SecretAsk, SecretEnd, SecretRefusal, Secrets,
+    Sent, Session, Settings, Size, SpawnInput, SpawnSpec, StartedAgent, Stopped, Todo, Todos,
+    TokenCount, WarmMark, Workspace,
 };
 use wisp_plugin_api::http::{Http, HttpError, Request, Response};
 use wisp_plugin_api::instructions::{Change, Diagnostic, InstructionsReport, LoadReport};
@@ -25,7 +25,7 @@ use wisp_plugin_api::usage::{AccountUsage, Usage};
 
 pub use accounts::UsageAccount;
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage as ApiUsage};
-use wisp_plugin_api::prompt::{EnvironmentFacts, JobNews, News, WorkspaceFacts};
+use wisp_plugin_api::prompt::{EnvironmentFacts, Item, JobNews, News, WorkspaceFacts};
 use wisp_plugin_api::tree::{Agent, AgentNode, AgentStates, AgentTree, Identity, ShownState};
 use wisp_plugin_api::types::{AskReply, ExitStatus, FileSlice, Level, Question, SliceKind};
 use wisp_plugin_api::{Kernel, Scope};
@@ -807,6 +807,48 @@ impl Media for PluginHost {
 #[cfg(unix)]
 struct HostJob(crate::jobs::JobRef);
 
+fn failure_text(end: &mut JobEnd) -> Option<&mut String> {
+    match end {
+        JobEnd::Failed(message) => Some(message),
+        _ => None,
+    }
+}
+
+fn mask_held<'a>(texts: impl IntoIterator<Item = Option<&'a mut String>>) {
+    let held = crate::session::read_held();
+    for text in texts.into_iter().flatten() {
+        crate::tool::scrub_held_in_place(text, &held);
+    }
+}
+
+pub(crate) fn scrub_items(items: &mut [Item]) {
+    mask_held(items.iter_mut().flat_map(|item| match item {
+        Item::Lost(job) => [job.target.as_mut(), failure_text(&mut job.end)],
+        Item::Ended(job) => [Some(&mut job.target), failure_text(&mut job.end)],
+        Item::Rewound(job) => [Some(&mut job.target), None],
+        Item::Restarted(_) | Item::Kept(_) | Item::Unchecked(_) | Item::Typed(_) => [None, None],
+    }));
+}
+
+#[cfg(unix)]
+fn scrubbed(mut info: JobInfo) -> JobInfo {
+    mask_held([
+        Some(&mut info.label),
+        info.end.as_mut().and_then(failure_text),
+    ]);
+    info
+}
+
+#[cfg(unix)]
+fn masked(mut waited: wisp_plugin_api::host::Waited) -> wisp_plugin_api::host::Waited {
+    use wisp_plugin_api::host::Waited;
+
+    if let Waited::Ended(end) = &mut waited {
+        mask_held([failure_text(end)]);
+    }
+    waited
+}
+
 fn ready<'a, T: Send + 'a>(value: T) -> BoxFuture<'a, T> {
     futures::future::ready(value).boxed()
 }
@@ -910,8 +952,8 @@ mod idle {
 impl Job for HostJob {
     fn info(&self) -> BoxFuture<'_, JobInfo> {
         match Import::JobInfo.current() {
-            Inside::Allowed => self.0.info().boxed(),
-            Inside::Quiet => self.0.info_quiet().boxed(),
+            Inside::Allowed => self.0.info().map(scrubbed).boxed(),
+            Inside::Quiet => self.0.info_quiet().map(scrubbed).boxed(),
             Inside::Unavailable | Inside::NeedsCall => ready(idle::info()),
         }
     }
@@ -965,7 +1007,7 @@ impl Job for HostJob {
         if Import::JobWait.refused() {
             return ready(Ok(idle::CANCELLED));
         }
-        self.0.wait(how).boxed()
+        self.0.wait(how).map(|waited| waited.map(masked)).boxed()
     }
 
     fn hold(
@@ -975,7 +1017,7 @@ impl Job for HostJob {
         if Import::JobHold.refused() {
             return ready(idle::CANCELLED);
         }
-        self.0.hold(spec).boxed()
+        self.0.hold(spec).map(masked).boxed()
     }
 
     fn settle(&self, quiet_ms: u64, max_ms: u64) -> BoxFuture<'_, wisp_plugin_api::host::Settled> {
@@ -1123,11 +1165,12 @@ impl Jobs for PluginHost {
         #[cfg(unix)]
         {
             async move {
-                match (self.kernel.jobs(), Import::JobsAll.current()) {
+                let all = match (self.kernel.jobs(), Import::JobsAll.current()) {
                     (Some(jobs), Inside::Allowed) => jobs.all().await,
                     (Some(jobs), Inside::Quiet) => jobs.all_quiet().await,
                     _ => Vec::new(),
-                }
+                };
+                all.into_iter().map(scrubbed).collect::<Vec<_>>()
             }
             .boxed()
         }
@@ -1614,10 +1657,14 @@ impl JobNews for PluginHost {
         if self.refuses(Import::JobNewsOpening) {
             return None;
         }
-        let mut slot = locked(&self.kernel.news);
-        let slot = slot.as_mut().filter(|slot| slot.plugin == self.id)?;
-        slot.read = true;
-        Some(slot.news.clone())
+        let mut news = {
+            let mut slot = locked(&self.kernel.news);
+            let slot = slot.as_mut().filter(|slot| slot.plugin == self.id)?;
+            slot.read = true;
+            slot.news.clone()
+        };
+        scrub_items(&mut news.items);
+        Some(news)
     }
 }
 
