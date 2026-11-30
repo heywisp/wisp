@@ -28,6 +28,33 @@ fn checklist_scrubbing_is_idempotent_when_a_log_only_match_overlaps_the_marker()
 }
 
 #[test]
+fn scrubbing_a_field_refuses_secrets_split_by_display_separators_and_keeps_plain_lines() {
+    let held = Redactions::default();
+    for split in [
+        "sk-ant-\u{200B}CANARY0123456789012345",
+        "sk-ant-\u{FEFF}CANARY0123456789012345",
+        "user\u{200B}@example.invalid",
+        "user\u{FEFF}@example.invalid",
+    ] {
+        assert_eq!(scrub_field(split, None, &held), REDACTED, "{split:?}");
+    }
+    let plain = "first line\nsecond line\n\tthird";
+    assert_eq!(scrub_field(plain, None, &held), plain);
+}
+
+#[test]
+fn scrubbing_a_field_refuses_a_split_key_exposed_by_a_log_only_match() {
+    let log_only = Redactions::log_only(["CANARY-prefix".into()]);
+    let text = "Record CANARY-prefixsk-ant-\u{200B}CANARY0123456789012345";
+    assert!(!contains_secret_or_identity_with(text, None, &log_only));
+    assert_eq!(
+        log_only.scrub(text),
+        format!("Record {REDACTED}sk-ant-\u{200B}CANARY0123456789012345")
+    );
+    assert_eq!(scrub_field(text, None, &log_only), REDACTED);
+}
+
+#[test]
 fn scrubbing_a_todo_refuses_a_key_exposed_by_a_log_only_match() {
     let log_only = Redactions::log_only(["CANARY-prefix".into()]);
     let key = "sk-ant-api03-CANARY-todo-token-boundary-fixture";

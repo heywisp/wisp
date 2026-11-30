@@ -210,9 +210,10 @@ pub(crate) fn lookup_is_safe(
     host: Option<&KernelHost>,
     workspace_home: Option<&Path>,
 ) -> bool {
-    !crate::secrets::scan::contains_secret_or_identity(
+    crate::tool::display_text_is_safe_with_held(
         text,
         secret_check_home(host, workspace_home).as_deref(),
+        &crate::session::held(),
     )
 }
 
@@ -398,9 +399,10 @@ impl KernelHost {
     }
 
     pub(crate) fn lookup_is_safe(&self, text: &str) -> bool {
-        !crate::secrets::scan::contains_secret_or_identity(
+        crate::tool::display_text_is_safe_with_held(
             text,
             self.secret_check_home().as_deref(),
+            &crate::session::held(),
         )
     }
 

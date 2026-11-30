@@ -13,6 +13,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use tests::email_regression_cases;
 
+#[cfg(test)]
 pub(crate) fn contains_secret_or_identity(text: &str, home: Option<&Path>) -> bool {
     contains_secret_or_identity_with(text, home, &session::held())
 }
@@ -30,12 +31,12 @@ pub(crate) fn contains_secret_or_identity_with(
 }
 
 pub(crate) fn scrub_field(raw: &str, home: Option<&Path>, held: &session::Redactions) -> String {
-    if raw == REDACTED || contains_secret_or_identity_with(raw, home, held) {
+    if raw == REDACTED || !crate::tool::display_text_is_safe_with_held(raw, home, held) {
         return REDACTED.to_owned();
     }
     let scrubbed = held.scrub(raw);
     if scrubbed != raw
-        && (contains_secret_or_identity_with(&scrubbed, home, held)
+        && (!crate::tool::display_text_is_safe_with_held(&scrubbed, home, held)
             || held.scrub(&scrubbed) != scrubbed)
     {
         REDACTED.to_owned()
