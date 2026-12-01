@@ -704,7 +704,7 @@ impl ToolCell {
                 g.stopped,
                 muted,
                 title_spans(copy::STEP_IN_NOT_ANSWERED, "", muted),
-                vec![Said::state(name), Said::count(copy::ANSWER_STOPPED)],
+                vec![Said::state(name)],
             ),
         }
     }

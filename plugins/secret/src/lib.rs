@@ -195,10 +195,13 @@ pub fn finish(ask: &SecretAsk, end: SecretEnd) -> ToolRun {
         SecretEnd::ProcessEnded => failed(format!(
             "Process {n} ended before the user entered the secret, so nothing was typed."
         )),
-        SecretEnd::Unavailable => failed("Not asked: no one can enter a secret in this session. Don't ask for it in the chat or from another agent; say what the process needs.".to_owned()),
-        SecretEnd::Stopped => ToolRun::new(Outcome::Cancelled).with_result("Not entered: the user stopped the turn while the secret box was open."),
+        SecretEnd::Unavailable => failed(jobs::secret_unanswered()),
+        SecretEnd::Stopped => ToolRun::new(Outcome::Cancelled)
+            .with_result("Not entered: the user stopped the turn while the secret box was open."),
         SecretEnd::Refused(refusal) => failed(refused(refusal, n)),
-        SecretEnd::Failed => failed(format!("The secret could not be typed into process {n}: its input closed or the write stopped part-way. Check the process, and ask again if it still waits.")),
+        SecretEnd::Failed => failed(format!(
+            "The secret could not be typed into process {n}: its input closed or the write stopped part-way. Check the process, and ask again if it still waits."
+        )),
     }
 }
 

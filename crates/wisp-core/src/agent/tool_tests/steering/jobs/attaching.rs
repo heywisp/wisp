@@ -2,9 +2,11 @@ use wisp_protocol::{
     AttachInput, AttachItems, AttachKey, AttachKeyCode, AttachRequestEnd, DetachReason,
     NeedsInputKind, TermSize,
 };
+use wisp_tool_text::jobs::attach_unanswered;
 
 use super::*;
 use crate::agent::processes::MAX_ATTACH_INPUT;
+use crate::agent::question::ASK_LIMIT;
 use crate::session::mirror::live_event;
 use crate::test_guard::has_ctty;
 
@@ -225,6 +227,7 @@ async fn a_step_in_request_waits_for_the_user_to_type_and_detach() {
                         id: 1,
                         items: typed(),
                     },
+                    steer("hurry"),
                     ClientCommand::DetachProcess { id: 1 },
                 ]
             },
@@ -623,7 +626,7 @@ async fn the_model_cannot_type_resize_or_kill_while_the_user_is_attached() {
 }
 
 #[tokio::test]
-async fn a_steer_already_waiting_leaves_a_step_in_request_open() {
+async fn a_steer_before_a_step_in_request_leaves_it_open_and_one_after_ends_it() {
     if !has_ctty() {
         return;
     }
@@ -644,20 +647,23 @@ async fn a_steer_already_waiting_leaves_a_step_in_request_open() {
             done("ok"),
         ],
     );
-    let open_then_decline = |e: &AgentEvent| match e {
-        AgentEvent::AttachRequested { .. } => [vec![steer("open")], declining(e)].concat(),
+    let open = |e: &AgentEvent| match e {
+        AgentEvent::AttachRequested { .. } => vec![steer("open")],
         _ => Vec::new(),
     };
-    let events = h
-        .drive(vec![steer("go")], open_then_decline, turns(1), PATIENT)
-        .await;
+    let events = h.drive(vec![steer("go")], open, turns(1), PATIENT).await;
     assert!(
         events.iter().any(|e| matches!(
             e,
-            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::Declined }
+            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::Stopped }
                 if call_id == "b"
         )),
         "{events:#?}"
+    );
+    let said = tool_text(&h, "b");
+    assert!(
+        said.contains("a message arrived before anyone typed"),
+        "{said}"
     );
     let last = h.requests().pop().and_then(|mut m| m.pop()).unwrap();
     assert!(
@@ -673,6 +679,80 @@ async fn a_steer_already_waiting_leaves_a_step_in_request_open() {
         ),
         "{last:?}"
     );
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+fn asked_to_attach(name: &str) -> Harness {
+    asking(
+        name,
+        vec![
+            background_terminal("exec sleep 30"),
+            uses(&[call(
+                "b",
+                "process",
+                json!({"id": 1, "ask_user_to_attach": "a login"}),
+            )]),
+            done("ok"),
+        ],
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_user_attached_to_the_process_is_not_cut_off_at_the_time_limit() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let mut h = asked_to_attach("attach-limit");
+    let tx = h.tx.clone();
+    let start = tokio::time::Instant::now();
+    let on_ask = move |e: &AgentEvent| {
+        if !matches!(e, AgentEvent::AttachRequested { .. }) {
+            return Vec::new();
+        }
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(ASK_LIMIT + Duration::from_secs(60)).await;
+            let _ = tx.send(ClientCommand::DetachProcess { id: 1 }).await;
+        });
+        vec![attach(1, None)]
+    };
+    let quiet = ASK_LIMIT * 3;
+    let events = h.drive(vec![steer("go")], on_ask, turns(1), quiet).await;
+    assert!(start.elapsed() > ASK_LIMIT, "{:?}", start.elapsed());
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::AttachedOnly }
+                if call_id == "b"
+        )),
+        "{events:#?}"
+    );
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_lost_window_closes_a_step_in_request_for_the_model() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let mut h = asked_to_attach("attach-window-gone");
+    let gone = |e: &AgentEvent| match e {
+        AgentEvent::AttachRequested { .. } => vec![ClientCommand::WindowGone],
+        _ => Vec::new(),
+    };
+    let events = h.drive(vec![steer("go")], gone, turns(1), PATIENT).await;
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::Stopped }
+                if call_id == "b"
+        )),
+        "{events:#?}"
+    );
+    let said = tool_text(&h, "b");
+    assert!(said.contains(&attach_unanswered()), "{said}");
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 

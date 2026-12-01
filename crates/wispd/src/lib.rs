@@ -48,6 +48,18 @@ fn opens(frames: &[ToClient]) -> bool {
     matches!(frames.first(), Some(ToClient::Opened { .. }))
 }
 
+fn needs_a_screen(event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::Agent { event, .. } => needs_a_screen(event),
+        _ => matches!(
+            event,
+            AgentEvent::SecretRequested { .. }
+                | AgentEvent::AttachRequested { .. }
+                | AgentEvent::QuestionAsked { .. }
+        ),
+    }
+}
+
 fn lines(frames: &[ToClient], counted: bool) -> Option<Vec<Line>> {
     frames
         .iter()
@@ -493,6 +505,9 @@ impl Host {
     }
 
     fn event(&mut self, event: AgentEvent) {
+        if self.window.is_none() && needs_a_screen(&event) {
+            self.queued.push_back(ClientCommand::WindowGone);
+        }
         let answer = match &event {
             AgentEvent::SessionSnapshot { answers, .. } => Some(*answers),
             AgentEvent::Rejected { request, .. } => *request,

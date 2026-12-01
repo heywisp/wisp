@@ -2,10 +2,12 @@ use std::fs;
 use std::path::Path;
 
 use wisp_protocol::log::{LogRecord, no_images, rebuild_history};
-use wisp_protocol::{Ends, Fact, KEY_MAX, Secret, SecretRequestEnd};
+use wisp_protocol::{AgentPath, Ends, Fact, KEY_MAX, MailId, MailKind, Secret, SecretRequestEnd};
 
 use super::attaching::{asking, background_terminal, logged, tool_text};
 use super::*;
+use crate::agent::Mail;
+use crate::agent::question::ASK_LIMIT;
 use crate::agent::testing::{script, texts, thinking};
 use crate::test_guard::has_ctty;
 
@@ -350,21 +352,103 @@ async fn a_stop_or_the_process_end_closes_a_secret_request() {
             .count(),
         1
     );
-    let mut steered = asking(
-        "secret-steered",
+}
+
+const NOT_ENTERED: &str = "Not entered: nobody entered the secret";
+
+async fn unanswered(
+    name: &str,
+    react: impl FnMut(&AgentEvent) -> Vec<ClientCommand>,
+    quiet: Duration,
+) -> Harness {
+    let mut h = asking(
+        name,
         vec![background_terminal(PROMPT), asked("b", 0), done("ok")],
     );
-    let react = entering(vec![steer("hurry"), answer("b", SECRET)]);
-    let events = steered
-        .drive(vec![steer("go")], react, turns(1), PATIENT)
-        .await;
+    let events = h.drive(vec![steer("go")], react, turns(1), quiet).await;
     assert!(
-        closed(&events, SecretRequestEnd::Entered) < finished(&events),
+        closed(&events, SecretRequestEnd::Stopped) < finished(&events),
         "{events:#?}"
     );
+    let said = tool_text(&h, "b");
+    assert!(said.contains(NOT_ENTERED), "{said}");
+    h
+}
+
+#[tokio::test]
+async fn a_message_or_a_report_or_a_lost_window_ends_a_secret_box() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let mut steered = unanswered("secret-steered", entering(vec![steer("hurry")]), PATIENT).await;
+    let last = format!("{:?}", steered.requests().last());
+    assert!(last.contains("hurry"), "{last}");
     steered
         .idle(vec![ClientCommand::StopProcess { id: 1 }])
         .await;
+    let mut reported = asking(
+        "secret-reported",
+        vec![background_terminal(PROMPT), asked("b", 0), done("ok")],
+    );
+    let (mail, to) = (reported.agent.mail_sender(), reported.agent.path());
+    let react = move |e: &AgentEvent| {
+        if matches!(e, AgentEvent::SecretRequested { .. }) {
+            let report = Mail {
+                id: MailId("r1".into()),
+                from: AgentPath::new("/coder"),
+                to: to.clone(),
+                kind: MailKind::Report,
+                wake: true,
+                text: "the build finished".into(),
+                checklist_spans: Vec::new(),
+            };
+            mail.send(report).unwrap();
+        }
+        Vec::new()
+    };
+    let events = reported
+        .drive(vec![steer("go")], react, turns(1), PATIENT)
+        .await;
+    assert!(
+        closed(&events, SecretRequestEnd::Stopped) < finished(&events),
+        "{events:#?}"
+    );
+    let last = format!("{:?}", reported.requests().last());
+    assert!(last.contains("the build finished"), "{last}");
+    reported
+        .idle(vec![ClientCommand::StopProcess { id: 1 }])
+        .await;
+    let mut gone = unanswered(
+        "secret-window-gone",
+        entering(vec![ClientCommand::WindowGone]),
+        PATIENT,
+    )
+    .await;
+    gone.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_secret_box_closes_at_the_time_limit() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let start = tokio::time::Instant::now();
+    let mut h = unanswered("secret-time", nothing, ASK_LIMIT * 2).await;
+    assert!(start.elapsed() >= ASK_LIMIT, "{:?}", start.elapsed());
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_window_gone_with_nothing_open_emits_and_logs_nothing() {
+    let mut h = asking("secret-no-op", vec![done("ok")]);
+    h.run(vec![steer("go")], 1).await;
+    let (events, mut shown) = mpsc::channel(16);
+    let before = records(&h.store).len();
+    h.agent.window_gone(&events, false).await;
+    assert!(shown.try_recv().is_err());
+    assert_eq!(records(&h.store).len(), before);
 }
 
 const KEPT: &str = "CANARY-kept-secret-value-0001";

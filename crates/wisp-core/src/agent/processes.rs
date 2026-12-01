@@ -209,7 +209,7 @@ impl Default for Wakes {
 
 #[derive(Debug)]
 pub(super) struct Attachment {
-    id: u32,
+    pub(super) id: u32,
     typed: bool,
     model_size: TermSize,
 }

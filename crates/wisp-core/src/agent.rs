@@ -120,7 +120,7 @@ pub use inbox::{MAX_WAITING, SEEN_IDS};
 pub use mail::{MAX_MAIL_PER_SENDER, Mail, MailRefused, MailSender, NOT_YOURS, render_mail};
 use native::SearchRefusal;
 pub use processes::{MAX_ATTACH_INPUT, STOP_MARGIN, WAKE_SETTLE};
-use question::{OpenAttach, OpenQuestion, OpenReport, OpenSecret, Posted};
+use question::{Asked, OpenAttach, OpenQuestion, OpenReport, OpenSecret, Posted};
 use queue::{CommandQueue, Queued};
 pub use queue::{NO_HOST, QUIT_MARGIN, SWITCH_FIRST};
 pub use repair::{FINISHED_MESSAGE, INTERRUPTED_MESSAGE, ReturnedImage, ReturnedInput};
@@ -1051,6 +1051,7 @@ pub struct Agent {
     screen_report: Option<OpenReport>,
     attach_request: Option<OpenAttach>,
     secret_request: Option<OpenSecret>,
+    asked: Option<Asked>,
     attachment: Option<processes::Attachment>,
     search: Box<SearchState>,
     instructions: Option<InstructionsState>,
@@ -1212,6 +1213,7 @@ impl Agent {
             screen_report: None,
             attach_request: None,
             secret_request: None,
+            asked: None,
             attachment: None,
             search: Box::default(),
             instructions: None,
@@ -6451,8 +6453,10 @@ impl Agent {
             let mut future = run_plugin(entry, prepared, call.clone(), at);
             let mut stopping: Option<tokio::time::Instant> = None;
             loop {
+                self.message_instead(events).await;
                 let limit = deadline.filter(|_| !moved.is_cancelled());
                 let wake = stopping.map(|at| at + self.grace).or(limit);
+                let ask_end = self.ask_deadline();
                 tokio::select! {
                     biased;
                     run = &mut future => break Some(run),
@@ -6490,6 +6494,9 @@ impl Agent {
                         Some(request) => request.unavailable(),
                         None => asking = false,
                     },
+                    () = tokio::time::sleep_until(ask_end.unwrap_or_else(tokio::time::Instant::now)), if ask_end.is_some() => {
+                        self.time_up(events).await;
+                    }
                     _ = ticks.tick(), if meta.saves_output => flush.flush().await,
                     () = tokio::time::sleep_until(wake.unwrap_or_else(tokio::time::Instant::now)), if wake.is_some() => {
                         if stopping.is_some() {

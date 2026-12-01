@@ -2316,7 +2316,7 @@ pub const SECRET_HIDE: &str = "hide ends";
 pub const SECRET_SHOW: &str = "show ends";
 pub const SECRET_CLEAR: &str = "clear";
 pub const SECRET_EMPTY: &str = "Type or paste the secret first.";
-pub const SECRET_CLOSED: &str = "Box closed; nothing was sent.";
+pub const SECRET_CLOSED: &str = "Box closed; nothing was sent. Press Enter to type again.";
 
 pub fn secret_destination(destination: crate::chrome::SecretGoes<'_>, separator: &str) -> String {
     match destination {

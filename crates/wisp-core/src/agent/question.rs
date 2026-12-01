@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use tokio::sync::{mpsc, oneshot};
 use wisp_plugin_api::questions as api_questions;
 use wisp_protocol::log::{LogEvent, LogRecord};
@@ -12,6 +14,14 @@ use crate::call::user::{Goes, ScreenReport};
 use crate::tool::{AskReply, AskRequest, SecretReply};
 
 const QUESTION_LETTER_PREFIX: &str = "wisp-question-";
+
+pub(super) const ASK_LIMIT: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asked {
+    since: u64,
+    until: tokio::time::Instant,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PostedState {
@@ -171,6 +181,12 @@ impl Agent {
         request: AskRequest,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        if !self.request_open() {
+            self.asked = Some(Asked {
+                since: self.inbox.next_arrival(),
+                until: tokio::time::Instant::now() + ASK_LIMIT,
+            });
+        }
         match request {
             AskRequest::Report { reply } => {
                 let call_id = call_id.to_owned();
@@ -301,10 +317,6 @@ impl Agent {
         typed: bool,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let Some(open) = self.attach_request.take() else {
-            return;
-        };
-        self.unmark_asked(open.id);
         let reply = match how {
             AttachRequestEnd::Typed => Some(AskReply::Attached { typed: true }),
             AttachRequestEnd::AttachedOnly => Some(AskReply::Attached { typed: false }),
@@ -312,6 +324,19 @@ impl Agent {
             AttachRequestEnd::ProcessEnded => Some(AskReply::ProcessEnded { typed }),
             AttachRequestEnd::Stopped => None,
         };
+        self.end_attach(how, reply, events).await;
+    }
+
+    async fn end_attach(
+        &mut self,
+        how: AttachRequestEnd,
+        reply: Option<AskReply>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let Some(open) = self.attach_request.take() else {
+            return;
+        };
+        self.unmark_asked(open.id);
         let event = AgentEvent::AttachRequestClosed {
             call_id: open.call_id,
             how,
@@ -394,6 +419,46 @@ impl Agent {
                 self.refuse(None, kind, reason, events).await;
             }
         }
+    }
+
+    fn attached_to_request(&self) -> bool {
+        self.attach_requested()
+            .is_some_and(|id| self.attachment.as_ref().is_some_and(|a| a.id == id))
+    }
+
+    fn boxes_open(&self) -> bool {
+        self.attach_request.is_some() || self.secret_requested().is_some()
+    }
+
+    pub(super) fn ask_deadline(&self) -> Option<tokio::time::Instant> {
+        let asked = self.asked.filter(|_| self.boxes_open())?;
+        (!self.attached_to_request()).then_some(asked.until)
+    }
+
+    pub(super) async fn time_up(&mut self, events: &mpsc::Sender<AgentEvent>) {
+        let now = tokio::time::Instant::now();
+        if self.ask_deadline().is_some_and(|at| at <= now) {
+            self.close_attach(AttachRequestEnd::Stopped, false, events)
+                .await;
+            self.close_secret(SecretRequestEnd::Stopped, None, events)
+                .await;
+        }
+    }
+
+    pub(super) async fn message_instead(&mut self, events: &mpsc::Sender<AgentEvent>) {
+        let Some(asked) = self.asked.filter(|_| self.boxes_open()) else {
+            return;
+        };
+        if !self.inbox.arrived_since(asked.since) {
+            return;
+        }
+        if !self.attached_to_request() {
+            let reply = Some(AskReply::MessageInstead);
+            self.end_attach(AttachRequestEnd::Stopped, reply, events)
+                .await;
+        }
+        self.close_secret(SecretRequestEnd::Stopped, None, events)
+            .await;
     }
 
     pub(super) fn request_open(&self) -> bool {

@@ -224,12 +224,7 @@ fn each_end_has_its_own_sentence_and_outcome() {
             SecretEnd::ProcessEnded,
             failed("Process 7 ended before the user entered the secret, so nothing was typed."),
         ),
-        (
-            SecretEnd::Unavailable,
-            failed(
-                "Not asked: no one can enter a secret in this session. Don't ask for it in the chat or from another agent; say what the process needs.",
-            ),
-        ),
+        (SecretEnd::Unavailable, failed(&jobs::secret_unanswered())),
         (
             SecretEnd::Refused(SecretRefusal::NoProcess),
             failed(&format!("Not asked: {}.", jobs::no_process(7))),

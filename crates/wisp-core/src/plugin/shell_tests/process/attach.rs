@@ -7,7 +7,8 @@ use super::*;
 use crate::jobs::exec::pty::TERMINAL_TESTS;
 use crate::jobs::state::Note;
 use crate::tool::{AskReply, AskRequest, UserChannel};
-use wisp_plugin_shell::{NO_ONE_TO_ASK, not_a_terminal};
+use wisp_plugin_shell::not_a_terminal;
+use wisp_tool_text::jobs::attach_unanswered;
 
 const PROMPT: &str = "stty -echo; printf 'Password: '; read -r x; stty echo; echo got-$x; sleep 30";
 
@@ -127,7 +128,7 @@ async fn asking_with_no_one_to_answer_says_so() {
         "{:?}",
         done.run.outcome
     );
-    assert!(done.text.contains(NO_ONE_TO_ASK), "{}", done.text);
+    assert!(done.text.contains(&attach_unanswered()), "{}", done.text);
     rig.finish().await;
 }
 
@@ -170,7 +171,7 @@ async fn each_answer_to_a_step_in_request_has_its_own_result() {
         ),
         (
             AskReply::MessageInstead,
-            "Not answered: the user wrote a message instead of typing into process 1.",
+            "Not answered: a message arrived before anyone typed into process 1.",
         ),
     ];
     for (reply, want) in cases {

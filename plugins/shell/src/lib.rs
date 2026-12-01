@@ -24,9 +24,7 @@ pub use process::input::{
     SEARCH_LINES, TAIL_LINES, UNTIL_IGNORED,
 };
 pub use process::restored::POSITION_LOST;
-pub use process::run::{
-    LINE_LIMIT, NO_ONE_TO_ASK, line_limit_text, not_a_terminal, unwritten_before_interrupt,
-};
+pub use process::run::{LINE_LIMIT, line_limit_text, not_a_terminal, unwritten_before_interrupt};
 pub use process::view as views;
 pub use process::{KILL_ALLOWANCE_MS, SEARCH_ALLOWANCE_MS, STEERED_NOTE, hidden_line};
 

@@ -7,7 +7,7 @@ use wisp_plugin_api::types::{
     AskReply, Fact, Failure, Outcome, ReadKind, SignalKind, ToolRun, Typed,
 };
 use wisp_tool_text::jobs::{
-    KEPT_RESTORED_LIST, KEPT_WORDS, LIST_TARGET_CHARS, kept_no_limit, no_process,
+    KEPT_RESTORED_LIST, KEPT_WORDS, LIST_TARGET_CHARS, attach_unanswered, kept_no_limit, no_process,
 };
 use wisp_tool_text::output::{count, cut_chars, group, invalid_input_text, seconds};
 use wisp_tool_text::terminal::size_text;
@@ -20,7 +20,6 @@ pub(crate) const WRITE_AT_LEAST_MS: u64 = 1_000;
 const STOPPED: &str = "[stopped by the user]";
 const OUT_OF_TIME: &str = "[stopped: the call reached its time limit]";
 pub const LINE_LIMIT: usize = 4095;
-pub const NO_ONE_TO_ASK: &str = "Not asked: no one can type into processes in this session. Don't ask for the secret in the chat or from another agent; say what the process needs.";
 
 pub(crate) struct Env<'a> {
     pub(crate) host: &'a dyn Host,
@@ -272,10 +271,11 @@ async fn ask(
         ),
         AskReply::MessageInstead => answered(
             Some(id),
-            format!("Not answered: the user wrote a message instead of typing into process {id}."),
+            format!("Not answered: a message arrived before anyone typed into process {id}."),
         ),
         AskReply::Unavailable | AskReply::Answered(_) => {
-            failed(NO_ONE_TO_ASK.to_owned(), NO_ONE_TO_ASK.to_owned())
+            let text = attach_unanswered();
+            failed(text.clone(), text)
         }
     }
 }
