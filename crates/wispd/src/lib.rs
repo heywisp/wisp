@@ -48,18 +48,6 @@ fn opens(frames: &[ToClient]) -> bool {
     matches!(frames.first(), Some(ToClient::Opened { .. }))
 }
 
-fn needs_a_screen(event: &AgentEvent) -> bool {
-    match event {
-        AgentEvent::Agent { event, .. } => needs_a_screen(event),
-        _ => matches!(
-            event,
-            AgentEvent::SecretRequested { .. }
-                | AgentEvent::AttachRequested { .. }
-                | AgentEvent::QuestionAsked { .. }
-        ),
-    }
-}
-
 fn lines(frames: &[ToClient], counted: bool) -> Option<Vec<Line>> {
     frames
         .iter()
@@ -207,7 +195,7 @@ impl Host {
             store: Store::default(),
             received,
             handle: Handle(sent),
-            queued: VecDeque::new(),
+            queued: VecDeque::from([ClientCommand::WindowGone]),
             errors: PathBuf::new(),
         }
     }
@@ -413,13 +401,17 @@ impl Host {
             Some(ToHost::Command(command))
                 if self.window == Some(id) && self.live && self.accepted(id) =>
             {
-                if matches!(command, ClientCommand::GetReady { .. }) {
-                    self.send(
-                        id,
-                        vec![ToClient::event(AgentEvent::rejected(
-                            "only the host can get this chat ready for a restart",
-                        ))],
-                    );
+                let host_only = match command {
+                    ClientCommand::GetReady { .. } => {
+                        Some("only the host can get this chat ready for a restart")
+                    }
+                    ClientCommand::WindowGone | ClientCommand::WindowOpened => {
+                        Some("only the host can say whether a window shows this chat")
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = host_only {
+                    self.send(id, vec![ToClient::event(AgentEvent::rejected(reason))]);
                 } else if self.queued.len() < BACKLOG {
                     self.queued.push_back(command);
                 } else {
@@ -468,9 +460,9 @@ impl Host {
         }
         if let Some(previous) = self.window.take() {
             self.send(previous, vec![ToClient::Taken]);
-            self.queued.push_back(ClientCommand::WindowGone);
         }
         self.window = Some(id);
+        self.queued.push_back(ClientCommand::WindowOpened);
         self.live = false;
         if let Some(view) = self.startup() {
             let mut frames = vec![ToClient::Opened {
@@ -500,14 +492,12 @@ impl Host {
             return;
         }
         self.window = Some(id);
+        self.queued.push_back(ClientCommand::WindowOpened);
         drop(self.startup());
         self.open_with(id, vec![ToClient::OpenedLive]);
     }
 
     fn event(&mut self, event: AgentEvent) {
-        if self.window.is_none() && needs_a_screen(&event) {
-            self.queued.push_back(ClientCommand::WindowGone);
-        }
         let answer = match &event {
             AgentEvent::SessionSnapshot { answers, .. } => Some(*answers),
             AgentEvent::Rejected { request, .. } => *request,

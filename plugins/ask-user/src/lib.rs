@@ -14,8 +14,8 @@ use wisp_plugin_api::types::{
 use wisp_plugin_api::{BoxFuture, Bundled, Plugin};
 use wisp_tool_text::output::cut_chars;
 use wisp_tool_text::question::{
-    BUSY_MESSAGE, NOTHING_OPEN, NOTHING_OPEN_MESSAGE, QUESTION_TOOL, UNAVAILABLE,
-    UNAVAILABLE_MESSAGE, WITHDRAW_FIELD, WITHDRAWN, busy, posted,
+    BUSY_MESSAGE, NOTHING_OPEN, NOTHING_OPEN_MESSAGE, QUESTION_TOOL, UNAVAILABLE_MESSAGE,
+    WITHDRAW_FIELD, WITHDRAWN, busy, posted, unavailable,
 };
 
 pub const MANIFEST: &str = include_str!("../wisp-plugin.toml");
@@ -385,7 +385,7 @@ impl Plugin for AskUser {
                         message: UNAVAILABLE_MESSAGE.to_owned(),
                         before_start: false,
                     }))
-                    .with_result(UNAVAILABLE),
+                    .with_result(unavailable()),
                 },
                 Call::Withdraw => {
                     if self.host.questions().withdraw(ctx).await {

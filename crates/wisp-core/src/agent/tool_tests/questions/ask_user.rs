@@ -1,10 +1,12 @@
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
 use wisp_protocol::log::LogRecord;
-use wisp_protocol::{AgentPath, MailId, MailKind, RequestId, TurnOrigin, WithdrawnBy};
+use wisp_protocol::{AgentPath, Ends, MailId, MailKind, RequestId, TurnOrigin, WithdrawnBy};
 
 use super::*;
 use crate::agent::mail::Mail;
 use crate::agent::tests::question;
+use crate::agent::view::Leaving;
+use crate::call::user::{AskReply, AskRequest, Goes, SecretReply};
 use crate::provider::reply_text;
 use crate::test_guard::{until_event, until_turn_end};
 use crate::tool::ToolEntry;
@@ -21,7 +23,9 @@ fn with_ask_user(mut tools: Vec<ToolEntry>) -> Toolbox {
 }
 
 fn toolbox() -> Toolbox {
-    with_ask_user(samples().into_iter().map(|s| s.tool).collect())
+    let mut tools: Vec<ToolEntry> = samples().into_iter().map(|s| s.tool).collect();
+    tools.push(confirm_tool());
+    with_ask_user(tools)
 }
 
 fn asker(provider: Arc<Fake>, env: &Env, user: bool) -> Agent {
@@ -289,7 +293,7 @@ async fn every_ending_of_ask_user_gives_one_close_one_finish_and_its_exact_text(
                         message: question::UNAVAILABLE_MESSAGE.into(),
                         before_start: false,
                     },
-                    question::UNAVAILABLE.to_owned(),
+                    question::unavailable(),
                 )
             };
             let done_calls = finished(&events);
@@ -1154,7 +1158,12 @@ async fn the_snapshots_state_carries_the_open_posted_question() {
     let gate = Arc::new(Semaphore::new(0));
     let (_, _, _, mut live) = logged_live(
         "ask-user-snapshot",
-        vec![uses(&[ask("q1")]), done("asked").gated(&gate)],
+        vec![
+            uses(&[ask("q1")]),
+            done("asked").gated(&gate),
+            uses(&[call("c", "confirm", json!({}))]),
+            done("done"),
+        ],
     );
     live.send(send("m1", "go")).await;
     live.until("step 2 to start", |e| {
@@ -1162,32 +1171,111 @@ async fn the_snapshots_state_carries_the_open_posted_question() {
     })
     .await;
     for req in [6u64, 7] {
-        live.send(ClientCommand::DescribeSession {
-            request: RequestId(req),
-        })
-        .await;
-        let described = live
-            .until("session snapshot", |e| {
-                matches!(e, AgentEvent::SessionSnapshot { .. })
-            })
-            .await;
-        let state = described
-            .into_iter()
-            .find_map(|e| match e {
-                AgentEvent::SessionSnapshot { state, .. } => Some(state),
-                _ => None,
-            })
-            .unwrap();
-        assert!(state.iter().any(|e| matches!(
-            e,
-            AgentEvent::QuestionAsked { call_id, .. } if call_id == "q1"
-        )));
+        assert!(asked_in(&state_of(&mut live, req).await, "q1"));
         if req == 6 {
             gate.add_permits(1);
             live.turn_end().await;
         }
     }
+    live.send(send("m2", "again")).await;
+    live.until(
+        "the blocking question",
+        |e| matches!(e, AgentEvent::QuestionAsked { call_id, .. } if call_id == "c"),
+    )
+    .await;
+    live.send(ClientCommand::WindowOpened).await;
+    let state = state_of(&mut live, 8).await;
+    assert!(
+        asked_in(&state, "q1") && asked_in(&state, "c"),
+        "{state:#?}"
+    );
+    live.send(ClientCommand::Answer {
+        call_id: "c".into(),
+        answers: vec![Answer::choose(0)],
+    })
+    .await;
+    live.turn_end().await;
     let _ = live.finish().await;
+}
+
+async fn state_of(live: &mut Live, request: u64) -> Vec<AgentEvent> {
+    live.send(ClientCommand::DescribeSession {
+        request: RequestId(request),
+    })
+    .await;
+    let described = live
+        .until("session snapshot", |e| {
+            matches!(e, AgentEvent::SessionSnapshot { .. })
+        })
+        .await;
+    described
+        .into_iter()
+        .find_map(|e| match e {
+            AgentEvent::SessionSnapshot { state, .. } => Some(state),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn asked_in(state: &[AgentEvent], id: &str) -> bool {
+    state.iter().any(|e| {
+        matches!(
+            e,
+            AgentEvent::QuestionAsked { call_id, .. } if call_id == id
+        )
+    })
+}
+
+#[tokio::test]
+async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
+    let env = Env::new("ask-no-screen");
+    let provider = scripted(vec![
+        uses(&[ask("q1")]),
+        done("ok"),
+        uses(&[ask("q2")]),
+        done("again"),
+    ]);
+    let mut agent = asker(provider, &env, true);
+    let (shown, _kept) = mpsc::channel(64);
+    agent.window_left(&shown, Leaving::Closed).await;
+    let (reply, secret) = oneshot::channel();
+    let request = AskRequest::Secret {
+        goes: Goes::Process(1),
+        asked_by: None,
+        name: "pw".into(),
+        reason: "to run it".into(),
+        show: Ends::default(),
+        reply,
+    };
+    agent.open_request("s", request, &shown).await;
+    assert_eq!(secret.await.unwrap(), SecretReply::Unavailable);
+    let (reply, attach) = oneshot::channel();
+    let request = AskRequest::Attach {
+        id: 1,
+        reason: "a login".into(),
+        reply,
+    };
+    agent.open_request("a", request, &shown).await;
+    assert_eq!(attach.await.unwrap(), AskReply::Unavailable);
+    let (reply, blocking) = oneshot::channel();
+    let request = AskRequest::Questions {
+        questions: Vec::new(),
+        reply,
+    };
+    agent.open_request("b", request, &shown).await;
+    assert_eq!(blocking.await.unwrap(), AskReply::Unavailable);
+    assert!(!agent.request_open());
+
+    let (_, events) = reacting(&mut agent, "go", |_| React::Wait).await;
+    assert!(!asked_in(&events, "q1"));
+    assert_eq!(
+        finished_result(&events, "q1"),
+        Some(question::unavailable())
+    );
+    agent.window_opened(&shown).await;
+    let (_, events) = reacting(&mut agent, "again", |_| React::Wait).await;
+    assert!(asked_in(&events, "q2"));
+    assert_eq!(finished_result(&events, "q2"), Some(question::posted()));
 }
 
 #[tokio::test]

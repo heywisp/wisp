@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::view::Leaving;
 use crate::clock::{Clock, ShiftedClock};
 use crate::plan_usage::{Display, PlanUsageCache};
 use crate::test_guard::loaded_usage;
@@ -235,8 +236,8 @@ async fn window_loss_releases_usage_subscriptions_without_changing_the_session()
         .await;
     loaded_usage(&mut shown).await;
     let before = agent.now();
-    agent.window_gone(&events, false).await;
-    agent.window_gone(&events, false).await;
+    agent.window_left(&events, Leaving::Closed).await;
+    agent.window_left(&events, Leaving::Closed).await;
     provider
         .clock
         .set(jiff::Timestamp::from_second(NOW + 600).unwrap());
@@ -634,7 +635,7 @@ async fn shown_usage_sections_hold_every_account_pages_refresh_and_window_loss_r
         assert!(!agent.plan_usage.held(&agent.session_id));
         agent.slots_shown(vec![], vec!["context/limits".into()], &events);
         assert!(agent.plan_usage.held(&agent.session_id));
-        agent.window_gone(&events, false).await;
+        agent.window_left(&events, Leaving::Closed).await;
         assert!(!agent.plan_usage.held(&agent.session_id));
         agent.slots_shown(vec![], vec!["context/limits".into()], &events);
         agent.hooks.sections = Arc::default();

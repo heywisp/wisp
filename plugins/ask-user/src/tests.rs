@@ -360,7 +360,7 @@ fn posting_results_match_open_busy_and_unavailable() {
             before_start: false,
         })
     );
-    assert_eq!(run.result.as_deref(), Some(UNAVAILABLE));
+    assert_eq!(run.result.as_deref(), Some(unavailable().as_str()));
 }
 
 #[test]

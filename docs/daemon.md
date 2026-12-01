@@ -238,7 +238,9 @@ to the replay. A window opened with `Open` while finishing gets the latest row,
 aged since it was observed. These additive frames leave `CONTRACT` and `DAEMON` at 1.
 
 `Hello { contract, build }` changes nothing. `Open` takes the chat from its
-previous window, which gets `Taken`. A lost connection leaves the chat running;
+previous window, which gets `Taken`; the kernel hears `WindowOpened`, never
+`WindowGone`, so the takeover closes no open request and the new window's
+description carries each open one. A lost connection leaves the chat running;
 only a connection that had opened it causes `WindowGone`. Probes, including a
 connection sending no frame, do not step a window out of a terminal program.
 No idle timer ends a session.
@@ -403,7 +405,9 @@ made into a turn end.
 
 `WindowGone` forgets the window's shown sections, watch and usage subscriptions,
 and steps out of its terminal program. It does not stop the turn or programs.
-`WindowGone` also reaches the session's children and closes a secret, attach or blocking question request that is open. The host queues it when one of those requests is asked while the chat has no window, so the call answers at once. A closed command channel
+`WindowGone` also reaches the session's children and closes a secret, attach or blocking question request that is open.
+
+The host tells the kernel which way the screen stands, and a client may not send either command (`Rejected`, as for `GetReady`). It queues `WindowGone` when it starts, since no window shows the chat yet, and `WindowOpened` when an `Open` or `OpenLive` takes the chat. While the kernel has heard `WindowGone` and no `WindowOpened` since, every request for the user is answered `Unavailable` at once; a kernel that was never told (an in-process client) counts the screen as shown. A `WindowOpened` that arrives while the screen is already shown is a takeover: the old window's attachment is detached (an attach request the user was typing into ends as answered), its slots and watches are dropped, and nothing else closes. A closed command channel
 instead ends the session after that same local cleanup; each child cleans up
 when its own channel closes.
 

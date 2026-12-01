@@ -11,6 +11,13 @@ use wisp_protocol::{
 
 pub(super) const UNREAD: &str = "couldn't read the session log";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leaving {
+    Closed,
+    Ending,
+    TakenOver,
+}
+
 impl Agent {
     pub fn view(&self, records: &[LogRecord]) -> SessionView {
         let latest = latest_mail(records);
@@ -216,6 +223,7 @@ impl Agent {
             state.extend(self.processes.started_events());
         }
         state.extend(self.posted_event());
+        state.extend(self.open_box_events());
         let snapshot = move |mut records: Vec<LogRecord>| {
             let mut ids = input_ids(&records);
             let mut seen = ids.iter().cloned().collect::<BTreeSet<_>>();
@@ -277,15 +285,31 @@ impl Agent {
         }
     }
 
-    pub(super) async fn window_gone(&mut self, events: &mpsc::Sender<AgentEvent>, closing: bool) {
+    pub(super) async fn window_left(
+        &mut self,
+        events: &mpsc::Sender<AgentEvent>,
+        leaving: Leaving,
+    ) {
         self.slots_detached();
-        if !closing {
+        if leaving != Leaving::Ending {
             self.agents.window_gone().await;
         }
         self.plan_usage.release(&self.session_id, None);
         self.detach(wisp_protocol::DetachReason::Disconnected, events)
             .await;
-        self.stop_requests(events).await;
+        if leaving == Leaving::TakenOver {
+            self.screen_report = None;
+        } else {
+            self.screen = false;
+            self.stop_requests(events).await;
+        }
+    }
+
+    pub(super) async fn window_opened(&mut self, events: &mpsc::Sender<AgentEvent>) {
+        if self.screen {
+            self.window_left(events, Leaving::TakenOver).await;
+        }
+        self.screen = true;
     }
 
     pub(crate) fn processes(&self) -> crate::jobs::Processes {

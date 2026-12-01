@@ -882,6 +882,7 @@ pub enum ClientCommand {
         ids: Vec<InputId>,
     },
     WindowGone,
+    WindowOpened,
     GetReady {
         on: bool,
     },

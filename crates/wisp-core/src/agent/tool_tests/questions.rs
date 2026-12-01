@@ -4,7 +4,7 @@ use wisp_protocol::{Answer, QuestionEnd, RejectKind, WithdrawnBy};
 use super::*;
 use crate::session::{jsonl_line, parse_jsonl};
 use crate::test_guard::records;
-use crate::tool::question::{STOPPED, UNAVAILABLE, UNAVAILABLE_MESSAGE};
+use crate::tool::question::{MESSAGE_INSTEAD, STOPPED, UNAVAILABLE_MESSAGE, expired, unavailable};
 use crate::tool::{Toolbox, confirm_tool};
 
 const AFTER: &str = "Not run: it came after a question call in the same reply, so it wasn't run. \
@@ -101,12 +101,10 @@ fn on_question(
     }
 }
 
-fn steer_then_answer() -> impl FnMut(&AgentEvent) -> React + Send + 'static {
+fn steer_instead() -> impl FnMut(&AgentEvent) -> React + Send + 'static {
     on_question(|id| {
-        React::Send(vec![
-            ClientCommand::send(format!("m-{id}"), "do this instead"),
-            answer(id, vec![Answer::choose(0)]),
-        ])
+        let steer = ClientCommand::send(format!("m-{id}"), "do this instead");
+        React::Send(vec![steer])
     })
 }
 
@@ -149,17 +147,25 @@ fn finished_result(events: &[AgentEvent], id: &str) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
     Answered,
+    Message,
     Esc,
     HangUp,
     NoChannel,
 }
 
 impl Ending {
-    const ALL: [Ending; 4] = [Self::Answered, Self::Esc, Self::HangUp, Self::NoChannel];
+    const ALL: [Ending; 5] = [
+        Self::Answered,
+        Self::Message,
+        Self::Esc,
+        Self::HangUp,
+        Self::NoChannel,
+    ];
 
     fn react(self) -> impl FnMut(&AgentEvent) -> React + Send + 'static {
         on_question(move |id| match self {
             Self::Answered => React::Send(vec![answer(id, vec![Answer::choose(0)])]),
+            Self::Message => React::Send(vec![ClientCommand::send(format!("m-{id}"), "hello")]),
             Self::Esc => React::Send(vec![ClientCommand::Cancel]),
             Self::HangUp => React::HangUp,
             Self::NoChannel => React::Wait,
@@ -179,13 +185,20 @@ impl Ending {
                 },
                 "The user answered:\nKeep the plan".to_owned(),
             ),
+            Self::Message => (
+                ToolOutcome::Completed {
+                    is_error: false,
+                    exit: None,
+                },
+                MESSAGE_INSTEAD.to_owned(),
+            ),
             Self::Esc | Self::HangUp => (ToolOutcome::Cancelled, STOPPED.to_owned()),
             Self::NoChannel => (
                 ToolOutcome::Failed {
                     message: UNAVAILABLE_MESSAGE.into(),
                     before_start: false,
                 },
-                UNAVAILABLE.to_owned(),
+                unavailable(),
             ),
         }
     }
@@ -195,6 +208,7 @@ impl Ending {
             Self::Answered => Some(QuestionEnd::Answered {
                 answers: vec![Answer::choose(0)],
             }),
+            Self::Message => Some(QuestionEnd::MessageInstead),
             Self::Esc | Self::HangUp => Some(QuestionEnd::Stopped),
             Self::NoChannel => None,
         }
@@ -565,58 +579,19 @@ async fn an_answer_with_nothing_running_is_refused() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_question_has_no_timeout() {
-    let env = Env::new("ask-wait");
-    let provider = scripted(vec![uses(&[ask("q")]), done("ok")]);
-    let mut agent = asker(provider.clone(), &env);
-    let day = Duration::from_secs(24 * 60 * 60);
-    let (outcome, events) = reacting(
-        &mut agent,
-        "go",
-        on_question(move |id| React::Later(day, vec![answer(id, vec![Answer::choose(0)])])),
-    )
-    .await;
-    assert!(
-        matches!(outcome, TurnOutcome::Completed { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(
-        finished(&events),
-        [(
-            "q".to_owned(),
-            ToolOutcome::Completed {
-                is_error: false,
-                exit: None
-            }
-        )]
-    );
-    assert_eq!(
-        closings(&events)[0].1,
-        QuestionEnd::Answered {
-            answers: vec![Answer::choose(0)]
-        }
-    );
-}
-
 #[tokio::test]
-async fn a_steer_waits_for_an_open_question_and_lands_after_the_answer() {
+async fn a_steer_ends_an_open_question_and_lands_after_its_result() {
     let env = Env::new("ask-steer");
     let provider = scripted(vec![uses(&[ask("q"), run("s")]), done("ok")]);
     let mut agent = asker(provider.clone(), &env);
-    let (outcome, events) = reacting(&mut agent, "go", steer_then_answer()).await;
+    let (outcome, events) = reacting(&mut agent, "go", steer_instead()).await;
     assert!(
         matches!(outcome, TurnOutcome::Completed { steps: 2, .. }),
         "{outcome:?}"
     );
     assert_eq!(
         closings(&events),
-        [(
-            "q".to_owned(),
-            QuestionEnd::Answered {
-                answers: vec![Answer::choose(0)]
-            }
-        )]
+        [("q".to_owned(), QuestionEnd::MessageInstead)]
     );
     assert!(events.iter().any(|e| matches!(
         e,
@@ -625,10 +600,7 @@ async fn a_steer_waits_for_an_open_question_and_lands_after_the_answer() {
     let last = provider.sent()[1].messages.last().cloned().unwrap();
     assert_eq!(
         results(&last),
-        [
-            ("q", "The user answered:\nKeep the plan", false),
-            ("s", AFTER, true)
-        ]
+        [("q", MESSAGE_INSTEAD, false), ("s", AFTER, true)]
     );
     assert_eq!(
         last.content[last.content.len() - 2..],
@@ -636,21 +608,45 @@ async fn a_steer_waits_for_an_open_question_and_lands_after_the_answer() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_blocking_question_closes_at_the_time_limit() {
+    let env = Env::new("ask-limit");
+    let provider = scripted(vec![uses(&[ask("q"), run("s")]), done("ok")]);
+    let mut agent = asker(provider.clone(), &env);
+    let react = on_question(|_| React::Wait);
+    let (outcome, events) = reacting(&mut agent, "go", react).await;
+    assert!(
+        matches!(outcome, TurnOutcome::Completed { steps: 2, .. }),
+        "{outcome:?}"
+    );
+    check_questions(&events);
+    assert_eq!(closings(&events), [("q".to_owned(), QuestionEnd::Stopped)]);
+    let last = provider.sent()[1].messages.last().cloned().unwrap();
+    assert_eq!(
+        results(&last),
+        [("q", expired().as_str(), false), ("s", AFTER, true)]
+    );
+}
+
 #[tokio::test]
 async fn a_stop_before_the_boundary_withdraws_the_steer_and_keeps_a_truthful_result() {
     let env = Env::new("ask-steer-stop");
-    let provider = scripted(vec![uses(&[ask("q"), run("s")]), done("never")]);
+    let provider = scripted(vec![
+        uses(&[
+            call("w", "sleep", json!({"ms": 300, "text": "ran\n"})),
+            ask("q"),
+            run("s"),
+        ]),
+        done("never"),
+    ]);
     let mut agent = asker(provider.clone(), &env);
-    let (outcome, events) = reacting(
-        &mut agent,
-        "go",
-        on_question(|id| {
-            React::Send(vec![
-                ClientCommand::send(format!("m-{id}"), "do this instead"),
-                ClientCommand::Cancel,
-            ])
-        }),
-    )
+    let mut stop = Ending::Esc.react();
+    let (outcome, events) = reacting(&mut agent, "go", move |e| match e {
+        AgentEvent::ToolCallStarted { call_id, .. } if call_id == "w" => {
+            React::Send(vec![ClientCommand::send("m-q", "do this instead")])
+        }
+        _ => stop(e),
+    })
     .await;
     check_events(&events);
     check_questions(&events);
@@ -666,7 +662,7 @@ async fn a_stop_before_the_boundary_withdraws_the_steer_and_keeps_a_truthful_res
     let messages = agent.history();
     let last = messages.last().unwrap();
     assert_eq!(
-        results(last),
+        results(last)[1..],
         [
             ("q", STOPPED, true),
             ("s", not_run_text(&NotRunReason::TurnStopped).as_str(), true)
@@ -678,29 +674,19 @@ async fn a_stop_before_the_boundary_withdraws_the_steer_and_keeps_a_truthful_res
 }
 
 #[tokio::test]
-async fn a_queued_message_leaves_the_question_open() {
+async fn a_queued_message_ends_the_question_but_stays_queued() {
     let env = Env::new("ask-queue");
     let provider = scripted(vec![uses(&[ask("q")]), done("ok")]);
     let mut agent = asker(provider.clone(), &env);
     let (_, events) = reacting(
         &mut agent,
         "go",
-        on_question(|id| {
-            React::Send(vec![
-                ClientCommand::queue("later", "after the turn"),
-                answer(id, vec![Answer::choose(0)]),
-            ])
-        }),
+        on_question(|_| React::Send(vec![ClientCommand::queue("later", "after the turn")])),
     )
     .await;
     assert_eq!(
         closings(&events),
-        [(
-            "q".to_owned(),
-            QuestionEnd::Answered {
-                answers: vec![Answer::choose(0)]
-            }
-        )]
+        [("q".to_owned(), QuestionEnd::MessageInstead)]
     );
     let json = serde_json::to_string(&provider.sent()[1].messages).unwrap();
     assert!(!json.contains("after the turn"));
@@ -858,7 +844,7 @@ async fn questions_keep_one_prefix_and_only_append() {
     ]);
     let mut agent = asker(provider.clone(), &env);
     reacting(&mut agent, "first", Ending::Answered.react()).await;
-    reacting(&mut agent, "second", steer_then_answer()).await;
+    reacting(&mut agent, "second", steer_instead()).await;
     let (outcome, _) = reacting(&mut agent, "third", Ending::Esc.react()).await;
     assert!(matches!(outcome, TurnOutcome::Cancelled { .. }));
     let (_, _) = turn(&mut agent, "fourth").await;
@@ -883,10 +869,7 @@ async fn questions_keep_one_prefix_and_only_append() {
         })
     );
     let steered = provider.sent()[4].messages.last().cloned().unwrap();
-    assert_eq!(
-        results(&steered),
-        [("q3", "The user answered:\nKeep the plan", false)]
-    );
+    assert_eq!(results(&steered), [("q3", MESSAGE_INSTEAD, false)]);
     assert_eq!(
         steered.content[steered.content.len() - 2..],
         ["do this instead", STEER_NOTE].map(crate::test_guard::text)

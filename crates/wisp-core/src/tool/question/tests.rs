@@ -150,7 +150,7 @@ fn cases() -> Vec<(&'static str, String)> {
             "interrupted",
             result_text(single, &QuestionEnd::Interrupted),
         ),
-        ("unavailable", UNAVAILABLE.to_owned()),
+        ("unavailable", unavailable()),
         ("posted", posted()),
         ("busy", busy()),
         ("withdrawn", result_text(single, &QuestionEnd::Withdrawn)),

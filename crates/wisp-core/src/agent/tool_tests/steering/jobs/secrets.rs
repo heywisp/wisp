@@ -9,6 +9,7 @@ use super::*;
 use crate::agent::Mail;
 use crate::agent::question::ASK_LIMIT;
 use crate::agent::testing::{script, texts, thinking};
+use crate::agent::view::Leaving;
 use crate::test_guard::has_ctty;
 
 const SECRET: &str = "hunter2-CANARY-0001";
@@ -446,7 +447,7 @@ async fn a_window_gone_with_nothing_open_emits_and_logs_nothing() {
     h.run(vec![steer("go")], 1).await;
     let (events, mut shown) = mpsc::channel(16);
     let before = records(&h.store).len();
-    h.agent.window_gone(&events, false).await;
+    h.agent.window_left(&events, Leaving::Closed).await;
     assert!(shown.try_recv().is_err());
     assert_eq!(records(&h.store).len(), before);
 }

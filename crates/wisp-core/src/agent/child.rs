@@ -101,6 +101,7 @@ fn route_refusal(command: &ClientCommand) -> Option<&'static str> {
         | ClientCommand::DescribeSession { .. }
         | ClientCommand::GetReady { .. }
         | ClientCommand::WindowGone
+        | ClientCommand::WindowOpened
         | ClientCommand::Child { .. }
         | ClientCommand::EndAgent { .. }
         | ClientCommand::RenameAgent { .. }

@@ -60,6 +60,10 @@ pub enum SecretReply {
 }
 
 impl AskRequest {
+    pub fn needs_a_screen(&self) -> bool {
+        !matches!(self, Self::Report { .. } | Self::Withdraw { .. })
+    }
+
     pub fn unavailable(self) {
         match self {
             Self::Questions { reply, .. } | Self::Attach { reply, .. } => {
@@ -86,6 +90,7 @@ pub enum AskReply {
     Declined,
     ProcessEnded { typed: bool },
     MessageInstead,
+    Expired,
     Unavailable,
 }
 
@@ -105,6 +110,7 @@ impl From<AskReply> for api::AskReply {
             AskReply::Declined => Self::Declined,
             AskReply::ProcessEnded { typed } => Self::ProcessEnded(typed),
             AskReply::MessageInstead => Self::MessageInstead,
+            AskReply::Expired => Self::Stopped,
             AskReply::Unavailable => Self::Unavailable,
         }
     }

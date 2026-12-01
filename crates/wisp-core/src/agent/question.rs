@@ -8,6 +8,7 @@ use wisp_protocol::{
     QuestionEnd, RejectKind, Secret, SecretRequestEnd, answer_refusal, check_answers, check_secret,
     report_refusal, secret_refusal,
 };
+use wisp_tool_text::prompts::PROMPT_LIMIT_MS;
 
 use super::Agent;
 use crate::call::user::{Goes, ScreenReport};
@@ -15,7 +16,7 @@ use crate::tool::{AskReply, AskRequest, SecretReply};
 
 const QUESTION_LETTER_PREFIX: &str = "wisp-question-";
 
-pub(super) const ASK_LIMIT: Duration = Duration::from_secs(600);
+pub(super) const ASK_LIMIT: Duration = Duration::from_millis(PROMPT_LIMIT_MS);
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Asked {
@@ -152,6 +153,7 @@ pub(super) struct OpenQuestion {
     call_id: String,
     questions: Vec<Question>,
     reply: oneshot::Sender<AskReply>,
+    asked: Asked,
 }
 
 #[derive(Debug)]
@@ -165,6 +167,8 @@ pub(super) struct OpenAttach {
     call_id: String,
     pub(super) id: u32,
     reply: oneshot::Sender<AskReply>,
+    asked: Asked,
+    opened: Box<AgentEvent>,
 }
 
 #[derive(Debug)]
@@ -172,6 +176,8 @@ pub(super) struct OpenSecret {
     call_id: String,
     pub(super) id: Option<u32>,
     reply: oneshot::Sender<SecretReply>,
+    asked: Asked,
+    opened: Box<AgentEvent>,
 }
 
 impl Agent {
@@ -181,11 +187,9 @@ impl Agent {
         request: AskRequest,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        if !self.request_open() {
-            self.asked = Some(Asked {
-                since: self.inbox.next_arrival(),
-                until: tokio::time::Instant::now() + ASK_LIMIT,
-            });
+        if !self.screen && request.needs_a_screen() {
+            request.unavailable();
+            return;
         }
         match request {
             AskRequest::Report { reply } => {
@@ -216,17 +220,13 @@ impl Agent {
                 show,
                 reply,
             } => {
-                let open = OpenSecret {
-                    call_id: call_id.to_owned(),
-                    id: match &goes {
-                        Goes::Process(id) => Some(*id),
-                        Goes::Server(_) => None,
-                    },
-                    reply,
+                let id = match &goes {
+                    Goes::Process(id) => Some(*id),
+                    Goes::Server(_) => None,
                 };
-                let event = AgentEvent::SecretRequested {
-                    call_id: open.call_id.clone(),
-                    id: open.id,
+                let opened = Box::new(AgentEvent::SecretRequested {
+                    call_id: call_id.to_owned(),
+                    id,
                     asked_by,
                     destination: match goes {
                         Goes::Process(_) => None,
@@ -235,10 +235,15 @@ impl Agent {
                     name,
                     reason,
                     show,
-                };
-                self.emit(events, event).await;
-                let id = open.id;
-                self.secret_request = Some(open);
+                });
+                self.emit(events, (*opened).clone()).await;
+                self.secret_request = Some(OpenSecret {
+                    call_id: call_id.to_owned(),
+                    id,
+                    reply,
+                    asked: self.asked_now(),
+                    opened,
+                });
                 if let Some(id) = id
                     && !self.mark_asked(id)
                 {
@@ -276,16 +281,18 @@ impl Agent {
         reply: oneshot::Sender<AskReply>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let event = AgentEvent::AttachRequested {
+        let opened = Box::new(AgentEvent::AttachRequested {
             call_id: call_id.to_owned(),
             id,
             reason,
-        };
-        self.emit(events, event).await;
+        });
+        self.emit(events, (*opened).clone()).await;
         self.attach_request = Some(OpenAttach {
             call_id: call_id.to_owned(),
             id,
             reply,
+            asked: self.asked_now(),
+            opened,
         });
         if !self.mark_asked(id) {
             self.close_attach(AttachRequestEnd::ProcessEnded, false, events)
@@ -426,39 +433,85 @@ impl Agent {
             .is_some_and(|id| self.attachment.as_ref().is_some_and(|a| a.id == id))
     }
 
-    fn boxes_open(&self) -> bool {
-        self.attach_request.is_some() || self.secret_requested().is_some()
+    fn asked_now(&self) -> Asked {
+        Asked {
+            since: self.inbox.next_arrival(),
+            until: tokio::time::Instant::now() + ASK_LIMIT,
+        }
+    }
+
+    fn timed_boxes(&self) -> [Option<Asked>; 3] {
+        [
+            self.question.as_ref().map(|open| open.asked),
+            self.attach_request
+                .as_ref()
+                .filter(|_| !self.attached_to_request())
+                .map(|open| open.asked),
+            self.secret_request.as_ref().map(|open| open.asked),
+        ]
     }
 
     pub(super) fn ask_deadline(&self) -> Option<tokio::time::Instant> {
-        let asked = self.asked.filter(|_| self.boxes_open())?;
-        (!self.attached_to_request()).then_some(asked.until)
+        self.timed_boxes()
+            .into_iter()
+            .flatten()
+            .map(|asked| asked.until)
+            .min()
     }
 
     pub(super) async fn time_up(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let now = tokio::time::Instant::now();
-        if self.ask_deadline().is_some_and(|at| at <= now) {
+        let [question, attach, secret] = self
+            .timed_boxes()
+            .map(|asked| asked.is_some_and(|asked| asked.until <= now));
+        if question {
+            self.end_question(QuestionEnd::Stopped, Some(AskReply::Expired), events)
+                .await;
+        }
+        if attach {
             self.close_attach(AttachRequestEnd::Stopped, false, events)
                 .await;
+        }
+        if secret {
             self.close_secret(SecretRequestEnd::Stopped, None, events)
                 .await;
         }
     }
 
     pub(super) async fn message_instead(&mut self, events: &mpsc::Sender<AgentEvent>) {
-        let Some(asked) = self.asked.filter(|_| self.boxes_open()) else {
-            return;
-        };
-        if !self.inbox.arrived_since(asked.since) {
-            return;
+        let [question, attach, secret] = self
+            .timed_boxes()
+            .map(|asked| asked.is_some_and(|asked| self.inbox.arrived_since(asked.since)));
+        if question {
+            self.close_question(QuestionEnd::MessageInstead, events)
+                .await;
         }
-        if !self.attached_to_request() {
+        if attach {
             let reply = Some(AskReply::MessageInstead);
             self.end_attach(AttachRequestEnd::Stopped, reply, events)
                 .await;
         }
-        self.close_secret(SecretRequestEnd::Stopped, None, events)
-            .await;
+        if secret {
+            self.close_secret(SecretRequestEnd::Stopped, None, events)
+                .await;
+        }
+    }
+
+    pub(super) fn open_box_events(&self) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        if let Some(open) = &self.question {
+            events.push(AgentEvent::QuestionAsked {
+                call_id: open.call_id.clone(),
+                questions: open.questions.clone(),
+            });
+        }
+        if let Some(open) = &self.attach_request {
+            events.push((*open.opened).clone());
+        }
+        if let Some(open) = &self.secret_request {
+            events.push((*open.opened).clone());
+        }
+        events
     }
 
     pub(super) fn request_open(&self) -> bool {
@@ -506,6 +559,7 @@ impl Agent {
             call_id: call_id.to_owned(),
             questions,
             reply,
+            asked: self.asked_now(),
         });
     }
 
@@ -766,15 +820,24 @@ impl Agent {
         how: QuestionEnd,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let Some(open) = self.question.take() else {
-            return;
-        };
         let reply = match &how {
             QuestionEnd::Answered { answers } => Some(AskReply::Answered {
                 answers: answers.clone(),
             }),
             QuestionEnd::MessageInstead => Some(AskReply::MessageInstead),
             QuestionEnd::Stopped | QuestionEnd::Interrupted | QuestionEnd::Withdrawn => None,
+        };
+        self.end_question(how, reply, events).await;
+    }
+
+    async fn end_question(
+        &mut self,
+        how: QuestionEnd,
+        reply: Option<AskReply>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let Some(open) = self.question.take() else {
+            return;
         };
         let event = AgentEvent::QuestionClosed {
             call_id: open.call_id,

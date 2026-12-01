@@ -11,7 +11,9 @@ use wisp_plugin_api::types::{
     Action, AskReply, Attachment, BackgroundReason, Completed, Display, ExitStatus, Fact, Failure,
     Outcome, OutputKind, Question, QuestionOption, ToolRun,
 };
-use wisp_tool_text::question::{MESSAGE_INSTEAD, STOPPED, UNAVAILABLE, UNAVAILABLE_MESSAGE};
+use wisp_tool_text::question::{
+    MESSAGE_INSTEAD, STOPPED, UNAVAILABLE_MESSAGE, expired, unavailable,
+};
 
 use crate::{Call, fallback_display, parse};
 
@@ -550,17 +552,17 @@ async fn confirm(ctx: &dyn CallContext) -> ToolRun {
         Ok(()) => ToolRun::new(Outcome::Cancelled).with_result(STOPPED),
         Err(AskReply::Answered(answers)) => ToolRun::completed().with_result(answered(&answers)),
         Err(AskReply::MessageInstead) => ToolRun::completed().with_result(MESSAGE_INSTEAD),
+        Err(AskReply::Stopped) => ToolRun::completed().with_result(expired()),
         Err(
             AskReply::Unavailable
             | AskReply::Attached(_)
             | AskReply::Declined
-            | AskReply::ProcessEnded(_)
-            | AskReply::Stopped,
+            | AskReply::ProcessEnded(_),
         ) => ToolRun::new(Outcome::Failed(Failure {
             message: UNAVAILABLE_MESSAGE.into(),
             before_start: false,
         }))
-        .with_result(UNAVAILABLE),
+        .with_result(unavailable()),
     }
 }
 

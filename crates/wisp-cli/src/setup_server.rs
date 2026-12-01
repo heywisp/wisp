@@ -46,7 +46,8 @@ pub(crate) fn refusal(command: &ClientCommand) -> AgentEvent {
         | ClientCommand::EndAgent { .. }
         | ClientCommand::WatchAgent { .. }
         | ClientCommand::GetReady { .. }
-        | ClientCommand::WindowGone => (None, None),
+        | ClientCommand::WindowGone
+        | ClientCommand::WindowOpened => (None, None),
         ClientCommand::SettingsUsed { .. }
         | ClientCommand::Withdraw { .. }
         | ClientCommand::Release

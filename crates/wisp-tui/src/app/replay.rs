@@ -1420,7 +1420,8 @@ impl Agent {
             ClientCommand::WatchAgent { .. }
             | ClientCommand::DescribeSession { .. }
             | ClientCommand::GetReady { .. }
-            | ClientCommand::WindowGone => true,
+            | ClientCommand::WindowGone
+            | ClientCommand::WindowOpened => true,
         }
     }
 
@@ -2051,7 +2052,8 @@ pub fn spawn(
                     ClientCommand::WatchAgent { .. }
                     | ClientCommand::DescribeSession { .. }
                     | ClientCommand::GetReady { .. }
-                    | ClientCommand::WindowGone => continue,
+                    | ClientCommand::WindowGone
+                    | ClientCommand::WindowOpened => continue,
                     ClientCommand::Retry {
                         turn,
                         endpoint,

@@ -120,7 +120,7 @@ pub use inbox::{MAX_WAITING, SEEN_IDS};
 pub use mail::{MAX_MAIL_PER_SENDER, Mail, MailRefused, MailSender, NOT_YOURS, render_mail};
 use native::SearchRefusal;
 pub use processes::{MAX_ATTACH_INPUT, STOP_MARGIN, WAKE_SETTLE};
-use question::{Asked, OpenAttach, OpenQuestion, OpenReport, OpenSecret, Posted};
+use question::{OpenAttach, OpenQuestion, OpenReport, OpenSecret, Posted};
 use queue::{CommandQueue, Queued};
 pub use queue::{NO_HOST, QUIT_MARGIN, SWITCH_FIRST};
 pub use repair::{FINISHED_MESSAGE, INTERRUPTED_MESSAGE, ReturnedImage, ReturnedInput};
@@ -132,6 +132,7 @@ pub use settings::{
     KERNEL_NAMES, MAX_MODEL_ID, PairState, check_model_id, not_mid_session, not_yet,
 };
 pub(crate) use settings::{chat, checked, state_event};
+use view::Leaving;
 
 pub use compact::COMPACTION_MAX_TOKENS;
 pub use wisp_protocol::settings::DEFAULT_MODEL;
@@ -1051,7 +1052,7 @@ pub struct Agent {
     screen_report: Option<OpenReport>,
     attach_request: Option<OpenAttach>,
     secret_request: Option<OpenSecret>,
-    asked: Option<Asked>,
+    screen: bool,
     attachment: Option<processes::Attachment>,
     search: Box<SearchState>,
     instructions: Option<InstructionsState>,
@@ -1213,7 +1214,7 @@ impl Agent {
             screen_report: None,
             attach_request: None,
             secret_request: None,
-            asked: None,
+            screen: true,
             attachment: None,
             search: Box::default(),
             instructions: None,
@@ -3314,7 +3315,7 @@ impl Agent {
                     Some(command) => self.idle_command(command, events).await,
                     None => {
                         self.set_closed(true);
-                        self.window_gone(events, true).await;
+                        self.window_left(events, Leaving::Ending).await;
                         break;
                     }
                 },
@@ -3498,7 +3499,7 @@ impl Agent {
             self.set_closed(true);
             self.interrupted = self.running_turn();
             self.track().stopped = true;
-            self.window_gone(events, true).await;
+            self.window_left(events, Leaving::Ending).await;
             return true;
         };
         if let ClientCommand::SubscriptionAuth {
@@ -3551,7 +3552,8 @@ impl Agent {
         match command {
             ClientCommand::DescribeSession { request } => self.describe(request, events).await,
             ClientCommand::ReturnedTaken { ids } => self.returned_taken(ids, events).await,
-            ClientCommand::WindowGone => self.window_gone(events, false).await,
+            ClientCommand::WindowGone => self.window_left(events, Leaving::Closed).await,
+            ClientCommand::WindowOpened => self.window_opened(events).await,
             ClientCommand::GetReady { on } => {
                 if let Some(event) = self.agents.get_ready(on) {
                     emit(events, event).await;

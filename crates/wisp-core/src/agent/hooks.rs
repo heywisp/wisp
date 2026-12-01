@@ -12,8 +12,8 @@ use wisp_protocol::log::LogEvent;
 use wisp_protocol::settings::{Place, SettingValue, find};
 use wisp_protocol::{AgentEvent, ClientCommand, CompactionEngine, HookOutcome, TurnOutcome};
 
-use super::Agent;
 use super::queue::plugin::{Asked, Reply};
+use super::{Agent, Leaving};
 use crate::agents::endpoints::{plain, plain_setting};
 use crate::clock::millis;
 use crate::plugin::caller::At;
@@ -377,7 +377,7 @@ impl Agent {
         match command {
             None => {
                 self.set_closed(true);
-                self.window_gone(events, true).await;
+                self.window_left(events, Leaving::Ending).await;
                 true
             }
             Some(ClientCommand::Cancel) => {

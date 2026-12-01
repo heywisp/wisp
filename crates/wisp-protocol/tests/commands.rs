@@ -171,6 +171,7 @@ fn session_descriptions_and_window_loss_match_their_fixtures() {
         },
     );
     golden("command_window_gone", &ClientCommand::WindowGone);
+    golden("command_window_opened", &ClientCommand::WindowOpened);
     golden(
         "command_returned_taken",
         &ClientCommand::ReturnedTaken {

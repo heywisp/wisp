@@ -36,6 +36,7 @@ fn every_reply_keeps_its_variant_and_its_answers_through_the_plugin_conversion()
             api::AskReply::ProcessEnded(false),
         ),
         (AskReply::MessageInstead, api::AskReply::MessageInstead),
+        (AskReply::Expired, api::AskReply::Stopped),
         (AskReply::Unavailable, api::AskReply::Unavailable),
     ];
     for (reply, expected) in cases {

@@ -2,7 +2,7 @@ use wisp_protocol::{Answer, Question, QuestionEnd};
 pub use wisp_tool_text::question::{
     ANSWERED, BUSY_MESSAGE, CLOSED_NOTE, INTERRUPTED, MESSAGE_INSTEAD, NOTHING_OPEN,
     NOTHING_OPEN_MESSAGE, OWN_WORDS, OWN_WORDS_CAUTION, QUESTION_TOOL, SKIPPED, STOPPED,
-    UNAVAILABLE, UNAVAILABLE_MESSAGE, WITHDRAW_FIELD, WITHDRAWN, busy, posted,
+    UNAVAILABLE_MESSAGE, WITHDRAW_FIELD, WITHDRAWN, busy, expired, posted, unavailable,
 };
 
 use crate::plugin::convert;
