@@ -68,6 +68,7 @@ Pricing: must be list or none
 Provider: must be one of anthropic, openai, gemini
 Refusal fallback: must be on or off
 Retry budget: US dollars, or none
+Wait out usage limits: must be on or off
 Self-check: must be on or off
 Store ID: must be one of 
 Message time: must be one of local, utc, off

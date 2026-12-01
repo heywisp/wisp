@@ -1182,6 +1182,16 @@ pub static SETTINGS: &[SettingSpec] = &[
     .default(Default::Const("none"))
     .applies(Applies::Now),
     spec(
+        names::RETRY_USAGE_LIMIT,
+        Section::Advanced,
+        "Wait out usage limits",
+        "When a subscription's usage limit runs out, wait for it to reset and carry on by itself. Off ends the turn at the limit and waits for you to retry or switch account.",
+        Kind::Bool,
+    )
+    .mid()
+    .default(Default::Const("on"))
+    .applies(Applies::Now),
+    spec(
         names::SELF_CHECK_BEFORE_END,
         Section::Chat,
         "Self-check",

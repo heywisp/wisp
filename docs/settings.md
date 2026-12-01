@@ -120,6 +120,7 @@ The kernel reads these tables without starting servers. `command` can also be an
 | `message_threads` | `true` or `false` in `config.toml`, `on` or `off` on the command line (on) | `message_threads` | `--set message_threads=…` | new chats | Send Claude only each request's new messages, on the API and a subscription. Anthropic then holds the conversation, system prompt and tools in memory for up to an hour; not eligible for ZDR or HIPAA. |
 | `refusal_fallback` | `true` or `false` in `config.toml`, `on` or `off` on the command line (on) | `refusal_fallback` | `--no-fallback`, `--set refusal_fallback=…` | next turn · cache kept | Re-run refused requests on Anthropic's fallback model. |
 | `retry.budget_usd` | US dollars (`0.50`) or `none` (none) | `retry.budget_usd` | `--retry-budget`, `--set retry.budget_usd=…` | now | Cap what retries of failed requests may cost per turn, in US dollars. |
+| `retry.usage_limit` | `true` or `false` in `config.toml`, `on` or `off` on the command line (on) | `retry.usage_limit` | `--set retry.usage_limit=…` | now | When a subscription's usage limit runs out, wait for it to reset and carry on by itself. Off ends the turn at the limit and waits for you to retry or switch account. |
 | `tool_output.max_age_days` | 1 to 3650, or `none` (7) | `tool_output.max_age_days` | `--set tool_output.max_age_days=…` | new chats | How many days other sessions' saved tool outputs are kept; Wisp removes older ones when it starts, and none keeps them. |
 
 ## Accounts

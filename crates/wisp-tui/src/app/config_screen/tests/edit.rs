@@ -168,6 +168,7 @@ fn each_row_gets_the_widget_its_kind_gives_or_waits_for_a_later_change() {
         "debug_cache",
         "refusal_fallback",
         "message_threads",
+        "retry.usage_limit",
         "context.context_note",
         "self_check.before_end",
         "context.count_tokens",

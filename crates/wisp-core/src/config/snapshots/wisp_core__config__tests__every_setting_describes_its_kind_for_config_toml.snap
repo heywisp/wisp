@@ -68,6 +68,7 @@ pricing: "list" or "none"
 provider: "anthropic", "openai" or "gemini"
 refusal_fallback: true or false
 retry.budget_usd: a number of US dollars, such as 0.5, or "none"
+retry.usage_limit: true or false
 self_check.before_end: true or false
 store_id: a value Wisp writes
 time: "local", "utc" or "off"

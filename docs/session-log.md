@@ -1074,8 +1074,8 @@ post-cut events or change the stored conversation.
   `time`, `context.context_note` and `context.auto_compact` apply from the
   next turn, `compact_at` (per model or for every model), per-model
   `context_window`, per-endpoint `pricing`,
-  `retry.budget_usd`, `context.count_tokens` and `instructions.warn_tokens`
-  apply at once. Client settings aren't restored. A setting given as a flag
+  `retry.budget_usd`, `retry.usage_limit`, `context.count_tokens` and
+  `instructions.warn_tokens` apply at once. Client settings aren't restored. A setting given as a flag
   on the resume command wins over its restored value at every site (a
   global `compact_at` flag beats a restored per-model one) and applies from
   the next ordinary turn; a Retry still sends the current values.

@@ -18,6 +18,8 @@ expression: shot
   ~ 3..24 fg Rgb(212, 212, 212); 26..108 fg Rgb(212, 212, 212)
 |   Retry budget           none
   ~ 3..24 fg Rgb(212, 212, 212); 26..108 fg Rgb(212, 212, 212)
+|   Wait out usage limits  on
+  ~ 3..24 fg Rgb(212, 212, 212); 26..108 fg Rgb(212, 212, 212)
 |   Count with the server  on
   ~ 3..24 fg Rgb(212, 212, 212); 26..108 fg Rgb(212, 212, 212)
 |   Session log            on
@@ -28,7 +30,7 @@ expression: shot
   ~ 3..24 fg Rgb(212, 212, 212); 26..108 fg Rgb(212, 212, 212)
 |   Claude usage lookup    on
   ~ 3..24 fg Rgb(212, 212, 212); 26..108 fg Rgb(212, 212, 212)
-|(20 blank rows)
+|(19 blank rows)
 |────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   ~ 0..120 fg Rgb(88, 88, 88)
 | Cache lifetime: how long the conversation's prompt-cache entry lives: 1h for interactive use, 5m for continuous loops

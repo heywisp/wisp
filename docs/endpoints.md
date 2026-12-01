@@ -1163,6 +1163,14 @@ another account queued for your next message holds it until you switch back;
 the line shows only while the retry is still to come. Esc only closes the
 choice, and the line and the retry stay. An agent below the chat never
 retries by itself, and a resumed chat does so only while the reset or retry time is ahead.
+`retry.usage_limit` set to off (`retry.usage_limit = false` in
+`config.toml`, or `--set retry.usage_limit=off`, also for `wisp --host`)
+stops this: the chat waits for your Retry or Switch, and the limit and
+its reset time still show. A retry already armed doesn't fire while it
+is off; switching it back on while the offer stands fires it at its time,
+or at once if that has passed. An error cell already drawn may still show
+its line. A change made in `/config` reaches the chat's own agent; agents
+below it keep the value Wisp started with.
 When the chat's own agent instead stops at the step retry limit on an
 unreadable reply (`invalid_response` with `step_limit`, excluding Gemini's
 `MALFORMED_FUNCTION_CALL`, whose streak tends to repeat on the same bytes, so
@@ -1289,7 +1297,9 @@ used-up window retries by itself for up to 5 minutes on a child agent or
 5 hours on the chat's own agent, the short usage window; a longer known
 reset ends the turn so you can retry or switch accounts. This avoids
 leaving a child waiting for hours or a chat waiting for days; without a
-known reset it still stops.
+known reset it still stops. With `retry.usage_limit` off, a used-up window
+ends the turn at once, whatever its reset, and switching it off while the
+chat's own agent waits ends that wait the same way.
 Gemini subscription quota refusals use the body's retry delay or quota reset time,
 or stop without a reset when the provider says `QUOTA_EXHAUSTED`. A short retry
 stays a retry. The chat holds used-up limits until their reset, or for 15 minutes

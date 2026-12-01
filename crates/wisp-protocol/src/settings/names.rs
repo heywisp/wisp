@@ -60,6 +60,7 @@ pub const PRICING: &str = "pricing";
 pub const PROVIDER: &str = "provider";
 pub const REFUSAL_FALLBACK: &str = "refusal_fallback";
 pub const RETRY_BUDGET_USD: &str = "retry.budget_usd";
+pub const RETRY_USAGE_LIMIT: &str = "retry.usage_limit";
 pub const SELF_CHECK_BEFORE_END: &str = "self_check.before_end";
 pub const STORE_ID: &str = "store_id";
 pub const TIME: &str = "time";

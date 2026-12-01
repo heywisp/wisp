@@ -413,7 +413,7 @@ impl Agent {
             options: self.request_options(),
             rendering,
             ask,
-            policy: self.retry.for_fallback(),
+            policy: self.retry_policy().for_fallback(),
             warmth: self.warmth_table().clone(),
             lanes: self.lanes.clone(),
             depth: self.path().depth(),

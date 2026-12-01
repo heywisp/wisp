@@ -20,6 +20,7 @@ pub const ORDER: &[&str] = &[
     names::REFUSAL_FALLBACK,
     names::MESSAGE_THREADS,
     names::RETRY_BUDGET_USD,
+    names::RETRY_USAGE_LIMIT,
     names::TIME,
     names::CONTEXT_CONTEXT_NOTE,
     names::SELF_CHECK_BEFORE_END,

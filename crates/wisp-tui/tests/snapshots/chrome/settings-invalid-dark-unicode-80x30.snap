@@ -18,6 +18,8 @@ expression: shot
   ~ 3..24 fg Rgb(212, 212, 212); 26..68 fg Rgb(212, 212, 212)
 | › Retry budget           none
   ~ 0..1 bg Rgb(4, 57, 94); 1..2 fg Rgb(86, 156, 214) bg Rgb(4, 57, 94); 2..3 bg Rgb(4, 57, 94); 3..24 fg Rgb(212, 212, 212) bg Rgb(4, 57, 94); 24..26 bg Rgb(4, 57, 94); 26..68 fg Rgb(212, 212, 212) bg Rgb(4, 57, 94); 68..80 bg Rgb(4, 57, 94)
+|   Wait out usage limits  on
+  ~ 3..24 fg Rgb(212, 212, 212); 26..68 fg Rgb(212, 212, 212)
 |   Count with the server  on
   ~ 3..24 fg Rgb(212, 212, 212); 26..68 fg Rgb(212, 212, 212)
 |   Session log            on
@@ -28,7 +30,7 @@ expression: shot
   ~ 3..24 fg Rgb(212, 212, 212); 26..68 fg Rgb(212, 212, 212)
 |   Claude usage lookup    on
   ~ 3..24 fg Rgb(212, 212, 212); 26..68 fg Rgb(212, 212, 212)
-|(10 blank rows)
+|(9 blank rows)
 |────────────────────────────────────────────────────────────────────────────────
   ~ 0..80 fg Rgb(88, 88, 88)
 | Retry budget: cap what retries of failed requests may cost per turn, in US do…

@@ -325,7 +325,10 @@ impl Agent {
             .and_then(|d| d.limit_reached.as_ref())
             .and_then(|window| window.resets_at)
             .filter(|at| {
-                offer.retry && self.path().is_root() && *at > self.clock.now().as_second()
+                offer.retry
+                    && self.path().is_root()
+                    && self.carries_on_after_limit()
+                    && *at > self.clock.now().as_second()
             });
         RetryOffer {
             retries_at: reset.map(|at| at.saturating_add(RESET_MARGIN)),

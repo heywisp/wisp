@@ -2561,9 +2561,11 @@ impl Agent {
                 {
                     AfterFailure::Retry => {}
                     AfterFailure::Cancelled | AfterFailure::Stopped => return cancelled(engine),
-                    AfterFailure::GiveUp(_) => {
-                        let usage = failure.usage.map(|u| summed(&u, &failure.iterations));
-                        self.charge(usage, &failure.model, &failure.iterations, billed);
+                    AfterFailure::GiveUp(_, charged) => {
+                        if !charged {
+                            let usage = failure.usage.map(|u| summed(&u, &failure.iterations));
+                            self.charge(usage, &failure.model, &failure.iterations, billed);
+                        }
                         return failed(engine, &failure);
                     }
                 }
