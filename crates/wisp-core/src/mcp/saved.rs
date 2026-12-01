@@ -105,8 +105,15 @@ impl List {
     }
 
     pub(super) fn check_secrets(&self, redactions: &Redactions) -> Result<(), &'static str> {
-        let held = session::held();
-        let contains = |text: &str| has_secret(text, &held, redactions);
+        self.check_against(&session::held(), redactions)
+    }
+
+    pub(super) fn check_against(
+        &self,
+        held: &Redactions,
+        redactions: &Redactions,
+    ) -> Result<(), &'static str> {
+        let contains = |text: &str| has_secret(text, held, redactions);
         if self.tools.iter().any(|tool| {
             contains(&tool.name)
                 || contains(&tool.description)

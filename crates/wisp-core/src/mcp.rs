@@ -22,7 +22,7 @@ use wisp_tool_text::mcp as text;
 
 use crate::config::McpServer;
 use crate::jobs::{ProcessGroup, private_command};
-use crate::session::Redactions;
+use crate::session::{self, Redactions};
 use crate::tool::{Attachment, ToolRun, ToolSpec, canonical_specs};
 
 mod elicit;
@@ -30,6 +30,8 @@ mod http;
 mod keys;
 mod saved;
 mod sign_in;
+#[cfg(test)]
+mod tests;
 pub(crate) use saved::HELD_CREDENTIAL;
 pub use saved::{List, Prompt as SavedPrompt, Resource as SavedResource};
 pub use sign_in::is_sign_in_link;
@@ -116,8 +118,23 @@ struct Server {
 
 struct Snapshot {
     list: Option<List>,
+    verified: Option<Verified>,
     state: State,
     listed: Option<u64>,
+}
+
+struct Verified {
+    generation: u64,
+    redactions: Redactions,
+}
+
+impl Snapshot {
+    fn verdict_holds(&self, redactions: &Redactions) -> bool {
+        self.verified.as_ref().is_some_and(|verified| {
+            verified.redactions == *redactions
+                && session::send_if_generation_current(verified.generation, (), |()| ()).is_ok()
+        })
+    }
 }
 
 struct Watch {
@@ -426,6 +443,7 @@ impl Service {
                     saved,
                     snapshot: Mutex::new(Snapshot {
                         list,
+                        verified: None,
                         state,
                         listed: None,
                     }),
@@ -1580,6 +1598,7 @@ impl Service {
             if snapshot.list.as_ref().is_none_or(|old| list.differs(old)) {
                 self.0.revision.fetch_add(1, Ordering::AcqRel);
             }
+            snapshot.verified = None;
             snapshot.list = Some(list);
             snapshot.listed = Some(seen);
             self.0.changes.fetch_add(1, Ordering::AcqRel);
@@ -1886,7 +1905,16 @@ impl Service {
 
     fn visible_list<'a>(&self, server: &Server, snapshot: &'a mut Snapshot) -> Option<&'a List> {
         let redactions = self.live_redactions(server);
-        if snapshot.list.as_ref()?.check_secrets(&redactions).is_ok() {
+        let list = snapshot.list.as_ref()?;
+        if snapshot.verdict_holds(&redactions) {
+            return snapshot.list.as_ref();
+        }
+        let (held, generation) = session::held_with_generation();
+        if list.check_against(&held, &redactions).is_ok() {
+            snapshot.verified = Some(Verified {
+                generation,
+                redactions,
+            });
             return snapshot.list.as_ref();
         }
         if let Err(reason) = server.saved.try_evict_if_contaminated(&redactions) {
