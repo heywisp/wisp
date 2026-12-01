@@ -853,6 +853,7 @@ fn secret_box(value: &wisp_protocol::Secret) -> SecretView<'_> {
         hidden: false,
         settling: false,
         sent: false,
+        running: true,
         problem: "",
     }
 }
@@ -903,6 +904,9 @@ fn the_secret_box_at_40_80_and_120_in_unicode_and_ascii() {
             view.value = &empty;
             assert!(rows(&view).contains(&format!(" {} Secret  {SECRET_PLACEHOLDER}", g.prompt)));
             assert_eq!(rows(&view).last().unwrap(), "   esc stop");
+            view.running = false;
+            assert_eq!(rows(&view).last().unwrap(), "   esc close");
+            view.running = true;
             view.settling = true;
             assert!(rows(&view).contains(&format!("   Secret  {SECRET_PLACEHOLDER}")));
             assert_eq!(

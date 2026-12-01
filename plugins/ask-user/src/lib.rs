@@ -3,16 +3,17 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use wisp_plugin_api::host::{CallContext, Host};
-use wisp_plugin_api::questions::Posted;
+use wisp_plugin_api::questions::{Posted, Prompt};
 use wisp_plugin_api::tools::{
     BuildContext, ClientTool, Effect, Prepared, Purpose, Tags, Timeouts, ToolDef, ToolKind,
     ToolMeta,
 };
 use wisp_plugin_api::types::{
-    Action, Display, Failure, Outcome, OutputKind, Question, QuestionOption, ToolRun, Verbs,
+    Action, Display, Failure, Outcome, OutputKind, Question, QuestionOption, ToolRun,
 };
 use wisp_plugin_api::{BoxFuture, Bundled, Plugin};
 use wisp_tool_text::output::cut_chars;
+use wisp_tool_text::prompts::{withdraw_check, withdraw_description, withdraw_display};
 use wisp_tool_text::question::{
     BUSY_MESSAGE, NOTHING_OPEN, NOTHING_OPEN_MESSAGE, QUESTION_TOOL, UNAVAILABLE_MESSAGE,
     WITHDRAW_FIELD, WITHDRAWN, busy, posted, unavailable,
@@ -102,7 +103,7 @@ pub fn schema() -> Value {
             },
             WITHDRAW_FIELD: {
                 "type": "boolean",
-                "description": "Set to true, with no other field, to withdraw your open questions instead of asking: the user no longer sees them."
+                "description": withdraw_description("your open questions")
             }
         },
         "additionalProperties": false
@@ -210,20 +211,9 @@ pub enum Call {
 pub fn parse(input: &Value) -> Result<Call, String> {
     let map = object(input, "input")?;
     only_fields(map, &["questions", WITHDRAW_FIELD], "")?;
-    let has_questions = map.contains_key("questions");
-    let withdraw = map.get(WITHDRAW_FIELD);
-    if has_questions && withdraw.is_some() {
-        return Err(invalid(format!(
-            "give either questions or {WITHDRAW_FIELD}, not both"
-        )));
-    }
-    if let Some(value) = withdraw {
-        if value.as_bool() == Some(true) {
-            return Ok(Call::Withdraw);
-        }
-        return Err(invalid(format!(
-            "`{WITHDRAW_FIELD}` must be true; to ask, give `questions` instead"
-        )));
+    let alone = map.keys().all(|key| key == WITHDRAW_FIELD);
+    if withdraw_check(map.get(WITHDRAW_FIELD).map(Value::as_bool), alone)? {
+        return Ok(Call::Withdraw);
     }
     let items = map
         .get("questions")
@@ -264,21 +254,6 @@ pub fn display(questions: &[Question]) -> Display {
         action: Action::Other(NAME.to_owned()),
         verbs: None,
         target,
-        output: OutputKind::None,
-        view: None,
-        title: None,
-    }
-}
-
-pub fn withdraw_display() -> Display {
-    Display {
-        action: Action::Other(NAME.to_owned()),
-        verbs: Some(Verbs {
-            doing: "Withdrawing".to_owned(),
-            done: "Withdrew".to_owned(),
-            failed: "couldn't withdraw".to_owned(),
-        }),
-        target: "the question".to_owned(),
         output: OutputKind::None,
         view: None,
         title: None,
@@ -333,7 +308,7 @@ impl Prepared for PreparedCall {
     fn display(&self) -> Display {
         match &self.0 {
             Call::Ask(questions) => display(questions),
-            Call::Withdraw => withdraw_display(),
+            Call::Withdraw => withdraw_display(NAME, "the question"),
         }
     }
 
@@ -388,7 +363,7 @@ impl Plugin for AskUser {
                     .with_result(unavailable()),
                 },
                 Call::Withdraw => {
-                    if self.host.questions().withdraw(ctx).await {
+                    if self.host.questions().withdraw(Prompt::Questions, ctx).await {
                         ToolRun::completed().with_result(WITHDRAWN)
                     } else {
                         ToolRun::new(Outcome::Failed(Failure {

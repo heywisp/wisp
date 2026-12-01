@@ -1748,31 +1748,10 @@ impl ScreenReports for PluginHost {
 impl Secrets for PluginHost {
     fn type_into<'a>(
         &'a self,
-        ask: SecretAsk,
-        ctx: &'a dyn CallContext,
+        _ask: SecretAsk,
+        _ctx: &'a dyn CallContext,
     ) -> BoxFuture<'a, SecretEnd> {
-        if self.refuses(Import::SecretsTypeInto) || self.origin != Origin::Bundled {
-            return ready(SecretEnd::Unavailable);
-        }
-        #[cfg(unix)]
-        {
-            let id = ctx.id();
-            async move {
-                let (Some(call), Some(jobs)) = (self.kernel.call(&id), self.kernel.jobs()) else {
-                    return SecretEnd::Unavailable;
-                };
-                match jobs.adopt(ask.process, &call.scope()) {
-                    Some(job) => job.type_secret(&ask).await,
-                    None => SecretEnd::Refused(SecretRefusal::NoProcess),
-                }
-            }
-            .boxed()
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (ask, ctx);
-            ready(SecretEnd::Unavailable)
-        }
+        ready(SecretEnd::Unavailable)
     }
 }
 
@@ -2051,7 +2030,44 @@ impl wisp_plugin_api::questions::Questions for PluginHost {
         .boxed()
     }
 
-    fn withdraw<'a>(&'a self, ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> {
+    fn post_secret<'a>(
+        &'a self,
+        ask: SecretAsk,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, wisp_plugin_api::questions::SecretPosted> {
+        use wisp_plugin_api::questions::SecretPosted;
+        if self.refuses(Import::QuestionsPostSecret) || self.origin != Origin::Bundled {
+            return ready(SecretPosted::Unavailable);
+        }
+        #[cfg(unix)]
+        {
+            let id = ctx.id();
+            async move {
+                let (Some(call), Some(jobs)) = (self.kernel.call(&id), self.kernel.jobs()) else {
+                    return SecretPosted::Unavailable;
+                };
+                let Some(job) = jobs.adopt(ask.process, &call.scope()) else {
+                    return SecretPosted::Refused(SecretRefusal::NoProcess);
+                };
+                match job.secret_refusal() {
+                    Some(refusal) => SecretPosted::Refused(refusal),
+                    None => call.user.post_secret(ask).await,
+                }
+            }
+            .boxed()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (ask, ctx);
+            ready(SecretPosted::Unavailable)
+        }
+    }
+
+    fn withdraw<'a>(
+        &'a self,
+        prompt: wisp_plugin_api::questions::Prompt,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, bool> {
         async move {
             if self.refuses(Import::QuestionsWithdraw) {
                 return false;
@@ -2059,7 +2075,7 @@ impl wisp_plugin_api::questions::Questions for PluginHost {
             let Some(call) = self.kernel.call(&ctx.id()) else {
                 return false;
             };
-            call.user.withdraw().await
+            call.user.withdraw(prompt).await
         }
         .boxed()
     }

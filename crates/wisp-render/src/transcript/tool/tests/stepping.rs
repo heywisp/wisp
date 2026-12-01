@@ -1,4 +1,4 @@
-use wisp_protocol::{AttachRequestEnd, DetachReason, TermSize};
+use wisp_protocol::{AttachRequestEnd, DetachReason, SecretRequestEnd, TermSize, Verbs};
 
 use super::*;
 use crate::events::{Requested, tool_requested};
@@ -214,4 +214,105 @@ fn typing_yourself_names_the_process_and_its_starting_description() {
         .find(|l| l.contains(&copy::typed_into(5)))
         .unwrap_or_else(|| panic!("{bare}"));
     assert_eq!(line.trim(), "\u{2386} You typed into process 5");
+}
+
+fn secret(id: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::turn_started(1),
+        tool_requested(Requested {
+            call_id: id.to_owned(),
+            tool: "any_tool".to_owned(),
+            input: json!({"id": 3, "reason": "demo token"}),
+            action: ToolAction::Other {
+                name: "any_tool".to_owned(),
+            },
+            verbs: Some(Verbs {
+                doing: "Asking for".to_owned(),
+                done: "Asked for".to_owned(),
+                failed: "couldn't ask".to_owned(),
+            }),
+            target: "demo token".to_owned(),
+            output: OutputKind::None,
+            ..Requested::default()
+        }),
+        started(id),
+        AgentEvent::SecretRequested {
+            call_id: id.to_owned(),
+            id: Some(3),
+            destination: None,
+            asked_by: None,
+            name: "demo token".to_owned(),
+            reason: "Placeholder reason".to_owned(),
+            show: wisp_protocol::Ends::default(),
+        },
+        finished(
+            id,
+            ToolOutcome::Completed {
+                is_error: false,
+                exit: None,
+            },
+            ToolOutputView::default(),
+            10,
+        ),
+    ]
+}
+
+#[test]
+fn a_secret_row_follows_its_box() {
+    let open = rows_of(&secret("s"));
+    let head = open.lines().find(|l| l.contains("demo token")).unwrap();
+    assert!(
+        head.trim_start()
+            .starts_with("\u{25c9} Asked for demo token"),
+        "{open}"
+    );
+    assert!(head.ends_with("waiting for your answer"), "{open}");
+    let plain = rows_of(&secret("s")[..4]);
+    assert!(plain.contains("waiting for your answer"), "{plain}");
+    for (how, want) in [
+        (SecretRequestEnd::Entered, "\u{2713} Entered demo token"),
+        (SecretRequestEnd::NotTyped, "\u{2a2f} Asked for demo token"),
+        (SecretRequestEnd::Stopped, "\u{25e6} Asked for demo token"),
+        (SecretRequestEnd::Expired, "\u{25e6} Asked for demo token"),
+        (
+            SecretRequestEnd::WindowGone,
+            "\u{25e6} Asked for demo token",
+        ),
+        (
+            SecretRequestEnd::ProcessEnded,
+            "\u{25e6} Asked for demo token",
+        ),
+        (
+            SecretRequestEnd::Interrupted,
+            "\u{25e6} Asked for demo token",
+        ),
+        (SecretRequestEnd::Withdrawn, "\u{25e6} Asked for demo token"),
+    ] {
+        let mut events = secret("s");
+        events.push(AgentEvent::SecretRequestClosed {
+            call_id: "s".to_owned(),
+            how,
+        });
+        let rows = rows_of(&events);
+        let head = rows.lines().find(|l| l.contains("demo token")).unwrap();
+        assert!(head.trim_start().starts_with(want), "{how:?}: {rows}");
+        let tail = match how {
+            SecretRequestEnd::Entered => "demo token",
+            SecretRequestEnd::NotTyped => "not typed",
+            SecretRequestEnd::Withdrawn => "not answered \u{b7} withdrawn",
+            _ => "not answered",
+        };
+        assert!(head.ends_with(tail), "{how:?}: {rows}");
+    }
+    let mut server = secret("s");
+    server[3] = AgentEvent::SecretRequested {
+        call_id: "s".to_owned(),
+        id: None,
+        destination: None,
+        asked_by: None,
+        name: "KEY".to_owned(),
+        reason: "Placeholder reason".to_owned(),
+        show: wisp_protocol::Ends::default(),
+    };
+    assert!(!rows_of(&server).contains("waiting for your answer"));
 }

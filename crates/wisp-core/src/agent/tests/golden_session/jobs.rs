@@ -212,7 +212,8 @@ async fn a_secret_result_keeps_the_value_out_of_every_request() {
                 }),
             )],
         ),
-        says("msg_03", 640, "Entered."),
+        says("msg_03", 640, "Asked."),
+        says("msg_04", 760, "Entered."),
     ];
     let rig = Rig::new("secret_typed", jobs(), script).await;
     let mut live = rig.start();
@@ -221,6 +222,8 @@ async fn a_secret_result_keeps_the_value_out_of_every_request() {
         |e| matches!(e, AgentEvent::SecretRequested { call_id, .. } if call_id == "toolu_02"),
     )
     .await;
+    let asked = live.ended().await;
+    assert!(completed(&asked), "{asked:?}");
     let value = "hunter2-CANARY-0001";
     live.send(ClientCommand::AnswerSecret {
         call_id: "toolu_02".to_owned(),
@@ -233,7 +236,8 @@ async fn a_secret_result_keeps_the_value_out_of_every_request() {
     live.close().await;
     let bodies = rig.server.seen().bodies;
     assert!(bodies.iter().all(|body| !body.contains(value)));
-    assert!(bodies[2].contains("typed it into process 1, then pressed Enter"));
+    assert!(bodies[2].contains("Asked. A box asking for"));
+    assert!(bodies[3].contains("typed it into process 1, then pressed Enter"));
     assert_extends(rig.case, &bodies);
     rig.check();
 }

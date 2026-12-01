@@ -11,11 +11,11 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use wisp_plugin_api::host::{
     Captured, Found, HandedBack, HoldSpec, JobEnd, JobError, JobInfo, JobOutput, LostReason, Mode,
-    OutputFile, Read, Rows, SavedFile, Screen, SecretAsk, SecretEnd, SecretRefusal, Settled, Size,
-    SpawnSpec, Typing, Unreadable, WaitFor, Waited, Written,
+    OutputFile, Read, Rows, SavedFile, Screen, SecretEnd, SecretRefusal, Settled, Size, SpawnSpec,
+    Typing, Unreadable, WaitFor, Waited, Written,
 };
 use wisp_plugin_api::types::{AskReply, SignalKind, Typed};
-use wisp_protocol::{BackgroundReason, Ends, StoppedBy, TermSize};
+use wisp_protocol::{BackgroundReason, Secret, StoppedBy, TermSize};
 use wisp_tool_text::jobs::{
     KEEP_IN_CHILD, KEEP_NEEDS_BACKGROUND, KEEP_NO_TTY, keep_no_limit, unchecked_refusal,
 };
@@ -30,7 +30,7 @@ use super::state::{Control, Cursor, Ended};
 use super::wait::{self, Held, Hold, Stops, WaitEnd, Watch};
 use super::write::{self, PipeRefusal, PipeWrite, SentEnd, TermRefusal, to_pipe_job, to_terminal};
 use super::{Carrier, Handle, Processes, REGEX_LIMIT, Restored, StopRefusal};
-use crate::call::user::{SecretReply, UserChannel};
+use crate::call::user::UserChannel;
 use crate::call::{LineState, OutputSink};
 use crate::clock::millis;
 use wisp_tool_text::output::{INLINE_LIMIT, problem_record};
@@ -564,6 +564,16 @@ pub(crate) async fn capture_private(
 }
 
 impl JobRef {
+    pub fn numbered(processes: &Processes, id: u32) -> Self {
+        Self {
+            processes: processes.clone(),
+            scope: Scope::new(String::new()),
+            target: Target::Numbered(id),
+            before: Arc::default(),
+            scanned: Arc::default(),
+        }
+    }
+
     fn live(&self) -> Option<(Option<u32>, Handle)> {
         match &self.target {
             Target::Restored(..) => None,
@@ -1080,46 +1090,35 @@ impl JobRef {
             .map(|numbered| numbered.id)
     }
 
-    pub async fn type_secret(&self, ask: &SecretAsk) -> SecretEnd {
-        let Ok((Some(id), handle)) = self.running() else {
-            return SecretEnd::Refused(SecretRefusal::Ended);
+    fn secret_target(&self) -> Result<Handle, SecretRefusal> {
+        let Ok((Some(_), handle)) = self.running() else {
+            return Err(SecretRefusal::Ended);
         };
         let terminal = handle.state.terminal();
-        let refusal = if handle.state.attached() {
-            Some(SecretRefusal::Attached)
+        if handle.state.attached() {
+            Err(SecretRefusal::Attached)
         } else if terminal.is_some_and(|t| !t.hidden_input()) {
-            Some(SecretRefusal::ShowsInput)
+            Err(SecretRefusal::ShowsInput)
         } else if terminal.is_none() && !(handle.state.piped() && handle.state.live().stdin_open) {
-            Some(SecretRefusal::NoInput)
+            Err(SecretRefusal::NoInput)
         } else {
-            None
-        };
-        if let Some(refusal) = refusal {
-            return SecretEnd::Refused(refusal);
+            Ok(handle)
         }
-        let show = Ends {
-            start: ask.show_start,
-            end: ask.show_end,
+    }
+
+    pub fn secret_refusal(&self) -> Option<SecretRefusal> {
+        self.secret_target().err()
+    }
+
+    pub async fn write_secret(&self, secret: &Secret, end_input: bool) -> SecretEnd {
+        let handle = match self.secret_target() {
+            Ok(handle) => handle,
+            Err(SecretRefusal::Ended) => return SecretEnd::ProcessEnded,
+            Err(refusal) => return SecretEnd::Refused(refusal),
         };
-        let asked = self.scope.user.secret(
-            crate::call::user::Goes::Process(id),
-            None,
-            ask.name.clone(),
-            ask.reason.clone(),
-            show,
-        );
-        let reply = tokio::select! {
-            biased;
-            () = self.scope.cancel.cancelled() => return SecretEnd::Stopped,
-            reply = asked => reply,
-        };
-        let secret = match reply {
-            SecretReply::Entered(secret) => secret,
-            SecretReply::ProcessEnded => return SecretEnd::ProcessEnded,
-            SecretReply::Busy | SecretReply::Unavailable => return SecretEnd::Unavailable,
-        };
+        let terminal = handle.state.terminal();
         let enter = Key::Named(NamedKey::Enter);
-        let keys: &[Key] = match (ask.end_input, terminal.is_some()) {
+        let keys: &[Key] = match (end_input, terminal.is_some()) {
             (false, _) => &[enter],
             (true, true) => &[enter, Key::Eof],
             (true, false) => &[Key::Eof],

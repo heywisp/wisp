@@ -976,6 +976,7 @@ pub struct SecretView<'a> {
     pub hidden: bool,
     pub settling: bool,
     pub sent: bool,
+    pub running: bool,
     pub problem: &'a str,
 }
 
@@ -1048,7 +1049,11 @@ pub fn secret_rows(view: &SecretView<'_>, room: usize, layout: Layout) -> CardRo
         if filled {
             keys.push(KeyHint::new("ctrl-u", copy::SECRET_CLEAR));
         }
-        keys.push(copy::esc(copy::STOP_WORD));
+        keys.push(copy::esc(if view.running {
+            copy::STOP_WORD
+        } else {
+            copy::CLOSE_WORD
+        }));
         keys
     };
     form_rows(

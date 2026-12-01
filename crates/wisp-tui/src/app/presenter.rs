@@ -1537,6 +1537,8 @@ impl Presenter {
             vec![copy::again_to_rewind()]
         } else if waiting > 0 && self.overlay_open() {
             vec![KeyHint::note(copy::waiting_count(waiting))]
+        } else if self.step_in_holds(at) && !self.status.is_running() {
+            vec![copy::esc(copy::CLOSE_WORD)]
         } else if self.card.is_some() {
             if self.card_holds(at)
                 && !self.status.is_running()

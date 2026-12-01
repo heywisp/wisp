@@ -11,7 +11,7 @@ use wisp_tool_text::manage as text;
 
 use super::{KernelHost, PluginHost, in_render, locked};
 use crate::agent::checked;
-use crate::call::user::{AskReply, Goes, SecretReply, UserChannel};
+use crate::call::user::{AskReply, SecretReply, UserChannel};
 use crate::plugin::imports::Import;
 
 pub(crate) const SEARCH_PLUGIN: &str = "search";
@@ -492,14 +492,14 @@ impl PluginHost {
             if ctx.cancelled() {
                 return Ok(text::NO_ANSWER.into());
             }
-            let goes = Goes::Server(wisp_protocol::SecretDestination {
+            let destination = wisp_protocol::SecretDestination {
                 server: name.clone(),
                 command: if rekey { None } else { change.from.clone() },
-            });
+            };
             let reply = tokio::select! {
                 biased;
                 () = ctx.wait_cancelled() => return Ok(text::NO_ANSWER.into()),
-                reply = user.secret(goes, None, key.clone(), wisp_tool_text::mcp::key_reason(name), wisp_protocol::Ends { start: 4, end: 4 }) => reply,
+                reply = user.secret(destination, None, key.clone(), wisp_tool_text::mcp::key_reason(name), wisp_protocol::Ends { start: 4, end: 4 }) => reply,
             };
             if ctx.cancelled() {
                 return Ok(text::NO_ANSWER.into());
@@ -508,7 +508,7 @@ impl PluginHost {
                 SecretReply::Entered(value) => {
                     typed.insert(key.clone(), value);
                 }
-                SecretReply::Busy | SecretReply::ProcessEnded => return Ok(text::NO_ANSWER.into()),
+                SecretReply::Busy => return Ok(text::NO_ANSWER.into()),
                 SecretReply::Unavailable => {
                     return Err(if rekey {
                         wisp_tool_text::mcp::no_rekey_client(name, &asking)

@@ -201,3 +201,34 @@ fn a_rewound_line_cuts_a_long_target() {
         )
     );
 }
+
+#[test]
+fn each_secret_ending_has_its_letter() {
+    let entered = |end_input| secret_entered("sudo password", 3, end_input);
+    assert_eq!(
+        entered(false),
+        "The user entered the secret \"sudo password\" and Wisp typed it into process 3, then pressed Enter. You were not shown it; check the process to see whether it was accepted."
+    );
+    assert!(entered(true).contains("into process 3 and closed its input."));
+    assert_eq!(
+        secret_closed("sudo password"),
+        "Not entered: the user closed the box asking for \"sudo password\", so nothing was typed. Don't wait for it; ask again if you still need it."
+    );
+    assert_eq!(
+        secret_expired(3),
+        format!(
+            "Not entered: nobody entered the secret for process 3 within 10 minutes, so the box closed and nothing was typed. {REACH_ANOTHER_WAY}"
+        )
+    );
+    assert_eq!(
+        secret_window_gone(3),
+        format!(
+            "Not entered: the screen showing this chat closed, so the box for process 3 closed and nothing was typed. {ONCE_A_SCREEN}"
+        )
+    );
+    assert_eq!(
+        secret_not_typed(3, Some(SecretRefusal::Attached)),
+        "Not asked: the user is typing into process 3 themselves."
+    );
+    assert!(secret_not_typed(3, None).starts_with("The secret could not be typed into process 3"));
+}

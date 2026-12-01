@@ -296,10 +296,6 @@ impl Processes {
                 }
                 None
             }
-            AgentEvent::TurnEnded { .. } => {
-                self.request = None;
-                None
-            }
             _ => None,
         }
     }

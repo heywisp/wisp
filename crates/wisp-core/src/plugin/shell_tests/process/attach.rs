@@ -29,6 +29,7 @@ fn answering(rig: &mut Rig, reply: AskReply) -> tokio::task::JoinHandle<Option<(
             | AskRequest::Report { .. }
             | AskRequest::Secret { .. }
             | AskRequest::Post { .. }
+            | AskRequest::PostSecret { .. }
             | AskRequest::Withdraw { .. } => None,
         }
     })

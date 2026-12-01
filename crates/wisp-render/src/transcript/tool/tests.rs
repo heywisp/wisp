@@ -1755,6 +1755,35 @@ fn every_ending_of_a_question_has_its_own_row() {
         );
         assert!(full.contains(words), "{full}");
     }
+    for (outcome, words) in [
+        (
+            ToolOutcome::Completed {
+                is_error: false,
+                exit: None,
+            },
+            "not answered",
+        ),
+        (
+            ToolOutcome::Completed {
+                is_error: true,
+                exit: None,
+            },
+            "not answered",
+        ),
+        (
+            ToolOutcome::Cancelled,
+            "not answered \u{b7} the turn was stopped",
+        ),
+    ] {
+        let mut t = transcript();
+        let mut events = asked("q");
+        events.push(closed("q", QuestionEnd::Stopped));
+        events.push(finished("q", outcome, ToolOutputView::default(), 10));
+        apply(&mut t, &events);
+        let rows = text(&t.rows(&r(120), Detail::Scrollback));
+        let head = rows.lines().find(|l| l.contains("Asked Database")).unwrap();
+        assert!(head.ends_with(words), "{rows}");
+    }
 }
 
 fn rewound(turn: u64) -> AgentEvent {

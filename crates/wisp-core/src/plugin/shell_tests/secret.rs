@@ -4,47 +4,51 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use wisp_plugin_api::host::{SecretEnd, SecretRefusal};
+use wisp_plugin_api::questions::SecretPosted;
 use wisp_plugin_secret::NAME;
 use wisp_plugin_secret::keep::NAME as KEEP;
-use wisp_protocol::{Ends, Fact, Secret, ToolOutcome};
+use wisp_protocol::{Ends, Fact, Secret, StoppedBy, ToolOutcome};
 
 use super::Ctl;
 use super::process::{Done, Rig, background, terminal, until_hidden};
-use crate::call::user::{AskRequest, SecretReply, UserChannel};
+use crate::call::user::{AskRequest, UserChannel};
+use crate::jobs::JobRef;
 use crate::jobs::exec::pty::TERMINAL_TESTS;
 use crate::test_guard::{gone, has_ctty, have_bash, pid_in, until, within};
 
 const SECRET: &str = "hunter2-CANARY-0001";
 
 type Asked = (u32, String, String, Ends);
+type Typed = (Asked, SecretEnd);
 
 fn ask(process: u32) -> Value {
     json!({"process": process, "name": "sudo password", "reason": "To run apt."})
 }
 
-fn answering(rig: &mut Rig, wait: Duration, reply: SecretReply) -> JoinHandle<Option<Asked>> {
+fn answering(rig: &mut Rig, wait: Duration, secret: Secret) -> JoinHandle<Option<Typed>> {
     let (asks, mut asked) = mpsc::channel(1);
     rig.user = UserChannel::new(asks);
+    let processes = rig.processes.clone();
     tokio::spawn(async move {
-        let AskRequest::Secret {
-            goes: crate::call::user::Goes::Process(id),
-            asked_by: None,
-            name,
-            reason,
-            show,
-            reply: sender,
-        } = asked.recv().await?
-        else {
+        let AskRequest::PostSecret { ask, reply } = asked.recv().await? else {
             return None;
         };
+        let _ = reply.send(SecretPosted::Open);
         tokio::time::sleep(wait).await;
-        let _ = sender.send(reply);
-        Some((id, name, reason, show))
+        let end = JobRef::numbered(&processes, ask.process)
+            .write_secret(&secret, ask.end_input)
+            .await;
+        let show = Ends {
+            start: ask.show_start,
+            end: ask.show_end,
+        };
+        Some(((ask.process, ask.name, ask.reason, show), end))
     })
 }
 
-fn entered() -> SecretReply {
-    SecretReply::Entered(Secret::new(SECRET))
+fn entered() -> Secret {
+    Secret::new(SECRET)
 }
 
 fn prompt(after: &str) -> String {
@@ -76,7 +80,7 @@ async fn a_secret_reaches_a_password_prompt_and_nothing_else() {
     until_hidden(&rig, 1, true).await;
     let responder = answering(&mut rig, Duration::ZERO, entered());
     let done = rig.call(NAME, ask(1), Ctl::default()).await;
-    let seen = responder.await.unwrap().unwrap();
+    let (seen, end) = responder.await.unwrap().unwrap();
     assert_eq!(
         seen,
         (
@@ -86,6 +90,7 @@ async fn a_secret_reaches_a_password_prompt_and_nothing_else() {
             Ends::default()
         )
     );
+    assert_eq!(end, SecretEnd::Typed);
     assert!(matches!(
         done.run.outcome,
         ToolOutcome::Completed {
@@ -93,10 +98,7 @@ async fn a_secret_reaches_a_password_prompt_and_nothing_else() {
             ..
         }
     ));
-    assert!(
-        done.text
-            .contains("typed it into process 1, then pressed Enter")
-    );
+    assert!(done.text.starts_with("Asked."), "{}", done.text);
     let output = shown(&mut rig, 1, "accepted|rejected").await;
     assert!(output.contains("accepted"), "{output}");
     let listing = rig.process(json!({})).await.text;
@@ -150,7 +152,8 @@ async fn a_pipe_takes_the_secret_and_its_input_closes() {
         let input =
             json!({"process": id, "name": "token", "reason": "To test.", "end_input": end_input});
         let done = rig.call(NAME, input, Ctl::default()).await;
-        assert!(responder.await.unwrap().is_some());
+        let typed = responder.await.unwrap().unwrap();
+        assert_eq!(typed.1, SecretEnd::Typed);
         assert!(
             matches!(done.run.outcome, ToolOutcome::Completed { .. }),
             "{}",
@@ -176,8 +179,8 @@ async fn a_pipe_takes_the_secret_and_its_input_closes() {
     rig.finish().await;
 }
 
-async fn refused(rig: &mut Rig, id: u32, reply: SecretReply, start: &str) {
-    let responder = answering(rig, Duration::from_millis(500), reply);
+async fn refused(rig: &mut Rig, id: u32, start: &str) {
+    let responder = answering(rig, Duration::from_millis(500), entered());
     let done = rig.call(NAME, ask(id), Ctl::default()).await;
     responder.abort();
     assert!(
@@ -187,6 +190,14 @@ async fn refused(rig: &mut Rig, id: u32, reply: SecretReply, start: &str) {
     );
     assert!(done.text.starts_with(start), "{}", done.text);
     assert!(!leaks(&done, ""));
+}
+
+async fn typed(rig: &mut Rig, id: u32, secret: Secret) -> SecretEnd {
+    let responder = answering(rig, Duration::ZERO, secret);
+    let done = rig.call(NAME, ask(id), Ctl::default()).await;
+    assert!(done.text.starts_with("Asked."), "{}", done.text);
+    assert!(!leaks(&done, ""));
+    responder.await.unwrap().unwrap().1
 }
 
 #[tokio::test]
@@ -203,54 +214,27 @@ async fn each_end_of_a_secret_request_has_its_own_result() {
     let ended = rig.processes.handle(3).unwrap();
     assert!(until(|| !ended.state.is_running()).await);
     let none = rig.call(NAME, ask(2), Ctl::default()).await;
-    assert!(
-        none.text
-            .starts_with("Not entered: nobody entered the secret")
-    );
+    assert_eq!(none.text, wisp_tool_text::jobs::secret_unavailable());
     let missing = format!("Not asked: {}.", wisp_tool_text::jobs::no_process(9));
-    refused(&mut rig, 9, entered(), &missing).await;
-    refused(&mut rig, 3, entered(), "Not asked: process 3 has ended.").await;
-    refused(
-        &mut rig,
-        1,
-        entered(),
-        "The secret could not be typed into process 1",
-    )
-    .await;
-    let ended = SecretReply::ProcessEnded;
-    refused(
-        &mut rig,
-        2,
-        ended,
-        "Process 2 ended before the user entered the secret",
-    )
-    .await;
-    let long = SecretReply::Entered(Secret::new("x".repeat(4200)));
-    refused(
-        &mut rig,
-        2,
-        long,
-        "Not typed: the secret is longer than one terminal line",
-    )
-    .await;
-    let ctl = Ctl::default();
-    let stopper = ctl.cancel.clone();
-    let responder = answering(&mut rig, Duration::from_secs(30), entered());
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        stopper.cancel();
-    });
-    let stopped = rig.call(NAME, ask(2), ctl).await;
-    responder.abort();
-    assert!(matches!(stopped.run.outcome, ToolOutcome::Cancelled));
-    assert!(
-        stopped
-            .text
-            .starts_with("Not entered: the user stopped the turn")
+    refused(&mut rig, 9, &missing).await;
+    refused(&mut rig, 3, "Not asked: process 3 has ended.").await;
+    assert_eq!(typed(&mut rig, 1, entered()).await, SecretEnd::Failed);
+    let long = Secret::new("x".repeat(4200));
+    assert_eq!(
+        typed(&mut rig, 2, long).await,
+        SecretEnd::Refused(SecretRefusal::TooLong)
     );
     rig.processes.handle(2).unwrap().state.set_attached(true);
     let themselves = "Not asked: the user is typing into process 2 themselves.";
-    refused(&mut rig, 2, entered(), themselves).await;
+    refused(&mut rig, 2, themselves).await;
+    rig.processes.handle(2).unwrap().state.set_attached(false);
+    assert!(rig.processes.stop(2, StoppedBy::Model).is_ok());
+    let gone = rig.processes.handle(2).unwrap();
+    assert!(until(|| !gone.state.is_running()).await);
+    let end = JobRef::numbered(&rig.processes, 2)
+        .write_secret(&entered(), false)
+        .await;
+    assert_eq!(end, SecretEnd::ProcessEnded);
     rig.finish().await;
 }
 
@@ -266,16 +250,11 @@ async fn echo_turning_on_before_the_write_refuses_it() {
     assert_eq!(rig.bash(terminal(&prompt(after))).await.number, Some(1));
     until_hidden(&rig, 1, true).await;
     let secret = "CANARY-secret-refused-when-echo-returns";
-    let reply = SecretReply::Entered(Secret::new(secret));
-    let responder = answering(&mut rig, Duration::from_secs(2), reply);
+    let responder = answering(&mut rig, Duration::from_secs(2), Secret::new(secret));
     let done = rig.call(NAME, ask(1), Ctl::default()).await;
-    assert!(responder.await.unwrap().is_some());
-    assert!(
-        done.text
-            .starts_with("Not typed: process 1's terminal would show what is typed"),
-        "{}",
-        done.text
-    );
+    let end = responder.await.unwrap().unwrap().1;
+    assert_eq!(end, SecretEnd::Refused(SecretRefusal::ShowsInput));
+    assert!(done.text.starts_with("Asked."), "{}", done.text);
     assert_eq!(crate::session::held().scrub(secret), secret);
     let output = shown(&mut rig, 1, "got-").await;
     assert!(output.contains("got-nothing"), "{output}");
@@ -295,13 +274,9 @@ async fn a_program_that_leaves_line_mode_after_its_prompt_gets_nothing() {
     until_hidden(&rig, 1, true).await;
     let responder = answering(&mut rig, Duration::from_secs(2), entered());
     let done = rig.call(NAME, ask(1), Ctl::default()).await;
-    assert!(responder.await.unwrap().is_some());
-    assert!(
-        done.text
-            .starts_with("Not typed: process 1's terminal would show what is typed"),
-        "{}",
-        done.text
-    );
+    let end = responder.await.unwrap().unwrap().1;
+    assert_eq!(end, SecretEnd::Refused(SecretRefusal::ShowsInput));
+    assert!(done.text.starts_with("Asked."), "{}", done.text);
     let output = shown(&mut rig, 1, "got-").await;
     assert!(output.contains("got-nothing"), "{output}");
     assert!(!leaks(&done, &output), "{output}");

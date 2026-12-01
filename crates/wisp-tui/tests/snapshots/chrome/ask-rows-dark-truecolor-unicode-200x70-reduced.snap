@@ -48,8 +48,8 @@ expression: body
 | › Ask again 1
   ~ 0..1 bg Rgb(38, 38, 38); 1..2 fg Rgb(130, 130, 130) bg Rgb(38, 38, 38); 2..3 bg Rgb(38, 38, 38); 3..14 fg Rgb(212, 212, 212) bg Rgb(38, 38, 38); 14..200 bg Rgb(38, 38, 38)
 |
-| ◦ Asked Name                                                                                                                                                       not answered · the turn was stopped
-  ~ 1..2 fg Rgb(166, 166, 166); 3..8 fg Rgb(212, 212, 212) bold; 8..13 fg Rgb(212, 212, 212); 164..199 fg Rgb(166, 166, 166)
+| ◦ Asked Name                                                                                                                                                                              not answered
+  ~ 1..2 fg Rgb(166, 166, 166); 3..8 fg Rgb(212, 212, 212) bold; 8..13 fg Rgb(212, 212, 212); 187..199 fg Rgb(166, 166, 166)
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
@@ -162,8 +162,8 @@ expression: body
 | › Ask again 1
   ~ 0..1 bg Rgb(38, 38, 38); 1..2 fg Rgb(130, 130, 130) bg Rgb(38, 38, 38); 2..3 bg Rgb(38, 38, 38); 3..14 fg Rgb(212, 212, 212) bg Rgb(38, 38, 38); 14..200 bg Rgb(38, 38, 38)
 |
-| ◦ Asked Name                                                                                                                                                       not answered · the turn was stopped
-  ~ 1..2 fg Rgb(166, 166, 166); 3..8 fg Rgb(212, 212, 212) bold; 8..13 fg Rgb(212, 212, 212); 164..199 fg Rgb(166, 166, 166)
+| ◦ Asked Name                                                                                                                                                                              not answered
+  ~ 1..2 fg Rgb(166, 166, 166); 3..8 fg Rgb(212, 212, 212) bold; 8..13 fg Rgb(212, 212, 212); 187..199 fg Rgb(166, 166, 166)
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |

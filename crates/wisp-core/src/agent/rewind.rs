@@ -97,6 +97,7 @@ pub(super) struct PointMark {
     pub(super) todos: Vec<TodoItem>,
     pub(super) todos_provenance: Vec<TodoProvenance>,
     pub(super) posted: Option<Posted>,
+    pub(super) process_box: Option<String>,
     arrival: Option<u64>,
 }
 
@@ -231,6 +232,7 @@ impl Agent {
             todos: self.todos.clone(),
             todos_provenance: self.todos_provenance.clone(),
             posted: self.posted.clone(),
+            process_box: self.open_box_call(),
             arrival: opening.arrival,
         };
         self.rewind.marks.push(mark);
@@ -604,6 +606,8 @@ impl Agent {
         self.rewind.applied += 1;
         self.withdraw_dropped_posted(mark.posted.as_ref(), events)
             .await;
+        self.withdraw_dropped_box(mark.process_box.as_deref(), events)
+            .await;
         if let Some(seq) = mark.seq {
             let record = LogEvent::Rewound {
                 to: seq.saturating_sub(1),
@@ -873,6 +877,7 @@ impl Agent {
             todos: before.todos,
             todos_provenance: before.todos_provenance,
             posted: before.posted.posted(),
+            process_box: None,
             arrival: None,
         })
     }

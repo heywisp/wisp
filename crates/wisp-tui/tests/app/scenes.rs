@@ -3021,6 +3021,8 @@ mod compact_scenes;
 mod reader_scenes;
 #[path = "retry_scenes.rs"]
 mod retry_scenes;
+#[path = "secret_scenes.rs"]
+mod secret_scenes;
 #[path = "typed_scenes.rs"]
 mod typed_scenes;
 

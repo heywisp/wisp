@@ -585,6 +585,7 @@ impl Agent {
         self.waiting_as(Some(QueueReason::Retry), events).await;
         loop {
             let tell_at = self.track().retry_due.as_deref().copied();
+            let ask_end = self.ask_deadline();
             tokio::select! {
                 biased;
                 command = commands.recv() => {
@@ -602,6 +603,8 @@ impl Agent {
                 () = mailbox.arrived() => self.accept_mail(events).await,
                 () = tokio::time::sleep_until(tell_at.unwrap_or_else(tokio::time::Instant::now)),
                     if tell_at.is_some() => self.tell_retrying(),
+                () = tokio::time::sleep_until(ask_end.unwrap_or_else(tokio::time::Instant::now)),
+                    if ask_end.is_some() => Box::pin(self.time_up(events)).await,
                 () = tokio::time::sleep_until(deadline) => {
                     self.waiting_as(None, events).await;
                     return AfterFailure::Retry;
