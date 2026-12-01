@@ -76,6 +76,9 @@ impl Agent {
         if self.retry_mail_arrival(offered).is_some() {
             return Some(Instant::now());
         }
+        if !self.carries_on_after_limit() {
+            return None;
+        }
         let at = offered.offer.retries_at?;
         let wait = at.saturating_sub(self.clock.now().as_second());
         let wait = u64::try_from(wait.min(WALL_RECHECK)).unwrap_or(0);

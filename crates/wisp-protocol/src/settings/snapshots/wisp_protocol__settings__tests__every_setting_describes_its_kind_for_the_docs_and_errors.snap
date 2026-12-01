@@ -200,6 +200,9 @@ refusal_fallback
 retry.budget_usd
   docs: US dollars (`0.50`) or `none`
   rule: needs a number of dollars, such as 0.50, or none
+retry.usage_limit
+  docs: `true` or `false` in `config.toml`, `on` or `off` on the command line
+  rule: must be on or off
 self_check.before_end
   docs: `true` or `false` in `config.toml`, `on` or `off` on the command line
   rule: must be on or off

@@ -123,6 +123,7 @@ fn with_no_file_and_no_flags_the_defaults_are_todays_values() {
     assert_eq!(text("debug_cache").as_deref(), Some("off"));
     assert_eq!(text("refusal_fallback").as_deref(), Some("on"));
     assert_eq!(text("retry.budget_usd").as_deref(), Some("none"));
+    assert_eq!(text("retry.usage_limit").as_deref(), Some("on"));
     assert_eq!(text("log").as_deref(), Some("on"));
     assert_eq!(text("instructions.source").as_deref(), Some("auto"));
     assert_eq!(text("instructions.warn_tokens").as_deref(), Some("8000"));

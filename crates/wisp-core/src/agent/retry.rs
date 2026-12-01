@@ -46,6 +46,7 @@ pub struct RetryPolicy {
     pub jitter: fn() -> f64,
     pub busy_window: Option<Duration>,
     pub max_retry_after: Option<Duration>,
+    pub carry_on_after_limit: bool,
 }
 
 impl Default for RetryPolicy {
@@ -58,6 +59,7 @@ impl Default for RetryPolicy {
             jitter: clock_jitter,
             busy_window: None,
             max_retry_after: None,
+            carry_on_after_limit: true,
         }
     }
 }
@@ -140,7 +142,9 @@ pub fn decide(
         RetryClass::After { ms } => Some(Duration::from_millis(ms)),
     };
     let limit_wait = if child { MAX_DELAY } else { LIMIT_WAIT };
-    if detail.limit_reached.is_some() && after.is_some_and(|after| after > limit_wait) {
+    if detail.limit_reached.is_some()
+        && (!policy.carry_on_after_limit || after.is_some_and(|after| after > limit_wait))
+    {
         return Decision::GiveUp(GaveUp::RetryAfterTooLong);
     }
     if busy {
@@ -329,7 +333,7 @@ pub(super) enum AfterFailure {
     Retry,
     Cancelled,
     Stopped,
-    GiveUp(GaveUp),
+    GiveUp(GaveUp, bool),
 }
 
 fn retry_reason(error: &ProviderError) -> String {
@@ -422,8 +426,8 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) -> AfterFailure {
         let policy = match mode {
-            Mode::Request => self.retry,
-            Mode::NativeCompaction => self.retry.for_fallback(),
+            Mode::Request => self.retry_policy(),
+            Mode::NativeCompaction => self.retry_policy().for_fallback(),
         };
         let error = &failure.error;
         let billed = error.maybe_billed(failure.usage.is_some());
@@ -475,7 +479,7 @@ impl Agent {
             self.is_child(),
         ) {
             Decision::Retry { delay } => delay,
-            Decision::GiveUp(reason) => return AfterFailure::GiveUp(reason),
+            Decision::GiveUp(reason) => return AfterFailure::GiveUp(reason, false),
         };
         let charged = if self.compacting() {
             failure
@@ -555,7 +559,8 @@ impl Agent {
             busy,
         };
         emit(events, event).await;
-        self.wait_to_retry(delay, commands, events).await
+        let limited = error.detail.limit_reached.is_some();
+        self.wait_to_retry(delay, limited, commands, events).await
     }
 
     fn tell_retrying(&mut self) {
@@ -570,6 +575,7 @@ impl Agent {
     async fn wait_to_retry(
         &mut self,
         delay: Duration,
+        limited: bool,
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> AfterFailure {
@@ -600,6 +606,10 @@ impl Agent {
                     self.waiting_as(None, events).await;
                     return AfterFailure::Retry;
                 }
+            }
+            if limited && !self.carries_on_after_limit() {
+                self.waiting_as(None, events).await;
+                return AfterFailure::GiveUp(GaveUp::RetryAfterTooLong, true);
             }
         }
     }

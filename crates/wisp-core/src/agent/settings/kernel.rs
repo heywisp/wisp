@@ -7,6 +7,7 @@ use wisp_protocol::{
 
 use super::change::is_kernel;
 use crate::agent::Agent;
+use crate::agent::retry::RetryPolicy;
 use crate::context::ModelSettings;
 use crate::endpoints::PricingMode;
 use crate::instructions::{large_warning, total_bytes};
@@ -115,6 +116,17 @@ impl Agent {
 
     pub(in crate::agent) fn claude_usage(&self) -> bool {
         on(self.global(names::CLAUDE_USAGE).as_ref()).unwrap_or(false)
+    }
+
+    pub(in crate::agent) fn carries_on_after_limit(&self) -> bool {
+        on(self.global(names::RETRY_USAGE_LIMIT).as_ref()).unwrap_or(true)
+    }
+
+    pub(in crate::agent) fn retry_policy(&self) -> RetryPolicy {
+        RetryPolicy {
+            carry_on_after_limit: self.carries_on_after_limit(),
+            ..self.retry
+        }
     }
 
     pub(in crate::agent) fn configure_plan_usage(&mut self) {

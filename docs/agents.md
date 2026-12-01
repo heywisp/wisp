@@ -313,7 +313,7 @@ Each wake costs one turn of the woken agent, plus whatever it starts. The quiet 
 
 The main session's wake stops with no open checklist item, at 0, when you stop it, or after a wake that changes nothing and starts no child. Retry offers, held messages and restart preparation block it too. The child's notice stops after its one notice per step; 0 turns it off regardless of the checklist. Neither clock persists across a restart or resume.
 
-The main session also wakes at a used-up limit's reset, whatever this setting says: when its turn stops on a used-up limit with a known reset, it retries that turn by itself a minute after the reset ([docs/endpoints.md](endpoints.md#switching-mid-session)). The stuck wake waits for that retry, as it does for any Retry offer.
+The main session also wakes at a used-up limit's reset, whatever this setting says: when its turn stops on a used-up limit with a known reset, it retries that turn by itself a minute after the reset, unless `retry.usage_limit` is off ([docs/endpoints.md](endpoints.md#switching-mid-session)). The stuck wake waits for that retry, as it does for any Retry offer.
 
 ### The stagger
 

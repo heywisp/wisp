@@ -130,6 +130,15 @@ fn unlimited_retries_back_off_to_five_minutes_and_honour_any_retry_after() {
                     expected,
                     "{child} {busy} {ms}"
                 );
+                let stops = RetryPolicy {
+                    carry_on_after_limit: false,
+                    ..policy
+                };
+                assert_eq!(
+                    decide(&stops, &state(0, 0, 0.0), &d, busy, None, child),
+                    Decision::GiveUp(GaveUp::RetryAfterTooLong),
+                    "{child} {busy} {ms}"
+                );
                 d.retry = RetryClass::Never;
                 d.limit_reached.as_mut().unwrap().resets_at = None;
                 assert_eq!(

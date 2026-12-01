@@ -4502,7 +4502,7 @@ impl Agent {
                             in_flight: false,
                         };
                     }
-                    AfterFailure::GiveUp(reason) => {
+                    AfterFailure::GiveUp(reason, charged) => {
                         if self.probing() {
                             self.end_probe();
                             if let Some(first) = suspect.take()
@@ -4513,6 +4513,7 @@ impl Agent {
                         }
                         failure.attempts = attempts;
                         failure.gave_up = Some(reason);
+                        failure_charged = charged;
                         break Streamed::Failed(failure);
                     }
                 }

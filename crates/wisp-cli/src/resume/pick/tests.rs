@@ -53,7 +53,7 @@ const DROPPED_FLAGS: [&str; 22] = [
     "no_log",
 ];
 
-const DROPPED_SETTINGS: [&str; 53] = [
+const DROPPED_SETTINGS: [&str; 54] = [
     "agent",
     "agents.max_agents",
     "agents.max_depth",
@@ -97,6 +97,7 @@ const DROPPED_SETTINGS: [&str; 53] = [
     "price_output",
     "refusal_fallback",
     "retry.budget_usd",
+    "retry.usage_limit",
     "self_check.before_end",
     "time",
     "tool_output.max_age_days",

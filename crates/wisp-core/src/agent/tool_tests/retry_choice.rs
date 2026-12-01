@@ -1040,12 +1040,12 @@ async fn the_main_session_retries_its_used_up_turn_at_the_reset_with_the_same_by
     let start: jiff::Timestamp = "2026-10-22T03:58:00Z".parse().unwrap();
     let reset = start.as_second() + 6 * 3600;
     let past_reset = Duration::from_secs(7 * 3600);
-    let used_up = || {
+    let used_up = |at: i64| {
         let mut error = failure(ErrorKind::RateLimit, RetryClass::Never, false);
         crate::provider::limit::reached(
             &mut error.detail,
             start.as_second(),
-            Some(reset),
+            Some(at),
             wisp_protocol::plan_usage::UsageSource::RetryAfter,
             None,
         );
@@ -1062,7 +1062,7 @@ async fn the_main_session_retries_its_used_up_turn_at_the_reset_with_the_same_by
         ClientCommand::shortcut(RequestId(request), Some(account.into()), None, None)
     };
     let (mut rig, clock) = rig_at(
-        vec![uses(&[tool_call()]), used_up(), done("back")],
+        vec![uses(&[tool_call()]), used_up(reset), done("back")],
         None,
         start,
     );
@@ -1082,7 +1082,7 @@ async fn the_main_session_retries_its_used_up_turn_at_the_reset_with_the_same_by
     assert!(refusals(&retried).is_empty());
     rig.assert_rebuilds();
 
-    let (mut held, _) = rig_at(vec![used_up()], None, start);
+    let (mut held, _) = rig_at(vec![used_up(reset)], None, start);
     held.run(vec![ClientCommand::send("tui-1", "go")], 1).await;
     held.idle(vec![switch(1, B)]).await;
     let waited = held.drive(Vec::new(), |_| false, past_reset).await;
@@ -1090,11 +1090,11 @@ async fn the_main_session_retries_its_used_up_turn_at_the_reset_with_the_same_by
     held.run(vec![ClientCommand::send("tui-2", "on b then")], 1)
         .await;
     assert_eq!(held.b.sent().len(), 1);
-    let (mut rig, _) = rig_at(vec![used_up(), done("answer")], None, start);
+    let (mut rig, _) = rig_at(vec![used_up(reset), done("answer")], None, start);
     rig.run(vec![ClientCommand::send("tui-1", "go")], 1).await;
     rig.run(vec![ClientCommand::send("tui-2", "never mind")], 1)
         .await;
-    let (mut moved, _) = rig_at(vec![used_up()], None, start);
+    let (mut moved, _) = rig_at(vec![used_up(reset)], None, start);
     moved.run(vec![ClientCommand::send("tui-1", "go")], 1).await;
     let by_hand = moved.run(vec![retry_turn(1, Some(B), 2)], 1).await;
     assert_eq!(started(&by_hand), [(2, Some(1), Some(RequestId(2)))]);
@@ -1104,7 +1104,7 @@ async fn the_main_session_retries_its_used_up_turn_at_the_reset_with_the_same_by
         assert_eq!(rig.a.sent().len() + rig.b.sent().len(), 2);
     }
 
-    let (mut child, _) = rig_at(vec![used_up()], None, start);
+    let (mut child, _) = rig_at(vec![used_up(reset)], None, start);
     child.agent = child.agent.with_path(AgentPath::new("/child"));
     let ended = child.run(vec![ClientCommand::send("tui-1", "go")], 1).await;
     assert_eq!(offer_of(&ended).unwrap().retries_at, None);
@@ -1130,4 +1130,122 @@ async fn the_main_session_retries_its_used_up_turn_at_the_reset_with_the_same_by
         suspended.await.unwrap();
         assert_eq!(started(&later).len(), usize::from(armed), "{later:#?}");
     }
+
+    let off = || crate::settings::host::StartLayers {
+        flags: vec![crate::settings::Given {
+            target: wisp_protocol::settings::Target::Name(
+                wisp_protocol::settings::find("retry.usage_limit").unwrap(),
+            ),
+            value: SettingValue::Bool(false),
+            origin: "--set".into(),
+        }],
+        ..Default::default()
+    };
+    let (mut quiet, _) = rig_at(vec![used_up(reset), done("never")], None, start);
+    quiet.agent = quiet.agent.with_start_layers(off());
+    let ended = quiet.run(vec![ClientCommand::send("tui-1", "go")], 1).await;
+    let offer = offer_of(&ended).unwrap();
+    assert_eq!(offer.retries_at, None);
+    assert!(offer.retry);
+    let later = quiet.drive(Vec::new(), |_| false, past_reset).await;
+    assert!(started(&later).is_empty(), "{later:#?}");
+    assert_eq!(quiet.a.sent().len(), 1);
+
+    let soon = start.as_second() + 3600;
+    let (mut limit, _) = rig_at(vec![used_up(soon), done("never")], None, start);
+    limit.agent = limit.agent.with_start_layers(off());
+    limit.run(vec![ClientCommand::send("tui-1", "go")], 1).await;
+    assert_eq!(limit.a.sent().len(), 1);
+    let log = records(&limit.store);
+    let begun = turn_started_records(&log);
+    assert_eq!(begun.len(), 1);
+    let LogEvent::TurnStarted {
+        turn,
+        endpoint_name,
+        model,
+        ..
+    } = begun[0]
+    else {
+        panic!("{begun:?}");
+    };
+    assert!(endpoint_name.is_some() && model.is_some());
+    let (at, outcome) = log
+        .iter()
+        .find_map(|r| match &r.event {
+            LogEvent::TurnEnded { turn, outcome, .. } => Some((*turn, outcome)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(at, *turn);
+    let wire = serde_json::to_value(outcome).unwrap();
+    assert_eq!(wire["status"], "error");
+    assert_eq!(wire["kind"], "rate_limit");
+    assert_eq!(wire["gave_up"], "retry_after_too_long");
+    let resets = &wire["detail"]["limit_reached"]["resets_at"];
+    assert_eq!(*resets, soon);
+    assert_eq!(wire["offer"]["retry"], true);
+    assert_eq!(wire["offer"]["switch"], true);
+    assert!(wire["offer"].get("retries_at").is_none());
+    let (at, gone, by) = log
+        .iter()
+        .find_map(|r| match &r.event {
+            LogEvent::InputWithdrawn { turn, ids, by } => Some((*turn, ids.clone(), by.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((gone, by), (ids(&["tui-1"]), WithdrawnBy::TurnFailed));
+    assert!(at.is_none_or(|at| at == *turn));
+
+    let change = wisp_protocol::settings::SettingChange::named(
+        "retry.usage_limit",
+        SettingValue::Bool(false),
+    )
+    .unwrap();
+    let flip = ClientCommand::ChangeSettings {
+        request: RequestId(9),
+        changes: vec![change],
+        save: false,
+    };
+    let mut waits = Setup::new(vec![used_up(soon), done("never")]);
+    waits.clock = Arc::new(ShiftedClock::paused(start, Some(TimeZone::UTC)));
+    waits.policy = retry::RetryPolicy::default();
+    let mut mid = waits.rig();
+    let commands = mid.tx.clone();
+    let ended = mid
+        .drive(
+            vec![ClientCommand::send("tui-1", "go")],
+            |seen| {
+                if matches!(seen.last(), Some(AgentEvent::Retrying { .. })) {
+                    commands.try_send(flip.clone()).unwrap();
+                }
+                terminal(seen) == 1
+            },
+            PATIENT,
+        )
+        .await;
+    assert!(
+        ended
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Retrying { .. }))
+    );
+    let Some(TurnOutcome::Error {
+        gave_up, detail, ..
+    }) = outcomes(&ended).pop()
+    else {
+        panic!("the switch ends the wait");
+    };
+    assert_eq!(gave_up, Some(wisp_protocol::GaveUp::RetryAfterTooLong));
+    let resets = detail.unwrap().limit_reached.unwrap().resets_at;
+    assert_eq!(resets, Some(soon));
+    assert_eq!(mid.a.sent().len(), 1);
+
+    let (mut restored, _) = rig_at(vec![done("never")], Some(failed.clone()), start);
+    assert_eq!(
+        restored.agent.retry_offer().unwrap().1.retries_at,
+        Some(reset + 60)
+    );
+    restored.agent = restored.agent.with_start_layers(off());
+    let later = restored.drive(Vec::new(), |_| false, past_reset).await;
+    assert!(started(&later).is_empty(), "{later:#?}");
+    assert!(restored.a.sent().is_empty());
 }

@@ -30,7 +30,7 @@ use crate::settings::{
 };
 
 const SESSION_ORIGIN: &str = "session";
-pub const KERNEL_NAMES: [&str; 27] = [
+pub const KERNEL_NAMES: [&str; 28] = [
     names::CACHE_TTL,
     names::CLAUDE_USAGE,
     names::COMPACT_AT,
@@ -54,6 +54,7 @@ pub const KERNEL_NAMES: [&str; 27] = [
     names::PRICING,
     names::REFUSAL_FALLBACK,
     names::RETRY_BUDGET_USD,
+    names::RETRY_USAGE_LIMIT,
     names::SELF_CHECK_BEFORE_END,
     names::TIME,
     names::TOOLS,

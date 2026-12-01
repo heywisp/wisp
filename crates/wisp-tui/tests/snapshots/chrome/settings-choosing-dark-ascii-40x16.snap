@@ -18,7 +18,7 @@ expression: shot
   ~ 3..24 fg Rgb(212, 212, 212); 26..39 fg Rgb(212, 212, 212)
 |   Retry budget           none
   ~ 3..24 fg Rgb(212, 212, 212); 26..39 fg Rgb(212, 212, 212)
-|   Count with the server  on
+|   Wait out usage limits  on
   ~ 3..24 fg Rgb(212, 212, 212); 26..39 fg Rgb(212, 212, 212)
 |------------------------------------ v -
   ~ 0..40 fg Rgb(88, 88, 88)
