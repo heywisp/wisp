@@ -256,13 +256,22 @@ fn cells<'a>(account: &Account, accounts: &Accounts, looked: &'a Looked) -> Cell
             ..
         })) => Cells::Blank,
         Some(Some(UsageState {
-            error: None,
-            stale: false,
             snapshot: Some(usage),
+            stale,
             ..
-        })) => Cells::Usage(usage),
+        })) if !stale || !usage.windows.is_empty() => Cells::Usage(usage),
         Some(_) => Cells::Unavailable,
     }
+}
+
+fn read_line(looked: &Looked, name: &str, cells: &Cells<'_>, now: i64) -> Option<String> {
+    let Cells::Usage(usage) = cells else {
+        return None;
+    };
+    if !looked.get(name)?.as_ref()?.stale {
+        return None;
+    }
+    config::read_ago(usage.windows.iter().map(|w| w.observed_at), now)
 }
 
 pub(crate) fn panel(
@@ -287,6 +296,7 @@ pub(crate) fn panel(
         .filter(|account| only.is_none_or(|only| account.name == only))
         .map(|account| {
             let cells = cells(account, accounts, looked);
+            let read = read_line(looked, &account.name, &cells, now);
             let resets = match cells {
                 Cells::Usage(found) => found
                     .windows
@@ -306,6 +316,7 @@ pub(crate) fn panel(
                 resets,
                 starts: start.as_deref() == Some(account.name.as_str()),
                 mark: account.mark,
+                read,
             }
         })
         .collect();
@@ -358,11 +369,16 @@ pub(crate) async fn limits(
                     return (name, None);
                 };
                 provider.configure_plan_usage(true);
-                let lookup = cache.lookup(&name, provider, clock);
+                let lookup = cache.lookup(&name, provider, clock.clone());
                 let state = tokio::time::timeout_at(deadline, lookup)
                     .await
                     .ok()
-                    .flatten();
+                    .flatten()
+                    .or_else(|| {
+                        cache
+                            .state(&name, clock.now().as_second())
+                            .filter(|state| state.snapshot.is_some())
+                    });
                 (name, state)
             }
         })

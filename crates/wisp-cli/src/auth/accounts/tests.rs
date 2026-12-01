@@ -271,16 +271,6 @@ fn status_lists_every_account_where_new_chats_start_and_each_next_step() {
         for found in [
             looked(&[("claude1", None), ("claude2", None)]),
             looked(&[
-                (
-                    "claude1",
-                    usage(Some(42.0), Some(18.0)).map(|state| UsageState {
-                        stale: true,
-                        ..state
-                    }),
-                ),
-                ("claude2", usage(Some(10.0), Some(5.0))),
-            ]),
-            looked(&[
                 ("claude1", failed(PlanUsageError::Network)),
                 (
                     "claude2",
@@ -375,6 +365,36 @@ fn status_lists_every_account_where_new_chats_start_and_each_next_step() {
                 "{shown}"
             );
         }
+    }
+}
+
+#[test]
+fn a_stale_reading_keeps_its_windows_with_its_age_and_shows_no_passed_reset() {
+    let (accounts, _) = &mockups()[0];
+    let mut stale = usage(Some(42.0), Some(18.0)).unwrap();
+    stale.stale = true;
+    for (window, left) in stale
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .windows
+        .iter_mut()
+        .zip([-60, 367200])
+    {
+        window.observed_at = NOW - 7800;
+        window.resets_at = Some(NOW + left);
+    }
+    let found = looked(&[
+        ("claude1", Some(stale)),
+        ("claude2", usage(Some(87.0), Some(64.0))),
+    ]);
+    for columns in [40, 80, 120] {
+        let text = shown(accounts, None, &found, columns);
+        assert!(!text.contains("usage unavailable"), "{text}");
+        assert!(text.contains("42%") && text.contains("18%"), "{text}");
+        assert_eq!(text.matches("read 2h10m ago").count(), 1, "{text}");
+        assert_eq!(text.matches("resets in").count(), 1, "{text}");
+        assert!(text.contains("4d06h"), "{text}");
     }
 }
 
@@ -548,6 +568,30 @@ async fn claude_is_asked_only_with_its_usage_on_and_a_stuck_lookup_ends_at_the_d
     )
     .await;
     assert_eq!(unready, looked(&[("chatgpt", None)]));
+    let folder = tempfile::tempdir().unwrap();
+    let record = serde_json::json!({
+        "reading": usage(Some(42.0), Some(18.0)).unwrap().snapshot,
+        "observed": 1,
+        "next_attempt": 0,
+        "failures": 0,
+        "failure": null,
+        "checked": 1,
+    });
+    std::fs::write(folder.path().join("chatgpt.json"), record.to_string()).unwrap();
+    let deadline = tokio::time::Instant::now() + LOOKUP_LIMIT;
+    let stored = limits(
+        &accounts,
+        Some("chatgpt"),
+        true,
+        PlanUsageCache::shared(folder.path().to_path_buf()),
+        |_| Some(Arc::new(Never(AtomicUsize::new(0))) as Arc<dyn Provider>),
+        deadline,
+    )
+    .await;
+    assert_eq!(tokio::time::Instant::now(), deadline);
+    let text = shown(&accounts, None, &stored, 80);
+    assert!(text.contains("42%") && text.contains("read "), "{text}");
+    assert!(!text.contains("usage unavailable"), "{text}");
 }
 
 #[tokio::test]

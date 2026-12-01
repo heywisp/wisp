@@ -39,6 +39,7 @@ pub struct AccountRow<'a> {
     pub resets: BTreeMap<&'a str, (&'a str, String)>,
     pub starts: bool,
     pub mark: Option<u8>,
+    pub read: Option<String>,
 }
 
 struct Grid {
@@ -496,6 +497,9 @@ fn row_lines(row: &AccountRow<'_>, grid: &Grid, layout: Layout) -> Vec<Vec<Style
         );
     }
     lines.extend(supplementary(row, grid, layout));
+    if let Some(read) = &row.read {
+        under.push(StyledSpan::new(read.as_str(), Token::TextMuted));
+    }
     for span in under {
         let wrapped = wrap_plain(
             &span.text,
@@ -686,6 +690,7 @@ mod tests {
         .unwrap();
         let rows = [
             AccountRow {
+                read: None,
                 name: "sub-a",
                 kind: AccountKind::ClaudeSubscription,
                 host: None,
@@ -695,6 +700,7 @@ mod tests {
                 mark: Some(1),
             },
             AccountRow {
+                read: None,
                 name: "sub-b",
                 kind: AccountKind::ChatGpt,
                 host: None,
@@ -704,6 +710,7 @@ mod tests {
                 mark: Some(2),
             },
             AccountRow {
+                read: None,
                 name: "sub-c",
                 cells: Cells::Usage(&minutes),
                 resets: resets(&minutes, &[Some("12m05s"), None]),
@@ -713,6 +720,7 @@ mod tests {
                 mark: Some(3),
             },
             AccountRow {
+                read: None,
                 name: "sub-d",
                 kind: AccountKind::ChatGpt,
                 cells: Cells::Usage(&seconds),
@@ -722,6 +730,7 @@ mod tests {
                 mark: Some(4),
             },
             AccountRow {
+                read: None,
                 name: "models-demo",
                 kind: AccountKind::Antigravity,
                 host: None,
@@ -731,6 +740,7 @@ mod tests {
                 mark: Some(6),
             },
             AccountRow {
+                read: None,
                 name: "api-a",
                 kind: AccountKind::GeminiApi,
                 host: None,
@@ -999,6 +1009,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_read_age_is_its_own_line_after_the_windows_at_every_width() {
+        let claude = PlanUsage::new(
+            None,
+            vec![
+                std_window("5-hour", 42.0, 18000),
+                std_window("Weekly", 18.0, 604800),
+            ],
+        )
+        .unwrap();
+        for columns in [40, 80, 120] {
+            let row = AccountRow {
+                read: Some("read 2h10m ago".to_owned()),
+                name: "sub-b",
+                kind: AccountKind::ClaudeSubscription,
+                host: None,
+                cells: Cells::Usage(&claude),
+                resets: resets(&claude, &[None, None]),
+                starts: false,
+                mark: Some(1),
+            };
+            let shown = text(&accounts_panel(&[row], columns, GlyphSet::Unicode, true));
+            let lines: Vec<&str> = shown.lines().collect();
+            let at = lines
+                .iter()
+                .position(|line| line.contains("read 2h10m ago"))
+                .unwrap();
+            assert!(lines[at].starts_with("│     read 2h10m ago"), "{shown}");
+            assert!(lines[at - 1].contains("%"), "{shown}");
+            assert!(
+                shown.lines().all(|line| line.chars().count() <= columns),
+                "{shown}"
+            );
+        }
+    }
+
     fn quota_row<'a>(
         name: &'a str,
         kind: AccountKind,
@@ -1006,6 +1052,7 @@ mod tests {
         times: &[Option<&str>],
     ) -> AccountRow<'a> {
         AccountRow {
+            read: None,
             name,
             kind,
             host: None,
@@ -1156,6 +1203,7 @@ mod tests {
     #[test]
     fn single_antigravity_account_places_model_heading_without_collision() {
         let offline = [AccountRow {
+            read: None,
             name: "antigravity",
             kind: AccountKind::Antigravity,
             host: None,
@@ -1183,6 +1231,7 @@ mod tests {
         )
         .unwrap();
         let active = [AccountRow {
+            read: None,
             name: "antigravity",
             kind: AccountKind::Antigravity,
             host: None,

@@ -575,7 +575,8 @@ account list` show that one row; `wisp setup` prints the panel before `Add
 another?`. Model limits the provider reports, such as `Fable weekly`, appear
 as rows of their own under the subscription. The limits come from one lookup
 per subscription with a 3-second limit, so each of these commands may ask the
-provider's usage page; one that can't be read shows `usage unavailable`
+provider's usage page; one that can't be read shows the last stored reading
+with `read 2h10m ago`, or `usage unavailable` with none
 (`docs/endpoints.md`, "Subscription login and status"). `wisp endpoint` is a
 hidden alias of `wisp account`.
 

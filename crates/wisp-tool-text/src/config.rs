@@ -15,6 +15,7 @@ pub const REFUSED_THE_REQUEST: &str = "refused the request";
 pub const RETRY_IN: &str = ", retry in ";
 pub const RESET_IN: &str = ", resets in ";
 pub const UNKNOWN_USAGE: &str = "unknown";
+pub const CHECKING_NOW: &str = "checking now";
 
 pub fn listed(rows: &[SettingRow], filter: Option<&str>) -> String {
     if let (Some(filter), true) = (filter, rows.is_empty()) {
@@ -126,16 +127,17 @@ fn limits_line(limits: &Limits, now: i64) -> String {
     if items.is_empty() {
         return "limits: not read yet".to_owned();
     }
-    let lead = match limits.windows.iter().map(|w| w.observed_at).min() {
-        Some(oldest) => format!(
-            "limits used, read {} ago",
-            ran(u64::try_from(now.saturating_sub(oldest))
-                .unwrap_or(0)
-                .saturating_mul(1000))
-        ),
+    let lead = match read_ago(limits.windows.iter().map(|w| w.observed_at), now) {
+        Some(read) => format!("limits used, {read}"),
         None => "limits".to_owned(),
     };
     format!("{lead}: {}", items.join(SEP))
+}
+
+pub fn read_ago(observed: impl IntoIterator<Item = i64>, now: i64) -> Option<String> {
+    let oldest = observed.into_iter().min()?;
+    let age = u64::try_from(now.saturating_sub(oldest)).unwrap_or(0);
+    Some(format!("read {} ago", ran(age.saturating_mul(1000))))
 }
 
 #[cfg(test)]

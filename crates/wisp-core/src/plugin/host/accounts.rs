@@ -9,18 +9,27 @@ use wisp_protocol::plan_usage::{Availability, PlanUsageError, UsageState};
 use wisp_protocol::subscription_auth::{
     AuthCommand, AuthEvent, AuthOutcome, LocalState, SubscriptionEndpoint,
 };
+use wisp_tool_text::config::CHECKING_NOW;
 
 use crate::agents::endpoints;
+use crate::clock::Clock;
 use crate::endpoints::host::EndpointHost;
-use crate::plan_usage::PlanUsageCache;
+use crate::plan_usage::{Generation, PlanUsageCache};
 
 pub(crate) const SIGN_IN_WAIT: Duration = Duration::from_secs(3);
+
+pub(crate) struct UsageAsk {
+    pub(crate) cache: PlanUsageCache,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) accounts: Vec<(String, Generation)>,
+}
 
 pub(crate) struct AccountsView {
     pub(crate) model: String,
     pub(crate) effort: String,
     pub(crate) rows: Vec<(String, AccountRow)>,
     pub(crate) auth: Option<Arc<dyn EndpointHost>>,
+    pub(crate) usage: Option<UsageAsk>,
 }
 
 pub(crate) fn sign_in(state: LocalState) -> SignIn {
@@ -66,7 +75,11 @@ pub(crate) fn limits(state: Option<UsageState>, usage_off: bool) -> Limits {
     Limits {
         windows,
         limited,
-        problem: state.error.map(|error| error.to_string()),
+        problem: if state.loading {
+            Some(CHECKING_NOW.to_owned())
+        } else {
+            state.error.map(|error| error.to_string())
+        },
     }
 }
 
@@ -97,18 +110,28 @@ impl AccountsView {
             Some(host) if subscribed => signed_in(host.clone(), cancel).await,
             _ => Vec::new(),
         };
+        let mut rows = self.rows.clone();
+        if let Some(ask) = &self.usage {
+            for (alias, generation) in &ask.accounts {
+                if ask.cache.ask(alias, *generation, ask.clock.clone())
+                    && let Some((_, row)) = rows.iter_mut().find(|(name, _)| name == alias)
+                {
+                    let now = ask.clock.now().as_second();
+                    row.limits = Some(limits(ask.cache.state(alias, now), false));
+                }
+            }
+        }
         AccountList {
             model: self.model.clone(),
             effort: self.effort.clone(),
-            rows: self
-                .rows
-                .iter()
+            rows: rows
+                .into_iter()
                 .map(|(alias, row)| AccountRow {
                     sign_in: endpoints
                         .iter()
-                        .find(|endpoint| &endpoint.alias == alias)
+                        .find(|endpoint| endpoint.alias == alias)
                         .map(|endpoint| sign_in(endpoint.state)),
-                    ..row.clone()
+                    ..row
                 })
                 .collect(),
         }

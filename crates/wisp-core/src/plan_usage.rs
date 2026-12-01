@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use wisp_protocol::plan_usage::{
@@ -17,6 +18,8 @@ use crate::provider::Provider;
 use record::{Claim, Failure, Record};
 
 pub(crate) mod record;
+
+const ASK_LIMIT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -210,15 +213,7 @@ impl PlanUsageCache {
         let (sender, mut inbox) = mpsc::channel(8);
         self.subscribe(alias, generation, "lookup", RequestId(0), &sender, "");
         self.refresh(alias, generation, clock, false);
-        let state = loop {
-            match inbox.recv().await {
-                Some(AgentEvent::PlanUsageChanged { state, .. }) if !state.loading => {
-                    break Some(state);
-                }
-                Some(_) => {}
-                None => break None,
-            }
-        };
+        let state = settled(&mut inbox).await;
         self.release("lookup", Some(alias));
         state
     }
@@ -291,12 +286,39 @@ impl PlanUsageCache {
         self.wake();
     }
 
-    pub(crate) fn state(&self, alias: &str, now: i64) -> Option<UsageState> {
-        self.table()
-            .entries
-            .get(alias)
-            .filter(|entry| entry.valid)
-            .map(|entry| usage_state(entry, now))
+    pub fn state(&self, alias: &str, now: i64) -> Option<UsageState> {
+        let stored = self
+            .folder
+            .as_deref()
+            .and_then(|folder| record::read(folder, alias));
+        let mut table = self.table();
+        let entry = table.entries.get_mut(alias).filter(|entry| entry.valid)?;
+        if let Some(stored) = stored {
+            adopt(entry, stored);
+        }
+        Some(usage_state(entry, now))
+    }
+
+    pub(crate) fn ask(&self, alias: &str, generation: Generation, clock: Arc<dyn Clock>) -> bool {
+        let now = clock.now().as_second();
+        let stale = self
+            .state(alias, now)
+            .is_some_and(|state| state.stale && !state.loading);
+        if !stale || !self.available(alias, generation) {
+            return false;
+        }
+        let key = format!("ask-{}", self.table().stamp());
+        let (sender, mut inbox) = mpsc::channel(8);
+        self.subscribe(alias, generation, &key, RequestId(0), &sender, "");
+        self.refresh(alias, generation, clock, false);
+        let cache = self.clone();
+        let alias = alias.to_owned();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(ASK_LIMIT, settled(&mut inbox)).await;
+            cache.release(&key, Some(&alias));
+            drop(sender);
+        });
+        true
     }
 
     pub(crate) fn reached(&self, alias: &str, generation: Generation, window: &UsageWindow) {
@@ -926,6 +948,18 @@ fn merge_full(
         .unconfirmed
         .retain(|key| snapshot.windows.iter().any(|window| &window.key == key));
     entry.snapshot = Some(snapshot);
+}
+
+async fn settled(inbox: &mut mpsc::Receiver<AgentEvent>) -> Option<UsageState> {
+    loop {
+        match inbox.recv().await {
+            Some(AgentEvent::PlanUsageChanged { state, .. }) if !state.loading => {
+                return Some(state);
+            }
+            Some(_) => {}
+            None => return None,
+        }
+    }
 }
 
 fn listened(entry: &Entry) -> bool {
@@ -2052,6 +2086,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ask_starts_one_lookup_for_a_stale_reading_and_keeps_the_back_off() {
+        async fn ended(cache: &PlanUsageCache) {
+            within("the ask to end", async {
+                while !cache.table().entries["alias"].listeners.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        }
+        let now = 1_800_000_000;
+        let clock = Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None));
+        let at = |second: i64| Timestamp::from_second(now + second).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let cache = PlanUsageCache::shared(folder.path().to_path_buf());
+        let provider = fake(now);
+        let generation = cache.bind("alias", provider.clone()).unwrap();
+        let calls = || provider.calls.load(Ordering::SeqCst);
+        assert!(cache.ask("alias", generation, clock.clone()));
+        assert!(!cache.ask("alias", generation, clock.clone()));
+        ended(&cache).await;
+        assert_eq!(calls(), 1);
+        let read = cache.state("alias", now).unwrap();
+        assert!(read.snapshot.is_some() && !read.stale && !read.loading);
+        assert!(!cache.ask("alias", generation, clock.clone()));
+        clock.set(at(1000));
+        assert!(cache.ask("alias", generation, clock.clone()));
+        ended(&cache).await;
+        assert_eq!(calls(), 2);
+        *provider.result.lock().unwrap() = Err(PlanUsageError::Network);
+        clock.set(at(2000));
+        assert!(cache.ask("alias", generation, clock.clone()));
+        ended(&cache).await;
+        assert_eq!(calls(), 3);
+        clock.set(at(3000));
+        assert!(cache.ask("alias", generation, clock.clone()));
+        ended(&cache).await;
+        assert_eq!(calls(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ask_releases_its_listener_and_stops_a_lookup_that_never_answers_at_its_limit() {
+        let now = 1_800_000_000;
+        let clock = Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None));
+        let (_answer, wait) = tokio::sync::oneshot::channel();
+        let provider = Arc::new(Delayed {
+            calls: AtomicUsize::new(0),
+            started: tokio::sync::Notify::new(),
+            answer: Mutex::new(Some(wait)),
+        });
+        let cache = PlanUsageCache::default();
+        let generation = cache.bind("alias", provider.clone()).unwrap();
+        assert!(cache.ask("alias", generation, clock));
+        within("the lookup's start", provider.started.notified()).await;
+        tokio::time::sleep(ASK_LIMIT - Duration::from_secs(1)).await;
+        assert_eq!(cache.table().entries["alias"].listeners.len(), 1);
+        assert!(cache.state("alias", now).unwrap().loading);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(cache.table().entries["alias"].listeners.is_empty());
+        assert!(cache.table().entries["alias"].task.is_none());
+        assert!(!cache.state("alias", now).unwrap().loading);
+    }
+
+    #[tokio::test]
     async fn two_sessions_share_one_record_one_lookup_and_its_wait() {
         let now = 1_800_000_000;
         let clock = Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None));
@@ -2075,6 +2172,12 @@ mod tests {
         let adopted = loaded_usage(&mut b_rx).await;
         assert!(adopted.snapshot.is_some() && !adopted.stale, "{adopted:?}");
         assert_eq!(b_calls(), 0);
+        let reader = PlanUsageCache::shared(folder.path().to_path_buf());
+        let reader_provider = fake(now);
+        reader.bind("alias", reader_provider.clone()).unwrap();
+        let read = reader.state("alias", now).unwrap();
+        assert!(read.snapshot.is_some() && !read.stale, "{read:?}");
+        assert_eq!(reader_provider.calls.load(Ordering::SeqCst), 0);
         let Claim::Held(held) = record::claim(folder.path(), "alias") else {
             panic!("the lock was taken")
         };
