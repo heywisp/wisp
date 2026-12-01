@@ -267,14 +267,16 @@ async fn nothing_typed_at_the_secret_box_reaches_the_composer() {
 
 #[tokio::test(start_paused = true)]
 async fn a_box_that_closes_by_itself_drops_what_is_typed_next() {
-    for turn_end in [true, false] {
+    for (turn_end, typed) in [(true, true), (false, true), (true, false), (false, false)] {
         steering_on(
             Screen::new(24, 80),
             options(Start::Stalled),
             |mut a| async move {
                 a.start("store it", 1).await;
                 opened(&mut a).await;
-                a.paste("CANARY-closed-WXYZ");
+                if typed {
+                    a.paste("CANARY-closed-WXYZ");
+                }
                 if turn_end {
                     a.emit(super::steering::cancelled()).await;
                 } else {
@@ -284,6 +286,8 @@ async fn a_box_that_closes_by_itself_drops_what_is_typed_next() {
                     a.key(KeyCode::Char('n'));
                     sleep(Duration::from_millis(300)).await;
                 }
+                sleep(Duration::from_secs(2)).await;
+                a.key(KeyCode::Char('n'));
                 a.inputs
                     .send(Input::Paste("CANARY-dropped".to_owned()))
                     .unwrap();
@@ -312,6 +316,28 @@ async fn a_box_that_closes_by_itself_drops_what_is_typed_next() {
         )
         .await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn esc_after_a_box_closed_by_itself_only_ends_the_drop() {
+    steering_on(
+        Screen::new(24, 80),
+        options(Start::Stalled),
+        |mut a| async move {
+            a.start("store it", 1).await;
+            opened(&mut a).await;
+            a.emit(closed(SecretRequestEnd::Stopped)).await;
+            sleep(Duration::from_secs(2)).await;
+            a.key(KeyCode::Char('n')).key(KeyCode::Esc);
+            a.nothing_sent().await;
+            sleep(Duration::from_millis(600)).await;
+            a.paste("chat again").key(KeyCode::Enter);
+            let sent = a.next().await;
+            assert!(matches!(sent, ClientCommand::Send { text, .. } if text == "chat again"));
+            finish(&a).await;
+        },
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

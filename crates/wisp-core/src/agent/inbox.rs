@@ -344,6 +344,13 @@ impl Inbox {
         self.mail.iter()
     }
 
+    pub(super) fn arrived_since(&self, arrival: u64) -> bool {
+        self.waiting
+            .iter()
+            .chain(&self.mail)
+            .any(|input| input.arrival >= Some(arrival))
+    }
+
     pub(super) fn waiting_mail_len(&self) -> usize {
         self.mail.len()
     }

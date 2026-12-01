@@ -1164,3 +1164,41 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
     assert!(third.await.unwrap().is_err());
     assert_eq!(script.command().await, ClientCommand::WindowGone);
 }
+
+fn secret_requested() -> AgentEvent {
+    AgentEvent::SecretRequested {
+        call_id: "b".into(),
+        id: Some(1),
+        destination: None,
+        asked_by: None,
+        name: "password".into(),
+        reason: "To run apt.".into(),
+        show: wisp_protocol::Ends::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_box_asked_with_no_window_queues_window_gone_and_with_a_window_does_not() {
+    let mut script = Script::new().await;
+    let nested = AgentEvent::Agent {
+        agent: wisp_protocol::AgentPath::new("/coder"),
+        event: Box::new(AgentEvent::AttachRequested {
+            call_id: "c".into(),
+            id: 2,
+            reason: "a login".into(),
+        }),
+    };
+    for event in [secret_requested(), nested] {
+        script.events.send(event).await.unwrap();
+        assert_eq!(script.command().await, ClientCommand::WindowGone);
+    }
+    script.events.send(text("quiet")).await.unwrap();
+    let mut link = script.open().await;
+    script.events.send(secret_requested()).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), script.commands.recv())
+            .await
+            .is_err()
+    );
+    script.close(&mut link, false).await;
+}

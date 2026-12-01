@@ -623,6 +623,7 @@ impl Presenter {
             self.secret_sent = false;
             self.secret_problem.clear();
             self.secret_drop = None;
+            self.secret_until_enter = false;
         }
         let open = self
             .processes
@@ -650,6 +651,7 @@ impl Presenter {
             ) {
                 if self.secret_drop.is_none() {
                     self.hint(copy::SECRET_CLOSED, at);
+                    self.secret_until_enter = true;
                 }
                 self.secret_drop.get_or_insert_default().hold(at);
             }
@@ -821,13 +823,17 @@ impl Presenter {
     }
 
     pub(super) fn secret_drops_input(&mut self, at: Duration) -> bool {
+        let until = self.secret_until_enter;
         if let Some(drop) = &mut self.secret_drop {
             let stopping = self
                 .processes
                 .request()
                 .is_some_and(|r| matches!(r.kind, StepKind::Secret { .. }));
-            if stopping || !drop.settled(at) {
+            if stopping || until || !drop.settled(at) {
                 drop.hold(at);
+                if until {
+                    self.hint(copy::SECRET_CLOSED, at);
+                }
                 return true;
             }
             self.secret_drop = None;
@@ -837,6 +843,14 @@ impl Presenter {
             return true;
         }
         false
+    }
+
+    pub(super) fn secret_ends_drop(&mut self, key: Key) -> bool {
+        let ends =
+            key.code == KeyCode::Enter || (key.code == KeyCode::Esc && !key.ctrl && !key.alt);
+        let ended = self.secret_until_enter && ends;
+        self.secret_until_enter &= !ended;
+        ended
     }
 
     pub(super) fn secret_stop_key(&mut self, key: Key, at: Duration) -> bool {

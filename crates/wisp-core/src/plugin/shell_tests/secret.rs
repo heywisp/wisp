@@ -205,7 +205,7 @@ async fn each_end_of_a_secret_request_has_its_own_result() {
     let none = rig.call(NAME, ask(2), Ctl::default()).await;
     assert!(
         none.text
-            .starts_with("Not asked: no one can enter a secret in this session.")
+            .starts_with("Not entered: nobody entered the secret")
     );
     let missing = format!("Not asked: {}.", wisp_tool_text::jobs::no_process(9));
     refused(&mut rig, 9, entered(), &missing).await;

@@ -285,6 +285,7 @@ impl Agent {
         self.plan_usage.release(&self.session_id, None);
         self.detach(wisp_protocol::DetachReason::Disconnected, events)
             .await;
+        self.stop_requests(events).await;
     }
 
     pub(crate) fn processes(&self) -> crate::jobs::Processes {

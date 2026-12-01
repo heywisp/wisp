@@ -403,7 +403,7 @@ made into a turn end.
 
 `WindowGone` forgets the window's shown sections, watch and usage subscriptions,
 and steps out of its terminal program. It does not stop the turn or programs.
-`WindowGone` also reaches the session's children. A closed command channel
+`WindowGone` also reaches the session's children and closes a secret, attach or blocking question request that is open. The host queues it when one of those requests is asked while the chat has no window, so the call answers at once. A closed command channel
 instead ends the session after that same local cleanup; each child cleans up
 when its own channel closes.
 

@@ -743,6 +743,7 @@ pub(super) struct Presenter {
     secret_sent: bool,
     secret_problem: String,
     secret_drop: Option<super::question::Settle>,
+    secret_until_enter: bool,
     last_typed: Option<Duration>,
     bell: bool,
     requests: u64,
@@ -1217,6 +1218,7 @@ impl Presenter {
             secret_sent: false,
             secret_problem: String::new(),
             secret_drop: None,
+            secret_until_enter: false,
             step_pick: Pick {
                 rows: copy::YES_NO.len(),
                 ..Pick::default()
@@ -2461,7 +2463,9 @@ impl Presenter {
             }
         }
         if matches!(input, Input::Key(_) | Input::Paste(_)) && self.secret_drops_input(at) {
-            if let Input::Key(key) = input {
+            if let Input::Key(key) = input
+                && !self.secret_ends_drop(key)
+            {
                 self.secret_stop_key(key, at);
             }
             self.frames.mark();

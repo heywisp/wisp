@@ -188,7 +188,7 @@ fn every_step_in_row_names_its_process_once_with_the_starting_description_muted(
             assert!(!line.contains("sudo apt"), "{line}");
             assert_eq!(line.contains(&format!("{title}  {ABOUT}")), told, "{line}");
             if title == copy::STEP_IN_NOT_ANSWERED {
-                assert!(line.contains("process 5 \u{b7} "), "{line}");
+                assert!(!line.contains(copy::ANSWER_STOPPED), "{line}");
             }
         }
     }

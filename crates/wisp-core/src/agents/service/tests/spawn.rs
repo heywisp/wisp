@@ -668,7 +668,10 @@ async fn an_attach_in_a_child_says_no_one_can_type() {
         run.child_ended("/term").await;
         let third = &run.requests("/term")[2];
         let text = third.all_text();
-        assert!(text.contains(wisp_plugin_shell::NO_ONE_TO_ASK), "{text}");
+        assert!(
+            text.contains(&wisp_tool_text::jobs::attach_unanswered()),
+            "{text}"
+        );
         let _ = run.quit().await;
     }
 }

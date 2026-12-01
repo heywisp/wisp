@@ -74,6 +74,23 @@ pub fn no_process(id: impl std::fmt::Display) -> String {
     format!("there is no process {id}")
 }
 
+const NOBODY_THERE: &str =
+    "this session has no user, no screen shows this chat, the screen went away";
+
+const ASK_ELSEWHERE: &str = "Don't ask for the secret in the chat or from another agent. Tell the user what the process needs, through the channel you reach them on, and ask again once a screen shows this chat.";
+
+pub fn secret_unanswered() -> String {
+    format!(
+        "Not entered: nobody entered the secret, so nothing was typed, because {NOBODY_THERE}, a message arrived first, or the time ran out. {ASK_ELSEWHERE}"
+    )
+}
+
+pub fn attach_unanswered() -> String {
+    format!(
+        "Not answered: no one typed into the process, because {NOBODY_THERE}, or the time ran out. {ASK_ELSEWHERE}"
+    )
+}
+
 pub fn numbered(id: u32, label: Option<&str>) -> String {
     match label {
         Some(label) => format!("{id} ({})", cut_chars(label, LIST_TARGET_CHARS)),
