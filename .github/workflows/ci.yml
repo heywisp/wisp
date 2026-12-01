@@ -166,9 +166,18 @@ jobs:
           du -sh "$GITHUB_WORKSPACE"/target/standalone-* || true
           df -h "$GITHUB_WORKSPACE" || true
           exit "$STATUS"
+  macos:
+    needs: changes
+    if: *heavy
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - run: rustup toolchain install
+      - run: cargo check --locked --bin wisp
   ci-ok:
     if: always()
-    needs: [changes, fmt, clippy, test, standalone-tests]
+    needs: [changes, fmt, clippy, test, standalone-tests, macos]
     runs-on: *runner
     timeout-minutes: 5
     steps:

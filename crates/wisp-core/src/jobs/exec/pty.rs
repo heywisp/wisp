@@ -34,8 +34,21 @@ pub struct Pair {
     pub subordinate: OwnedFd,
 }
 
-pub fn open(size: TermSize) -> io::Result<Pair> {
+#[cfg(target_vendor = "apple")]
+fn open_master() -> io::Result<OwnedFd> {
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(master)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn open_master() -> io::Result<OwnedFd> {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
+    Ok(master)
+}
+
+pub fn open(size: TermSize) -> io::Result<Pair> {
+    let master = open_master()?;
     grantpt(&master)?;
     unlockpt(&master)?;
     let name = ptsname(&master, Vec::new())?;
