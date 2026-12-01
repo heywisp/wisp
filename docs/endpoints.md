@@ -258,11 +258,14 @@ with `NO_COLOR` it prints the same text with no colour.
 To show the limits, it asks each signed-in subscription's usage page once, as
 `/usage` does, all at once with one 3-second limit, refreshing a lapsed sign-in
 as a chat start does. A lookup that fails, is refused or runs past the limit
-reads `usage unavailable`; with `claude_usage = false` no Claude account is
+shows the last stored reading with its age, or `usage unavailable` when there
+is none; with `claude_usage = false` no Claude account is
 asked and its cells stay blank. It shares the usage record the chats keep
 (`/usage`): a reading under 10 minutes old is shown without asking, a failed
 lookup's wait (30 minutes, then an hour) holds it too, and a reading too old to
-show as current reads `usage unavailable`. A refresh already sent when the limit passes is allowed to finish
+show as current keeps its bars, percentages and reset times with a muted line
+under the account, `read 2h10m ago`; with no reading at all the cell reads
+`usage unavailable`. A refresh already sent when the limit passes is allowed to finish
 and save its new tokens before the command exits (at most 60 seconds); one not
 yet sent is dropped. `wisp login status` does the same as `wisp status`.
 

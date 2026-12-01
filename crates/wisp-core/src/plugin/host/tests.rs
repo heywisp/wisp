@@ -1589,6 +1589,7 @@ fn view() -> Arc<CallView> {
                 },
             )],
             auth: None,
+            usage: None,
         },
     })
 }
@@ -1749,6 +1750,7 @@ async fn sign_in_is_the_status_answer_read_only_for_subscriptions_and_none_after
         effort: String::new(),
         rows,
         auth: Some(host.clone()),
+        usage: None,
     };
     let signed = |list: AccountList| -> Vec<Option<SignIn>> {
         list.rows.iter().map(|row| row.sign_in).collect()

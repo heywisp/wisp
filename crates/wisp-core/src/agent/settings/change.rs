@@ -1428,12 +1428,18 @@ impl Agent {
         let offers = offers(&entries);
         let chat = chat(&pair.model);
         let now = self.clock.now().as_second();
+        let mut asks = Vec::new();
         let rows = self
             .account_basics()
             .into_iter()
             .map(|(summary, usage)| {
                 let inputs = endpoints::summary_inputs(&summary);
                 let limits = usage.map(|account| {
+                    if !(account.off || account.expired || account.unavailable)
+                        && let Some(generation) = self.usage_generations.get(&summary.name)
+                    {
+                        asks.push((summary.name.clone(), *generation));
+                    }
                     accounts::limits(self.plan_usage.state(&summary.name, now), account.off)
                 });
                 let row = AccountRow {
@@ -1459,6 +1465,15 @@ impl Agent {
                 (summary.name.clone(), row)
             })
             .collect();
+        let usage = if self.usage_display == crate::plan_usage::Display::Enabled {
+            Some(accounts::UsageAsk {
+                cache: self.plan_usage.clone(),
+                clock: self.clock.clone(),
+                accounts: asks,
+            })
+        } else {
+            None
+        };
         AccountsView {
             model: shown_model(&pair.model).to_owned(),
             effort: pair.effort.as_str().to_owned(),
@@ -1468,6 +1483,7 @@ impl Agent {
                 .endpoints
                 .clone()
                 .or_else(|| self.agents.endpoint_host()),
+            usage,
         }
     }
 

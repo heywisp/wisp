@@ -70,15 +70,19 @@ fn five_hour() -> PlanUsage {
     usage
 }
 
-fn listing(provider: Arc<Fake>, env: &Env) -> (Agent, PlanUsageCache) {
-    let cache = PlanUsageCache::default();
-    let chatgpt = own_list();
+fn listing_on(
+    provider: Arc<Fake>,
+    chatgpt: Arc<Fake>,
+    env: &Env,
+    cache: &PlanUsageCache,
+    clock: Arc<dyn crate::clock::Clock>,
+) -> Agent {
     let session = SessionConfig {
         model: KEY_MODEL.into(),
         ..default_session()
     };
-    let agent = Agent::new(provider.clone(), session)
-        .with_clock(TickingClock::new())
+    Agent::new(provider.clone(), session)
+        .with_clock(clock)
         .with_tools(crate::tool::testkit::bundled(&[ACCOUNTS]), env.workspace())
         .with_platform("Linux")
         .with_resources(None)
@@ -95,7 +99,19 @@ fn listing(provider: Arc<Fake>, env: &Env) -> (Agent, PlanUsageCache) {
             endpoints: summaries(),
             ..layers()
         })
-        .with_plan_usage(cache.clone(), Display::Enabled);
+        .with_plan_usage(cache.clone(), Display::Enabled)
+}
+
+fn listing(provider: Arc<Fake>, env: &Env) -> (Agent, PlanUsageCache) {
+    let cache = PlanUsageCache::default();
+    let chatgpt = own_list();
+    let agent = listing_on(
+        provider.clone(),
+        chatgpt.clone(),
+        env,
+        &cache,
+        TickingClock::new(),
+    );
     let work = cache.bind("claude-work", provider).unwrap();
     cache.observe("claude-work", work, Ok(five_hour()), NOW);
     let chatgpt = cache.bind(KEY_SHAPED, chatgpt).unwrap();
@@ -275,6 +291,85 @@ async fn list_accounts_reads_the_summaries_models_and_cached_limits_and_never_a_
             earlier.messages[..],
             "a call appends only its result"
         );
+    }
+}
+
+#[tokio::test]
+async fn list_accounts_reads_the_shared_record_and_starts_one_lookup_for_a_stale_reading() {
+    let env = Env::new("list-accounts-record");
+    let list = |id: &str| [uses(&[call(id, ACCOUNTS, json!({}))]), done("listed")];
+    let steps: Vec<_> = ["a1", "a2", "a3"].into_iter().flat_map(list).collect();
+    let knobs = Knobs {
+        media: true,
+        plan_usage: Some(five_hour()),
+        billing: Some(wisp_protocol::Billing::AnthropicPlan),
+        ..Knobs::default()
+    };
+    let work = Fake::with(knobs.clone(), steps);
+    let chatgpt = own_list();
+    let folder = tempfile::tempdir().unwrap();
+    let cache = PlanUsageCache::shared(folder.path().to_path_buf());
+    let clock = Arc::new(crate::clock::StillClock);
+    let mut agent = listing_on(work.clone(), chatgpt.clone(), &env, &cache, clock);
+    let earlier = ShiftedClock::at("2026-10-21T00:00:00Z".parse().unwrap(), None);
+    PlanUsageCache::shared(folder.path().to_path_buf())
+        .lookup("claude-work", Fake::with(knobs, []), Arc::new(earlier))
+        .await;
+    let claude_usage = wisp_protocol::settings::find("claude_usage").unwrap();
+    agent.settings.session = vec![Given {
+        target: Target::Name(claude_usage),
+        value: SettingValue::Bool(false),
+        origin: "test".into(),
+    }];
+    agent.settings.layers.endpoints[2].expired = true;
+    let (_, skipped) = turn(&mut agent, "which accounts do I have").await;
+    let skipped = results(&skipped).remove(0);
+    assert!(!rows(&skipped)[2][2].contains("checking"), "{skipped}");
+    assert_eq!(
+        (work.plan_usage_calls(), chatgpt.plan_usage_calls()),
+        (0, 0)
+    );
+    agent.settings.session.clear();
+    let (_, first) = turn(&mut agent, "and now").await;
+    let first = results(&first).remove(0);
+    let listed = rows(&first);
+    assert!(
+        listed[0][2].starts_with("limits used, read ")
+            && listed[0][2].contains("5-hour 43%")
+            && listed[0][2].ends_with(" · checking now"),
+        "{:?}",
+        listed[0]
+    );
+    let quiet = |name: &str, fake: &Arc<Fake>| {
+        fake.plan_usage_calls() == 1 && cache.state(name, NOW).is_some_and(|s| !s.loading)
+    };
+    within("the lookup", async {
+        while !quiet("claude-work", &work) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    agent.settings.layers.endpoints[2].expired = false;
+    let (_, later) = turn(&mut agent, "and again").await;
+    let later = results(&later).remove(0);
+    let listed = rows(&later);
+    assert!(
+        listed[0][2].starts_with("limits used, read ") && !listed[0][2].contains("checking"),
+        "{:?}",
+        listed[0]
+    );
+    assert_eq!(listed[2][2], "limits: checking now");
+    within("the lookup", async {
+        while !quiet(KEY_SHAPED, &chatgpt) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(work.plan_usage_calls(), 1);
+    for text in [&skipped, &first, &later] {
+        for hidden in [KEY, KEY_SHAPED, KEY_MODEL, "CANARY", "Pro", GATEWAY_HOST] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
     }
 }
 

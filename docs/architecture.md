@@ -2718,7 +2718,8 @@ shared by every Wisp process: the last good reading and its time, the next allow
 automatic lookup, the failure count and the last failure (its `PlanUsageError` kind, with
 the service's Retry-After time inside `throttled`, and its time), which is kept after later
 successes. It holds no token or credential; read it with `jq . ~/.local/share/wisp/usage/<name>.json`.
-Every refresh first adopts a record written after this process's last lookup or adoption
+Every refresh, and every read of an account's state (`list_accounts`, the plugin usage
+read), first adopts a record written after this process's last lookup or adoption
 (passive readings don't count): its reading, its next lookup and failure count, and its
 last failure when that is transient and there is no reading. A refusal that needs the user
 is written for diagnosis with the next lookup allowed at once, but never adopted, so each
@@ -2734,7 +2735,11 @@ replay cannot register interest. A shown section or page of a plugin that reads 
 holds the cache for the session, letting every account refresh under the same gates
 without a listener (see [the usage read](plugins.md), `usage.accounts`).
 With no listeners and no hold, there are zero usage GETs, including for
-unattended children. Interested endpoints refresh after completed provider steps,
+unattended children, except that `list_accounts` counts as asking: for each
+subscription account that is not off, signed out or unavailable and whose reading is
+stale, it starts the ordinary lookup (same gates and back-off) behind a short-lived
+listener without waiting for it; only a client that shows usage (the TUI) asks.
+Interested endpoints refresh after completed provider steps,
 not just turns, at most once per 10 minutes across processes (sooner once a window's
 reset has passed, unless a failure's wait runs); opening the usage page and `wisp account`
 follow that rule. An explicit refresh skips the spacing and is held only by the service's
