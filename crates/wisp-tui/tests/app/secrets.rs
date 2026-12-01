@@ -189,13 +189,21 @@ async fn a_typed_secret_shows_only_stars_at_every_keystroke() {
 
 #[tokio::test(start_paused = true)]
 async fn esc_and_ctrl_c_on_the_secret_box_stop_the_turn_and_send_nothing() {
-    for (ctrl, request_close) in [(true, true), (false, true), (true, false), (false, false)] {
+    for (ctrl, running) in [(true, true), (false, true), (true, false), (false, false)] {
         steering_on(
             Screen::new(24, 80),
             options(Start::Stalled),
             |mut a| async move {
-                a.start("store it", 1).await;
+                if running {
+                    a.start("store it", 1).await;
+                }
                 opened(&mut a).await;
+                let waiting = a.settle().await;
+                assert_eq!(
+                    waiting.iter().any(|l| l.contains("esc close")),
+                    !running,
+                    "{waiting:?}"
+                );
                 a.paste("CANARY-never-sent-WXYZ");
                 if ctrl {
                     a.ctrl('c');
@@ -205,10 +213,10 @@ async fn esc_and_ctrl_c_on_the_secret_box_stop_the_turn_and_send_nothing() {
                 assert_eq!(a.next().await, ClientCommand::Cancel);
                 a.paste("CANARY-after-stop").key(KeyCode::Enter);
                 a.nothing_sent().await;
-                if request_close {
-                    a.emit(closed(SecretRequestEnd::Stopped)).await;
+                a.emit(closed(SecretRequestEnd::Stopped)).await;
+                if running {
+                    a.emit(super::steering::cancelled()).await;
                 }
-                a.emit(super::steering::cancelled()).await;
                 a.nothing_sent().await;
                 let lines = a.settle().await;
                 assert!(!lines.iter().any(|l| l.contains("Secret  ")));
@@ -267,7 +275,16 @@ async fn nothing_typed_at_the_secret_box_reaches_the_composer() {
 
 #[tokio::test(start_paused = true)]
 async fn a_box_that_closes_by_itself_drops_what_is_typed_next() {
-    for (turn_end, typed) in [(true, true), (false, true), (true, false), (false, false)] {
+    let endings = [
+        None,
+        Some(SecretRequestEnd::Withdrawn),
+        Some(SecretRequestEnd::Expired),
+        Some(SecretRequestEnd::WindowGone),
+    ];
+    for (how, typed) in endings
+        .into_iter()
+        .flat_map(|how| [(how, true), (how, false)])
+    {
         steering_on(
             Screen::new(24, 80),
             options(Start::Stalled),
@@ -277,10 +294,9 @@ async fn a_box_that_closes_by_itself_drops_what_is_typed_next() {
                 if typed {
                     a.paste("CANARY-closed-WXYZ");
                 }
-                if turn_end {
-                    a.emit(super::steering::cancelled()).await;
-                } else {
-                    a.emit(exited(5, 0)).await;
+                match how {
+                    Some(how) => a.emit(closed(how)).await,
+                    None => a.emit(exited(5, 0)).await,
                 }
                 for _ in 0..4 {
                     a.key(KeyCode::Char('n'));
@@ -304,9 +320,145 @@ async fn a_box_that_closes_by_itself_drops_what_is_typed_next() {
                         .iter()
                         .any(|l| { l.contains("CANARY") || l.contains("nnn") })
                 );
-                if !turn_end {
+                if how.is_none() {
                     a.emit(closed(SecretRequestEnd::ProcessEnded)).await;
                 }
+                sleep(Duration::from_millis(600)).await;
+                a.paste("chat again").key(KeyCode::Enter);
+                let sent = a.next().await;
+                assert!(matches!(sent, ClientCommand::Send { text, .. } if text == "chat again"));
+                finish(&a).await;
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_secret_box_stays_open_after_the_turn_ends_and_still_sends() {
+    steering_on(
+        Screen::new(24, 80),
+        options(Start::Stalled),
+        |mut a| async move {
+            a.start("store it", 1).await;
+            opened(&mut a).await;
+            a.emit(super::steering::cancelled()).await;
+            sleep(Duration::from_millis(600)).await;
+            let lines = a.settle().await;
+            assert!(lines.iter().any(|l| l.contains("Secret  ")), "{lines:?}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("Waiting for your answer") && l.contains("esc close")),
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|l| l.contains(copy::SECRET_CLOSED)));
+            a.paste("CANARY-after-the-turn-WXYZ").key(KeyCode::Enter);
+            let ClientCommand::AnswerSecret { call_id, value } = a.next().await else {
+                panic!("expected AnswerSecret");
+            };
+            assert_eq!(call_id, "secret");
+            assert_eq!(value.expose(), "CANARY-after-the-turn-WXYZ");
+            a.emit(closed(SecretRequestEnd::Entered)).await;
+            let after = a.settle().await;
+            assert!(!after.iter().any(|l| l.contains("Secret  ")), "{after:?}");
+            finish(&a).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_arriving_while_the_secret_box_is_open_never_takes_its_keys() {
+    steering_on(
+        Screen::new(24, 80),
+        options(Start::Stalled),
+        |mut a| async move {
+            a.start("store it", 1).await;
+            opened(&mut a).await;
+            a.emit(super::steering::cancelled()).await;
+            a.emit(AgentEvent::QuestionAsked {
+                call_id: "q1".to_owned(),
+                questions: vec![super::questions::database()],
+            })
+            .await;
+            sleep(Duration::from_millis(600)).await;
+            a.settle().await;
+            a.key(KeyCode::Char('1'));
+            a.nothing_sent().await;
+            a.paste("CANARY-keys-stay-WXYZ").key(KeyCode::Enter);
+            assert!(matches!(a.next().await, ClientCommand::AnswerSecret { .. }));
+            a.emit(closed(SecretRequestEnd::Entered)).await;
+            finish(&a).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_secret_the_program_would_not_take_says_so_and_leaves_the_keys_alone() {
+    steering_on(
+        Screen::new(24, 80),
+        options(Start::Stalled),
+        |mut a| async move {
+            opened(&mut a).await;
+            a.paste("CANARY-refused-WXYZ").key(KeyCode::Enter);
+            assert!(matches!(a.next().await, ClientCommand::AnswerSecret { .. }));
+            a.emit(closed(SecretRequestEnd::NotTyped)).await;
+            let lines = a.settle().await;
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("Couldn't type the secret into process 5.")),
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|l| l.contains(copy::SECRET_CLOSED)));
+            sleep(Duration::from_millis(600)).await;
+            a.paste("chat again").key(KeyCode::Enter);
+            let sent = a.next().await;
+            assert!(matches!(sent, ClientCommand::Send { text, .. } if text == "chat again"));
+            finish(&a).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_box_that_closes_by_itself_drops_what_is_typed_next_and_esc_ends_the_drop() {
+    for (how, ender) in [
+        SecretRequestEnd::Withdrawn,
+        SecretRequestEnd::Expired,
+        SecretRequestEnd::WindowGone,
+    ]
+    .into_iter()
+    .flat_map(|how| [(how, KeyCode::Enter), (how, KeyCode::Esc)])
+    {
+        steering_on(
+            Screen::new(24, 80),
+            options(Start::Stalled),
+            |mut a| async move {
+                a.start("store it", 1).await;
+                opened(&mut a).await;
+                a.emit(super::steering::cancelled()).await;
+                a.emit(closed(how)).await;
+                sleep(Duration::from_secs(2)).await;
+                a.key(KeyCode::Char('n'));
+                a.inputs
+                    .send(Input::Paste("CANARY-idle-dropped".to_owned()))
+                    .unwrap();
+                a.key(ender);
+                a.nothing_sent().await;
+                let lines = a.settle().await;
+                assert!(
+                    lines.iter().any(|l| l.contains(copy::SECRET_CLOSED)),
+                    "{lines:?}"
+                );
+                assert!(
+                    !a.screen
+                        .seen()
+                        .iter()
+                        .any(|l| l.contains("CANARY") || l.contains("nnn"))
+                );
                 sleep(Duration::from_millis(600)).await;
                 a.paste("chat again").key(KeyCode::Enter);
                 let sent = a.next().await;
@@ -437,16 +589,21 @@ async fn a_servers_secret_box_opens_without_a_process_and_sends_only_its_answer(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_servers_secret_box_closes_on_its_request_or_turn_end_without_a_process() {
-    for turn_end in [false, true] {
-        steering_on(Screen::new(24, 80), options(Start::Stalled), |mut a| async move {
+async fn a_servers_secret_box_closes_on_its_request_without_a_process() {
+    steering_on(
+        Screen::new(24, 80),
+        options(Start::Stalled),
+        |mut a| async move {
             a.start("Add sentry.", 1).await;
             a.emit(server_asked()).await;
             sleep(Duration::from_millis(600)).await;
             a.settle().await;
             a.paste("abcdCANARY-closed-valueWXYZ");
-            if turn_end { a.emit(super::steering::cancelled()).await; }
-            else { a.emit(AgentEvent::SecretRequestClosed { call_id: "server-key".into(), how: SecretRequestEnd::Stopped }).await; }
+            a.emit(AgentEvent::SecretRequestClosed {
+                call_id: "server-key".into(),
+                how: SecretRequestEnd::Stopped,
+            })
+            .await;
             a.key(KeyCode::Char('n'));
             a.key(KeyCode::Enter);
             a.nothing_sent().await;
@@ -455,10 +612,13 @@ async fn a_servers_secret_box_closes_on_its_request_or_turn_end_without_a_proces
             assert!(!a.screen.seen().iter().any(|line| line.contains("CANARY")));
             sleep(Duration::from_millis(600)).await;
             a.paste("chat again").key(KeyCode::Enter);
-            assert!(matches!(a.next().await, ClientCommand::Send { text, .. } if text == "chat again"));
+            assert!(
+                matches!(a.next().await, ClientCommand::Send { text, .. } if text == "chat again")
+            );
             finish(&a).await;
-        }).await;
-    }
+        },
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

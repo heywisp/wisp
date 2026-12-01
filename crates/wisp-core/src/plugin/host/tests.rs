@@ -829,6 +829,7 @@ async fn a_jobs_label_and_failure_are_masked_for_a_secret_held_after_the_job_sta
 async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
     use super::super::imports::{ALL, Import, Inside};
     use wisp_plugin_api::host::{HoldSpec, Size, Typing, WaitFor};
+    use wisp_plugin_api::questions::{Prompt, SecretPosted};
     use wisp_plugin_api::types::SignalKind;
     let kernel = Arc::new(KernelHost::new());
     let root = std::env::temp_dir();
@@ -1150,8 +1151,14 @@ async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
                         wisp_plugin_api::questions::Posted::Unavailable
                     );
                 }
+                Import::QuestionsPostSecret => {
+                    assert_eq!(
+                        host.questions().post_secret(secret_ask(), &ctx).await,
+                        SecretPosted::Unavailable
+                    );
+                }
                 Import::QuestionsWithdraw => {
-                    assert!(!host.questions().withdraw(&ctx).await);
+                    assert!(!host.questions().withdraw(Prompt::Questions, &ctx).await);
                 }
                 Import::KeptSecretsKeep => {
                     let source = wisp_plugin_api::kept_secrets::KeepSource::Command(
@@ -2503,6 +2510,7 @@ fn secret_ask() -> SecretAsk {
 #[tokio::test]
 async fn the_secret_box_and_index_open_are_refused_to_an_installed_plugin() {
     use crate::plugin::{Make, PluginConfig, Registry, Source};
+    use wisp_plugin_api::questions::SecretPosted;
     for bundled in [true, false] {
         let hosts: Arc<Mutex<Vec<Arc<dyn Host>>>> = Arc::default();
         let caught = hosts.clone();
@@ -2535,12 +2543,25 @@ async fn the_secret_box_and_index_open_are_refused_to_an_installed_plugin() {
             id: "c".to_owned(),
             ..FakeCall::default()
         };
-        let secret = if bundled {
-            SecretEnd::Refused(SecretRefusal::NoProcess)
-        } else {
+        assert_eq!(
+            host.type_into(secret_ask(), &ctx).await,
             SecretEnd::Unavailable
+        );
+        let origin = if bundled {
+            Origin::Bundled
+        } else {
+            Origin::External
         };
-        assert_eq!(host.type_into(secret_ask(), &ctx).await, secret);
+        let opener = PluginHost::new("testkit", "0.4.0", &[], kernel.clone()).origin(origin);
+        let posted = if bundled {
+            SecretPosted::Refused(SecretRefusal::NoProcess)
+        } else {
+            SecretPosted::Unavailable
+        };
+        assert_eq!(
+            opener.questions().post_secret(secret_ask(), &ctx).await,
+            posted
+        );
         let error = if bundled {
             "entry not found"
         } else {
@@ -3550,7 +3571,7 @@ fn chat_names_are_cleaned_and_only_accepted_in_a_saved_main_agents_call_or_comma
 
 #[tokio::test]
 async fn questions_interface_needs_world_0_4_0_and_a_running_call() {
-    use wisp_plugin_api::questions::Posted;
+    use wisp_plugin_api::questions::{Posted, Prompt};
     use wisp_plugin_api::types::{Question, QuestionOption};
     let item = || {
         vec![Question {
@@ -3580,12 +3601,12 @@ async fn questions_interface_needs_world_0_4_0_and_a_running_call() {
         old.questions().post(item(), &ctx).await,
         Posted::Unavailable
     );
-    assert!(!old.questions().withdraw(&ctx).await);
+    assert!(!old.questions().withdraw(Prompt::Questions, &ctx).await);
     assert_eq!(
         current.questions().post(item(), &ctx).await,
         Posted::Unavailable
     );
-    assert!(!current.questions().withdraw(&ctx).await);
+    assert!(!current.questions().withdraw(Prompt::Questions, &ctx).await);
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let _call = open_with(&kernel, "call-q", "ask-user", None, UserChannel::new(tx));
     for render in [Render::Slot, Render::Start] {
@@ -3593,7 +3614,7 @@ async fn questions_interface_needs_world_0_4_0_and_a_running_call() {
             .scope(async {
                 (
                     current.questions().post(item(), &ctx).await,
-                    current.questions().withdraw(&ctx).await,
+                    current.questions().withdraw(Prompt::Questions, &ctx).await,
                 )
             })
             .await;
@@ -3604,20 +3625,22 @@ async fn questions_interface_needs_world_0_4_0_and_a_running_call() {
             panic!("expected Post");
         };
         let _ = reply.send(Posted::Open);
-        let Some(crate::call::user::AskRequest::Withdraw { reply }) = rx.recv().await else {
+        let Some(crate::call::user::AskRequest::Withdraw { prompt, reply }) = rx.recv().await
+        else {
             panic!("expected Withdraw");
         };
+        assert_eq!(prompt, Prompt::Secret);
         let _ = reply.send(true);
     });
     assert_eq!(current.questions().post(item(), &ctx).await, Posted::Open);
-    assert!(current.questions().withdraw(&ctx).await);
+    assert!(current.questions().withdraw(Prompt::Secret, &ctx).await);
     server.await.unwrap();
     kernel.close_call("call-q");
     assert_eq!(
         current.questions().post(item(), &ctx).await,
         Posted::Unavailable
     );
-    assert!(!current.questions().withdraw(&ctx).await);
+    assert!(!current.questions().withdraw(Prompt::Secret, &ctx).await);
 }
 
 #[tokio::test]

@@ -5,8 +5,9 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use wisp_protocol::{
     Answer, AttachRequestEnd, AttachmentRef, BackgroundReason, ExitStatus, Fact, FileSlice,
-    NotRunReason, ProcessEnd, Question, QuestionEnd, StopReason, TodoItem, TodoStatus, ToolAction,
-    ToolDisplay, ToolOutcome, ToolOutputView, ToolPurpose, ToolView, Typed, Verbs,
+    NotRunReason, ProcessEnd, Question, QuestionEnd, SecretRequestEnd, StopReason, TodoItem,
+    TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolOutputView, ToolPurpose, ToolView, Typed,
+    Verbs,
 };
 
 use super::{Detail, Pen, Show, copy, one_line};
@@ -157,6 +158,12 @@ impl Asked {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Boxed {
+    Open,
+    Ended(SecretRequestEnd),
+}
+
 struct SteppedIn {
     id: u32,
     reason: String,
@@ -228,6 +235,7 @@ pub(super) struct ToolCell {
     file_stale: bool,
     asked: Option<Box<Asked>>,
     stepped: Option<Box<SteppedIn>>,
+    boxed: Option<Boxed>,
     withdrawn: Option<Box<Withdrawn>>,
     interrupted: bool,
     todos: Vec<TodoItem>,
@@ -607,6 +615,7 @@ impl ToolCell {
             file_stale: false,
             asked: None,
             stepped: None,
+            boxed: None,
             withdrawn: None,
             interrupted: false,
             todos: Vec::new(),
@@ -634,6 +643,62 @@ impl ToolCell {
             typed: false,
             end: None,
         }));
+    }
+
+    pub(super) fn secret_asked(&mut self) {
+        self.boxed = Some(Boxed::Open);
+    }
+
+    pub(super) fn secret_closed(&mut self, how: SecretRequestEnd) {
+        if self.boxed.is_some() {
+            self.boxed = Some(Boxed::Ended(how));
+        }
+    }
+
+    fn secret_head(&self, boxed: Boxed, pen: &Pen) -> Head {
+        let g = &pen.glyphs;
+        let muted = Look::fg(Token::TextMuted);
+        let name = self.shown_target();
+        let head = |glyph: &str, glyph_look: Look, verb: &str, facts: Vec<Said>| Head {
+            glyph: glyph.to_owned(),
+            glyph_look,
+            title: title_spans(verb, &name, Look::fg(Token::Text)),
+            command: None,
+            extra: None,
+            facts,
+        };
+        match boxed {
+            Boxed::Open => head(
+                g.needs_you,
+                Look::fg(Token::Accent),
+                copy::ASKED_FOR,
+                vec![Said::state(copy::waiting_fact())],
+            ),
+            Boxed::Ended(SecretRequestEnd::Entered) => {
+                head(g.done, Look::fg(Token::Ok), copy::ENTERED, vec![])
+            }
+            Boxed::Ended(SecretRequestEnd::NotTyped) => head(
+                g.failed,
+                Look::fg(Token::Error),
+                copy::ASKED_FOR,
+                vec![Said::error(copy::NOT_TYPED)],
+            ),
+            Boxed::Ended(SecretRequestEnd::Withdrawn) => head(
+                g.stopped,
+                muted,
+                copy::ASKED_FOR,
+                vec![
+                    Said::state(copy::NOT_ANSWERED),
+                    Said::count(copy::ANSWER_WITHDRAWN),
+                ],
+            ),
+            Boxed::Ended(_) => head(
+                g.stopped,
+                muted,
+                copy::ASKED_FOR,
+                vec![Said::state(copy::NOT_ANSWERED)],
+            ),
+        }
     }
 
     pub(super) fn typed_in(&mut self) {
@@ -1264,6 +1329,12 @@ impl ToolCell {
                 head(g.done, Look::fg(Token::Ok), copy::ASKED, vec![])
             }
             Some(QuestionEnd::Stopped) if asked.late => not_answered(copy::ANSWER_CLOSED),
+            Some(QuestionEnd::Stopped) if self.completed() => head(
+                g.stopped,
+                Look::fg(Token::TextMuted),
+                copy::ASKED,
+                vec![Said::state(copy::NOT_ANSWERED)],
+            ),
             Some(QuestionEnd::Stopped) => not_answered(copy::ANSWER_STOPPED),
             Some(QuestionEnd::MessageInstead) => not_answered(copy::ANSWER_MESSAGE_INSTEAD),
             Some(QuestionEnd::Interrupted) => not_answered(copy::ANSWER_INTERRUPTED),
@@ -1287,6 +1358,12 @@ impl ToolCell {
             ),
             None => not_answered(copy::ANSWER_STOPPED),
         }
+    }
+
+    fn completed(&self) -> bool {
+        self.finish
+            .as_ref()
+            .is_some_and(|f| matches!(f.outcome, ToolOutcome::Completed { .. }))
     }
 
     fn asking(&self, asked: &Asked) -> bool {
@@ -1317,6 +1394,9 @@ impl ToolCell {
         }
         if let Some(stepped) = &self.stepped {
             return self.step_in_head(stepped, pen);
+        }
+        if let Some(boxed) = self.boxed {
+            return self.secret_head(boxed, pen);
         }
         let g = &pen.glyphs;
         let muted = Look::fg(Token::TextMuted);

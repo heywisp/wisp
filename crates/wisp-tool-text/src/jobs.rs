@@ -1,9 +1,10 @@
-use wisp_plugin_api::host::{JobEnd, StoppedBy};
+use wisp_plugin_api::host::{JobEnd, SecretRefusal, StoppedBy};
 use wisp_plugin_api::prompt::{Item, KeptJob, LostJob, RewoundJob};
 use wisp_plugin_api::types::ExitStatus;
 
 use crate::output::{INLINE_LIMIT, and_list, count, cut_chars, line_range, seconds};
 use crate::prompts::{NO_ONE_HERE, ONCE_A_SCREEN, REACH_ANOTHER_WAY, limit_words};
+use crate::question::{SECRET_TOOL, WITHDRAW_FIELD};
 
 pub const LIST_TARGET_CHARS: usize = 60;
 pub const SHOWN_LINE: usize = 1024;
@@ -75,10 +76,96 @@ pub fn no_process(id: impl std::fmt::Display) -> String {
     format!("there is no process {id}")
 }
 
-pub fn secret_unanswered() -> String {
+pub fn secret_unavailable() -> String {
     format!(
-        "Not entered: nobody entered the secret, so nothing was typed. Either no one could ({NO_ONE_HERE}), a message arrived first, or {} passed. {REACH_ANOTHER_WAY} {ONCE_A_SCREEN}",
+        "Not asked: no one can enter a secret here: {NO_ONE_HERE}. {REACH_ANOTHER_WAY} {ONCE_A_SCREEN}"
+    )
+}
+
+pub const SECRET_WITHDRAWN: &str =
+    "Withdrawn: the user no longer sees your box asking for a secret, and nothing was typed.";
+pub const SECRET_NOTHING_OPEN: &str = "Nothing to withdraw: no box of yours asking for a secret is open. If the user entered it, a message says so.";
+pub const SECRET_NOTHING_OPEN_MESSAGE: &str = "no secret box is open";
+
+fn secret_after(end_input: bool, past: bool) -> &'static str {
+    match (end_input, past) {
+        (true, true) => " and closed its input",
+        (true, false) => " and closes its input",
+        (false, true) => ", then pressed Enter",
+        (false, false) => ", then presses Enter",
+    }
+}
+
+pub fn secret_asked(name: &str, id: u32, end_input: bool) -> String {
+    format!(
+        "Asked. A box asking for \"{name}\" is open on the user's screen. Once they enter it, Wisp types it into process {id}{} and a later message tells you, never with the secret. Until then, go on with any work that doesn't need it, and end your turn when nothing is left. The box closes by itself after {}. If you no longer need it, withdraw it: call {SECRET_TOOL} with {WITHDRAW_FIELD} set to true.",
+        secret_after(end_input, false),
         limit_words()
+    )
+}
+
+pub fn secret_busy(open: Option<(&str, u32)>) -> String {
+    match open {
+        Some((name, id)) => format!(
+            "Not asked: your box asking for \"{name}\" for process {id} is still open. Withdraw it first ({SECRET_TOOL} with {WITHDRAW_FIELD} set to true), then ask again."
+        ),
+        None => "Not asked: another box or request is open on the user's screen. Ask again once it closes.".to_owned(),
+    }
+}
+
+pub fn secret_refused(refusal: SecretRefusal, id: u32) -> String {
+    match refusal {
+        SecretRefusal::NoProcess => format!("Not asked: {}.", no_process(id)),
+        SecretRefusal::Ended => format!("Not asked: process {id} has ended."),
+        SecretRefusal::ShowsInput => format!("Not typed: process {id}'s terminal would show what is typed, so the secret would land in its output. If it hasn't reached its prompt yet, wait for the prompt and call again; otherwise start the command again without tty so that it reads the secret from standard input."),
+        SecretRefusal::NoInput => format!("Not asked: process {id} takes no input. Start the command with run_in_background, which keeps its standard input open, and call again."),
+        SecretRefusal::Attached => format!("Not asked: the user is typing into process {id} themselves."),
+        SecretRefusal::TooLong => "Not typed: the secret is longer than one terminal line can take. Start the command again without tty so that it reads standard input.".to_owned(),
+    }
+}
+
+pub fn secret_not_typed(id: u32, refusal: Option<SecretRefusal>) -> String {
+    match refusal {
+        Some(refusal) => secret_refused(refusal, id),
+        None => format!(
+            "The secret could not be typed into process {id}: its input closed or the write stopped part-way. Check the process, and ask again if it still waits."
+        ),
+    }
+}
+
+pub fn secret_entered(name: &str, id: u32, end_input: bool) -> String {
+    format!(
+        "The user entered the secret \"{name}\" and Wisp typed it into process {id}{}. You were not shown it; check the process to see whether it was accepted.",
+        secret_after(end_input, true)
+    )
+}
+
+pub fn secret_closed(name: &str) -> String {
+    format!(
+        "Not entered: the user closed the box asking for \"{name}\", so nothing was typed. Don't wait for it; ask again if you still need it."
+    )
+}
+
+pub fn secret_process_ended(id: u32) -> String {
+    format!("Process {id} ended before the user entered the secret, so nothing was typed.")
+}
+
+pub fn secret_expired(id: u32) -> String {
+    format!(
+        "Not entered: nobody entered the secret for process {id} within {}, so the box closed and nothing was typed. {REACH_ANOTHER_WAY}",
+        limit_words()
+    )
+}
+
+pub fn secret_window_gone(id: u32) -> String {
+    format!(
+        "Not entered: the screen showing this chat closed, so the box for process {id} closed and nothing was typed. {ONCE_A_SCREEN}"
+    )
+}
+
+pub fn secret_interrupted(id: u32) -> String {
+    format!(
+        "Not entered: Wisp stopped while the box for process {id} was open, so nothing was typed. Ask again if the process still waits."
     )
 }
 

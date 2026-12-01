@@ -1,17 +1,12 @@
 use tokio::sync::{mpsc, oneshot};
-use wisp_plugin_api::questions::Posted;
+use wisp_plugin_api::host::SecretAsk;
+use wisp_plugin_api::questions::{Posted, Prompt, SecretPosted};
 use wisp_plugin_api::types as api;
 use wisp_protocol::{Answer, Ends, ImageData, Question, Secret, SecretDestination};
 
 #[derive(Debug, Clone, Default)]
 pub struct UserChannel {
     asks: Option<mpsc::Sender<AskRequest>>,
-}
-
-#[derive(Debug, Clone)]
-pub enum Goes {
-    Process(u32),
-    Server(SecretDestination),
 }
 
 #[derive(Debug)]
@@ -26,7 +21,7 @@ pub enum AskRequest {
         reply: oneshot::Sender<AskReply>,
     },
     Secret {
-        goes: Goes,
+        destination: SecretDestination,
         asked_by: Option<wisp_protocol::AskedBy>,
         name: String,
         reason: String,
@@ -40,7 +35,12 @@ pub enum AskRequest {
         questions: Vec<Question>,
         reply: oneshot::Sender<Posted>,
     },
+    PostSecret {
+        ask: SecretAsk,
+        reply: oneshot::Sender<SecretPosted>,
+    },
     Withdraw {
+        prompt: Prompt,
         reply: oneshot::Sender<bool>,
     },
 }
@@ -54,7 +54,6 @@ pub struct ScreenReport {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SecretReply {
     Entered(Secret),
-    ProcessEnded,
     Busy,
     Unavailable,
 }
@@ -76,7 +75,10 @@ impl AskRequest {
             Self::Post { reply, .. } => {
                 let _ = reply.send(Posted::Unavailable);
             }
-            Self::Withdraw { reply } => {
+            Self::PostSecret { reply, .. } => {
+                let _ = reply.send(SecretPosted::Unavailable);
+            }
+            Self::Withdraw { reply, .. } => {
                 let _ = reply.send(false);
             }
         }
@@ -145,8 +147,16 @@ impl UserChannel {
         .await
     }
 
-    pub async fn withdraw(&self) -> bool {
-        self.request(|reply| AskRequest::Withdraw { reply }, false)
+    pub async fn post_secret(&self, ask: SecretAsk) -> SecretPosted {
+        self.request(
+            |reply| AskRequest::PostSecret { ask, reply },
+            SecretPosted::Unavailable,
+        )
+        .await
+    }
+
+    pub async fn withdraw(&self, prompt: Prompt) -> bool {
+        self.request(|reply| AskRequest::Withdraw { prompt, reply }, false)
             .await
     }
 
@@ -160,7 +170,7 @@ impl UserChannel {
 
     pub async fn secret(
         &self,
-        goes: Goes,
+        destination: SecretDestination,
         asked_by: Option<wisp_protocol::AskedBy>,
         name: String,
         reason: String,
@@ -168,7 +178,7 @@ impl UserChannel {
     ) -> SecretReply {
         self.request(
             |reply| AskRequest::Secret {
-                goes,
+                destination,
                 asked_by,
                 name,
                 reason,

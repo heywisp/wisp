@@ -1000,12 +1000,18 @@ impl Status {
                     cx,
                 );
             }
-            AgentEvent::QuestionAsked { call_id, .. } => {
+            AgentEvent::QuestionAsked { call_id, .. }
+            | AgentEvent::SecretRequested {
+                call_id,
+                id: Some(_),
+                ..
+            } => {
                 let seen = self.started.contains(call_id).then_some(t);
                 let since = *self.questions.entry(call_id.clone()).or_insert(seen);
                 self.go(Phase::Asking { since }, t, cx);
             }
-            AgentEvent::QuestionClosed { call_id, .. } => {
+            AgentEvent::QuestionClosed { call_id, .. }
+            | AgentEvent::SecretRequestClosed { call_id, .. } => {
                 self.questions.remove(call_id);
                 if matches!(self.phase, Phase::Asking { .. }) {
                     if self.turn {

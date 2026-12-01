@@ -295,6 +295,33 @@ fn mirrors() -> Vec<Mirror> {
         ),
         cases!(
             Enum,
+            "questions",
+            "prompt",
+            questions::Prompt {
+                Questions,
+                Secret,
+                Attach
+            }
+        ),
+        fields!(
+            Record,
+            "questions",
+            "secret-open",
+            questions::SecretOpen { name, process }
+        ),
+        cases!(
+            Variant,
+            "questions",
+            "secret-posted",
+            questions::SecretPosted {
+                Open,
+                Busy,
+                Unavailable,
+                Refused
+            }
+        ),
+        cases!(
+            Enum,
             "manage",
             "action",
             manage::Action {
@@ -2722,7 +2749,8 @@ probe!(mcp_methods, impl Mcp {
 
 probe!(questions_methods, impl Questions {
     fn post<'a>(&'a self, _items: Vec<Question>, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::Posted> { ready(questions::Posted::Unavailable) }
-    fn withdraw<'a>(&'a self, _ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> { ready(false) }
+    fn post_secret<'a>(&'a self, _ask: SecretAsk, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::SecretPosted> { ready(questions::SecretPosted::Unavailable) }
+    fn withdraw<'a>(&'a self, _prompt: questions::Prompt, _ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> { ready(false) }
 });
 
 probe!(model_methods, impl Model {

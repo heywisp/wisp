@@ -1,15 +1,22 @@
 use std::fs;
 use std::path::Path;
 
+use tokio::sync::oneshot;
 use wisp_protocol::log::{LogRecord, no_images, rebuild_history};
-use wisp_protocol::{AgentPath, Ends, Fact, KEY_MAX, MailId, MailKind, Secret, SecretRequestEnd};
+use wisp_protocol::{
+    AgentPath, Answer, Ends, Fact, KEY_MAX, MailId, MailKind, Question, QuestionOption,
+    RewindPoint, Secret, SecretRequestEnd,
+};
 
 use super::attaching::{asking, background_terminal, logged, tool_text};
+use super::resumed::reopened;
 use super::*;
 use crate::agent::Mail;
 use crate::agent::question::ASK_LIMIT;
 use crate::agent::testing::{script, texts, thinking};
+use crate::agent::tool_tests::assert_extends;
 use crate::agent::view::Leaving;
+use crate::call::user::{AskReply, AskRequest, SecretReply};
 use crate::test_guard::has_ctty;
 
 const SECRET: &str = "hunter2-CANARY-0001";
@@ -31,6 +38,24 @@ fn asked(call_id: &str, show_start: u8) -> Step {
     )])
 }
 
+const PIPE: &str = "read -r x; echo got-${#x}; exec sleep 30";
+
+fn background_pipe(command: &str) -> Step {
+    uses(&[call(
+        "a",
+        "bash",
+        json!({"command": command, "run_in_background": true}),
+    )])
+}
+
+fn withdraw(call_id: &str) -> Step {
+    uses(&[call(call_id, "ask_secret", json!({"withdraw": true}))])
+}
+
+fn sent(h: &Harness) -> String {
+    format!("{:?}", h.requests().last())
+}
+
 fn answer(call_id: &str, value: &str) -> ClientCommand {
     ClientCommand::AnswerSecret {
         call_id: call_id.into(),
@@ -45,17 +70,30 @@ fn entering(commands: Vec<ClientCommand>) -> impl FnMut(&AgentEvent) -> Vec<Clie
     }
 }
 
+fn no_box_closed(events: &[AgentEvent]) -> bool {
+    !events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::SecretRequestClosed { .. }))
+}
+
+fn closing(how: SecretRequestEnd) -> impl Fn(&[AgentEvent]) -> bool {
+    move |events| {
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::SecretRequestClosed { how: h, .. } if *h == how))
+    }
+}
+
+fn answered(how: SecretRequestEnd) -> impl Fn(&[AgentEvent]) -> bool {
+    let ended = turns(1);
+    let shut = closing(how);
+    move |events| ended(events) && shut(events)
+}
+
 fn closed(events: &[AgentEvent], how: SecretRequestEnd) -> usize {
     position(
         events,
         |e| matches!(e, AgentEvent::SecretRequestClosed { call_id, how: h } if call_id == "b" && *h == how),
-    )
-}
-
-fn finished(events: &[AgentEvent]) -> usize {
-    position(
-        events,
-        |e| matches!(e, AgentEvent::ToolCallFinished { call_id, .. } if call_id == "b"),
     )
 }
 
@@ -77,10 +115,22 @@ async fn a_secret_request_leaves_no_trace_of_the_value() {
     let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
     let mut h = asking(
         "secret-no-trace",
-        vec![background_terminal(PROMPT), asked("b", 8), done("thanks")],
+        vec![
+            background_terminal(PROMPT),
+            asked("b", 8),
+            done("thanks"),
+            done("noted"),
+        ],
     );
     let react = entering(vec![answer("b", SECRET)]);
-    let events = h.drive(vec![steer("go")], react, turns(1), PATIENT).await;
+    let events = h
+        .drive(
+            vec![steer("go")],
+            react,
+            answered(SecretRequestEnd::Entered),
+            PATIENT,
+        )
+        .await;
     let requested = position(&events, |e| {
         matches!(
             e,
@@ -90,19 +140,17 @@ async fn a_secret_request_leaves_no_trace_of_the_value() {
         )
     });
     let entered = closed(&events, SecretRequestEnd::Entered);
-    assert!(
-        requested < entered && entered < finished(&events),
-        "{events:#?}"
-    );
+    assert!(requested < entered, "{events:#?}");
     let later = h.idle(Vec::new()).await;
     let typed = |e: &&AgentEvent| matches!(e, AgentEvent::ProcessOutput { text, .. } if text.contains("got-19"));
     assert!(events.iter().chain(&later).any(|e| typed(&e)), "{later:#?}");
     let events = [events, later].concat();
-    let last = tool_text(&h, "b");
+    let last = sent(&h);
     assert!(
         last.contains("typed it into process 1, then pressed Enter"),
         "{last}"
     );
+    assert!(tool_text(&h, "b").contains("Asked. A box asking for"));
     let every_event = format!("{events:?}{}", serde_json::to_string(&events).unwrap());
     let every_request = h
         .provider
@@ -115,7 +163,46 @@ async fn a_secret_request_leaves_no_trace_of_the_value() {
         assert!(!place.contains("CANARY"));
     }
     assert!(!logged(&h).contains("secret_request"));
+    assert!(logged(&h).contains("typed it into process 1, then pressed Enter"));
     assert!(!files_hold(&h._env.root, "CANARY"));
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn an_asked_secret_returns_at_once_and_the_typed_secret_comes_as_a_waking_letter() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = asking(
+        "secret-letter",
+        vec![
+            background_pipe(PIPE),
+            asked("b", 0),
+            done("asked"),
+            done("noted"),
+        ],
+    );
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    assert!(no_box_closed(&events), "{events:#?}");
+    let result = tool_text(&h, "b");
+    assert!(result.contains("Asked. A box asking for"), "{result}");
+    assert!(result.contains("The box closes by itself after 10 minutes."));
+    let later = h.idle(vec![answer("b", SECRET)]).await;
+    assert!(
+        closed(&later, SecretRequestEnd::Entered)
+            < position(&later, |e| matches!(e, AgentEvent::TurnStarted { .. })),
+        "{later:#?}"
+    );
+    assert_eq!(terminal(&later), 1, "{later:#?}");
+    let last = sent(&h);
+    assert!(
+        last.contains("typed it into process 1, then pressed Enter"),
+        "{last}"
+    );
+    assert!(!last.contains("CANARY"));
+    assert_extends(&h.provider.texts());
+    let output = pick!(&later, AgentEvent::ProcessOutput { text, .. } => text.clone()).concat();
+    assert!(output.contains("got-19"), "{output}");
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
@@ -138,6 +225,11 @@ async fn a_secret_echo_is_masked_in_tool_results_and_the_log() {
                 "process",
                 json!({"id": 1, "wait_ms": 10_000, "until": "trimmed="}),
             )]),
+            uses(&[call(
+                "c2",
+                "process",
+                json!({"id": 1, "wait_ms": 10_000, "until": "trimmed="}),
+            )]),
             uses(&[call("d", "process", json!({"id": 1, "signal": "kill"}))]),
             uses(&[call(
                 "e",
@@ -148,9 +240,16 @@ async fn a_secret_echo_is_masked_in_tool_results_and_the_log() {
         ],
     );
     let react = entering(vec![answer("b", secret)]);
-    let events = h.drive(vec![steer("go")], react, turns(1), PATIENT).await;
+    let events = h
+        .drive(
+            vec![steer("go")],
+            react,
+            answered(SecretRequestEnd::Entered),
+            PATIENT,
+        )
+        .await;
     closed(&events, SecretRequestEnd::Entered);
-    let result = tool_text(&h, "c");
+    let result = format!("{} {}", tool_text(&h, "c"), tool_text(&h, "c2"));
     assert!(result.contains("raw=<[redacted]>"), "{result}");
     assert!(result.contains("trimmed=<[redacted]>"), "{result}");
     assert!(
@@ -196,6 +295,11 @@ async fn a_short_typed_secret_masks_only_its_own_process() {
                 "process",
                 json!({"id": 1, "wait_ms": 10_000, "until": "echo="}),
             )]),
+            uses(&[call(
+                "c2",
+                "process",
+                json!({"id": 1, "wait_ms": 10_000, "until": "echo="}),
+            )]),
             uses(&[call("d", "bash", json!({"command": "printf CANARYabc"}))]),
             done("thanks"),
         ],
@@ -204,12 +308,12 @@ async fn a_short_typed_secret_masks_only_its_own_process() {
         .drive(
             vec![steer("go")],
             entering(vec![answer("b", secret)]),
-            turns(1),
+            answered(SecretRequestEnd::Entered),
             PATIENT,
         )
         .await;
     closed(&events, SecretRequestEnd::Entered);
-    let result = tool_text(&h, "c");
+    let result = format!("{} {}", tool_text(&h, "c"), tool_text(&h, "c2"));
     assert!(result.contains("echo=<[redacted]>"), "{result}");
     assert!(
         result.contains(wisp_tool_text::output::HELD_KEY_NOTE),
@@ -245,7 +349,12 @@ async fn a_bad_or_unasked_answer_is_refused_and_the_request_stays_open() {
     let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
     let mut h = asking(
         "secret-refused",
-        vec![background_terminal(ONE_LINE), asked("b", 0), done("thanks")],
+        vec![
+            background_terminal(ONE_LINE),
+            asked("b", 0),
+            done("thanks"),
+            done("noted"),
+        ],
     );
     let two_lines = format!("{SECRET}\nsecond");
     let react = entering(vec![
@@ -255,7 +364,14 @@ async fn a_bad_or_unasked_answer_is_refused_and_the_request_stays_open() {
         answer("b", "bell\u{7}CANARY"),
         answer("b", &format!("{SECRET}\n")),
     ]);
-    let events = h.drive(vec![steer("go")], react, turns(1), PATIENT).await;
+    let events = h
+        .drive(
+            vec![steer("go")],
+            react,
+            answered(SecretRequestEnd::Entered),
+            PATIENT,
+        )
+        .await;
     let held = crate::session::held();
     assert_eq!(held.scrub(&two_lines), two_lines);
     assert_eq!(held.scrub(SECRET), SECRET);
@@ -285,10 +401,6 @@ async fn a_bad_or_unasked_answer_is_refused_and_the_request_stays_open() {
         last_refusal < closed(&events, SecretRequestEnd::Entered),
         "{events:#?}"
     );
-    assert!(
-        tool_text(&h, "b").contains("typed it into process 1"),
-        "{events:#?}"
-    );
     let log = logged(&h);
     assert!(log.contains("secret for b refused") && !log.contains("CANARY"));
     let output = |events: &[AgentEvent]| {
@@ -305,6 +417,8 @@ async fn a_bad_or_unasked_answer_is_refused_and_the_request_stays_open() {
         "{said}"
     );
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+    let last = sent(&h);
+    assert!(last.contains("typed it into process 1"), "{last}");
 }
 
 #[tokio::test]
@@ -321,11 +435,12 @@ async fn a_stop_or_the_process_end_closes_a_secret_request() {
     let events = stopped
         .drive(vec![steer("go")], react, turns(1), PATIENT)
         .await;
+    closed(&events, SecretRequestEnd::Stopped);
+    assert_eq!(terminal(&events), 1, "{events:#?}");
     assert!(
-        closed(&events, SecretRequestEnd::Stopped) < finished(&events),
+        logged(&stopped).contains("the user closed the box asking for"),
         "{events:#?}"
     );
-    assert_eq!(terminal(&events), 1, "{events:#?}");
     stopped
         .idle(vec![ClientCommand::StopProcess { id: 1 }])
         .await;
@@ -335,13 +450,15 @@ async fn a_stop_or_the_process_end_closes_a_secret_request() {
         vec![background_terminal(ending), asked("b", 0), done("ok")],
     );
     let events = ended
-        .drive(vec![steer("go")], nothing, turns(1), PATIENT)
+        .drive(
+            vec![steer("go")],
+            nothing,
+            closing(SecretRequestEnd::ProcessEnded),
+            PATIENT,
+        )
         .await;
-    assert!(
-        closed(&events, SecretRequestEnd::ProcessEnded) < finished(&events),
-        "{events:#?}"
-    );
-    let said = tool_text(&ended, "b");
+    closed(&events, SecretRequestEnd::ProcessEnded);
+    let said = logged(&ended);
     assert!(
         said.contains("ended before the user entered the secret"),
         "{said}"
@@ -355,25 +472,114 @@ async fn a_stop_or_the_process_end_closes_a_secret_request() {
     );
 }
 
-const NOT_ENTERED: &str = "Not entered: nobody entered the secret";
+#[tokio::test]
+async fn a_secret_the_program_would_not_take_closes_the_box_not_typed_with_a_waking_letter() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let flag = std::env::temp_dir().join(format!("wisp-echo-back-{}", std::process::id()));
+    let echoing = format!(
+        "printf 'Password: '; stty -echo; while [ ! -e {} ]; do sleep 0.05; done; stty echo; echo flipped; exec sleep 30",
+        flag.display()
+    );
+    let mut h = asking(
+        "secret-not-typed",
+        vec![
+            background_terminal(&echoing),
+            asked("b", 0),
+            done("asked"),
+            done("noted"),
+        ],
+    );
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    assert!(no_box_closed(&events), "{events:#?}");
+    fs::write(&flag, "").unwrap();
+    let flipped = |seen: &[AgentEvent]| {
+        pick!(seen, AgentEvent::ProcessOutput { text, .. } => text.clone())
+            .concat()
+            .contains("flipped")
+    };
+    let back = h.drive(Vec::new(), nothing, flipped, PATIENT).await;
+    assert!(flipped(&back), "{back:#?}");
+    fs::remove_file(&flag).unwrap();
+    let later = h.idle(vec![answer("b", SECRET)]).await;
+    closed(&later, SecretRequestEnd::NotTyped);
+    assert_eq!(terminal(&later), 1, "{later:#?}");
+    let last = sent(&h);
+    assert!(
+        last.contains("Not typed: process 1's terminal would show"),
+        "{last}"
+    );
+    assert!(!logged(&h).contains("CANARY"));
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_takeover_keeps_the_box_open_and_the_snapshot_resends_it() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = asking(
+        "secret-takeover",
+        vec![
+            background_pipe(PIPE),
+            asked("b", 0),
+            done("asked"),
+            done("noted"),
+        ],
+    );
+    let takeover = |e: &AgentEvent| match e {
+        AgentEvent::SecretRequested { .. } => vec![
+            ClientCommand::WindowOpened,
+            ClientCommand::DescribeSession {
+                request: RequestId(9),
+            },
+        ],
+        _ => Vec::new(),
+    };
+    let described = |seen: &[AgentEvent]| {
+        turns(1)(seen)
+            && seen
+                .iter()
+                .any(|e| matches!(e, AgentEvent::SessionSnapshot { .. }))
+    };
+    let events = h
+        .drive(vec![steer("go")], takeover, described, PATIENT)
+        .await;
+    assert!(no_box_closed(&events), "{events:#?}");
+    let resent = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::SessionSnapshot { state, .. } => Some(state),
+            _ => None,
+        })
+        .flatten()
+        .any(|e| matches!(e, AgentEvent::SecretRequested { call_id, .. } if call_id == "b"));
+    assert!(resent, "{events:#?}");
+    let later = h.idle(vec![answer("b", SECRET)]).await;
+    closed(&later, SecretRequestEnd::Entered);
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
 
 async fn unanswered(
     name: &str,
     react: impl FnMut(&AgentEvent) -> Vec<ClientCommand>,
+    how: SecretRequestEnd,
     quiet: Duration,
-) -> Harness {
+) -> (Harness, Vec<AgentEvent>) {
     let mut h = asking(
         name,
-        vec![background_terminal(PROMPT), asked("b", 0), done("ok")],
+        vec![
+            background_terminal(PROMPT),
+            asked("b", 0),
+            done("ok"),
+            done("noted"),
+        ],
     );
-    let events = h.drive(vec![steer("go")], react, turns(1), quiet).await;
-    assert!(
-        closed(&events, SecretRequestEnd::Stopped) < finished(&events),
-        "{events:#?}"
-    );
-    let said = tool_text(&h, "b");
-    assert!(said.contains(NOT_ENTERED), "{said}");
-    h
+    let events = h.drive(vec![steer("go")], react, closing(how), quiet).await;
+    closed(&events, how);
+    (h, events)
 }
 
 #[tokio::test]
@@ -382,15 +588,37 @@ async fn a_message_or_a_report_or_a_lost_window_ends_a_secret_box() {
         return;
     }
     let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
-    let mut steered = unanswered("secret-steered", entering(vec![steer("hurry")]), PATIENT).await;
-    let last = format!("{:?}", steered.requests().last());
+    let mut steered = asking(
+        "secret-steered",
+        vec![
+            background_terminal(PROMPT),
+            asked("b", 0),
+            done("ok"),
+            done("noted"),
+        ],
+    );
+    let events = steered
+        .drive(
+            vec![steer("go")],
+            entering(vec![steer("hurry")]),
+            turns(1),
+            PATIENT,
+        )
+        .await;
+    assert!(no_box_closed(&events), "{events:#?}");
+    let last = sent(&steered);
     assert!(last.contains("hurry"), "{last}");
     steered
         .idle(vec![ClientCommand::StopProcess { id: 1 }])
         .await;
     let mut reported = asking(
         "secret-reported",
-        vec![background_terminal(PROMPT), asked("b", 0), done("ok")],
+        vec![
+            background_terminal(PROMPT),
+            asked("b", 0),
+            done("ok"),
+            done("noted"),
+        ],
     );
     let (mail, to) = (reported.agent.mail_sender(), reported.agent.path());
     let react = move |e: &AgentEvent| {
@@ -409,23 +637,26 @@ async fn a_message_or_a_report_or_a_lost_window_ends_a_secret_box() {
         Vec::new()
     };
     let events = reported
-        .drive(vec![steer("go")], react, turns(1), PATIENT)
+        .drive(vec![steer("go")], react, turns(2), PATIENT)
         .await;
-    assert!(
-        closed(&events, SecretRequestEnd::Stopped) < finished(&events),
-        "{events:#?}"
-    );
-    let last = format!("{:?}", reported.requests().last());
+    assert!(no_box_closed(&events), "{events:#?}");
+    let last = sent(&reported);
     assert!(last.contains("the build finished"), "{last}");
     reported
         .idle(vec![ClientCommand::StopProcess { id: 1 }])
         .await;
-    let mut gone = unanswered(
+    let (mut gone, _) = unanswered(
         "secret-window-gone",
         entering(vec![ClientCommand::WindowGone]),
+        SecretRequestEnd::WindowGone,
         PATIENT,
     )
     .await;
+    let said = logged(&gone);
+    assert!(
+        said.contains("the screen showing this chat closed"),
+        "{said}"
+    );
     gone.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
@@ -436,8 +667,236 @@ async fn an_unanswered_secret_box_closes_at_the_time_limit() {
     }
     let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
     let start = tokio::time::Instant::now();
-    let mut h = unanswered("secret-time", nothing, ASK_LIMIT * 2).await;
+    let (mut h, seen) = unanswered(
+        "secret-time",
+        nothing,
+        SecretRequestEnd::Expired,
+        ASK_LIMIT * 2,
+    )
+    .await;
     assert!(start.elapsed() >= ASK_LIMIT, "{:?}", start.elapsed());
+    let later = [seen, h.idle(Vec::new()).await].concat();
+    assert_eq!(terminal(&later), 2, "{later:#?}");
+    let last = sent(&h);
+    assert!(
+        last.contains("nobody entered the secret for process 1 within 10 minutes"),
+        "{last}"
+    );
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_secret_box_closes_at_the_time_limit_during_a_retry_wait() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = asking(
+        "secret-time-retry",
+        vec![
+            background_pipe(PIPE),
+            asked("b", 0),
+            turned_away(),
+            turned_away(),
+            turned_away(),
+            done("ok"),
+            done("noted"),
+        ],
+    );
+    h.agent.retry = crate::agent::retry::RetryPolicy {
+        step_retries: Some(5),
+        base_delay: Duration::from_secs(200),
+        jitter: || 0.0,
+        busy_window: Some(Duration::ZERO),
+        ..crate::agent::retry::RetryPolicy::default()
+    };
+    let start = tokio::time::Instant::now();
+    let events = h
+        .drive(
+            vec![steer("go")],
+            nothing,
+            closing(SecretRequestEnd::Expired),
+            ASK_LIMIT * 4,
+        )
+        .await;
+    closed(&events, SecretRequestEnd::Expired);
+    let elapsed = start.elapsed();
+    assert!(
+        (ASK_LIMIT..ASK_LIMIT + Duration::from_secs(60)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Retrying { .. })),
+        "{events:#?}"
+    );
+    assert_eq!(terminal(&events), 0, "{events:#?}");
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+fn form() -> Vec<Question> {
+    let option = |label: &str| QuestionOption {
+        label: label.into(),
+        description: String::new(),
+    };
+    vec![Question {
+        header: "Plan".into(),
+        question: "Which plan should go ahead?".into(),
+        options: vec![option("Keep"), option("Change")],
+        multi_select: false,
+        source: None,
+    }]
+}
+
+#[tokio::test]
+async fn a_second_box_is_busy_withdraw_closes_the_first_without_a_letter_and_a_form_still_opens() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = asking(
+        "secret-busy",
+        vec![
+            background_pipe(PIPE),
+            asked("b", 0),
+            asked("c", 0),
+            withdraw("d"),
+            withdraw("w"),
+            asked("e", 0),
+            done("ok"),
+        ],
+    );
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    let busy = tool_text(&h, "c");
+    assert!(busy.contains("for process 1 is still open"), "{busy}");
+    assert!(tool_text(&h, "d").contains(wisp_tool_text::jobs::SECRET_WITHDRAWN));
+    assert!(tool_text(&h, "w").contains(wisp_tool_text::jobs::SECRET_NOTHING_OPEN));
+    assert!(tool_text(&h, "e").contains("Asked. A box asking for"));
+    let withdrawn = position(&events, |e| {
+        matches!(
+            e,
+            AgentEvent::SecretRequestClosed { call_id, how: SecretRequestEnd::Withdrawn } if call_id == "b"
+        )
+    });
+    let reopened_at = position(
+        &events,
+        |e| matches!(e, AgentEvent::SecretRequested { call_id, .. } if call_id == "e"),
+    );
+    assert!(withdrawn < reopened_at, "{events:#?}");
+    assert!(!logged(&h).contains("wisp-question-"));
+    let (shown, mut seen) = mpsc::channel(16);
+    let (reply, mut waiting) = oneshot::channel();
+    let questions = form();
+    h.agent
+        .open_request("f", AskRequest::Questions { questions, reply }, &shown)
+        .await;
+    let opened: Vec<AgentEvent> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
+    assert!(
+        opened
+            .iter()
+            .any(|e| matches!(e, AgentEvent::QuestionAsked { call_id, .. } if call_id == "f")),
+        "{opened:#?}"
+    );
+    assert!(waiting.try_recv().is_err());
+    let (reply, server) = oneshot::channel();
+    let request = AskRequest::Secret {
+        destination: wisp_protocol::SecretDestination {
+            server: "srv".into(),
+            command: None,
+        },
+        asked_by: None,
+        name: "KEY".into(),
+        reason: "to connect".into(),
+        show: Ends::default(),
+        reply,
+    };
+    h.agent.open_request("g", request, &shown).await;
+    assert_eq!(server.await.unwrap(), SecretReply::Busy);
+    h.agent.stop_requests(&shown).await;
+    assert_eq!(waiting.await.ok(), None::<AskReply>);
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_quit_with_a_box_open_delivers_its_letter_once_after_resume() {
+    if !have_bash() {
+        return;
+    }
+    let tools = job_tools().with_entries([crate::tool::testkit::ask_user()]);
+    let ask = |id: &str| uses(&[call(id, "ask_user", crate::agent::tests::question())]);
+    let mut h = jobs_with(
+        "secret-quit",
+        vec![
+            background_pipe(PIPE),
+            ask("q1"),
+            asked("b", 0),
+            done("asked"),
+            done("noted"),
+        ],
+        true,
+        tools,
+        GRACE,
+    );
+    h.agent = h.agent.with_user_input(true);
+    let first = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    assert!(no_box_closed(&first), "{first:#?}");
+    let command = ClientCommand::Answer {
+        call_id: "q1".into(),
+        answers: vec![Answer::choose(0)],
+    };
+    h.drive(vec![command], nothing, turns(2), PATIENT).await;
+    let (events, mut shown) = mpsc::channel(16);
+    h.agent.window_left(&events, Leaving::Ending).await;
+    let told: Vec<AgentEvent> = std::iter::from_fn(|| shown.try_recv().ok()).collect();
+    let ended = pick!(&told, AgentEvent::SecretRequestClosed { how, .. } => *how);
+    assert_eq!(ended, [SecretRequestEnd::Interrupted]);
+    let saved = records(&h.store);
+    let mut back = reopened(
+        "secret-quit-back",
+        vec![done("got-it"), done("second")],
+        &saved,
+    );
+    back.run(vec![steer("hello")], 1).await;
+    back.run(vec![steer("later")], 1).await;
+    let letter = "Wisp stopped while the box for process 1 was open";
+    let seen: Vec<usize> = back
+        .requests()
+        .iter()
+        .map(|messages| format!("{messages:?}").matches(letter).count())
+        .collect();
+    assert_eq!(seen, [1, 1], "the letter is in the history once, not again");
+}
+
+#[tokio::test]
+async fn a_rewind_past_ask_secret_withdraws_its_box() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = asking(
+        "secret-rewind",
+        vec![
+            background_pipe(PIPE),
+            done("one"),
+            asked("b", 0),
+            done("asked"),
+            done("again"),
+        ],
+    );
+    h.run(vec![steer("first")], 1).await;
+    let events = h.run(vec![steer("second")], 1).await;
+    assert!(no_box_closed(&events), "{events:#?}");
+    let back = h
+        .drive(
+            vec![ClientCommand::Rewind {
+                to: RewindPoint::Turn { turn: 2 },
+                request: RequestId(1),
+            }],
+            nothing,
+            |seen| seen.iter().any(|e| matches!(e, AgentEvent::Rewound { .. })),
+            PATIENT,
+        )
+        .await;
+    closed(&back, SecretRequestEnd::Withdrawn);
+    assert!(!logged(&h).contains("wisp-question-"));
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 

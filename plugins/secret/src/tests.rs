@@ -1,9 +1,11 @@
 use futures::executor::block_on;
+use wisp_plugin_api::host::SecretRefusal;
 use wisp_plugin_api::kept_secrets::{
     KeepCommand, KeepEnd, KeepRefusal, KeepSource, Kept, Ran, SeenEnds,
 };
 use wisp_plugin_api::manifest::{Capability, Manifest, Origin, Platform};
-use wisp_plugin_api::types::{Completed, ExitStatus};
+use wisp_plugin_api::questions::SecretOpen;
+use wisp_plugin_api::types::{Completed, ExitStatus, Fact};
 use wisp_plugin_testkit::host::{FakeCall, FakeHost};
 use wisp_tool_text::question::SECRET_CAPABILITY;
 
@@ -20,9 +22,9 @@ fn input() -> Value {
     })
 }
 
-fn plugin(end: SecretEnd) -> (AskSecret, wisp_plugin_testkit::host::SecretCalls) {
+fn plugin(posted: SecretPosted) -> (AskSecret, wisp_plugin_testkit::host::SecretCalls) {
     let host = FakeHost {
-        secret_end: Some(end),
+        secret_posted: Some(posted),
         ..FakeHost::default()
     };
     let asked = host.secret_asked.clone();
@@ -30,7 +32,12 @@ fn plugin(end: SecretEnd) -> (AskSecret, wisp_plugin_testkit::host::SecretCalls)
 }
 
 fn refusal(input: &Value) -> Option<String> {
-    block_on(plugin(SecretEnd::Typed).0.prepare(NAME, &input.to_string())).err()
+    block_on(
+        plugin(SecretPosted::Open)
+            .0
+            .prepare(NAME, &input.to_string()),
+    )
+    .err()
 }
 
 #[test]
@@ -61,7 +68,7 @@ fn the_metadata_asks_the_user_ends_the_reply_and_has_no_time_limit() {
     assert!(!meta.parallel_safe && !meta.saves_output && !meta.reports_jobs);
     assert_eq!(meta.timeouts.max_ms, None);
     assert_eq!(
-        block_on(plugin(SecretEnd::Typed).0.time_limit_ms(NAME, "{}")),
+        block_on(plugin(SecretPosted::Open).0.time_limit_ms(NAME, "{}")),
         None
     );
     assert_eq!(meta.writing.as_deref(), Some("a secret request"));
@@ -76,7 +83,7 @@ fn the_tool_has_no_field_for_the_value_and_the_show_limit_is_one_constant() {
     let mut fields = FIELDS.to_vec();
     fields.sort_unstable();
     assert_eq!(names, fields);
-    assert_eq!(schema["required"], json!(["name", "process", "reason"]));
+    assert_eq!(schema.get("required"), None);
     assert_eq!(schema["additionalProperties"], json!(false));
     for field in ["show_start", "show_end"] {
         assert_eq!(properties[field]["maximum"], json!(SHOW_MAX));
@@ -94,23 +101,53 @@ fn the_tool_has_no_field_for_the_value_and_the_show_limit_is_one_constant() {
 fn a_call_is_parsed_into_the_ask_and_the_defaults_are_zero_and_false() {
     assert_eq!(
         parse(&input()),
-        Ok(SecretAsk {
+        Ok(Call::Ask(SecretAsk {
             process: 4,
             name: "deploy token".into(),
             reason: "To add it to Wisp as the account work.".into(),
             end_input: true,
             show_start: 8,
             show_end: 4,
-        })
+        }))
     );
     let bare = json!({"process": 1, "name": "sudo password", "reason": "To run apt."});
-    let parsed = parse(&bare).unwrap();
+    let Ok(Call::Ask(parsed)) = parse(&bare) else {
+        panic!("not an ask")
+    };
     assert_eq!(
         (parsed.end_input, parsed.show_start, parsed.show_end),
         (false, 0, 0)
     );
     let edge = json!({"process": 1, "name": "n", "reason": "r", "show_start": 16, "show_end": 0});
-    assert_eq!(parse(&edge).map(|ask| ask.show_start), Ok(16));
+    assert!(matches!(parse(&edge), Ok(Call::Ask(ask)) if ask.show_start == 16));
+}
+
+#[test]
+fn withdraw_stands_alone_and_is_the_other_form_of_the_call() {
+    assert_eq!(parse(&json!({"withdraw": true})), Ok(Call::Withdraw));
+    let both = {
+        let mut call = input();
+        call["withdraw"] = json!(true);
+        call
+    };
+    assert_eq!(
+        refusal(&both),
+        Some("give `withdraw` with no other field, or leave it out to ask".to_owned())
+    );
+    assert_eq!(
+        refusal(&json!({"withdraw": false})),
+        Some("`withdraw` must be true; leave it out to ask".to_owned())
+    );
+    assert!(refusal(&json!({})).is_some());
+    let prepared = block_on(
+        plugin(SecretPosted::Open)
+            .0
+            .prepare(NAME, &json!({"withdraw": true}).to_string()),
+    );
+    assert_eq!(
+        prepared.unwrap().display(),
+        withdraw_display(NAME, "the box")
+    );
 }
 
 #[test]
@@ -166,7 +203,7 @@ fn a_bad_field_refuses_the_call_before_anyone_is_asked() {
     assert!(refusal(&missing).is_some());
     assert!(refusal(&json!([1])).is_some());
     assert_eq!(
-        block_on(plugin(SecretEnd::Typed).0.prepare(NAME, "{")).err(),
+        block_on(plugin(SecretPosted::Open).0.prepare(NAME, "{")).err(),
         Some("input is not JSON: EOF while parsing an object at line 1 column 1".to_owned())
     );
     let full_name = "n".repeat(NAME_CHARS);
@@ -176,9 +213,9 @@ fn a_bad_field_refuses_the_call_before_anyone_is_asked() {
 }
 
 #[test]
-fn the_row_asks_for_the_name_and_reads_entered_when_it_is_done() {
+fn the_row_asks_for_the_name_and_reads_asked_for_when_it_is_done() {
     let prepared = block_on(
-        plugin(SecretEnd::Typed)
+        plugin(SecretPosted::Open)
             .0
             .prepare(NAME, &input().to_string()),
     );
@@ -188,7 +225,7 @@ fn the_row_asks_for_the_name_and_reads_entered_when_it_is_done() {
             action: Action::Other("ask_secret".into()),
             verbs: Some(Verbs {
                 doing: "Asking for".into(),
-                done: "Entered".into(),
+                done: "Asked for".into(),
                 failed: "couldn't ask".into(),
             }),
             target: "deploy token".into(),
@@ -199,8 +236,8 @@ fn the_row_asks_for_the_name_and_reads_entered_when_it_is_done() {
     );
 }
 
-fn result_of(end: SecretEnd, end_input: bool) -> ToolRun {
-    let (plugin, _) = plugin(end);
+fn result_of(posted: SecretPosted, end_input: bool) -> ToolRun {
+    let (plugin, _) = plugin(posted);
     let mut call = input();
     call["end_input"] = json!(end_input);
     call["process"] = json!(7);
@@ -209,7 +246,7 @@ fn result_of(end: SecretEnd, end_input: bool) -> ToolRun {
 }
 
 #[test]
-fn each_end_has_its_own_sentence_and_outcome() {
+fn each_posting_has_its_own_sentence_and_outcome() {
     let failed = |sentence: &str| {
         (
             Outcome::Failed(Failure {
@@ -219,82 +256,81 @@ fn each_end_has_its_own_sentence_and_outcome() {
             sentence.to_owned(),
         )
     };
+    let open = SecretOpen {
+        name: "sudo password".to_owned(),
+        process: 3,
+    };
     let cases = [
         (
-            SecretEnd::ProcessEnded,
-            failed("Process 7 ended before the user entered the secret, so nothing was typed."),
+            SecretPosted::Unavailable,
+            failed(&jobs::secret_unavailable()),
         ),
-        (SecretEnd::Unavailable, failed(&jobs::secret_unanswered())),
         (
-            SecretEnd::Refused(SecretRefusal::NoProcess),
+            SecretPosted::Busy(Some(open)),
+            failed(
+                "Not asked: your box asking for \"sudo password\" for process 3 is still open. Withdraw it first (ask_secret with withdraw set to true), then ask again.",
+            ),
+        ),
+        (
+            SecretPosted::Busy(None),
+            failed(
+                "Not asked: another box or request is open on the user's screen. Ask again once it closes.",
+            ),
+        ),
+        (
+            SecretPosted::Refused(SecretRefusal::NoProcess),
             failed(&format!("Not asked: {}.", jobs::no_process(7))),
         ),
         (
-            SecretEnd::Refused(SecretRefusal::Ended),
+            SecretPosted::Refused(SecretRefusal::Ended),
             failed("Not asked: process 7 has ended."),
         ),
         (
-            SecretEnd::Refused(SecretRefusal::ShowsInput),
+            SecretPosted::Refused(SecretRefusal::ShowsInput),
             failed(
                 "Not typed: process 7's terminal would show what is typed, so the secret would land in its output. If it hasn't reached its prompt yet, wait for the prompt and call again; otherwise start the command again without tty so that it reads the secret from standard input.",
             ),
         ),
         (
-            SecretEnd::Refused(SecretRefusal::NoInput),
+            SecretPosted::Refused(SecretRefusal::NoInput),
             failed(
                 "Not asked: process 7 takes no input. Start the command with run_in_background, which keeps its standard input open, and call again.",
             ),
         ),
         (
-            SecretEnd::Refused(SecretRefusal::Attached),
+            SecretPosted::Refused(SecretRefusal::Attached),
             failed("Not asked: the user is typing into process 7 themselves."),
         ),
         (
-            SecretEnd::Refused(SecretRefusal::TooLong),
+            SecretPosted::Refused(SecretRefusal::TooLong),
             failed(
                 "Not typed: the secret is longer than one terminal line can take. Start the command again without tty so that it reads standard input.",
             ),
         ),
-        (
-            SecretEnd::Failed,
-            failed(
-                "The secret could not be typed into process 7: its input closed or the write stopped part-way. Check the process, and ask again if it still waits.",
-            ),
-        ),
     ];
-    for (end, (outcome, sentence)) in cases {
-        let run = result_of(end, true);
-        assert_eq!(run.outcome, outcome, "{end:?}");
-        assert_eq!(run.result.as_deref(), Some(sentence.as_str()), "{end:?}");
-        assert!(run.facts.is_empty(), "{end:?}");
+    for (posted, (outcome, sentence)) in cases {
+        let run = result_of(posted.clone(), true);
+        assert_eq!(run.outcome, outcome, "{posted:?}");
+        assert_eq!(run.result.as_deref(), Some(sentence.as_str()), "{posted:?}");
+        assert!(run.facts.is_empty(), "{posted:?}");
     }
-    let stopped = result_of(SecretEnd::Stopped, true);
-    assert_eq!(stopped.outcome, Outcome::Cancelled);
-    assert_eq!(
-        stopped.result.as_deref(),
-        Some("Not entered: the user stopped the turn while the secret box was open.")
-    );
-    assert!(stopped.facts.is_empty());
 }
 
 #[test]
-fn a_typed_secret_says_how_it_ended_and_the_process_is_the_rows_fact() {
-    let enter = result_of(SecretEnd::Typed, false);
+fn an_open_box_returns_at_once_and_says_when_the_secret_will_be_typed() {
+    let enter = result_of(SecretPosted::Open, false);
     assert_eq!(
         enter.result.as_deref(),
         Some(
-            "The user entered the secret and Wisp typed it into process 7, then pressed Enter. You were not shown it; check the process to see whether it was accepted."
+            "Asked. A box asking for \"deploy token\" is open on the user's screen. Once they enter it, Wisp types it into process 7, then presses Enter and a later message tells you, never with the secret. Until then, go on with any work that doesn't need it, and end your turn when nothing is left. The box closes by itself after 10 minutes. If you no longer need it, withdraw it: call ask_secret with withdraw set to true."
         )
     );
-    let closed = result_of(SecretEnd::Typed, true);
-    assert_eq!(
-        closed.result.as_deref(),
-        Some(
-            "The user entered the secret and Wisp typed it into process 7 and closed its input. You were not shown it; check the process to see whether it was accepted."
-        )
-    );
+    let closed = result_of(SecretPosted::Open, true);
+    assert!(closed.result.as_deref().is_some_and(|text| {
+        text.contains("into process 7 and closes its input and a later message")
+    }));
     for run in [enter, closed] {
-        assert_eq!(run.facts, [Fact::Process(7)]);
+        assert!(run.facts.is_empty());
         assert_eq!(
             run.outcome,
             Outcome::Completed(wisp_plugin_api::types::Completed {
@@ -307,7 +343,7 @@ fn a_typed_secret_says_how_it_ended_and_the_process_is_the_rows_fact() {
 
 #[test]
 fn the_host_is_asked_once_with_the_ask_as_the_model_gave_it() {
-    let (plugin, asked) = plugin(SecretEnd::Typed);
+    let (plugin, asked) = plugin(SecretPosted::Open);
     let prepared = block_on(plugin.prepare(NAME, &input().to_string())).unwrap();
     let call = FakeCall {
         id: "toolu_07".into(),
@@ -329,6 +365,48 @@ fn the_host_is_asked_once_with_the_ask_as_the_model_gave_it() {
             }
         )]
     );
+}
+
+#[test]
+fn a_withdraw_asks_the_host_for_the_secret_box_and_says_whether_one_was_open() {
+    for (reply, outcome, result) in [
+        (
+            true,
+            Outcome::Completed(Completed {
+                is_error: false,
+                exit: None,
+            }),
+            jobs::SECRET_WITHDRAWN,
+        ),
+        (
+            false,
+            Outcome::Failed(Failure {
+                message: jobs::SECRET_NOTHING_OPEN_MESSAGE.to_owned(),
+                before_start: false,
+            }),
+            jobs::SECRET_NOTHING_OPEN,
+        ),
+    ] {
+        let host = FakeHost {
+            withdraw_reply: reply,
+            ..FakeHost::default()
+        };
+        let seen = host.withdraw_calls.clone();
+        let plugin = AskSecret::new(Arc::new(host));
+        let prepared =
+            block_on(plugin.prepare(NAME, &json!({"withdraw": true}).to_string())).unwrap();
+        let call = FakeCall {
+            id: "toolu_08".into(),
+            ..FakeCall::default()
+        };
+        let run = block_on(plugin.run(prepared, &call));
+        assert_eq!(run.outcome, outcome);
+        assert_eq!(run.result.as_deref(), Some(result));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("toolu_08".to_owned(), Prompt::Secret)]
+        );
+    }
 }
 
 fn keeper(end: KeepEnd, names: &[&str]) -> (AskSecret, wisp_plugin_testkit::host::KeepCalls) {

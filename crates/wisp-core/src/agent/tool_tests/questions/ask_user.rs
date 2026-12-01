@@ -6,11 +6,13 @@ use super::*;
 use crate::agent::mail::Mail;
 use crate::agent::tests::question;
 use crate::agent::view::Leaving;
-use crate::call::user::{AskReply, AskRequest, Goes, SecretReply};
+use crate::call::user::{AskReply, AskRequest, SecretReply};
 use crate::provider::reply_text;
 use crate::test_guard::{until_event, until_turn_end};
 use crate::tool::ToolEntry;
 use crate::tool::question;
+use wisp_plugin_api::host::SecretAsk;
+use wisp_plugin_api::questions::SecretPosted;
 use wisp_plugin_ask_user as ask_user;
 
 const KEEP: &str = "The user answered:\n\n1. [Plan] Which plan should go ahead?\n   Keep the plan";
@@ -1240,7 +1242,10 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
     agent.window_left(&shown, Leaving::Closed).await;
     let (reply, secret) = oneshot::channel();
     let request = AskRequest::Secret {
-        goes: Goes::Process(1),
+        destination: wisp_protocol::SecretDestination {
+            server: "srv".into(),
+            command: None,
+        },
         asked_by: None,
         name: "pw".into(),
         reason: "to run it".into(),
@@ -1249,6 +1254,19 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
     };
     agent.open_request("s", request, &shown).await;
     assert_eq!(secret.await.unwrap(), SecretReply::Unavailable);
+    let (reply, posted) = oneshot::channel();
+    let ask = SecretAsk {
+        process: 1,
+        name: "pw".into(),
+        reason: "to run it".into(),
+        end_input: false,
+        show_start: 0,
+        show_end: 0,
+    };
+    agent
+        .open_request("p", AskRequest::PostSecret { ask, reply }, &shown)
+        .await;
+    assert_eq!(posted.await.unwrap(), SecretPosted::Unavailable);
     let (reply, attach) = oneshot::channel();
     let request = AskRequest::Attach {
         id: 1,
@@ -1339,13 +1357,13 @@ async fn invalid_ask_user_input_never_opens_a_card_and_still_holds_back_later_ca
         ),
         (
             json!({"withdraw": false}),
-            "`withdraw` must be true; to ask, give `questions` instead",
+            "`withdraw` must be true; leave it out to ask",
         ),
         (
             json!({"questions": [{"header": "H", "question": "Q?", "options": [
                 {"label": "A", "description": ""}, {"label": "B", "description": ""}
             ]}], "withdraw": true}),
-            "give either questions or withdraw, not both",
+            "give `withdraw` with no other field, or leave it out to ask",
         ),
     ];
     for (bad, message) in cases {

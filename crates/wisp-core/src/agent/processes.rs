@@ -979,8 +979,8 @@ impl Agent {
                     } else if self.attach_requested() == Some(id) {
                         self.close_attach(AttachRequestEnd::ProcessEnded, false, events)
                             .await;
-                    } else if self.secret_requested() == Some(id) {
-                        self.close_secret(SecretRequestEnd::ProcessEnded, None, events)
+                    } else if self.boxed_process() == Some(id) {
+                        self.close_box(SecretRequestEnd::ProcessEnded, None, events)
                             .await;
                     }
                 }

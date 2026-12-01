@@ -18,6 +18,7 @@ use wisp_plugin_api::instructions::{Change, Diagnostic, InstructionsReport, Load
 use wisp_plugin_api::kept_secrets::{KeepEnd, KeepSource, KeptSecrets};
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage};
 use wisp_plugin_api::prompt::{EnvironmentFacts, JobNews, News, WorkspaceFacts};
+use wisp_plugin_api::questions::{Prompt, SecretPosted};
 use wisp_plugin_api::secret_check::{SecretCheck, Verdict};
 use wisp_plugin_api::tree::{
     Activity, Agent, AgentNode, AgentState, AgentStates, AgentTree, Identity, ShownState,
@@ -108,6 +109,7 @@ pub struct FakeHost {
     pub states: Vec<ShownState>,
     pub screen_report: Option<ScreenReport>,
     pub secret_end: Option<SecretEnd>,
+    pub secret_posted: Option<SecretPosted>,
     pub secret_asked: SecretCalls,
     pub kept_end: Option<KeepEnd>,
     pub kept_names: Vec<String>,
@@ -136,7 +138,7 @@ pub struct FakeHost {
     pub rename_reply: Option<Result<String, String>>,
     pub posted_questions: PostedCalls,
     pub post_reply: Option<wisp_plugin_api::questions::Posted>,
-    pub withdraw_calls: Arc<Mutex<Vec<String>>>,
+    pub withdraw_calls: Arc<Mutex<Vec<(String, Prompt)>>>,
     pub withdraw_reply: bool,
 }
 
@@ -755,11 +757,26 @@ impl wisp_plugin_api::questions::Questions for FakeHost {
         Box::pin(std::future::ready(reply))
     }
 
-    fn withdraw<'a>(&'a self, ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> {
+    fn post_secret<'a>(
+        &'a self,
+        ask: SecretAsk,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, SecretPosted> {
+        self.secret_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((ctx.id(), ask));
+        let reply = self.secret_posted.clone();
+        Box::pin(std::future::ready(
+            reply.unwrap_or(SecretPosted::Unavailable),
+        ))
+    }
+
+    fn withdraw<'a>(&'a self, prompt: Prompt, ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> {
         self.withdraw_calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(ctx.id());
+            .push((ctx.id(), prompt));
         Box::pin(std::future::ready(self.withdraw_reply))
     }
 }

@@ -183,6 +183,12 @@ fn two_agents_numbers_stay_apart_in_tree_order() {
     p.apply(&w, &turn_ended, SECOND);
     assert!(p.request().is_some());
     p.apply(&root(), &turn_ended, SECOND);
+    assert!(p.request().is_some());
+    let closed = AgentEvent::AttachRequestClosed {
+        call_id: "toolu_3".into(),
+        how: wisp_protocol::AttachRequestEnd::Stopped,
+    };
+    p.apply(&root(), &closed, SECOND);
     assert!(p.request().is_none());
 }
 

@@ -120,7 +120,7 @@ pub use inbox::{MAX_WAITING, SEEN_IDS};
 pub use mail::{MAX_MAIL_PER_SENDER, Mail, MailRefused, MailSender, NOT_YOURS, render_mail};
 use native::SearchRefusal;
 pub use processes::{MAX_ATTACH_INPUT, STOP_MARGIN, WAKE_SETTLE};
-use question::{OpenAttach, OpenQuestion, OpenReport, OpenSecret, Posted};
+use question::{OpenAttach, OpenQuestion, OpenReport, OpenSecret, Posted, ProcessBox};
 use queue::{CommandQueue, Queued};
 pub use queue::{NO_HOST, QUIT_MARGIN, SWITCH_FIRST};
 pub use repair::{FINISHED_MESSAGE, INTERRUPTED_MESSAGE, ReturnedImage, ReturnedInput};
@@ -1052,6 +1052,7 @@ pub struct Agent {
     screen_report: Option<OpenReport>,
     attach_request: Option<OpenAttach>,
     secret_request: Option<OpenSecret>,
+    process_box: Option<Box<ProcessBox>>,
     screen: bool,
     attachment: Option<processes::Attachment>,
     search: Box<SearchState>,
@@ -1214,6 +1215,7 @@ impl Agent {
             screen_report: None,
             attach_request: None,
             secret_request: None,
+            process_box: None,
             screen: true,
             attachment: None,
             search: Box::default(),
@@ -3201,6 +3203,7 @@ impl Agent {
             self.take_kept(events).await;
             self.drain_idle(events).await;
             self.accept_mail(events).await;
+            Box::pin(self.time_up(events)).await;
             self.sign_ins_ended(events).await;
             if let Some(held) = self.hooks.held.pop_front() {
                 let command = match held {
@@ -3302,6 +3305,7 @@ impl Agent {
                 .into_iter()
                 .chain(self.idle_wake_at())
                 .chain(self.reset_retry_at())
+                .chain(self.ask_deadline())
                 .min();
             let mailbox = self.mailbox.clone();
             let mut gate = self.run_gate.clone();
@@ -5558,6 +5562,7 @@ impl Agent {
         let processes = self.processes.clone();
         let mailbox = self.mailbox.clone();
         let result = loop {
+            let ask_end = self.ask_deadline();
             if stagger.is_none() && stream.is_none() {
                 match self
                     .prepare_step_stream(
@@ -5599,6 +5604,9 @@ impl Agent {
                 done = self.queue.done() => self.finish(done, events).await,
                 () = processes.changed() => self.drain_processes(events).await,
                 () = mailbox.arrived() => self.accept_mail(events).await,
+                () = tokio::time::sleep_until(ask_end.unwrap_or_else(tokio::time::Instant::now)), if ask_end.is_some() => {
+                    Box::pin(self.time_up(events)).await;
+                },
                 ticket = staggering(&mut stagger), if stagger.is_some() => {
                     stagger = None;
                     warming = Some(ticket);

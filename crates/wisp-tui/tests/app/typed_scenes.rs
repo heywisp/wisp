@@ -177,7 +177,7 @@ fn refused_write(id: &'static str, marker: &str) -> Call {
     }
 }
 
-async fn background(
+pub(super) async fn background(
     s: &Stage,
     block: usize,
     (call, id, command): (&str, u32, &str),

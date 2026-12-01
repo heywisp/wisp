@@ -203,6 +203,7 @@ fn question_events_show_inert_field_by_field() {
             hidden: false,
             settling: false,
             sent: false,
+            running: true,
             problem: "",
         },
         40,

@@ -629,11 +629,11 @@ impl Presenter {
             .processes
             .request()
             .filter(|r| matches!(r.kind, StepKind::Secret { .. }));
+        let process = open.and_then(|r| r.id);
         let closed = match event {
             AgentEvent::SecretRequestClosed { call_id, .. } => {
                 open.is_some_and(|r| &r.call_id == call_id)
             }
-            AgentEvent::TurnEnded { .. } => open.is_some(),
             AgentEvent::ProcessEnded { id, .. } => open.is_some_and(|r| r.id == Some(*id)),
             _ => false,
         };
@@ -642,18 +642,26 @@ impl Presenter {
             self.secret_field.clear();
             self.secret_problem.clear();
             self.secret_hidden = false;
-            if !matches!(
-                event,
+            match event {
                 AgentEvent::SecretRequestClosed {
                     how: SecretRequestEnd::Entered,
                     ..
+                } => {}
+                AgentEvent::SecretRequestClosed {
+                    how: SecretRequestEnd::NotTyped,
+                    ..
+                } => {
+                    if let Some(id) = process {
+                        self.hint(&copy::secret_not_typed(id), at);
+                    }
                 }
-            ) {
-                if self.secret_drop.is_none() {
-                    self.hint(copy::SECRET_CLOSED, at);
-                    self.secret_until_enter = true;
+                _ => {
+                    if self.secret_drop.is_none() {
+                        self.hint(copy::SECRET_CLOSED, at);
+                        self.secret_until_enter = true;
+                    }
+                    self.secret_drop.get_or_insert_default().hold(at);
                 }
-                self.secret_drop.get_or_insert_default().hold(at);
             }
             self.secret_sent = false;
         }
@@ -810,6 +818,7 @@ impl Presenter {
             pasted: self.secret_field.pasted(),
             hidden: self.secret_hidden,
             sent: self.secret_sent,
+            running: self.status.is_running(),
             problem: &self.secret_problem,
             settling,
         })

@@ -11,7 +11,7 @@ use wisp_protocol::{
 };
 use wisp_tool_text::{manage, mcp as text};
 
-use crate::call::user::{AskReply, Goes, SecretReply, UserChannel};
+use crate::call::user::{AskReply, SecretReply, UserChannel};
 use crate::session::Redactions;
 
 pub(super) type Flights = Arc<Mutex<Vec<Arc<Flight>>>>;
@@ -415,10 +415,10 @@ pub(super) async fn answer(
             let reply = flight
                 .user
                 .secret(
-                    Goes::Server(SecretDestination {
+                    SecretDestination {
                         server: flight.server.clone(),
                         command: None,
-                    }),
+                    },
                     Some(AskedBy::Server {
                         name: flight.server.clone(),
                     }),

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use wisp_plugin_api::types::Completed;
+use wisp_plugin_api::types::{Completed, Verbs};
 use wisp_plugin_testkit::host::{FakeCall, FakeHost};
 
 use super::*;
@@ -161,15 +161,7 @@ fn prepare_refuses_every_rule_of_the_input_table() {
         (json!({}), "`questions` must be an array".into()),
         (
             json!({"questions": [one("H", "Q?")], "withdraw": true}),
-            "give either questions or withdraw, not both".into(),
-        ),
-        (
-            json!({"withdraw": false}),
-            "`withdraw` must be true; to ask, give `questions` instead".into(),
-        ),
-        (
-            json!({"withdraw": "yes"}),
-            "`withdraw` must be true; to ask, give `questions` instead".into(),
+            "give `withdraw` with no other field, or leave it out to ask".into(),
         ),
         (
             json!({"questions": one("H", "Q?")}),
@@ -378,7 +370,10 @@ fn withdraw_results_match_open_and_none_open() {
     let run = block_on(plugin(host).run(prepared_withdraw(), &call));
     assert_eq!(run.outcome, ok());
     assert_eq!(run.result.as_deref(), Some(WITHDRAWN));
-    assert_eq!(seen.lock().unwrap().as_slice(), ["call-w"]);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [("call-w".to_owned(), Prompt::Questions)]
+    );
 
     let host = FakeHost::default();
     let seen = host.withdraw_calls.clone();
@@ -391,14 +386,17 @@ fn withdraw_results_match_open_and_none_open() {
         })
     );
     assert_eq!(run.result.as_deref(), Some(NOTHING_OPEN));
-    assert_eq!(seen.lock().unwrap().as_slice(), ["call-w"]);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [("call-w".to_owned(), Prompt::Questions)]
+    );
 }
 
 #[test]
 fn the_definition_is_canonical_and_holds_no_dates_paths_or_ids() {
     let canonical =
         json!({"description": description(), "input_schema": schema(), "name": NAME}).to_string();
-    assert_eq!(canonical.len(), 2695);
+    assert_eq!(canonical.len(), 2683);
     assert!(canonical.starts_with(r#"{"description":"Ask the user"#));
     assert!(canonical.ends_with(r#""type":"object"},"name":"ask_user"}"#));
     assert!(!canonical.contains('/'));

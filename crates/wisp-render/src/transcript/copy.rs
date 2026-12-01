@@ -2293,6 +2293,9 @@ pub fn image_chip(n: usize, size: (u32, u32), tokens: u64, set: GlyphSet) -> Str
 
 pub const ASKING: &str = "Asking";
 pub const ASKED: &str = "Asked";
+pub const ASKED_FOR: &str = "Asked for";
+pub const ENTERED: &str = "Entered";
+pub const NOT_TYPED: &str = "not typed";
 pub const NOT_ANSWERED: &str = "not answered";
 pub const STEP_IN_NOT_ANSWERED: &str = "Not answered";
 pub const ANSWER_STOPPED: &str = "the turn was stopped";
@@ -2317,6 +2320,10 @@ pub const SECRET_SHOW: &str = "show ends";
 pub const SECRET_CLEAR: &str = "clear";
 pub const SECRET_EMPTY: &str = "Type or paste the secret first.";
 pub const SECRET_CLOSED: &str = "Box closed; nothing was sent. Press Enter to type again.";
+
+pub fn secret_not_typed(id: u32) -> String {
+    format!("Couldn't type the secret into process {id}.")
+}
 
 pub fn secret_destination(destination: crate::chrome::SecretGoes<'_>, separator: &str) -> String {
     match destination {

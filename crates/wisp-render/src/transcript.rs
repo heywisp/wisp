@@ -3490,8 +3490,22 @@ impl Transcript {
             | AgentEvent::ProcessDetached { .. }
             | AgentEvent::ProcessNeedsInput { .. }
             | AgentEvent::ProcessNeedsInputCleared { .. }
-            | AgentEvent::SecretRequested { .. }
-            | AgentEvent::SecretRequestClosed { .. } => {}
+            | AgentEvent::SecretRequested { id: None, .. } => {}
+            AgentEvent::SecretRequested { call_id, .. } => {
+                if let Some((cell, t)) = self.question_cell(call_id) {
+                    t.secret_asked();
+                    self.questions.insert(call_id.clone(), cell);
+                    self.touch(cell);
+                    self.tools_seen += 1;
+                }
+            }
+            AgentEvent::SecretRequestClosed { call_id, how } => {
+                if let Some((cell, t)) = self.question_cell(call_id) {
+                    t.secret_closed(*how);
+                    self.touch(cell);
+                    self.tools_seen += 1;
+                }
+            }
             AgentEvent::ContextReport(report) => self.context_report(report),
             AgentEvent::SearchStarted {
                 step,

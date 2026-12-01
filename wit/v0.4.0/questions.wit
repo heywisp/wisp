@@ -3,7 +3,12 @@ package wisp:plugin@0.4.0;
 interface questions {
   use wisp:plugin/call@0.1.0.{call-context};
   use wisp:plugin/types@0.1.0.{question};
+  use wisp:plugin/secrets@0.3.0.{secret-ask, secret-refusal};
   enum posted { open, busy, unavailable }
+  enum prompt { questions, secret, attach }
+  record secret-open { name: string, process: u32 }
+  variant secret-posted { open, busy(option<secret-open>), unavailable, refused(secret-refusal) }
   post: async func(items: list<question>, ctx: borrow<call-context>) -> posted;
-  withdraw: async func(ctx: borrow<call-context>) -> bool;
+  post-secret: async func(ask: secret-ask, ctx: borrow<call-context>) -> secret-posted;
+  withdraw: async func(prompt: prompt, ctx: borrow<call-context>) -> bool;
 }

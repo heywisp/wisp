@@ -3066,7 +3066,7 @@ async fn form_secrets_and_bounds() {
                     let request = rx.recv().await.unwrap();
                     assert_no_form_secret(&format!("{request:?}"), canary, &numeric_canaries);
                     let AskRequest::Secret {
-                        goes,
+                        destination,
                         asked_by,
                         show,
                         name: title,
@@ -3078,13 +3078,7 @@ async fn form_secrets_and_bounds() {
                     };
                     assert_eq!(title, name);
                     assert_eq!(show, wisp_protocol::Ends::default());
-                    assert!(matches!(
-                        goes,
-                        wisp_core::call::user::Goes::Server(wisp_protocol::SecretDestination {
-                            command: None,
-                            ..
-                        })
-                    ));
+                    assert!(destination.command.is_none());
                     assert_eq!(
                         asked_by,
                         Some(wisp_protocol::AskedBy::Server {

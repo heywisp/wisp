@@ -440,6 +440,11 @@ fn the_process_events_match_their_fixtures() {
         (SecretRequestEnd::Entered, "entered"),
         (SecretRequestEnd::ProcessEnded, "process_ended"),
         (SecretRequestEnd::Stopped, "stopped"),
+        (SecretRequestEnd::Withdrawn, "withdrawn"),
+        (SecretRequestEnd::Expired, "expired"),
+        (SecretRequestEnd::WindowGone, "window_gone"),
+        (SecretRequestEnd::Interrupted, "interrupted"),
+        (SecretRequestEnd::NotTyped, "not_typed"),
     ] {
         assert_eq!(serde_json::to_value(how).unwrap(), json!(text));
         assert_eq!(

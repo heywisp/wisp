@@ -94,6 +94,11 @@ pub enum SecretRequestEnd {
     Entered,
     ProcessEnded,
     Stopped,
+    Withdrawn,
+    Expired,
+    WindowGone,
+    Interrupted,
+    NotTyped,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

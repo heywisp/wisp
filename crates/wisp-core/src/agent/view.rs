@@ -6,7 +6,8 @@ use crate::resume::{LatestMail, apply_latest_mail, latest_mail, transcript_with_
 use tokio::sync::mpsc;
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
-    AgentEvent, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage, SessionView,
+    AgentEvent, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage, SecretRequestEnd,
+    SessionView,
 };
 
 pub(super) const UNREAD: &str = "couldn't read the session log";
@@ -302,6 +303,11 @@ impl Agent {
         } else {
             self.screen = false;
             self.stop_requests(events).await;
+            let how = match leaving {
+                Leaving::Ending => SecretRequestEnd::Interrupted,
+                _ => SecretRequestEnd::WindowGone,
+            };
+            self.close_box(how, None, events).await;
         }
     }
 

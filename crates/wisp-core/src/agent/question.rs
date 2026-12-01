@@ -1,17 +1,20 @@
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
-use wisp_plugin_api::questions as api_questions;
+use wisp_plugin_api::host::{SecretAsk, SecretEnd, SecretRefusal};
+use wisp_plugin_api::questions::{self as api_questions, Prompt, SecretOpen, SecretPosted};
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
-    AgentEvent, Answer, AttachRequestEnd, ImageData, InputId, MailFrom, MailId, MailKind, Question,
-    QuestionEnd, RejectKind, Secret, SecretRequestEnd, answer_refusal, check_answers, check_secret,
-    report_refusal, secret_refusal,
+    AgentEvent, Answer, AttachRequestEnd, Ends, ImageData, InputId, MailFrom, MailId, MailKind,
+    Question, QuestionEnd, RejectKind, Secret, SecretRequestEnd, answer_refusal, check_answers,
+    check_secret, report_refusal, secret_refusal,
 };
+use wisp_tool_text::jobs;
 use wisp_tool_text::prompts::PROMPT_LIMIT_MS;
 
 use super::Agent;
-use crate::call::user::{Goes, ScreenReport};
+use crate::call::user::ScreenReport;
+use crate::jobs::JobRef;
 use crate::tool::{AskReply, AskRequest, SecretReply};
 
 const QUESTION_LETTER_PREFIX: &str = "wisp-question-";
@@ -103,6 +106,7 @@ impl PostedFold {
             } if from.kind == MailKind::Question => {
                 if let Some(posted) = &mut self.posted
                     && posted.state == PostedState::Ending(None)
+                    && from.mail.0 == posted.call_id
                 {
                     posted.state = PostedState::Ending(Some(id.clone()));
                 }
@@ -174,8 +178,18 @@ pub(super) struct OpenAttach {
 #[derive(Debug)]
 pub(super) struct OpenSecret {
     call_id: String,
-    pub(super) id: Option<u32>,
     reply: oneshot::Sender<SecretReply>,
+    asked: Asked,
+    opened: Box<AgentEvent>,
+}
+
+#[derive(Debug)]
+pub(super) struct ProcessBox {
+    prompt: Prompt,
+    call_id: String,
+    id: u32,
+    name: String,
+    end_input: bool,
     asked: Asked,
     opened: Box<AgentEvent>,
 }
@@ -199,11 +213,25 @@ impl Agent {
             AskRequest::Post { questions, reply } => {
                 self.open_posted(call_id, questions, reply, events).await;
             }
-            AskRequest::Withdraw { reply } => {
+            AskRequest::PostSecret { ask, reply } => {
+                self.open_post_secret(call_id, ask, reply, events).await;
+            }
+            AskRequest::Withdraw {
+                prompt: Prompt::Questions,
+                reply,
+            } => {
                 self.withdraw_posted(reply, events).await;
             }
-            AskRequest::Secret { reply, .. } if self.request_open() => {
+            AskRequest::Withdraw { prompt, reply } => {
+                self.withdraw_box(prompt, reply, events).await;
+            }
+            AskRequest::Secret { reply, .. }
+                if self.request_open() || self.process_box.is_some() =>
+            {
                 let _ = reply.send(SecretReply::Busy);
+            }
+            AskRequest::Attach { reply, .. } if self.process_box.is_some() => {
+                let _ = reply.send(AskReply::Unavailable);
             }
             request if self.request_open() => request.unavailable(),
             AskRequest::Questions { questions, reply } => {
@@ -213,25 +241,18 @@ impl Agent {
                 self.open_attach(call_id, id, reason, reply, events).await;
             }
             AskRequest::Secret {
-                goes,
+                destination,
                 asked_by,
                 name,
                 reason,
                 show,
                 reply,
             } => {
-                let id = match &goes {
-                    Goes::Process(id) => Some(*id),
-                    Goes::Server(_) => None,
-                };
                 let opened = Box::new(AgentEvent::SecretRequested {
                     call_id: call_id.to_owned(),
-                    id,
+                    id: None,
                     asked_by,
-                    destination: match goes {
-                        Goes::Process(_) => None,
-                        Goes::Server(destination) => Some(destination),
-                    },
+                    destination: Some(destination),
                     name,
                     reason,
                     show,
@@ -239,19 +260,148 @@ impl Agent {
                 self.emit(events, (*opened).clone()).await;
                 self.secret_request = Some(OpenSecret {
                     call_id: call_id.to_owned(),
-                    id,
                     reply,
                     asked: self.asked_now(),
                     opened,
                 });
-                if let Some(id) = id
-                    && !self.mark_asked(id)
-                {
-                    self.close_secret(SecretRequestEnd::ProcessEnded, None, events)
-                        .await;
-                }
             }
         }
+    }
+
+    async fn open_post_secret(
+        &mut self,
+        call_id: &str,
+        ask: SecretAsk,
+        reply: oneshot::Sender<SecretPosted>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        if let Some(open) = &self.process_box {
+            let busy = (open.prompt == Prompt::Secret).then(|| SecretOpen {
+                name: open.name.clone(),
+                process: open.id,
+            });
+            let _ = reply.send(SecretPosted::Busy(busy));
+            return;
+        }
+        if self.attach_request.is_some() || self.secret_request.is_some() {
+            let _ = reply.send(SecretPosted::Busy(None));
+            return;
+        }
+        let opened = Box::new(AgentEvent::SecretRequested {
+            call_id: call_id.to_owned(),
+            id: Some(ask.process),
+            asked_by: None,
+            destination: None,
+            name: ask.name.clone(),
+            reason: ask.reason,
+            show: Ends {
+                start: ask.show_start,
+                end: ask.show_end,
+            },
+        });
+        self.emit(events, (*opened).clone()).await;
+        self.process_box = Some(Box::new(ProcessBox {
+            prompt: Prompt::Secret,
+            call_id: call_id.to_owned(),
+            id: ask.process,
+            name: ask.name,
+            end_input: ask.end_input,
+            asked: self.asked_now(),
+            opened,
+        }));
+        let _ = reply.send(SecretPosted::Open);
+        if !self.mark_asked(ask.process) {
+            self.close_box(SecretRequestEnd::ProcessEnded, None, events)
+                .await;
+        }
+    }
+
+    async fn withdraw_box(
+        &mut self,
+        prompt: Prompt,
+        reply: oneshot::Sender<bool>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let open = self
+            .process_box
+            .as_ref()
+            .is_some_and(|open| open.prompt == prompt);
+        if open {
+            self.close_box(SecretRequestEnd::Withdrawn, None, events)
+                .await;
+        }
+        let _ = reply.send(open);
+    }
+
+    pub(super) async fn withdraw_dropped_box(
+        &mut self,
+        kept: Option<&str>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        if self
+            .process_box
+            .as_ref()
+            .is_some_and(|open| Some(open.call_id.as_str()) != kept)
+        {
+            self.close_box(SecretRequestEnd::Withdrawn, None, events)
+                .await;
+        }
+    }
+
+    pub(super) fn open_box_call(&self) -> Option<String> {
+        self.process_box.as_ref().map(|open| open.call_id.clone())
+    }
+
+    pub(super) fn boxed_process(&self) -> Option<u32> {
+        self.process_box.as_ref().map(|open| open.id)
+    }
+
+    pub(super) async fn close_box(
+        &mut self,
+        how: SecretRequestEnd,
+        refusal: Option<SecretRefusal>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let Some(open) = self.process_box.take() else {
+            return;
+        };
+        self.unmark_asked(open.id);
+        let event = AgentEvent::SecretRequestClosed {
+            call_id: open.call_id.clone(),
+            how,
+        };
+        self.emit(events, event).await;
+        let id = open.id;
+        let (text, wake) = match how {
+            SecretRequestEnd::Withdrawn => return,
+            SecretRequestEnd::Entered => {
+                (jobs::secret_entered(&open.name, id, open.end_input), true)
+            }
+            SecretRequestEnd::NotTyped => (jobs::secret_not_typed(id, refusal), true),
+            SecretRequestEnd::Expired => (jobs::secret_expired(id), true),
+            SecretRequestEnd::Stopped => (jobs::secret_closed(&open.name), false),
+            SecretRequestEnd::ProcessEnded => (jobs::secret_process_ended(id), false),
+            SecretRequestEnd::WindowGone => (jobs::secret_window_gone(id), false),
+            SecretRequestEnd::Interrupted => (jobs::secret_interrupted(id), false),
+        };
+        self.question_letter(&open.call_id, text, wake, events)
+            .await;
+    }
+
+    async fn type_box(&mut self, line: Secret, events: &mpsc::Sender<AgentEvent>) {
+        let Some(open) = &self.process_box else {
+            return;
+        };
+        let job = JobRef::numbered(&self.processes, open.id);
+        let (how, refusal) = match job.write_secret(&line, open.end_input).await {
+            SecretEnd::Typed => (SecretRequestEnd::Entered, None),
+            SecretEnd::ProcessEnded => (SecretRequestEnd::ProcessEnded, None),
+            SecretEnd::Refused(refusal) => (SecretRequestEnd::NotTyped, Some(refusal)),
+            SecretEnd::Unavailable | SecretEnd::Stopped | SecretEnd::Failed => {
+                (SecretRequestEnd::NotTyped, None)
+            }
+        };
+        self.close_box(how, refusal, events).await;
     }
 
     pub(super) async fn screen_report(
@@ -373,10 +523,6 @@ impl Agent {
         self.refuse(None, kind, text, events).await;
     }
 
-    pub(super) fn secret_requested(&self) -> Option<u32> {
-        self.secret_request.as_ref().and_then(|open| open.id)
-    }
-
     pub(super) async fn close_secret(
         &mut self,
         how: SecretRequestEnd,
@@ -386,13 +532,9 @@ impl Agent {
         let Some(open) = self.secret_request.take() else {
             return;
         };
-        if let Some(id) = open.id {
-            self.unmark_asked(id);
-        }
         let reply = match how {
             SecretRequestEnd::Entered => secret.map(SecretReply::Entered),
-            SecretRequestEnd::ProcessEnded => Some(SecretReply::ProcessEnded),
-            SecretRequestEnd::Stopped => None,
+            _ => None,
         };
         let event = AgentEvent::SecretRequestClosed {
             call_id: open.call_id,
@@ -410,13 +552,24 @@ impl Agent {
         value: Secret,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let line = match &self.secret_request {
-            Some(open) if open.call_id == call_id => check_secret(value.expose())
+        let to_box = self
+            .process_box
+            .as_ref()
+            .is_some_and(|open| open.call_id == call_id);
+        let known = to_box
+            || self
+                .secret_request
+                .as_ref()
+                .is_some_and(|open| open.call_id == call_id);
+        let line = if known {
+            check_secret(value.expose())
                 .map(Secret::new)
-                .map_err(|_| RejectKind::BadAnswer),
-            _ => Err(RejectKind::UnknownId),
+                .map_err(|_| RejectKind::BadAnswer)
+        } else {
+            Err(RejectKind::UnknownId)
         };
         match line {
+            Ok(line) if to_box => self.type_box(line, events).await,
             Ok(line) => {
                 self.close_secret(SecretRequestEnd::Entered, Some(line), events)
                     .await;
@@ -440,7 +593,7 @@ impl Agent {
         }
     }
 
-    fn timed_boxes(&self) -> [Option<Asked>; 3] {
+    fn timed_boxes(&self) -> [Option<Asked>; 4] {
         [
             self.question.as_ref().map(|open| open.asked),
             self.attach_request
@@ -448,6 +601,7 @@ impl Agent {
                 .filter(|_| !self.attached_to_request())
                 .map(|open| open.asked),
             self.secret_request.as_ref().map(|open| open.asked),
+            self.process_box.as_ref().map(|open| open.asked),
         ]
     }
 
@@ -461,7 +615,7 @@ impl Agent {
 
     pub(super) async fn time_up(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let now = tokio::time::Instant::now();
-        let [question, attach, secret] = self
+        let [question, attach, secret, boxed] = self
             .timed_boxes()
             .map(|asked| asked.is_some_and(|asked| asked.until <= now));
         if question {
@@ -476,10 +630,14 @@ impl Agent {
             self.close_secret(SecretRequestEnd::Stopped, None, events)
                 .await;
         }
+        if boxed {
+            self.close_box(SecretRequestEnd::Expired, None, events)
+                .await;
+        }
     }
 
     pub(super) async fn message_instead(&mut self, events: &mpsc::Sender<AgentEvent>) {
-        let [question, attach, secret] = self
+        let [question, attach, secret, _] = self
             .timed_boxes()
             .map(|asked| asked.is_some_and(|asked| self.inbox.arrived_since(asked.since)));
         if question {
@@ -509,6 +667,9 @@ impl Agent {
             events.push((*open.opened).clone());
         }
         if let Some(open) = &self.secret_request {
+            events.push((*open.opened).clone());
+        }
+        if let Some(open) = &self.process_box {
             events.push((*open.opened).clone());
         }
         events
@@ -723,6 +884,8 @@ impl Agent {
 
     pub(super) async fn stop_posted(&mut self, events: &mpsc::Sender<AgentEvent>) {
         self.close_posted(QuestionEnd::Stopped, events).await;
+        self.close_box(SecretRequestEnd::Stopped, None, events)
+            .await;
     }
 
     pub(super) fn posted_committed(&mut self, id: &InputId) {
