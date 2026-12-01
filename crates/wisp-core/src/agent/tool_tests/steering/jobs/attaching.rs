@@ -1,6 +1,6 @@
 use wisp_protocol::{
     AttachInput, AttachItems, AttachKey, AttachKeyCode, AttachRequestEnd, DetachReason,
-    NeedsInputKind, TermSize,
+    NeedsInputKind, RequestId, TermSize,
 };
 use wisp_tool_text::jobs::attach_unanswered;
 
@@ -754,6 +754,66 @@ async fn a_lost_window_closes_a_step_in_request_for_the_model() {
     let said = tool_text(&h, "b");
     assert!(said.contains(&attach_unanswered()), "{said}");
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_takeover_leaves_a_step_in_request_open_unless_the_user_was_attached() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    for attached in [false, true] {
+        let mut h = asked_to_attach("attach-takeover");
+        let takeover = move |e: &AgentEvent| {
+            if matches!(e, AgentEvent::SessionSnapshot { .. }) {
+                let call_id = "b".to_owned();
+                return vec![ClientCommand::DeclineAttach { call_id }];
+            }
+            if !matches!(e, AgentEvent::AttachRequested { .. }) {
+                return Vec::new();
+            }
+            let mut commands = Vec::new();
+            if attached {
+                commands.push(attach(1, None));
+            }
+            commands.push(ClientCommand::WindowOpened);
+            if !attached {
+                commands.push(ClientCommand::DescribeSession {
+                    request: RequestId(9),
+                });
+            }
+            commands
+        };
+        let events = h
+            .drive(vec![steer("go")], takeover, turns(1), PATIENT)
+            .await;
+        let how = if attached {
+            AttachRequestEnd::AttachedOnly
+        } else {
+            AttachRequestEnd::Declined
+        };
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::AttachRequestClosed { call_id, how: closed }
+                    if call_id == "b" && *closed == how
+            )),
+            "{events:#?}"
+        );
+        assert_eq!(resent_attach(&events), !attached, "{events:#?}");
+        h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+    }
+}
+
+fn resent_attach(events: &[AgentEvent]) -> bool {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::SessionSnapshot { state, .. } => Some(state),
+            _ => None,
+        })
+        .flatten()
+        .any(|e| matches!(e, AgentEvent::AttachRequested { id: 1, .. }))
 }
 
 #[tokio::test]

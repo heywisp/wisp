@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::agent::view::Leaving;
 use crate::resume::transcript;
 
 pub(in crate::agent) fn shown(events: &[AgentEvent]) -> Vec<String> {
@@ -96,7 +97,7 @@ async fn a_replayed_log_shows_what_the_live_turns_showed() {
     let before = records(&h.store);
     let expected = h.agent.view(&before);
     let (events, mut answers) = mpsc::channel(4);
-    h.agent.window_gone(&events, false).await;
+    h.agent.window_left(&events, Leaving::Closed).await;
     let published_spend = h.agent.published_spend;
     h.agent.describe(RequestId(8), &events).await;
     assert_eq!(h.agent.published_spend, published_spend);

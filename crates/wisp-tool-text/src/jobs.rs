@@ -3,6 +3,7 @@ use wisp_plugin_api::prompt::{Item, KeptJob, LostJob, RewoundJob};
 use wisp_plugin_api::types::ExitStatus;
 
 use crate::output::{INLINE_LIMIT, and_list, count, cut_chars, line_range, seconds};
+use crate::prompts::{NO_ONE_HERE, ONCE_A_SCREEN, REACH_ANOTHER_WAY, limit_words};
 
 pub const LIST_TARGET_CHARS: usize = 60;
 pub const SHOWN_LINE: usize = 1024;
@@ -74,20 +75,17 @@ pub fn no_process(id: impl std::fmt::Display) -> String {
     format!("there is no process {id}")
 }
 
-const NOBODY_THERE: &str =
-    "this session has no user, no screen shows this chat, the screen went away";
-
-const ASK_ELSEWHERE: &str = "Don't ask for the secret in the chat or from another agent. Tell the user what the process needs, through the channel you reach them on, and ask again once a screen shows this chat.";
-
 pub fn secret_unanswered() -> String {
     format!(
-        "Not entered: nobody entered the secret, so nothing was typed, because {NOBODY_THERE}, a message arrived first, or the time ran out. {ASK_ELSEWHERE}"
+        "Not entered: nobody entered the secret, so nothing was typed. Either no one could ({NO_ONE_HERE}), a message arrived first, or {} passed. {REACH_ANOTHER_WAY} {ONCE_A_SCREEN}",
+        limit_words()
     )
 }
 
 pub fn attach_unanswered() -> String {
     format!(
-        "Not answered: no one typed into the process, because {NOBODY_THERE}, or the time ran out. {ASK_ELSEWHERE}"
+        "Not answered: no one typed into the process. Either no one could ({NO_ONE_HERE}), or {} passed. {REACH_ANOTHER_WAY} {ONCE_A_SCREEN}",
+        limit_words()
     )
 }
 

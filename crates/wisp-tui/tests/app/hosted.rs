@@ -185,13 +185,20 @@ async fn reopening_mid_turn_agrees_with_the_window_there_from_the_start() {
         assert_eq!(take(&mut first).await, *event);
     }
     drop(first);
-    assert_eq!(received.recv().await.unwrap(), ClientCommand::WindowGone);
+    for expected in [
+        ClientCommand::WindowGone,
+        ClientCommand::WindowOpened,
+        ClientCommand::WindowGone,
+    ] {
+        assert_eq!(received.recv().await.unwrap(), expected);
+    }
     let connect_path = path.clone();
     let opening_link = tokio::spawn(async move {
         client::open(client::connect(&connect_path, 0).await.unwrap())
             .await
             .unwrap()
     });
+    assert_eq!(received.recv().await.unwrap(), ClientCommand::WindowOpened);
     let ClientCommand::DescribeSession { request } = received.recv().await.unwrap() else {
         panic!("missing description");
     };

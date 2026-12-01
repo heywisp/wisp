@@ -35,6 +35,7 @@ pub(crate) struct Script {
     pub(crate) daemon: Option<PathBuf>,
     pub(crate) handle: wispd::Handle,
     pub(crate) commands: mpsc::Receiver<ClientCommand>,
+    pub(crate) window: mpsc::UnboundedReceiver<ClientCommand>,
     pub(crate) events: mpsc::Sender<AgentEvent>,
     pub(crate) ending: oneshot::Receiver<(bool, watch::Receiver<bool>)>,
     pub(crate) saved: Option<oneshot::Sender<bool>>,
@@ -75,7 +76,10 @@ impl Script {
             build: 7,
         });
         let handle = host.handle();
-        let (commands, input) = mpsc::channel(16);
+        let (commands, relay) = mpsc::channel(16);
+        let (input, heard) = mpsc::channel(16);
+        let (window_tx, window) = mpsc::unbounded_channel();
+        tokio::spawn(forward(relay, input, window_tx));
         let (output, events) = mpsc::channel(events_cap);
         let (stop, ending) = oneshot::channel();
         let (saved, save) = oneshot::channel();
@@ -92,7 +96,8 @@ impl Script {
             path,
             daemon: None,
             handle,
-            commands: input,
+            commands: heard,
+            window,
             events: output,
             ending,
             saved: Some(saved),
@@ -239,6 +244,29 @@ impl Script {
         assert_eq!(*link.ended.borrow(), Some(LinkEnd::Ended { saved: true }));
         assert!(!self.path.exists());
         assert!((&mut self.host).await.unwrap());
+    }
+}
+
+async fn forward(
+    mut relay: mpsc::Receiver<ClientCommand>,
+    input: mpsc::Sender<ClientCommand>,
+    window: mpsc::UnboundedSender<ClientCommand>,
+) {
+    let mut starting = true;
+    while let Some(command) = relay.recv().await {
+        let about_window = matches!(
+            command,
+            ClientCommand::WindowGone | ClientCommand::WindowOpened
+        );
+        if about_window {
+            let _ = window.send(command.clone());
+        }
+        let hidden = command == ClientCommand::WindowOpened
+            || (starting && command == ClientCommand::WindowGone);
+        starting = false;
+        if !hidden && input.send(command).await.is_err() {
+            break;
+        }
     }
 }
 

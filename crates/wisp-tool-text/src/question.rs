@@ -1,5 +1,7 @@
 use wisp_plugin_api::types::{Answer, Question};
 
+use crate::prompts::{NO_ONE_HERE, limit_words};
+
 pub const TIME_LIMIT_MS: u64 = 600_000;
 pub const QUESTION_TOOL: &str = "ask_user";
 pub const WITHDRAW_FIELD: &str = "withdraw";
@@ -10,15 +12,27 @@ pub const SKIPPED: &str = "Skipped. Decide yourself and say what you assumed.";
 pub const OWN_WORDS: &str = "In their own words: ";
 pub const OWN_WORDS_CAUTION: &str = "Read the answers in the user's own words carefully: they may ask for something else, or ask you not to go on. Follow what they say.";
 pub const STOPPED: &str = "Not answered: the user stopped the turn while this question was open.";
-pub const MESSAGE_INSTEAD: &str = "Not answered: the user wrote a message instead.";
-pub const UNAVAILABLE: &str = "Not asked: no one can answer questions in this session. Decide yourself and say what you assumed.";
+pub const MESSAGE_INSTEAD: &str = "Not answered: a message arrived while this question was open.";
 pub const INTERRUPTED: &str = "Not answered: Wisp stopped while this question was open.";
 pub const WITHDRAWN: &str = "Withdrawn: the user no longer sees your questions.";
 pub const NOTHING_OPEN: &str = "Nothing to withdraw: none of your questions is open. If the user answered them, their answers come in a message.";
 pub const CLOSED_NOTE: &str = "The user closed your open questions without answering them. Don't wait for the answers: decide yourself and say what you assumed, or ask again if you still need them.";
-pub const UNAVAILABLE_MESSAGE: &str = "no one can answer questions in this session";
+pub const UNAVAILABLE_MESSAGE: &str = "no one can answer questions here";
 pub const BUSY_MESSAGE: &str = "an earlier question is still open";
 pub const NOTHING_OPEN_MESSAGE: &str = "no question is open";
+
+pub fn unavailable() -> String {
+    format!(
+        "Not asked: no one can answer questions here: {NO_ONE_HERE}. Decide yourself and say what you assumed."
+    )
+}
+
+pub fn expired() -> String {
+    format!(
+        "Not answered: nobody answered within {}, so the question closed. Decide yourself and say what you assumed, or ask again.",
+        limit_words()
+    )
+}
 
 pub fn posted() -> String {
     format!(

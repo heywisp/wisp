@@ -3413,11 +3413,11 @@ async fn asking_does_not_spend_server_time() {
 }
 
 #[tokio::test]
-async fn an_unattended_server_card_reaches_the_kernel_deadline() {
+async fn an_unattended_server_card_closes_at_the_box_limit() {
     use crate::agent::testing::{B, Fake, done, step};
     use crate::agent::{Agent, default_session};
     use crate::plugin::{PluginConfig, Registry};
-    use wisp_protocol::{AgentEvent, StopReason, ToolOutcome};
+    use wisp_protocol::{AgentEvent, QuestionEnd, StopReason, ToolOutcome};
     for mode in ["ask", "ask-legacy"] {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("form.json"), serde_json::json!({"mode":"form","message":"Placeholder question","requestedSchema":{"type":"object","properties":{"text":{"type":"string"}}}}).to_string()).unwrap();
@@ -3478,17 +3478,18 @@ async fn an_unattended_server_card_reaches_the_kernel_deadline() {
             AgentEvent::QuestionAsked { .. }
         ) {}
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(601)).await;
+        tokio::time::advance(Duration::from_secs(599)).await;
         tokio::task::yield_now().await;
-        assert!(
-            !run.is_finished(),
-            "the card ended before the call deadline"
-        );
-        tokio::time::advance(Duration::from_secs(190)).await;
+        assert!(!run.is_finished(), "the card ended before the box limit");
+        tokio::time::advance(Duration::from_secs(2)).await;
         tokio::time::resume();
         run.await.unwrap();
         let mut outcome = None;
+        let mut closed = None;
         while let Some(event) = received.recv().await {
+            if let AgentEvent::QuestionClosed { how, .. } = &event {
+                closed = Some(how.clone());
+            }
             if let AgentEvent::ToolCallFinished {
                 call_id,
                 outcome: done,
@@ -3499,7 +3500,8 @@ async fn an_unattended_server_card_reaches_the_kernel_deadline() {
                 outcome = Some(done);
             }
         }
-        assert_eq!(outcome, Some(ToolOutcome::TimedOut { after_ms: 780_000 }));
+        assert_eq!(closed, Some(QuestionEnd::Stopped));
+        assert!(outcome.is_some_and(|o| !matches!(o, ToolOutcome::TimedOut { .. })));
     }
 }
 

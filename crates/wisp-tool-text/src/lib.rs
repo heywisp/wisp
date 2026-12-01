@@ -12,6 +12,7 @@ pub mod manage;
 pub mod mcp;
 pub mod output;
 pub mod paths;
+pub mod prompts;
 pub mod question;
 pub mod search;
 pub mod switches;

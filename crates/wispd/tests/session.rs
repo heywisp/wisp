@@ -75,7 +75,6 @@ async fn a_second_window_takes_the_chat_without_resetting_its_live_state() {
     let connection = script.connection(8).await;
     assert!(connection.welcome.window);
     let second = tokio::spawn(async move { client::open(connection).await.unwrap() });
-    assert_eq!(script.command().await, ClientCommand::WindowGone);
     let request = script.describe().await;
     assert_eq!(request, HOST_FIRST);
     script
@@ -125,7 +124,6 @@ async fn a_live_window_skips_the_history_and_never_takes_another_window() {
     assert_eq!(script.command().await, ClientCommand::Cancel);
     let (opening, _) = reopening(&script).await;
     assert_eq!(window.next::<ToClient>().await, ToClient::Taken);
-    assert_eq!(script.command().await, ClientCommand::WindowGone);
     let request = script.describe().await;
     script
         .snapshot(request, SessionView::default(), vec![])
@@ -1165,40 +1163,65 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
     assert_eq!(script.command().await, ClientCommand::WindowGone);
 }
 
-fn secret_requested() -> AgentEvent {
-    AgentEvent::SecretRequested {
-        call_id: "b".into(),
-        id: Some(1),
-        destination: None,
-        asked_by: None,
-        name: "password".into(),
-        reason: "To run apt.".into(),
-        show: wisp_protocol::Ends::default(),
-    }
+async fn left(script: &mut Script) {
+    assert_eq!(heard(script).await, ClientCommand::WindowGone);
+    assert_eq!(script.command().await, ClientCommand::WindowGone);
+}
+
+async fn heard(script: &mut Script) -> ClientCommand {
+    tokio::time::timeout(WAIT, script.window.recv())
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 #[tokio::test]
-async fn a_box_asked_with_no_window_queues_window_gone_and_with_a_window_does_not() {
+async fn the_chat_hears_when_a_window_opens_goes_or_is_taken_over() {
     let mut script = Script::new().await;
-    let nested = AgentEvent::Agent {
-        agent: wisp_protocol::AgentPath::new("/coder"),
-        event: Box::new(AgentEvent::AttachRequested {
-            call_id: "c".into(),
-            id: 2,
-            reason: "a login".into(),
-        }),
-    };
-    for event in [secret_requested(), nested] {
-        script.events.send(event).await.unwrap();
-        assert_eq!(script.command().await, ClientCommand::WindowGone);
+    assert_eq!(heard(&mut script).await, ClientCommand::WindowGone);
+    let first = script.open().await;
+    assert_eq!(heard(&mut script).await, ClientCommand::WindowOpened);
+    drop(first);
+    left(&mut script).await;
+    let mut live = script.hello().await;
+    live.send(&ToHost::OpenLive).await;
+    assert_eq!(live.next::<ToClient>().await, ToClient::OpenedLive);
+    assert_eq!(heard(&mut script).await, ClientCommand::WindowOpened);
+    drop(live);
+    left(&mut script).await;
+    let mut links = Vec::new();
+    for _ in 0..2 {
+        let (opening, _) = reopening(&script).await;
+        assert_eq!(heard(&mut script).await, ClientCommand::WindowOpened);
+        let request = script.describe().await;
+        script
+            .snapshot(request, SessionView::default(), vec![])
+            .await;
+        links.push(opening.await.unwrap());
     }
-    script.events.send(text("quiet")).await.unwrap();
-    let mut link = script.open().await;
-    script.events.send(secret_requested()).await.unwrap();
+    let mut taker = links.pop().unwrap();
+    let mut taken = links.pop().unwrap();
+    tokio::time::timeout(WAIT, taken.ended.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*taken.ended.borrow(), Some(LinkEnd::Taken));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), script.window.recv())
+            .await
+            .is_err()
+    );
+    for command in [ClientCommand::WindowOpened, ClientCommand::WindowGone] {
+        taker.channels.commands.send(command).await.unwrap();
+        assert!(matches!(
+            event(&mut taker).await,
+            AgentEvent::Rejected { .. }
+        ));
+    }
     assert!(
         tokio::time::timeout(Duration::from_millis(100), script.commands.recv())
             .await
             .is_err()
     );
-    script.close(&mut link, false).await;
+    script.close(&mut taker, false).await;
 }

@@ -3,7 +3,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 use wisp_protocol::log::{Closed, LogRecord, no_images, rebuild_history};
-use wisp_protocol::{Answer, FailurePhase, RetryClass, SearchAction, SearchEnd, SearchOutcome};
+use wisp_protocol::{FailurePhase, RetryClass, SearchAction, SearchEnd, SearchOutcome};
 
 use super::super::*;
 use super::{open_calls, paused_tail};
@@ -875,7 +875,7 @@ async fn a_search_stopped_in_one_turn_no_longer_holds_steers_later() {
 }
 
 #[tokio::test]
-async fn a_steer_during_a_search_question_waits_for_the_answer_and_the_search() {
+async fn a_steer_during_a_search_question_ends_it_and_waits_for_the_search() {
     let mut rig = rig_with(
         vec![
             uses(&[B::Search("s1", "rust"), B::Call("a1", "confirm", json!({}))]),
@@ -891,15 +891,8 @@ async fn a_steer_during_a_search_question_waits_for_the_answer_and_the_search() 
         let mut seen = Vec::new();
         while let Some(e) = ev_rx.recv().await {
             if matches!(e, AgentEvent::QuestionAsked { .. }) {
-                for command in [
-                    ClientCommand::send("steer-1", "do this instead"),
-                    ClientCommand::Answer {
-                        call_id: "a1".into(),
-                        answers: vec![Answer::choose(0)],
-                    },
-                ] {
-                    commands.send(command).await.unwrap();
-                }
+                let steer = ClientCommand::send("steer-1", "do this instead");
+                commands.send(steer).await.unwrap();
             }
             seen.push(e);
         }
@@ -921,7 +914,7 @@ async fn a_steer_during_a_search_question_waits_for_the_answer_and_the_search() 
     assert_eq!(results["content"].as_array().unwrap().len(), 1);
     assert_eq!(
         results["content"][0]["content"][0]["text"],
-        "The user answered:\nKeep the plan"
+        crate::tool::question::MESSAGE_INSTEAD
     );
     assert!(
         !serde_json::to_string(&second)

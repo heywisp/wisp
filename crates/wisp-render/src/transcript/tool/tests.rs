@@ -1717,11 +1717,7 @@ fn every_ending_of_a_question_has_its_own_row() {
     for (how, late, words) in [
         (QuestionEnd::Stopped, false, "the turn was stopped"),
         (QuestionEnd::Stopped, true, "you closed it"),
-        (
-            QuestionEnd::MessageInstead,
-            false,
-            "you wrote a message instead",
-        ),
+        (QuestionEnd::MessageInstead, false, "a message arrived"),
         (QuestionEnd::Interrupted, false, "Wisp stopped"),
         (QuestionEnd::Withdrawn, true, "withdrawn"),
     ] {
@@ -1939,7 +1935,7 @@ fn a_narrow_not_answered_row_drops_its_reason_first_and_keeps_its_state_on_the_h
     let mut events = asked("q");
     events.push(closed("q", wisp_protocol::QuestionEnd::MessageInstead));
     apply(&mut t, &events);
-    let full = "not answered \u{b7} you wrote a message instead";
+    let full = "not answered \u{b7} a message arrived";
     for width in 36..=120 {
         let rows = text(&t.rows(&r(width), Detail::Scrollback));
         let head = rows
