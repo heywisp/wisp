@@ -103,6 +103,13 @@ impl HostSpawner {
         *self.ctty.get_or_init(|| pty::supports_ctty(setsid))
     }
 
+    pub(super) fn tty_launcher(&self) -> Option<(&Path, &'static str)> {
+        match &self.setsid {
+            Some(setsid) if self.has_ctty() => Some((setsid.as_path(), "--ctty")),
+            _ => pty::terminal_job_helper().map(|exe| (exe, pty::JOB_ARG)),
+        }
+    }
+
     fn target(&self, child: &Child, kept: bool) -> Members {
         let pid = child
             .id()
@@ -194,16 +201,14 @@ impl Spawner for HostSpawner {
     }
 
     fn spawn_tty(&self, launch: &Launch<'_>, size: TermSize) -> io::Result<Process> {
-        let setsid = match &self.setsid {
-            Some(setsid) if self.has_ctty() => setsid,
-            _ => return Err(io::Error::new(io::ErrorKind::Unsupported, pty::NO_CTTY)),
+        let Some((runner, arg)) = self.tty_launcher() else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, pty::NO_CTTY));
         };
+        let mut command = Command::new(runner);
+        command.arg(arg).arg(launch.program);
         let pair = pty::open(size)?;
-        let mut command = Command::new(setsid);
         super::apply_job_env(&mut command);
         command
-            .arg("--ctty")
-            .arg(launch.program)
             .args(launch.args)
             .current_dir(launch.cwd)
             .envs(launch.env.iter().copied())

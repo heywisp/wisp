@@ -15,6 +15,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use wisp_core::jobs::exec::pty::JOB_ARG;
 use wisp_render::chrome::account::AccountKind;
 
 use support::pty::{PATIENCE, Pty, READY, Stdout, usable, wait_until};
@@ -1007,5 +1008,18 @@ fn a_provider_switch_asks_where_the_chat_goes_and_applies_now() {
     assert!(!shown.contains("gemini is off"), "{shown}");
     session.close_settings();
     session.send(b"\x04");
+    assert!(session.finish().0.success());
+}
+
+#[test]
+fn terminal_job_makes_the_terminal_its_controlling_terminal() {
+    let home = Home::new("terminal-job");
+    let script = "trap 'echo got-int; exit 0' INT; echo ready; while :; do sleep 0.1; done";
+    let mut command = command_in(&home.0, WISP);
+    command.args([JOB_ARG, "/bin/sh", "-c", script]);
+    let mut session = Pty::start(&mut command, 24, 80, Stdout::Tty);
+    session.wait_for(b"ready");
+    session.send(b"\x03");
+    session.wait_for(b"got-int");
     assert!(session.finish().0.success());
 }

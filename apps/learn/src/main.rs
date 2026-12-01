@@ -55,6 +55,9 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = wisp_core::jobs::exec::pty::serve_terminal_job() {
+        return code;
+    }
     wisp_start::paths::use_process_env();
     let args = Args::parse();
     let runtime = wisp_core::runtime::build(&mut tokio::runtime::Builder::new_multi_thread());

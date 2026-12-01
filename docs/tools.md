@@ -339,7 +339,7 @@ There is no sweep at all when this session's own log failed to open. A resumed o
 | No `tty` | The call waits for the exit, as below. With a limit above 2 minutes, or none, a command still running at 2 minutes is handed back as a numbered process ("Timeouts, cancel and leftovers"); with the default limit it is stopped at 2 minutes. Ctrl-B in the TUI moves it to the background sooner and the call returns its process number | The call returns within a few seconds with its process number and first output; stdin stays open for `process` |
 | `tty` | Runs in a terminal (a PTY). The call also returns once the screen has been still for 10 s, since the program may be waiting for input, with its process number; 1 s when the terminal has echo off (a password prompt). A terminal that keeps drawing is handed back after 2 minutes, as a pipe command is | Starts in a terminal and returns with its number and first screen |
 
-A `tty` command needs util-linux `setsid` with `--ctty`; without it the call fails with `tty needs util-linux setsid with --ctty support, which this system doesn't have`.
+A `tty` command runs under util-linux `setsid --ctty` when there is one; otherwise `wisp` and `learn` start it through themselves (`<own binary> --wisp-terminal-job <program> <args>`, which starts a session, takes the terminal and runs the program), so macOS needs no `setsid`. A program that hosts the kernel without that entry fails the call with `tty needs util-linux setsid with --ctty support, which this system doesn't have`.
 
 ### `keep_running`: a process that outlives Wisp
 
@@ -392,7 +392,7 @@ hangup. `keep_running` (with `run_in_background`) keeps one running after that, 
 
 - `is_error` is false whenever bash exited, whatever its code; the result's first line is `Exit code: <n>` (or `Exit signal: <n>`) and the call's facts carry `exit`. It is true for a timeout, a cancel, invalid input and a failure to start.
 - A call that returns while its command still runs (background, a hand-back when quiet or after 2 minutes, a move) gives the process number; so does a finished call whose output was longer than its result showed.
-- `wisp doctor` lists the bash path and version, the `setsid` path, whether `setsid` supports `--ctty` (`setsid --ctty`: `yes` or `no`, when `tty` commands are refused), and where output files go.
+- `wisp doctor` lists the bash path and version, the `setsid` path, whether `tty` commands can run, through util-linux `setsid --ctty` or Wisp's own entry (`setsid --ctty`: `yes` or `no`, when they are refused), and where output files go.
 
 ## `process`
 

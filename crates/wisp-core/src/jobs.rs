@@ -135,7 +135,7 @@ pub fn doctor_rows() -> Vec<wisp_protocol::DoctorRow> {
         _ => "not found: commands run in their own process group, and can still open the terminal"
             .to_owned(),
     };
-    let ctty = if spawner.has_ctty() {
+    let ctty = if spawner.tty_launcher().is_some() {
         "yes: tty commands run in a terminal".to_owned()
     } else {
         "no: tty commands are refused; install util-linux setsid".to_owned()
