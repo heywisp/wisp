@@ -1,10 +1,13 @@
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
-use std::path::Path;
-use std::sync::Arc;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, OnceLock};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl};
@@ -71,6 +74,43 @@ pub fn supports_ctty(setsid: &Path) -> bool {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("--ctty"))
+}
+
+pub const JOB_ARG: &str = "--wisp-terminal-job";
+
+static OWN_EXE: OnceLock<PathBuf> = OnceLock::new();
+
+pub(super) fn terminal_job_helper() -> Option<&'static Path> {
+    OWN_EXE.get().map(PathBuf::as_path)
+}
+
+pub fn serve_terminal_job() -> Option<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|arg| arg != JOB_ARG) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = OWN_EXE.set(exe);
+        }
+        return None;
+    }
+    Some(become_terminal_job(args))
+}
+
+fn become_terminal_job(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    let Some(program) = args.next() else {
+        eprintln!("wisp: no program to run");
+        return ExitCode::FAILURE;
+    };
+    if let Err(e) = rustix::process::setsid() {
+        eprintln!("wisp: setsid: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = rustix::process::ioctl_tiocsctty(io::stdin()) {
+        eprintln!("wisp: controlling terminal: {e}");
+        return ExitCode::FAILURE;
+    }
+    let e = std::process::Command::new(&program).args(args).exec();
+    eprintln!("wisp: {}: {e}", Path::new(&program).display());
+    ExitCode::from(127)
 }
 
 pub fn read_master(master: &OwnedFd) -> io::Result<mpsc::Receiver<Vec<u8>>> {
