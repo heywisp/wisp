@@ -29,7 +29,6 @@ use super::settings::Pending;
 use super::withdraw::end_of;
 use super::{Agent, InstructionsFacts, LastRequest, sections};
 use crate::agents::fold::exit_named;
-use crate::context::ttl_span;
 use crate::kit::ChildResume;
 use crate::provider::forms::server_call;
 use crate::provider::forms::thinking_shaped;
@@ -1522,7 +1521,7 @@ impl Agent {
         let sent = refreshed_at(logged).map_or(sent, |at| at.max(sent));
         same_pair
             && self.last.is_some()
-            && now.duration_since(sent) < ttl_span(self.session.cache_ttl)
+            && now.duration_since(sent) < self.provider().cache_life(step.ttl)
     }
 
     pub(super) fn rewrite_usd(&self, tokens: u64) -> Option<f64> {

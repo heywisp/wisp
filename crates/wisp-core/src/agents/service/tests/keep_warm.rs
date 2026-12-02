@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::testing::{restamp, set_logged_cache_ttl};
+use crate::provider::anthropic::{prefix_bytes, wire_print};
 
 const IDLE: Duration = Duration::from_secs(56 * 60);
 
@@ -278,9 +280,27 @@ async fn a_marked_main_session_runs_at_1h_under_a_5m_setting() {
     run.quit().await;
 }
 
+async fn set_main_ttl(run: &mut Run, ttl: CacheTtl) {
+    use wisp_protocol::settings::{SettingChange, SettingValue};
+
+    let request = run.request();
+    let change =
+        SettingChange::named("cache_ttl", SettingValue::Text(ttl.as_str().into())).unwrap();
+    run.send(ClientCommand::ChangeSettings {
+        request,
+        changes: vec![change],
+        save: false,
+    })
+    .await;
+    run.until(
+        "the cache_ttl change",
+        |e| matches!(e, AgentEvent::SettingsChanged { answers: Some(r), .. } if *r == request),
+    )
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_marked_main_session_stays_at_1h_when_cache_ttl_is_set_to_5m() {
-    use wisp_protocol::settings::{SettingChange, SettingValue};
     let setup = Setup {
         keep_warm_main: true,
         ..marked()
@@ -293,19 +313,7 @@ async fn a_marked_main_session_stays_at_1h_when_cache_ttl_is_set_to_5m() {
     .await;
     run.say("hello").await;
     run.root_ended().await;
-    let request = run.request();
-    let change = SettingChange::named("cache_ttl", SettingValue::Text("5m".into())).unwrap();
-    run.send(ClientCommand::ChangeSettings {
-        request,
-        changes: vec![change],
-        save: false,
-    })
-    .await;
-    run.until(
-        "the cache_ttl change",
-        |e| matches!(e, AgentEvent::SettingsChanged { answers: Some(r), .. } if *r == request),
-    )
-    .await;
+    set_main_ttl(&mut run, CacheTtl::FiveMinutes).await;
     run.say("again").await;
     run.root_ended().await;
     assert_eq!(main_ttl(&run), CacheTtl::OneHour);
@@ -314,9 +322,11 @@ async fn a_marked_main_session_stays_at_1h_when_cache_ttl_is_set_to_5m() {
 
 #[tokio::test(start_paused = true)]
 async fn an_unmarked_main_session_keeps_its_5m_until_a_resume_marks_it() {
+    let timed = ticking(8);
     let setup = |keep_warm_main| Setup {
         keep_warm_main,
         root_ttl: Some(CacheTtl::FiveMinutes),
+        clock: timed.clock.clone(),
         ..marked()
     };
     let mut run = start(
@@ -329,10 +339,96 @@ async fn an_unmarked_main_session_keeps_its_5m_until_a_resume_marks_it() {
     run.root_ended().await;
     assert_eq!(main_ttl(&run), CacheTtl::FiveMinutes);
     let old = run.quit().await;
-    let mut back = super::resume::resume(old, setup(true), vec![("/", vec![done("again")])]).await;
+    let cached = cacheable_reply("again");
+    let mut back = super::resume::resume(old, setup(true), vec![("/", vec![cached])]).await;
     back.run.say("once more").await;
     back.run.root_ended().await;
     assert_eq!(main_ttl(&back.run), CacheTtl::OneHour);
+
+    let requests = back.run.requests("/");
+    let [before, after] = requests.as_slice() else {
+        panic!("expected two requests across the TTL lift");
+    };
+    assert_eq!(
+        prefix_bytes(&before.request()).unwrap(),
+        prefix_bytes(&after.request()).unwrap()
+    );
+    let body = after.body();
+    assert!(["system", "tools"].iter().any(|field| {
+        body[*field]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["cache_control"]["ttl"] == "1h"))
+    }));
+    let earlier = wire_print(&before.request()).unwrap();
+    let later = wire_print(&after.request()).unwrap();
+    assert!(!earlier.messages.is_empty());
+    assert!(later.messages.starts_with(&earlier.messages));
+
+    let old = back.run.quit().await;
+    set_logged_cache_ttl(&old.store, &session_name("/"), CacheTtl::FiveMinutes);
+    tokio::time::sleep(Duration::from_secs(61 * 60)).await;
+    let mut back = super::resume::resume(old, setup(true), vec![("/", vec![done("back")])]).await;
+    back.run.say("after an hour").await;
+    back.run.root_ended().await;
+    assert_main_cache_expired(&back.run);
+    back.run.quit().await;
+}
+
+fn cacheable_reply(text: &'static str) -> Step {
+    Step::from(restamp(done(text).script, |usage, _| {
+        usage.cache_creation_input_tokens = PREFIX_TOKENS;
+    }))
+}
+
+fn assert_main_cache_expired(run: &Run) {
+    let misses: Vec<_> = pick!(&run.seen, AgentEvent::CacheMiss { cause, .. } => cause.clone());
+    assert!(
+        matches!(
+            misses.as_slice(),
+            [Some(wisp_protocol::MissCause::TtlExpired { .. })]
+        ),
+        "{misses:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_resumed_ttl_lift_reports_the_actual_expiry() {
+    let clock = ticking(8).clock;
+    let setup = || Setup {
+        root_ttl: Some(CacheTtl::FiveMinutes),
+        clock: clock.clone(),
+        ..marked()
+    };
+    let mut run = start(
+        "cancel-ttl-lift",
+        setup(),
+        vec![("/", vec![cacheable_reply("first"), refused_request()])],
+    )
+    .await;
+    run.say("hello").await;
+    assert!(matches!(
+        run.root_ended().await,
+        TurnOutcome::Completed { .. }
+    ));
+    assert_eq!(main_ttl(&run), CacheTtl::FiveMinutes);
+    set_main_ttl(&mut run, CacheTtl::OneHour).await;
+    run.say("refused").await;
+    assert!(matches!(
+        run.root_ended().await,
+        TurnOutcome::Error {
+            kind: ErrorKind::InvalidRequest,
+            ..
+        }
+    ));
+    assert_eq!(main_ttl(&run), CacheTtl::OneHour);
+    let old = run.quit().await;
+    tokio::time::sleep(Duration::from_secs(61 * 60)).await;
+    let mut back = super::resume::resume(old, setup(), vec![("/", vec![done("back")])]).await;
+    set_main_ttl(&mut back.run, CacheTtl::FiveMinutes).await;
+    back.run.say("after an hour").await;
+    back.run.root_ended().await;
+    assert_eq!(main_ttl(&back.run), CacheTtl::FiveMinutes);
+    assert_main_cache_expired(&back.run);
     back.run.quit().await;
 }
 

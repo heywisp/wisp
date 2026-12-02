@@ -16,7 +16,8 @@ use wisp_protocol::{
 };
 
 use crate::agent::testing::{
-    Fake, Knobs, Prefix, Prints, Script, Step, Wait, ended, failure, started, text,
+    Fake, Knobs, Prefix, Prints, Script, Step, Wait, ended, failure, set_logged_cache_ttl, started,
+    text,
 };
 use crate::agent::tests::policy;
 use crate::agent::{Agent, DEFAULT_MODEL, IMPLICIT_ENDPOINT, LogContext, default_session};
@@ -1486,24 +1487,35 @@ async fn an_idle_rewind_disarms_the_refresh() {
 
 #[tokio::test(start_paused = true)]
 async fn a_resume_within_the_refreshed_hour_calls_the_cache_warm() {
-    for (limit, steps, warm) in [
-        (8, vec![answer("msg_1"), refreshed()], true),
-        (0, vec![answer("msg_1")], false),
+    for (refresh, age_mins, logged_ttl, idle_mins, warm) in [
+        (true, 100, CacheTtl::OneHour, None, true),
+        (false, 100, CacheTtl::OneHour, None, false),
+        (false, 20, CacheTtl::FiveMinutes, None, true),
+        (false, 20, CacheTtl::FiveMinutes, Some(10), false),
     ] {
-        let mut rig = Rig::new(steps, limit);
+        let mut steps = vec![answer("msg_1")];
+        if refresh {
+            steps.push(refreshed());
+        }
+        let mut rig = Rig::new(steps, if refresh { 8 } else { 0 });
+        let provider = rig.provider.clone();
+        provider.knobs(|k| k.cache_life = idle_mins.map(SignedDuration::from_mins));
         rig.completed("hello").await;
         rig.idle(56).await;
         let closed = rig.close().await;
+        if logged_ttl == CacheTtl::FiveMinutes {
+            set_logged_cache_ttl(&closed.store, "s1", logged_ttl);
+        }
         let clock = shifted();
-        clock.advance(SignedDuration::from_mins(100));
-        let back = resumed(&closed, &self::warm(Vec::new()), &clock);
+        clock.advance(SignedDuration::from_mins(age_mins));
+        let back = resumed(&closed, &provider, &clock);
         let notice = back.resume_notice_text().unwrap().to_owned();
         assert_eq!(
             !notice.contains("The cache has likely expired"),
             warm,
             "{notice}"
         );
-        if warm {
+        if refresh {
             let entry = back.epoch.entries().last().unwrap().clone();
             assert_eq!(
                 entry.refreshed_at,
