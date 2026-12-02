@@ -7,8 +7,7 @@ use super::log::scratch;
 use super::marker::{change, image_refused};
 use super::*;
 use crate::agent::settings::KERNEL_NAMES;
-use crate::agent::testing::Prints;
-use crate::agent::tool_tests::flag;
+use crate::agent::testing::{Prints, flag};
 use crate::clock::StillClock;
 use crate::session::{Line, reread};
 use crate::test_guard::{self, RED_PIXEL as PIXEL, ScratchDir, records};
@@ -907,6 +906,7 @@ fn screenshot_turn(records: &mut Vec<LogRecord>) {
             input_id: None,
             inputs: Vec::new(),
             cache_ttl: None,
+            cache_ttl_setting: None,
             debug_cache: None,
             refusal_fallback: None,
             binding_controls: None,
@@ -1561,15 +1561,11 @@ async fn each_next_turn_flag_given_on_resume_is_named_in_order() {
     let mut live = Live::start(live_agent(three_answers(), &store, Endpoints::One));
     assert!(completed(&live.turn("u1", "first").await));
     let records = records(&store);
-    let on = |name, on| crate::settings::Given {
-        value: SettingValue::Bool(on),
-        ..flag(name, "")
-    };
     let flags = vec![
-        on("context.context_note", false),
+        given("context.context_note", SettingValue::Bool(false)),
         flag("time", "utc"),
-        on("refusal_fallback", false),
-        on("debug_cache", true),
+        given("refusal_fallback", SettingValue::Bool(false)),
+        given("debug_cache", SettingValue::Bool(true)),
         flag("cache_ttl", "5m"),
     ];
     let agent = flagged_agent(&store, &records, flags);
@@ -1613,9 +1609,8 @@ fn gave_up() -> Step {
 
 fn given(name: &str, value: SettingValue) -> crate::settings::Given {
     crate::settings::Given {
-        target: wisp_protocol::settings::Target::Name(wisp_protocol::settings::find(name).unwrap()),
         value,
-        origin: format!("--{name}"),
+        ..flag(name, "")
     }
 }
 

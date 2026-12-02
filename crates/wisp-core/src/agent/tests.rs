@@ -1517,6 +1517,7 @@ async fn a_turn_is_logged_with_its_committed_message_and_stats() {
             input_id: Some(InputId("wisp-turn-1".into())),
             inputs: Vec::new(),
             cache_ttl: Some(CacheTtl::OneHour),
+            cache_ttl_setting: None,
             debug_cache: Some(false),
             refusal_fallback: Some(true),
             binding_controls: Some(false),

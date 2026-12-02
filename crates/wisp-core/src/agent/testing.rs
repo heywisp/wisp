@@ -36,12 +36,34 @@ pub(crate) fn set_logged_cache_ttl(store: &MemoryStore, session: &str, ttl: Cach
     store.edit(session, |records| {
         for record in records {
             match &mut record.event {
-                LogEvent::SessionStarted { cache_ttl, .. } => *cache_ttl = ttl,
-                LogEvent::TurnStarted { cache_ttl, .. } => *cache_ttl = Some(ttl),
+                LogEvent::SessionStarted {
+                    cache_ttl,
+                    cache_ttl_setting,
+                    ..
+                } => {
+                    *cache_ttl = ttl;
+                    *cache_ttl_setting = None;
+                }
+                LogEvent::TurnStarted {
+                    cache_ttl,
+                    cache_ttl_setting,
+                    ..
+                } => {
+                    *cache_ttl = Some(ttl);
+                    *cache_ttl_setting = None;
+                }
                 _ => {}
             }
         }
     });
+}
+
+pub(crate) fn flag(name: &str, value: &str) -> crate::settings::Given {
+    crate::settings::Given {
+        target: wisp_protocol::settings::Target::Name(wisp_protocol::settings::find(name).unwrap()),
+        value: wisp_protocol::settings::SettingValue::Text(value.to_owned()),
+        origin: format!("--set {name}"),
+    }
 }
 
 pub(super) fn todo_item(text: &str, status: TodoStatus) -> TodoItem {

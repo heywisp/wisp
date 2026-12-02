@@ -652,6 +652,8 @@ pub enum LogEvent {
         model: String,
         effort: Effort,
         cache_ttl: CacheTtl,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_ttl_setting: Option<CacheTtl>,
         system_prompt: Option<String>,
         system_prompt_sha256: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -725,6 +727,8 @@ pub enum LogEvent {
         inputs: Vec<LoggedInput>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_ttl: Option<CacheTtl>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_ttl_setting: Option<CacheTtl>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         debug_cache: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

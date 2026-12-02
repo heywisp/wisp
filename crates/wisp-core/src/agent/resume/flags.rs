@@ -183,17 +183,25 @@ impl Agent {
             });
         }
         let plain = logged.later.clone().or(self.now_options());
-        let values = self
-            .with_flags(LaterOptions::default())
-            .beyond(&plain)
-            .values();
+        let flags = self.with_flags(LaterOptions::default());
+        let last_ttl = self.last.as_ref().and_then(|l| l.ttl);
+        let ttl_moves = flags
+            .cache_ttl
+            .zip(plain.cache_ttl)
+            .is_some_and(|(flag, plain)| {
+                let next = self.startup_cache_ttl(flag);
+                next != self.startup_cache_ttl(plain) && Some(next) != last_ttl
+            });
+        let values = flags.beyond(&plain).values();
         for (name, label) in LABELS {
             if let Some((_, value)) = values.iter().find(|(option, _)| *option == name) {
                 let setting = format!("{label} {}", value.text());
                 flagged.push(Flagged {
                     change: setting.clone(),
                     setting,
-                    class: if LaterOptions::reason(name).is_some() {
+                    class: if LaterOptions::reason(name).is_some()
+                        && (name != names::CACHE_TTL || ttl_moves)
+                    {
                         Class::MayRebuild
                     } else {
                         Class::Kept
