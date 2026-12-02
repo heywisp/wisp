@@ -629,6 +629,20 @@ pub enum CredentialSource {
     Other(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoggedProcessBox {
+    pub call_id: String,
+    pub kind: ProcessBoxKind,
+    pub process: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessBoxKind {
+    Secret,
+    Attach,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LogEvent {
@@ -1079,6 +1093,10 @@ pub enum LogEvent {
         turn: u64,
         call_id: String,
         how: QuestionEnd,
+    },
+    ProcessBoxOpened(LoggedProcessBox),
+    ProcessBoxWithdrawn {
+        call_id: String,
     },
     SessionEnded {
         turns: u64,

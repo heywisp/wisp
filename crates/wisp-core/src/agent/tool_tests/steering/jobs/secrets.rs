@@ -10,7 +10,7 @@ use wisp_protocol::{
 };
 
 use super::attaching::{asking, background_terminal, logged, tool_text};
-use super::resumed::reopened;
+use super::resumed::{a_box_ends_on_resume, box_letters, reopened};
 use super::*;
 use crate::agent::Mail;
 use crate::agent::question::ASK_LIMIT;
@@ -164,6 +164,15 @@ async fn a_secret_request_leaves_no_trace_of_the_value() {
         assert!(!place.contains("CANARY"));
     }
     assert!(!logged(&h).contains("secret_request"));
+    let boxes: Vec<_> = records(&h.store)
+        .iter()
+        .map(|r| serde_json::to_value(&r.event).unwrap())
+        .filter(|event| event["type"] == "process_box_opened")
+        .collect();
+    assert_eq!(
+        boxes,
+        [json!({"type": "process_box_opened", "call_id": "b", "kind": "secret", "process": 1})]
+    );
     assert!(logged(&h).contains("typed it into process 1, then pressed Enter"));
     assert!(!files_hold(&h._env.root, "CANARY"));
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
@@ -784,6 +793,10 @@ async fn a_second_box_is_busy_withdraw_closes_the_first_without_a_letter_and_a_f
     );
     assert!(withdrawn < reopened_at, "{events:#?}");
     assert!(!logged(&h).contains("wisp-question-"));
+    let saved = records(&h.store);
+    let mut back = reopened("secret-withdraw-back", vec![done("back")], &saved);
+    back.run(vec![steer("back")], 1).await;
+    assert!(box_letters(&records(&back.store), "b").is_empty());
     let (shown, mut seen) = mpsc::channel(16);
     let (reply, mut waiting) = oneshot::channel();
     let questions = form();
@@ -911,26 +924,19 @@ async fn a_quit_with_a_box_open_delivers_its_letter_once_after_resume() {
         answers: vec![Answer::choose(0)],
     };
     h.drive(vec![command], nothing, turns(2), PATIENT).await;
+    let killed = records(&h.store);
     let (events, mut shown) = mpsc::channel(16);
     h.agent.window_left(&events, Leaving::Ending).await;
     let told: Vec<AgentEvent> = std::iter::from_fn(|| shown.try_recv().ok()).collect();
     let ended = pick!(&told, AgentEvent::SecretRequestClosed { how, .. } => *how);
     assert_eq!(ended, [SecretRequestEnd::Interrupted]);
-    let saved = records(&h.store);
-    let mut back = reopened(
-        "secret-quit-back",
-        vec![done("got-it"), done("second")],
-        &saved,
-    );
-    back.run(vec![steer("hello")], 1).await;
-    back.run(vec![steer("later")], 1).await;
-    let letter = "Wisp stopped while the box for process 1 was open";
-    let seen: Vec<usize> = back
-        .requests()
-        .iter()
-        .map(|messages| format!("{messages:?}").matches(letter).count())
-        .collect();
-    assert_eq!(seen, [1, 1], "the letter is in the history once, not again");
+    a_box_ends_on_resume(
+        &killed,
+        None,
+        &records(&h.store),
+        &wisp_tool_text::jobs::secret_interrupted(1),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -964,6 +970,10 @@ async fn a_rewind_past_ask_secret_withdraws_its_box() {
         .await;
     closed(&back, SecretRequestEnd::Withdrawn);
     assert!(!logged(&h).contains("wisp-question-"));
+    let saved = records(&h.store);
+    let mut resumed = reopened("secret-rewind-back", vec![done("back")], &saved);
+    resumed.run(vec![steer("back")], 1).await;
+    assert!(box_letters(&records(&resumed.store), "b").is_empty());
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 

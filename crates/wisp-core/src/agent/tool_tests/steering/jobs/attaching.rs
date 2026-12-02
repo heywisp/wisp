@@ -1,6 +1,7 @@
 use wisp_plugin_api::host::{CallContext, Host};
 use wisp_plugin_api::tools::Prepared;
 use wisp_plugin_api::types::ToolRun;
+use wisp_protocol::log::LogEvent;
 use wisp_protocol::{
     AttachInput, AttachItems, AttachKey, AttachKeyCode, AttachRequestEnd, DetachReason, RequestId,
     TermSize,
@@ -10,6 +11,7 @@ use wisp_tool_text::jobs::{
     attach_window_gone, attach_withdrawn,
 };
 
+use super::resumed::{a_box_ends_on_resume, box_letters, reopened};
 use super::*;
 use crate::agent::processes::MAX_ATTACH_INPUT;
 use crate::agent::question::ASK_LIMIT;
@@ -1029,6 +1031,10 @@ async fn withdraw_closes_a_take_over_request_and_is_refused_while_the_user_types
     );
     assert!(closed < finished, "{events:#?}");
     assert!(!logged(&h).contains("wisp-question-"));
+    let saved = records(&h.store);
+    let mut back = reopened("attach-withdraw-back", vec![done("back")], &saved);
+    back.run(vec![steer("back")], 1).await;
+    assert!(box_letters(&records(&back.store), "b").is_empty());
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
     let mut h = asking(
         "attach-withdraw-typing",
@@ -1135,6 +1141,21 @@ async fn esc_and_wisp_ending_close_a_take_over_request_without_waking_the_agent(
 
     let mut h = asked_to_attach("attach-ending-quiet");
     h.run(vec![steer("go")], 1).await;
+    let saved = records(&h.store);
+    let opened = saved
+        .iter()
+        .position(|r| matches!(&r.event, LogEvent::ProcessBoxOpened(open) if open.call_id == "b"))
+        .unwrap();
+    let killed = &saved[..=opened];
+    assert!(!killed.iter().any(|r| matches!(
+        &r.event,
+        LogEvent::ToolCallFinished { call_id, .. } if call_id == "b"
+    )));
+    let provider_steps = killed
+        .iter()
+        .filter(|r| matches!(r.event, LogEvent::StepEnded { .. }))
+        .count();
+    let cut_request = &h.provider.texts()[provider_steps - 1];
     let (sender, mut shown) = mpsc::channel(16);
     h.agent.window_left(&sender, Leaving::Ending).await;
     let mut events = Vec::new();
@@ -1145,6 +1166,13 @@ async fn esc_and_wisp_ending_close_a_take_over_request_without_waking_the_agent(
         attach_ended(AttachRequestEnd::Interrupted)(&events),
         "{events:#?}"
     );
+    a_box_ends_on_resume(
+        killed,
+        Some(cut_request),
+        &records(&h.store),
+        &wisp_tool_text::jobs::attach_interrupted(1),
+    )
+    .await;
     h.run(vec![steer("next")], 1).await;
     let said = format!("{:?}", h.requests().last());
     assert!(

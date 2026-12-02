@@ -476,6 +476,8 @@ content!(LogEvent, redactions, {
     },
     Self::QuestionAsked { turn: _, call_id: _, questions: _ } => [],
     Self::QuestionClosed { turn: _, call_id: _, how: _ } => [],
+    Self::ProcessBoxOpened(_) => [],
+    Self::ProcessBoxWithdrawn { call_id: _ } => [],
     Self::SessionEnded { turns: _, interrupted: _ } => [],
     Self::ImageLost { turn: _, sha256: _, note } => [note],
     Self::ResumeFellBack {

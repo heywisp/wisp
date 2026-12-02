@@ -2,8 +2,8 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use wisp_protocol::log::{
-    FeatureState, Letters, LogEvent, LogRecord, LoggedBlock, LoggedInput, LoggedRequest, ToolsCopy,
-    TurnLead, rewind_mask,
+    FeatureState, Letters, LogEvent, LogRecord, LoggedBlock, LoggedInput, LoggedProcessBox,
+    LoggedRequest, ToolsCopy, TurnLead, rewind_mask,
 };
 use wisp_protocol::settings::{
     Applies, Layer, LoggedChange, PLUGIN_ENABLED, PLUGIN_INSTALLED, Place, SettingTarget,
@@ -17,7 +17,7 @@ use wisp_protocol::{
 };
 
 use crate::agent::add_usage;
-use crate::agent::question::{Posted, PostedFold};
+use crate::agent::question::{Posted, PostedFold, ProcessBoxFold};
 use crate::agent::todo_provenance::{TodoFold, TodoProvenance};
 use crate::plugin::hooks::points::USER_INPUT;
 use crate::provider::Feature;
@@ -382,6 +382,7 @@ pub struct LoggedSession {
     pub todos: Vec<wisp_protocol::TodoItem>,
     pub(crate) todos_provenance: Vec<TodoProvenance>,
     pub(crate) posted: Option<Posted>,
+    pub(crate) process_box: Option<LoggedProcessBox>,
     pub rendered: BTreeMap<String, usize>,
     pub unreadable: BTreeMap<String, usize>,
     pub marker_dropped: BTreeSet<String>,
@@ -665,6 +666,7 @@ struct Fold {
     compaction_retry_bound: bool,
     compaction_retries: u32,
     posted: PostedFold,
+    process_box: ProcessBoxFold,
     letters: Letters,
 }
 
@@ -836,6 +838,7 @@ impl Fold {
                 todos: Vec::new(),
                 todos_provenance: Vec::new(),
                 posted: None,
+                process_box: None,
                 rendered: BTreeMap::new(),
                 unreadable: BTreeMap::new(),
                 marker_dropped: BTreeSet::new(),
@@ -875,6 +878,7 @@ impl Fold {
             compaction_retry_bound: false,
             compaction_retries: 0,
             posted: PostedFold::default(),
+            process_box: ProcessBoxFold::default(),
             letters: Letters::default(),
         }
     }
@@ -886,12 +890,14 @@ impl Fold {
         self.out.pending = self.pending();
         self.out.later = self.later();
         self.out.posted = self.posted.posted();
+        self.out.process_box = self.process_box.open();
         self.out
     }
 
     fn apply(&mut self, index: usize, record: &LogRecord, masked: bool) {
         self.at = index;
         self.letters.see(&record.event);
+        self.process_box.see(&record.event, masked);
         if !masked {
             self.posted.see(&record.event);
         }
