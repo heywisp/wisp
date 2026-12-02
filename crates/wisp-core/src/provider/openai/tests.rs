@@ -1653,6 +1653,10 @@ fn stream_errors_keep_the_classification_and_a_scrubbed_reason() {
             format!("{start}: Bearer token <[redacted]>; Bearer\u{200b}[redacted]"),
         ),
         (
+            format!("Bearer\u{feff}{opaque}"),
+            format!("{start}: Bearer\u{feff}[redacted]"),
+        ),
+        (
             format!("Bearer token: `Bearer {opaque}`"),
             format!("{start}: Bearer token: `Bearer [redacted]`"),
         ),

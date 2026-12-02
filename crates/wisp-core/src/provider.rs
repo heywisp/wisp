@@ -1406,7 +1406,11 @@ fn scrub_error_text(message: &str, mode: ErrorText) -> String {
     use crate::session::REDACTED;
 
     static BEARER: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
-        let gap = r"[\s\u{200B}]";
+        let separators: String = wisp_protocol::jsonl::DISPLAY_SEPARATORS
+            .iter()
+            .map(|c| format!(r"\u{{{:X}}}", u32::from(*c)))
+            .collect();
+        let gap = format!(r"[\s{separators}]");
         let quote = r#"(?:\\?['"`])"#;
         let value_open = format!("(?:{quote}?<{quote}?|{quote})");
         regex::Regex::new(&format!(
