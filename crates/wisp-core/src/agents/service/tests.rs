@@ -561,6 +561,7 @@ struct Setup {
     remembered: crate::settings::remembered::RememberedStore,
     root_model: &'static str,
     root_effort: Option<Effort>,
+    root_ttl: Option<CacheTtl>,
     sessions: bool,
     follow: Vec<String>,
     start: Option<&'static str>,
@@ -647,6 +648,7 @@ impl Default for Setup {
             remembered: Default::default(),
             root_model: MODEL,
             root_effort: None,
+            root_ttl: None,
             sessions: false,
             follow: Vec::new(),
             start: None,
@@ -936,6 +938,7 @@ async fn rooted(name: &str, mut setup: Setup, scripts: Vec<(&str, Vec<Step>)>) -
     };
     spec.choices.model = setup.root_model.into();
     spec.choices.effort = setup.root_effort.unwrap_or(spec.choices.effort);
+    spec.choices.cache_ttl = setup.root_ttl.unwrap_or(spec.choices.cache_ttl);
     let tree = TreeSetup {
         presets: setup.presets,
         tools_off: catalog_names(),

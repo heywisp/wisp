@@ -143,6 +143,10 @@ impl Agent {
         self
     }
 
+    pub(crate) fn hold_warm_ttl(&mut self) {
+        self.apply_cache_ttl(self.session.cache_ttl);
+    }
+
     fn warm_limit(&self) -> Option<u32> {
         if !self.provider().keeps_warm() {
             return None;

@@ -860,7 +860,7 @@ impl AgentsService {
 
     fn register_root(&self, agent: &Agent) {
         let caller = agent.caller();
-        let marked = self.shared.keep_warm_main && agent.keeps_warm();
+        let marked = marks_main(self.shared.keep_warm_main, agent);
         let entry = Entry {
             brief_owner: Some(agent.brief_owner()),
             processes: agent.processes(),
@@ -1130,14 +1130,13 @@ impl AgentsService {
             Vec::new()
         };
         let keep_warm = request.keep_warm && target.keeps_warm();
-        let cache_ttl = if keep_warm {
-            CacheTtl::OneHour
-        } else {
+        let cache_ttl = warm_ttl(
+            keep_warm,
             preset
                 .as_ref()
                 .and_then(|p| p.cache_ttl)
-                .unwrap_or(caller.cache_ttl)
-        };
+                .unwrap_or(caller.cache_ttl),
+        );
         Ok(Admission::Ready(Box::new(Plan {
             path,
             depth,
@@ -2565,6 +2564,13 @@ impl AgentsHandle {
             .map(|_| limit)
     }
 
+    pub(crate) fn marked(&self) -> bool {
+        self.service
+            .as_ref()
+            .and_then(|service| service.with_entry(&self.path(), |e| e.config.keep_warm))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn warm_changed(
         &self,
         refreshes: Option<u32>,
@@ -2927,6 +2933,14 @@ impl AgentsHandle {
     }
 }
 
+pub fn warm_ttl(marked: bool, otherwise: CacheTtl) -> CacheTtl {
+    if marked { CacheTtl::OneHour } else { otherwise }
+}
+
+pub fn marks_main(keep_warm_main: bool, agent: &Agent) -> bool {
+    keep_warm_main && agent.keeps_warm()
+}
+
 pub fn start_root(
     kit: Kit,
     mut setup: TreeSetup,
@@ -2955,6 +2969,7 @@ pub fn start_root(
         .map(|p| shorten_path(&p.path, caller.home.as_deref()));
     let lines = service.environment(&AgentPath::root(), &caller.tools, preset.as_deref(), false);
     let mut agent = agent.with_agents(service.handle(AgentPath::root()), lines);
+    agent.hold_warm_ttl();
     let _ = events.try_send(agent.spend_now());
     let carry_on = service.shared.restarted && agent.carry_on(loaded.interrupted);
     service.start_loaded(loaded);
