@@ -50,7 +50,7 @@ pub(crate) use service::Settled;
 pub use service::{
     AgentsHandle, AgentsService, Caller, ChangedPreset, LoadedTree, MAX_PEER_MESSAGES,
     NO_SUCH_AGENT, NOT_FOR_AGENTS, REFUSED, Reach, Spawned, TreeSetup, TurnSignals, load_tree,
-    start_root,
+    marks_main, start_root, warm_ttl,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

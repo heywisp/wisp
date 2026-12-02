@@ -8,6 +8,7 @@ use wisp_protocol::{
 use super::change::is_kernel;
 use crate::agent::Agent;
 use crate::agent::retry::RetryPolicy;
+use crate::agents::warm_ttl;
 use crate::context::ModelSettings;
 use crate::endpoints::PricingMode;
 use crate::instructions::{large_warning, total_bytes};
@@ -146,16 +147,21 @@ impl Agent {
         self.settings.kernel.options
     }
 
+    pub(in crate::agent) fn apply_cache_ttl(&mut self, ttl: CacheTtl) {
+        let ttl = warm_ttl(self.agents.marked(), ttl);
+        let longer =
+            crate::context::ttl_span(ttl) > crate::context::ttl_span(self.session.cache_ttl);
+        if longer && self.epoch.expected().is_none() {
+            self.epoch.expect(CACHE_TTL_CHANGE);
+        }
+        self.session.cache_ttl = ttl;
+    }
+
     pub(in crate::agent) fn begin_kernel_turn(&mut self) {
         self.pin_strategy();
         let later = std::mem::take(&mut self.settings.kernel.later);
         if let Some(ttl) = later.options.cache_ttl {
-            let longer =
-                crate::context::ttl_span(ttl) > crate::context::ttl_span(self.session.cache_ttl);
-            if longer && self.epoch.expected().is_none() {
-                self.epoch.expect(CACHE_TTL_CHANGE);
-            }
-            self.session.cache_ttl = ttl;
+            self.apply_cache_ttl(ttl);
         }
         if let Some(on) = later.options.debug_cache {
             self.settings.kernel.options.debug_cache = on;

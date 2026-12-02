@@ -250,6 +250,92 @@ async fn the_main_session_is_refreshed_when_keep_warm_is_on() {
     main_spend_follows_each_cost(&run);
 }
 
+fn main_ttl(run: &Run) -> CacheTtl {
+    run.requests("/").last().unwrap().session.cache_ttl
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_marked_main_session_runs_at_1h_under_a_5m_setting() {
+    let setup = Setup {
+        keep_warm_main: true,
+        root_ttl: Some(CacheTtl::FiveMinutes),
+        ..marked()
+    };
+    let mut run = start(
+        "warm-main-5m",
+        setup,
+        vec![("/", vec![done("hi"), done("warm")])],
+    )
+    .await;
+    run.say("hello").await;
+    assert!(matches!(
+        run.root_ended().await,
+        TurnOutcome::Completed { .. }
+    ));
+    tokio::time::sleep(IDLE).await;
+    assert_eq!(main_ttl(&run), CacheTtl::OneHour);
+    assert_eq!(refreshes(&run, "/"), 1);
+    run.quit().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_marked_main_session_stays_at_1h_when_cache_ttl_is_set_to_5m() {
+    use wisp_protocol::settings::{SettingChange, SettingValue};
+    let setup = Setup {
+        keep_warm_main: true,
+        ..marked()
+    };
+    let mut run = start(
+        "warm-main-set",
+        setup,
+        vec![("/", vec![done("hi"), done("again")])],
+    )
+    .await;
+    run.say("hello").await;
+    run.root_ended().await;
+    let request = run.request();
+    let change = SettingChange::named("cache_ttl", SettingValue::Text("5m".into())).unwrap();
+    run.send(ClientCommand::ChangeSettings {
+        request,
+        changes: vec![change],
+        save: false,
+    })
+    .await;
+    run.until(
+        "the cache_ttl change",
+        |e| matches!(e, AgentEvent::SettingsChanged { answers: Some(r), .. } if *r == request),
+    )
+    .await;
+    run.say("again").await;
+    run.root_ended().await;
+    assert_eq!(main_ttl(&run), CacheTtl::OneHour);
+    run.quit().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unmarked_main_session_keeps_its_5m_until_a_resume_marks_it() {
+    let setup = |keep_warm_main| Setup {
+        keep_warm_main,
+        root_ttl: Some(CacheTtl::FiveMinutes),
+        ..marked()
+    };
+    let mut run = start(
+        "warm-main-resume",
+        setup(false),
+        vec![("/", vec![done("hi")])],
+    )
+    .await;
+    run.say("hello").await;
+    run.root_ended().await;
+    assert_eq!(main_ttl(&run), CacheTtl::FiveMinutes);
+    let old = run.quit().await;
+    let mut back = super::resume::resume(old, setup(true), vec![("/", vec![done("again")])]).await;
+    back.run.say("once more").await;
+    back.run.root_ended().await;
+    assert_eq!(main_ttl(&back.run), CacheTtl::OneHour);
+    back.run.quit().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_child_spawned_with_keep_warm_resumes_marked() {
     let mut run = start(
