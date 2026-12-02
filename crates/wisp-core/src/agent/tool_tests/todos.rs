@@ -790,6 +790,7 @@ async fn a_snapshot_scanned_ahead_is_sent_without_a_rescan_unless_a_secret_arriv
 
     use wisp_protocol::SessionView;
 
+    use crate::agent::testing::{checklist_mail, prime_brief};
     use crate::agent::{BriefOwners, scrub_ahead, send_scrubbed_from, send_scrubbed_with_owners};
     use crate::session::{REDACTED, count_held_loads, register_secrets, reset_held_for_test};
 
@@ -844,6 +845,28 @@ async fn a_snapshot_scanned_ahead_is_sent_without_a_rescan_unless_a_secret_arriv
     let owners = BriefOwners::default();
     send_scrubbed_with_owners(&tx, snapshot(&[known, later]), Some(home), &owners).await;
     assert_eq!(rx.try_recv().unwrap(), snapshot(&[REDACTED, REDACTED]));
+
+    let canary = "CANARYOpaqueInOwnerlessSnapshot";
+    let log = SessionLog::new(Box::<MemoryStore>::default(), "s1");
+    let mut agent = Agent::new(Fake::new([]), default_session()).with_log(log, log_context());
+    let letter = checklist_mail("snapshot-brief", "Task", &[canary]);
+    let request = RequestId(2);
+    let snapshot = AgentEvent::SessionSnapshot {
+        answers: request,
+        view: SessionView {
+            events: prime_brief(&mut agent, letter).await,
+            ..SessionView::default()
+        },
+        state: Vec::new(),
+        now,
+    };
+    register_secrets([canary.to_owned()]);
+    send_scrubbed_with_owners(&tx, snapshot, Some(home), &owners).await;
+    assert!(
+        matches!(rx.try_recv(), Ok(AgentEvent::Rejected { request: Some(id), .. }) if id == request),
+        "expected a refusal for the ownerless snapshot"
+    );
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
