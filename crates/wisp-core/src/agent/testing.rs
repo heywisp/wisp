@@ -32,6 +32,18 @@ use crate::session::{MemoryStore, REDACTED, SessionStore};
 use crate::test_guard::{self, pick, search_use, within};
 use crate::tool::ToolSpec;
 
+pub(crate) fn set_logged_cache_ttl(store: &MemoryStore, session: &str, ttl: CacheTtl) {
+    store.edit(session, |records| {
+        for record in records {
+            match &mut record.event {
+                LogEvent::SessionStarted { cache_ttl, .. } => *cache_ttl = ttl,
+                LogEvent::TurnStarted { cache_ttl, .. } => *cache_ttl = Some(ttl),
+                _ => {}
+            }
+        }
+    });
+}
+
 pub(super) fn todo_item(text: &str, status: TodoStatus) -> TodoItem {
     TodoItem {
         text: text.to_owned(),
