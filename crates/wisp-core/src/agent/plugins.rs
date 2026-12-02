@@ -3,7 +3,7 @@ use std::sync::Arc;
 use wisp_plugin_api::host::{Facts, Fill, Todo};
 use wisp_plugin_api::pricing::SpendTotals;
 use wisp_protocol::AgentEvent;
-use wisp_tool_text::DATA_BLOCK;
+use wisp_tool_text::{DATA_BLOCK, NO_USER};
 
 use super::Agent;
 use crate::plugin::{KernelHost, PLATFORM, Prices, Snapshot, convert};
@@ -95,6 +95,9 @@ impl Agent {
         let mut capabilities = self.toolbox.capabilities();
         if self.models.turn_form(&self.session.model).is_some() {
             capabilities.push(DATA_BLOCK.to_owned());
+        }
+        if !self.call_has_user_channel() {
+            capabilities.push(NO_USER.to_owned());
         }
         capabilities
     }
