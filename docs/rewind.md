@@ -108,6 +108,8 @@ runs, and run otherwise.
   `input_withdrawn { by: rewound }` and never returned to the box; a question
   that was open or ending at the point and is no longer open reopens with a
   fresh `question_asked` (dropping compaction's earlier answered entry).
+- A process box's waiting ending stays queued when the rewind keeps its
+  call; if the call is dropped, the box closes and no ending is sent.
 - **Background processes** started in the turns you left keep running. The
   next turn's `<processes>` block tells the model about each one still
   running (`it was started in turns the user rewound`), and an end it

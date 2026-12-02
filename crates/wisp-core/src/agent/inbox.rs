@@ -278,13 +278,15 @@ impl Inbox {
         above.into()
     }
 
-    pub(super) fn take_question_mail(&mut self) -> Vec<InputId> {
+    pub(super) fn take_question_mail(
+        &mut self,
+        take: impl Fn(&InputId, &str) -> bool,
+    ) -> Vec<InputId> {
         let mut taken = Vec::new();
         self.mail.retain(|input| {
-            let question = input
-                .from
-                .as_ref()
-                .is_some_and(|l| l.from.kind == wisp_protocol::MailKind::Question);
+            let question = input.from.as_ref().is_some_and(|l| {
+                l.from.kind == wisp_protocol::MailKind::Question && take(&input.id, &l.from.mail.0)
+            });
             if question {
                 taken.push(input.id.clone());
             }

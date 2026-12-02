@@ -57,7 +57,7 @@ pub(crate) struct PostedFold {
 }
 
 impl PostedFold {
-    pub(crate) fn see(&mut self, event: &LogEvent) {
+    pub(crate) fn see(&mut self, event: &LogEvent) -> bool {
         match event {
             LogEvent::QuestionAsked {
                 call_id, questions, ..
@@ -84,7 +84,7 @@ impl PostedFold {
             }
             LogEvent::QuestionClosed { call_id, how, .. } => {
                 if self.asking.take_if(|(id, _)| id == call_id).is_some() {
-                    return;
+                    return false;
                 }
                 if let Some(posted) = &mut self.posted
                     && posted.call_id == *call_id
@@ -112,6 +112,7 @@ impl PostedFold {
                     && from.mail.0 == posted.call_id
                 {
                     posted.state = PostedState::Ending(Some(id.clone()));
+                    return true;
                 }
             }
             LogEvent::TurnStarted { turn, inputs, .. } => {
@@ -148,6 +149,7 @@ impl PostedFold {
             }
             _ => {}
         }
+        false
     }
 
     pub(crate) fn posted(&self) -> Option<Posted> {
@@ -179,27 +181,37 @@ pub(super) struct OpenSecret {
 
 #[derive(Default)]
 pub(crate) struct ProcessBoxFold {
-    open: Option<LoggedProcessBox>,
+    open: Option<(LoggedProcessBox, bool)>,
+    physical_posted: PostedFold,
 }
 
 impl ProcessBoxFold {
-    pub(crate) fn see(&mut self, event: &LogEvent, masked: bool) {
-        let closed = match event {
-            LogEvent::ProcessBoxOpened(open) if !masked => {
-                self.open = Some(open.clone());
-                return;
+    pub(crate) fn drops_letter(&mut self, event: &LogEvent, masked: bool) -> bool {
+        if self.physical_posted.see(event) {
+            return false;
+        }
+        match event {
+            LogEvent::ProcessBoxOpened(open) => self.open = Some((open.clone(), masked)),
+            LogEvent::ProcessBoxWithdrawn { call_id } => {
+                self.open.take_if(|(open, _)| &open.call_id == call_id);
             }
-            LogEvent::ProcessBoxWithdrawn { call_id } => call_id,
             LogEvent::InputAccepted {
                 from: Some(from), ..
-            } if from.kind == MailKind::Question => &from.mail.0,
-            _ => return,
-        };
-        self.open.take_if(|open| &open.call_id == closed);
+            } if from.kind == MailKind::Question => {
+                return self
+                    .open
+                    .take_if(|(open, _)| open.call_id == from.mail.0)
+                    .is_some_and(|(_, masked)| masked);
+            }
+            _ => {}
+        }
+        false
     }
 
     pub(crate) fn open(self) -> Option<LoggedProcessBox> {
         self.open
+            .filter(|(_, masked)| !masked)
+            .map(|(open, _)| open)
     }
 }
 
@@ -443,21 +455,18 @@ impl Agent {
 
     pub(super) async fn withdraw_dropped_box(
         &mut self,
-        kept: Option<&str>,
+        turn: u64,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        if self
-            .process_box
-            .as_ref()
-            .is_some_and(|open| Some(open.call_id.as_str()) != kept)
-        {
+        if self.process_box.as_ref().is_some_and(|open| {
+            self.rewind
+                .box_turns
+                .get(&open.call_id)
+                .is_none_or(|n| *n >= turn)
+        }) {
             self.close_box(SecretRequestEnd::Withdrawn, None, events)
                 .await;
         }
-    }
-
-    pub(super) fn open_box_call(&self) -> Option<String> {
-        self.process_box.as_ref().map(|open| open.call_id.clone())
     }
 
     pub(super) fn boxed_process(&self) -> Option<u32> {
@@ -553,6 +562,9 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) {
         if open.waiter.is_none() {
+            self.rewind
+                .box_turns
+                .insert(open.call_id.clone(), self.turns);
             let event = LogEvent::ProcessBoxOpened(LoggedProcessBox {
                 call_id: open.call_id.clone(),
                 kind: open.kind,
