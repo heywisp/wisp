@@ -898,7 +898,7 @@ impl Fold {
     fn apply(&mut self, index: usize, record: &LogRecord, masked: bool) {
         self.at = index;
         self.letters.see(&record.event);
-        self.process_box.see(&record.event, masked);
+        let dropped_box_letter = self.process_box.drops_letter(&record.event, masked);
         if !masked {
             self.posted.see(&record.event);
         }
@@ -1705,7 +1705,7 @@ impl Fold {
                 checklist_spans,
                 ..
             } => {
-                if !self.out.waiting_mail.contains(id) {
+                if !dropped_box_letter && !self.out.waiting_mail.contains(id) {
                     self.out.waiting_mail.push(id.clone());
                 }
                 self.out.accepted.insert(

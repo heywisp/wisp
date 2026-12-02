@@ -3,10 +3,10 @@ use std::path::Path;
 
 use tokio::sync::oneshot;
 use wisp_plugin_api::questions::{OpenBox, SecretOpen};
-use wisp_protocol::log::{LogRecord, no_images, rebuild_history};
+use wisp_protocol::log::{LogEvent, LogRecord, no_images, rebuild_history};
 use wisp_protocol::{
-    AgentPath, Answer, AttachRequestEnd, Ends, Fact, KEY_MAX, MailId, MailKind, Question,
-    QuestionOption, RewindPoint, Secret, SecretRequestEnd,
+    AgentPath, Answer, AttachRequestEnd, ContentBlock, Ends, Fact, KEY_MAX, MailId, MailKind,
+    Question, QuestionOption, RewindPoint, Secret, SecretRequestEnd,
 };
 
 use super::attaching::{asking, background_terminal, logged, tool_text};
@@ -447,9 +447,10 @@ async fn a_stop_or_the_process_end_closes_a_secret_request() {
         .await;
     closed(&events, SecretRequestEnd::Stopped);
     assert_eq!(terminal(&events), 1, "{events:#?}");
-    assert!(
-        logged(&stopped).contains("the user closed the box asking for"),
-        "{events:#?}"
+    let letter = wisp_tool_text::jobs::secret_closed("sudo password");
+    assert_eq!(
+        box_letters(&records(&stopped.store), "b"),
+        [(letter.as_str(), false)]
     );
     stopped
         .idle(vec![ClientCommand::StopProcess { id: 1 }])
@@ -939,42 +940,218 @@ async fn a_quit_with_a_box_open_delivers_its_letter_once_after_resume() {
     .await;
 }
 
+fn request_letters(h: &Harness, expected: &str) -> usize {
+    h.requests()
+        .pop()
+        .unwrap()
+        .into_iter()
+        .flat_map(|message| message.content)
+        .filter(|block| matches!(block, ContentBlock::Text { text } if text == expected))
+        .count()
+}
+
+async fn rewind_secret(h: &mut Harness, turn: u64) -> Vec<AgentEvent> {
+    let request = RequestId(turn);
+    let rewound = |events: &[AgentEvent]| {
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Rewound { answers: Some(id), .. } if *id == request))
+    };
+    let events = h
+        .drive(
+            vec![ClientCommand::Rewind {
+                to: RewindPoint::Turn { turn },
+                request,
+            }],
+            nothing,
+            rewound,
+            PATIENT,
+        )
+        .await;
+    assert!(rewound(&events), "{events:#?}");
+    events
+}
+
+async fn cancel_box(h: &mut Harness, letter: &str) {
+    let accepted = |events: &[AgentEvent]| {
+        events.iter().any(|e| {
+            matches!(e, AgentEvent::InputAccepted { text, from: Some(from), .. }
+            if text == letter && from.kind == MailKind::Question && from.mail.0 == "b")
+        })
+    };
+    let events = h
+        .drive(vec![ClientCommand::Cancel], nothing, accepted, PATIENT)
+        .await;
+    assert!(accepted(&events), "{events:#?}");
+    closed(&events, SecretRequestEnd::Stopped);
+    assert_eq!(terminal(&events), 0);
+}
+
+async fn stop_box_process(h: &mut Harness) {
+    let ended = process_ended(1);
+    let stopped = |events: &[AgentEvent]| {
+        ended(events)
+            || events.iter().any(|event| {
+                matches!(
+                    event,
+                    AgentEvent::Rejected {
+                        kind: Some(RejectKind::ProcessEnded),
+                        ..
+                    }
+                )
+            })
+    };
+    let events = h
+        .drive(
+            vec![ClientCommand::StopProcess { id: 1 }],
+            nothing,
+            stopped,
+            PATIENT,
+        )
+        .await;
+    assert!(stopped(&events), "{events:#?}");
+}
+
 #[tokio::test]
 async fn a_rewind_past_ask_secret_withdraws_its_box() {
     if !have_bash() {
         return;
     }
-    let mut h = asking(
-        "secret-rewind",
-        vec![
-            background_pipe(PIPE),
+    for (waiting, mixed) in [(false, false), (true, false), (true, true)] {
+        let mut plan = vec![background_pipe(PIPE)];
+        if mixed {
+            plan.push(uses(&[call(
+                "b",
+                "ask_user",
+                crate::agent::tests::question(),
+            )]));
+        }
+        plan.extend([
             done("one"),
             asked("b", 0),
             done("asked"),
+            done("later"),
+            done("after"),
+        ]);
+        let tools = job_tools().with_entries([crate::tool::testkit::ask_user()]);
+        let mut h = jobs_with("secret-rewind", plan, true, tools, GRACE);
+        h.agent = h.agent.with_user_input(true);
+        h.run(vec![steer("first")], 1).await;
+        let events = h.run(vec![steer("second")], 1).await;
+        assert!(no_box_closed(&events), "{events:#?}");
+        let expected = if waiting {
+            let letter = wisp_tool_text::jobs::secret_closed("sudo password");
+            cancel_box(&mut h, &letter).await;
+            assert_eq!(h.agent.inbox.mail_ids().len(), 1 + usize::from(mixed));
+            letter
+        } else {
+            h.run(vec![steer("later")], 1).await;
+            let kept = rewind_secret(&mut h, 3).await;
+            assert!(no_box_closed(&kept), "{kept:#?}");
+            assert!(h.agent.boxed_process().is_some());
+            wisp_tool_text::jobs::secret_interrupted(1)
+        };
+        let waiting_ids = h.agent.inbox.mail_ids();
+        let back = rewind_secret(&mut h, 2).await;
+        if waiting {
+            assert!(no_box_closed(&back), "{back:#?}");
+            let dropped: Vec<_> = waiting_ids
+                .into_iter()
+                .map(|id| (vec![id], WithdrawnBy::Rewound))
+                .collect();
+            assert_eq!(withdrawn(&back), dropped);
+        } else {
+            closed(&back, SecretRequestEnd::Withdrawn);
+        }
+        assert!(h.agent.inbox.mail_ids().is_empty());
+        let saved = records(&h.store);
+        let no_letter = |records: &[LogRecord]| {
+            !records
+                .iter()
+                .any(|r| matches!(&r.event, LogEvent::InputAccepted { from: Some(_), .. }))
+        };
+        if !waiting {
+            assert!(no_letter(&saved));
+        }
+        let cut = saved
+            .iter()
+            .rposition(|r| matches!(&r.event, LogEvent::Rewound { .. }))
+            .unwrap();
+        assert!(matches!(
+            saved[cut + 1].event,
+            LogEvent::InputWithdrawn {
+                by: WithdrawnBy::Rewound,
+                ..
+            } | LogEvent::ProcessBoxWithdrawn { .. }
+        ));
+        for end in [cut, cut + 1, saved.len()] {
+            let mut resumed = reopened("secret-rewind-back", vec![done("back")], &saved[..end]);
+            resumed.run(vec![steer("back")], 1).await;
+            assert_eq!(
+                request_letters(&resumed, &expected),
+                usize::from(end == cut)
+            );
+            if end > cut && !waiting {
+                assert!(no_letter(&records(&resumed.store)));
+                assert!(resumed.agent.inbox.mail_ids().is_empty());
+            }
+        }
+        h.run(vec![steer("after")], 1).await;
+        assert_eq!(request_letters(&h, &expected), 0);
+        if !waiting {
+            assert!(no_letter(&records(&h.store)));
+        }
+        stop_box_process(&mut h).await;
+    }
+}
+
+#[tokio::test]
+async fn a_rewind_keeps_a_waiting_secret_box_letter() {
+    if !have_bash() {
+        return;
+    }
+    let mut h = asking(
+        "secret-rewind-letter",
+        vec![
+            background_pipe(PIPE),
+            asked("b", 0),
+            done("asked"),
+            done("later"),
             done("again"),
         ],
     );
     h.run(vec![steer("first")], 1).await;
-    let events = h.run(vec![steer("second")], 1).await;
-    assert!(no_box_closed(&events), "{events:#?}");
-    let back = h
-        .drive(
-            vec![ClientCommand::Rewind {
-                to: RewindPoint::Turn { turn: 2 },
-                request: RequestId(1),
-            }],
-            nothing,
-            |seen| seen.iter().any(|e| matches!(e, AgentEvent::Rewound { .. })),
-            PATIENT,
-        )
-        .await;
-    closed(&back, SecretRequestEnd::Withdrawn);
-    assert!(!logged(&h).contains("wisp-question-"));
-    let saved = records(&h.store);
-    let mut resumed = reopened("secret-rewind-back", vec![done("back")], &saved);
-    resumed.run(vec![steer("back")], 1).await;
-    assert!(box_letters(&records(&resumed.store), "b").is_empty());
-    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+    let prefix = h.provider.texts().pop().unwrap();
+    h.run(vec![steer("second")], 1).await;
+    let letter = wisp_tool_text::jobs::secret_closed("sudo password");
+    cancel_box(&mut h, &letter).await;
+    let accepted = records(&h.store);
+    assert_eq!(box_letters(&accepted, "b"), [(letter.as_str(), false)]);
+    let mut resumed_before = reopened("kept-secret-before-rewind", vec![done("back")], &accepted);
+    for agent in [&mut h, &mut resumed_before] {
+        let back = rewind_secret(agent, 2).await;
+        assert!(
+            back.iter()
+                .any(|e| matches!(e, AgentEvent::Rewound { returned, .. }
+            if returned.iter().all(|input| input.id != id("wisp-question-1"))))
+        );
+        assert_eq!(agent.agent.inbox.mail_ids(), ids(&["wisp-question-1"]));
+    }
+    let mut resumed_after = reopened(
+        "kept-secret-after-rewind",
+        vec![done("back")],
+        &records(&h.store),
+    );
+    for agent in [&mut h, &mut resumed_before, &mut resumed_after] {
+        agent.run(vec![steer("again")], 1).await;
+        assert_eq!(request_letters(agent, &letter), 1);
+        assert_eq!(
+            box_letters(&records(&agent.store), "b"),
+            [(letter.as_str(), false)]
+        );
+        assert_extends(&[prefix.clone(), agent.provider.texts().pop().unwrap()]);
+    }
+    stop_box_process(&mut h).await;
 }
 
 #[tokio::test]

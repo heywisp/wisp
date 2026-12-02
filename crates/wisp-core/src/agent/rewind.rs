@@ -22,7 +22,7 @@ use wisp_protocol::{
 use super::compact::{Head, Ledger};
 use super::epoch::{Entry, EpochAt, PrefixKey};
 use super::inbox::Input;
-use super::question::{Posted, PostedFold};
+use super::question::{Posted, PostedFold, PostedState};
 use super::resume::HeadTurns;
 use super::todo_provenance::{TodoFold, TodoProvenance};
 use super::{Agent, LastRequest, emit};
@@ -97,12 +97,12 @@ pub(super) struct PointMark {
     pub(super) todos: Vec<TodoItem>,
     pub(super) todos_provenance: Vec<TodoProvenance>,
     pub(super) posted: Option<Posted>,
-    pub(super) process_box: Option<String>,
     arrival: Option<u64>,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Rewinds {
+    pub(super) box_turns: BTreeMap<String, u64>,
     pub(super) marks: Vec<PointMark>,
     pub(super) heads: Vec<Head>,
     pub(super) left: BTreeSet<u64>,
@@ -232,7 +232,6 @@ impl Agent {
             todos: self.todos.clone(),
             todos_provenance: self.todos_provenance.clone(),
             posted: self.posted.clone(),
-            process_box: self.open_box_call(),
             arrival: opening.arrival,
         };
         self.rewind.marks.push(mark);
@@ -561,7 +560,13 @@ impl Agent {
                 missing: Vec::new(),
             })
             .collect();
-        ids.extend(self.inbox.take_question_mail());
+        let posted = self.posted.as_ref().and_then(|p| match &p.state {
+            PostedState::Ending(id) => id.as_ref(),
+            PostedState::Open => None,
+        });
+        ids.extend(self.inbox.take_question_mail(|id, call| {
+            posted == Some(id) || !self.rewind.box_turns.contains_key(call)
+        }));
         self.withdrawn(ids, WithdrawnBy::Rewound, events).await;
         back
     }
@@ -606,8 +611,6 @@ impl Agent {
         self.rewind.applied += 1;
         self.withdraw_dropped_posted(mark.posted.as_ref(), events)
             .await;
-        self.withdraw_dropped_box(mark.process_box.as_deref(), events)
-            .await;
         if let Some(seq) = mark.seq {
             let record = LogEvent::Rewound {
                 to: seq.saturating_sub(1),
@@ -621,6 +624,16 @@ impl Agent {
             self.log(events, record).await;
             self.sync_log(events).await;
         }
+        let box_letters = self.inbox.take_question_mail(|_, call| {
+            self.rewind
+                .box_turns
+                .get(call)
+                .is_some_and(|turn| *turn >= mark.turn)
+        });
+        self.withdrawn(box_letters, WithdrawnBy::Rewound, events)
+            .await;
+        self.withdraw_dropped_box(mark.turn, events).await;
+        self.rewind.box_turns.retain(|_, turn| *turn < mark.turn);
         self.rewind.left.extend(dropped.turns.iter().copied());
         self.rewind.marks.truncate(index);
         let event = AgentEvent::Rewound {
@@ -723,9 +736,15 @@ impl Agent {
         let mut heads: BTreeMap<usize, usize> = BTreeMap::new();
         let mut marks = Vec::new();
         let mut left = BTreeSet::new();
+        let mut turn = 0;
         for (record, _) in records.iter().zip(masked).filter(|(_, m)| !**m) {
-            if let LogEvent::Rewound { dropped, .. } = &record.event {
-                left.extend(dropped.turns.iter().copied());
+            match &record.event {
+                LogEvent::TurnStarted { turn: n, .. } => turn = *n,
+                LogEvent::ProcessBoxOpened(open) => {
+                    self.rewind.box_turns.insert(open.call_id.clone(), turn);
+                }
+                LogEvent::Rewound { dropped, .. } => left.extend(dropped.turns.iter().copied()),
+                _ => {}
             }
         }
         let start = self
@@ -877,7 +896,6 @@ impl Agent {
             todos: before.todos,
             todos_provenance: before.todos_provenance,
             posted: before.posted.posted(),
-            process_box: None,
             arrival: None,
         })
     }
