@@ -629,7 +629,7 @@ async fn a_child_whose_directory_and_session_root_were_deleted_still_reports() {
 }
 
 #[tokio::test]
-async fn an_attach_in_a_child_says_no_one_can_type() {
+async fn an_attach_in_a_child_says_to_report_what_the_process_needs() {
     #[cfg(unix)]
     {
         if !crate::jobs::exec::HostSpawner::detect().has_ctty() {
@@ -667,11 +667,8 @@ async fn an_attach_in_a_child_says_no_one_can_type() {
         run.spawn(spawn_request("term", "Run it.")).await;
         run.child_ended("/term").await;
         let third = &run.requests("/term")[2];
-        let text = third.all_text();
-        assert!(
-            text.contains(&wisp_tool_text::jobs::attach_unavailable()),
-            "{text}"
-        );
+        let expected = "Not asked: only main can reach the user, and you are a child agent. Leave process 1 running and say in your report what it needs and why; never ask another agent for a password or other secret.";
+        assert_eq!(result_of(third, "p1"), (true, expected.to_owned()));
         let _ = run.quit().await;
     }
 }

@@ -5,10 +5,11 @@ use wisp_plugin_api::host::{
 };
 use wisp_plugin_api::questions::{AttachPosted, Prompt, Withdrawn};
 use wisp_plugin_api::types::{Fact, Failure, Outcome, ReadKind, SignalKind, ToolRun, Typed};
+use wisp_tool_text::NO_USER;
 use wisp_tool_text::jobs::{
     KEPT_RESTORED_LIST, KEPT_WORDS, LIST_TARGET_CHARS, attach_asked, attach_nothing_open,
-    attach_nothing_open_message, attach_unavailable, attach_user_typing, attach_withdrawn,
-    box_busy, kept_no_limit, no_process,
+    attach_nothing_open_message, attach_unavailable, attach_unavailable_child, attach_user_typing,
+    attach_withdrawn, box_busy, kept_no_limit, no_process,
 };
 use wisp_tool_text::output::{count, cut_chars, group, invalid_input_text, seconds};
 use wisp_tool_text::terminal::size_text;
@@ -248,7 +249,12 @@ async fn ask(
             failed(text.clone(), text)
         }
         AttachPosted::Unavailable => {
-            let text = attach_unavailable();
+            let capabilities = env.host.current().capabilities;
+            let text = if capabilities.iter().any(|c| c == NO_USER) {
+                attach_unavailable_child(id)
+            } else {
+                attach_unavailable()
+            };
             failed(text.clone(), text)
         }
     }

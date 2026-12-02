@@ -1296,6 +1296,10 @@ impl Agent {
         self
     }
 
+    fn call_has_user_channel(&self) -> bool {
+        self.user_input || self.parent.is_none()
+    }
+
     pub fn channel_problem(&self) -> Option<String> {
         if self.user_input {
             return None;
@@ -6414,7 +6418,7 @@ impl Agent {
         });
         let (asks, mut requests) = mpsc::channel(1);
         let (finder, mut finds) = mpsc::channel(1);
-        let user = if self.user_input || self.parent.is_none() {
+        let user = if self.call_has_user_channel() {
             UserChannel::new(asks)
         } else {
             UserChannel::none()

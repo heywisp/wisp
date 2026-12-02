@@ -183,6 +183,12 @@ pub fn attach_unavailable() -> String {
     )
 }
 
+pub fn attach_unavailable_child(id: u32) -> String {
+    format!(
+        "Not asked: only main can reach the user, and you are a child agent. Leave process {id} running and say in your report what it needs and why; never ask another agent for a password or other secret."
+    )
+}
+
 pub fn attach_asked(id: u32) -> String {
     format!(
         "Asked. Your request to type into process {id} is open on the user's screen; a later message tells you when they have typed and detached, decline, or the process ends. Until then, don't type into process {id} yourself; go on with other work, and end your turn when nothing is left. The request closes by itself after {}. If it stops mattering, withdraw it: call {PROCESS_TOOL} with id {id} and {WITHDRAW_FIELD} set to true.",

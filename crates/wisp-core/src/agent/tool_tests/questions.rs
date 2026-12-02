@@ -1,5 +1,6 @@
 use wisp_protocol::log::LOG_SCHEMA_VERSION;
 use wisp_protocol::{Answer, QuestionEnd, RejectKind, WithdrawnBy};
+use wisp_tool_text::NO_USER;
 
 use super::*;
 use crate::session::{jsonl_line, parse_jsonl};
@@ -1072,6 +1073,9 @@ async fn a_root_without_user_input_hands_its_waiting_call_the_screen_report() {
     );
     let answer = finished_result(&events, "p");
     assert_eq!(answer.as_deref(), Some("Shown on the board, 380 × 560 px."));
+    let host = agent.toolbox.get("show_page").unwrap().tool().host();
+    let capabilities = host.snapshot().facts.capabilities;
+    assert!(!capabilities.iter().any(|c| c == NO_USER));
     assert!(
         !events
             .iter()

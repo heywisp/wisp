@@ -134,7 +134,7 @@ async fn asking_with_no_one_to_answer_says_so() {
         "{:?}",
         done.run.outcome
     );
-    assert!(done.text.contains(&attach_unavailable()), "{}", done.text);
+    assert_eq!(done.text, attach_unavailable());
     rig.finish().await;
 }
 
