@@ -8,22 +8,25 @@ use tokio::time::Instant;
 
 use futures::FutureExt;
 use serde_json::{Value, json};
+use wisp_protocol::log::LogEvent;
 use wisp_protocol::settings::names;
 use wisp_protocol::voice::{AudioFormat, CallEnd, CallOutcome, VoiceCommand, VoiceEvent};
 use wisp_protocol::{
-    AgentEvent, BlockKind, ClientCommand, ErrorKind, InputId, OutputKind, RequestId, StopReason,
-    ToolAction, ToolDisplay, ToolOutcome, ToolPurpose, TurnOutcome, TurnStats, Usage, WithdrawnBy,
+    AgentEvent, AgentPath, BlockKind, ClientCommand, ErrorKind, InputId, OutputKind, RequestId,
+    StopReason, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose, TurnOutcome, TurnStats, Usage,
+    WithdrawnBy,
 };
 use wisp_tool_text::voice as words;
 
 use super::service::{HOLD, RENEW_EARLY, RENEW_LAST, REPLY_WAIT, STEADY, sentence_end};
 use super::*;
-use crate::agent::Connection;
-use crate::agent::testing::{Fake, Knobs};
+use crate::agent::testing::{Fake, Knobs, checklist_mail, prime_brief};
+use crate::agent::{Agent, AgentTask, Connection, default_session};
 use crate::agents::PresetPlace;
 use crate::kit::Connected;
 use crate::provider::voice::OpenCall;
-use crate::test_guard::ScratchDir;
+use crate::session::{MemoryStore, SessionLog, register_secrets};
+use crate::test_guard::{ScratchDir, log_context, records};
 use crate::voice::testing::{Route, spent};
 
 const CALL: &str = "call-1";
@@ -134,10 +137,15 @@ struct Harness {
 }
 
 fn harness(route: Route, place: PresetPlace) -> Harness {
-    resumed(route, place, Earlier::default())
+    resumed(route, place, Earlier::default(), None)
 }
 
-fn resumed(route: Route, place: PresetPlace, earlier: Earlier) -> Harness {
+fn resumed(
+    route: Route,
+    place: PresetPlace,
+    earlier: Earlier,
+    task: Option<&AgentTask>,
+) -> Harness {
     let route = Arc::new(route);
     let knobs = Knobs {
         voice: Some(route.clone()),
@@ -177,7 +185,7 @@ fn resumed(route: Route, place: PresetPlace, earlier: Earlier) -> Harness {
     };
     let (brain, brain_rx) = mpsc::channel(64);
     let (agent_tx, agent) = kernel(saved.clone(), &brain);
-    let (client, events, _) = attach(agent_tx, brain_rx, voice);
+    let (client, events, _) = attach_with_task(agent_tx, brain_rx, voice, task);
     Harness {
         client,
         events,
@@ -1144,6 +1152,43 @@ async fn every_other_command_and_event_passes_unchanged_and_closing_either_side_
 }
 
 #[tokio::test]
+async fn the_voice_relay_persists_a_root_brief_revision_without_an_owner_tree() {
+    let canary = "CANARYOpaqueAtVoiceRelay";
+    let store = MemoryStore::default();
+    let log = SessionLog::new(Box::new(store.clone()), "s1");
+    let mut agent = Agent::new(Fake::new([]), default_session()).with_log(log, log_context());
+    let input = prime_brief(&mut agent, checklist_mail("voice-brief", "Task", &[canary]))
+        .await
+        .into_iter()
+        .find(|event| matches!(event, AgentEvent::InputAccepted { .. }))
+        .unwrap();
+    let task = AgentTask {
+        brief_owner: agent.brief_owner(),
+        owner_tree: None,
+        handle: tokio::spawn(async {}),
+        worst: tokio::sync::watch::channel(Duration::ZERO).1,
+    };
+    let place = PresetPlace::of_config(None, None, 0);
+    let mut h = resumed(Route::default(), place, Earlier::default(), Some(&task));
+    register_secrets([canary.into()]);
+    h.think(vec![AgentEvent::Agent {
+        agent: AgentPath::root(),
+        event: Box::new(input),
+    }])
+    .await;
+    drop(h.brain);
+    let Some(AgentEvent::Agent { agent, event }) = h.events.recv().await else {
+        panic!("expected the relayed root brief");
+    };
+    let AgentEvent::InputAccepted { text, .. } = *event else {
+        panic!("expected an accepted brief");
+    };
+    assert!(agent.is_root() && text.contains("[redacted]") && !text.contains(canary));
+    let saved = records(&store).pop().unwrap().event;
+    assert!(matches!(saved, LogEvent::InputRevised { inputs, .. } if inputs[0].text == text));
+}
+
+#[tokio::test]
 async fn the_voice_takes_the_kernels_settings_at_each_call() {
     let dir = ScratchDir::new("wisp-voice-test-", "instructions");
     std::fs::write(dir.root.join("VOICE.md"), "Hand every question over.").unwrap();
@@ -1328,6 +1373,7 @@ async fn a_call_opens_with_the_lessons_last_lines_and_answer_and_taps_number_pas
         Route::default(),
         PresetPlace::of_config(None, None, 0),
         Earlier::of(&view.events, &view.input_ids),
+        None,
     );
     let tap = VoiceCommand::Note {
         call: call(),

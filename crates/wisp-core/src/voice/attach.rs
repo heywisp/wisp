@@ -48,8 +48,8 @@ pub fn attach_with_task(
         client_events,
         up_rx,
         down_tx,
-        task.map(|task| task.brief_owner.clone()),
-        task.and_then(|task| task.owner_tree.clone()),
+        task.map(crate::agent::AgentTask::brief_owners)
+            .unwrap_or_default(),
     );
     tokio::spawn(run(service, command_rx, events));
     (client_commands, event_rx, AudioLane { up, down })

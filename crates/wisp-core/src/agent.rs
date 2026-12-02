@@ -7608,10 +7608,10 @@ pub async fn send_scrubbed_with_owners(
     let answers = *answers;
     let (owned_home, owned) = (home.map(Path::to_path_buf), owners.clone());
     let scanned = tokio::task::spawn_blocking(move || {
-        let mut event = event;
+        let mut candidate = event.clone();
         let resolve = |path: Option<&wisp_protocol::AgentPath>| owned.resolve(path);
-        let ahead = scrub_ahead(&mut event, owned_home.as_deref(), &resolve);
-        (event, ahead)
+        let ahead = scrub_ahead(&mut candidate, owned_home.as_deref(), &resolve);
+        (if ahead.is_some() { candidate } else { event }, ahead)
     })
     .await;
     let Ok((event, ahead)) = scanned else {
