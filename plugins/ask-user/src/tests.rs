@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use wisp_plugin_api::questions::OpenPrompt;
 use wisp_plugin_api::types::{Completed, Verbs};
 use wisp_plugin_testkit::host::{FakeCall, FakeHost};
 
@@ -411,4 +412,65 @@ fn a_model_cannot_claim_a_server_as_the_source_of_ask_user() {
         refusal(&json!({"questions":[question]})),
         Some("unknown field `source` in question 1".into())
     );
+}
+
+fn open(prompt: Prompt, call_id: &str, process: Option<u32>, title: &str) -> OpenPrompt {
+    OpenPrompt {
+        prompt,
+        call_id: call_id.to_owned(),
+        process,
+        title: title.to_owned(),
+    }
+}
+
+fn open_text(open_prompts: Vec<OpenPrompt>, at: At, previous: Prior) -> Rendered {
+    let host = FakeHost {
+        open_prompts,
+        ..FakeHost::default()
+    };
+    block_on(plugin(host).render_section("open", at, previous, None))
+}
+
+const STILL_OPEN: &str = "Still open on the user's screen: your questions (Database, Auth); the box asking for \"sudo password\" for process 3; your request that the user type into process 4. What happens to each comes in a later message; to withdraw one that no longer matters, call the tool that opened it with withdraw set to true.";
+
+#[test]
+fn the_open_line_names_what_changed_says_when_all_closed_and_a_head_names_it_again() {
+    let all = || {
+        vec![
+            open(Prompt::Questions, "q1", None, "Database, Auth"),
+            open(Prompt::Secret, "s1", Some(3), "sudo password"),
+            open(Prompt::Attach, "t1", Some(4), ""),
+        ]
+    };
+    let first = open_text(all(), At::Turn, Prior::None);
+    assert_eq!(first.text.as_deref(), Some(STILL_OPEN));
+    assert_eq!(first.snapshot, "questions\tq1\nsecret\ts1\nattach\tt1");
+    for seen in [
+        Prior::Snapshot(first.snapshot.clone()),
+        Prior::Legacy(Some(first.snapshot.clone())),
+    ] {
+        let again = open_text(all(), At::Turn, seen);
+        assert_eq!((again.text, again.snapshot), (None, first.snapshot.clone()));
+    }
+    let head = open_text(all(), At::Head, Prior::None);
+    assert_eq!(head.text.as_deref(), Some(STILL_OPEN));
+    let fewer = open_text(
+        all().into_iter().skip(1).collect(),
+        At::Turn,
+        Prior::Snapshot(first.snapshot.clone()),
+    );
+    assert!(fewer.text.as_deref().is_some_and(|t| {
+        t.starts_with("Still open on the user's screen: the box asking for \"sudo password\"")
+    }));
+    let emptied = open_text(Vec::new(), At::Turn, Prior::Snapshot(first.snapshot));
+    assert_eq!(
+        emptied.text.as_deref(),
+        Some("Nothing you asked the user is open on their screen any more.")
+    );
+    assert_eq!(emptied.snapshot, "");
+    for at in [At::Turn, At::Head] {
+        assert_eq!(open_text(Vec::new(), at, Prior::None), Rendered::default());
+    }
+    let other = block_on(bare().render_section("other", At::Turn, Prior::None, None));
+    assert_eq!(other, Rendered::default());
 }

@@ -90,7 +90,7 @@ async fn woke(h: &mut Harness) -> Vec<AgentEvent> {
     events
 }
 
-fn native_summary() -> Step {
+pub(super) fn native_summary() -> Step {
     let mut script = vec![Ok(ProviderEvent::Sending), Ok(start_on(DEFAULT_MODEL, 600))];
     script.extend(opaque(0, json!({"type": "compaction", "content": SUMMARY})));
     script.extend(

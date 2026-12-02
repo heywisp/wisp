@@ -4,7 +4,9 @@ use wisp_plugin_api::questions::OpenBox;
 use wisp_plugin_api::types::ExitStatus;
 
 use crate::output::{INLINE_LIMIT, and_list, count, cut_chars, line_range, seconds};
-use crate::prompts::{NO_ONE_HERE, ONCE_A_SCREEN, REACH_ANOTHER_WAY, limit_words};
+use crate::prompts::{
+    NO_ONE_HERE, ONCE_A_SCREEN, REACH_ANOTHER_WAY, box_asking_for, limit_words, request_to_type,
+};
 use crate::question::{PROCESS_TOOL, SECRET_TOOL, WITHDRAW_FIELD};
 
 pub const LIST_TARGET_CHARS: usize = 60;
@@ -108,11 +110,12 @@ pub fn secret_asked(name: &str, id: u32, end_input: bool) -> String {
 pub fn box_busy(open: Option<&OpenBox>) -> String {
     match open {
         Some(OpenBox::Secret(open)) => format!(
-            "Not asked: your box asking for \"{}\" for process {} is still open. Withdraw it first ({SECRET_TOOL} with {WITHDRAW_FIELD} set to true), then ask again.",
-            open.name, open.process
+            "Not asked: your {} is still open. Withdraw it first ({SECRET_TOOL} with {WITHDRAW_FIELD} set to true), then ask again.",
+            box_asking_for(&open.name, &format!("process {}", open.process))
         ),
         Some(OpenBox::Attach(id)) => format!(
-            "Not asked: your request that the user type into process {id} is still open. Withdraw it first ({PROCESS_TOOL} with id {id} and {WITHDRAW_FIELD} set to true), then ask again."
+            "Not asked: your {} is still open. Withdraw it first ({PROCESS_TOOL} with id {id} and {WITHDRAW_FIELD} set to true), then ask again.",
+            request_to_type(&format!("process {id}"))
         ),
         None => "Not asked: another box or request is open on the user's screen. Ask again once it closes.".to_owned(),
     }

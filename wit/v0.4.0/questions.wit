@@ -11,8 +11,10 @@ interface questions {
   variant secret-posted { open, busy(option<open-box>), unavailable, refused(secret-refusal) }
   variant attach-posted { open, busy(option<open-box>), unavailable }
   enum withdrawn { done, nothing-open, user-typing }
+  record open-prompt { prompt: prompt, call-id: string, process: option<u32>, title: string }
   post: async func(items: list<question>, ctx: borrow<call-context>) -> posted;
   post-secret: async func(ask: secret-ask, ctx: borrow<call-context>) -> secret-posted;
   post-attach: async func(process: u32, reason: string, ctx: borrow<call-context>) -> attach-posted;
   withdraw: async func(prompt: prompt, process: option<u32>, ctx: borrow<call-context>) -> withdrawn;
+  open: func() -> list<open-prompt>;
 }

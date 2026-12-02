@@ -52,6 +52,14 @@ pub enum Withdrawn {
     UserTyping,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrompt {
+    pub prompt: Prompt,
+    pub call_id: String,
+    pub process: Option<u32>,
+    pub title: String,
+}
+
 pub trait Questions: Send + Sync {
     fn post<'a>(&'a self, items: Vec<Question>, ctx: &'a dyn CallContext) -> BoxFuture<'a, Posted>;
 
@@ -74,6 +82,8 @@ pub trait Questions: Send + Sync {
         process: Option<u32>,
         ctx: &'a dyn CallContext,
     ) -> BoxFuture<'a, Withdrawn>;
+
+    fn open(&self) -> Vec<OpenPrompt>;
 }
 
 impl Questions for () {
@@ -109,5 +119,9 @@ impl Questions for () {
         _ctx: &'a dyn CallContext,
     ) -> BoxFuture<'a, Withdrawn> {
         Box::pin(std::future::ready(Withdrawn::NothingOpen))
+    }
+
+    fn open(&self) -> Vec<OpenPrompt> {
+        Vec::new()
     }
 }

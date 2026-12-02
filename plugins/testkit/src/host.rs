@@ -18,7 +18,7 @@ use wisp_plugin_api::instructions::{Change, Diagnostic, InstructionsReport, Load
 use wisp_plugin_api::kept_secrets::{KeepEnd, KeepSource, KeptSecrets};
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage};
 use wisp_plugin_api::prompt::{EnvironmentFacts, JobNews, News, WorkspaceFacts};
-use wisp_plugin_api::questions::{AttachPosted, Prompt, SecretPosted, Withdrawn};
+use wisp_plugin_api::questions::{AttachPosted, OpenPrompt, Prompt, SecretPosted, Withdrawn};
 use wisp_plugin_api::secret_check::{SecretCheck, Verdict};
 use wisp_plugin_api::tree::{
     Activity, Agent, AgentNode, AgentState, AgentStates, AgentTree, Identity, ShownState,
@@ -144,6 +144,7 @@ pub struct FakeHost {
     pub post_reply: Option<wisp_plugin_api::questions::Posted>,
     pub withdraw_calls: WithdrawCalls,
     pub withdraw_reply: Withdrawn,
+    pub open_prompts: Vec<OpenPrompt>,
 }
 
 pub fn identity(path: &str) -> Identity {
@@ -803,6 +804,10 @@ impl wisp_plugin_api::questions::Questions for FakeHost {
             .unwrap_or_else(PoisonError::into_inner)
             .push((ctx.id(), prompt, process));
         Box::pin(std::future::ready(self.withdraw_reply))
+    }
+
+    fn open(&self) -> Vec<OpenPrompt> {
+        self.open_prompts.clone()
     }
 }
 

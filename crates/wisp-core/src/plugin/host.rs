@@ -26,6 +26,7 @@ use wisp_plugin_api::usage::{AccountUsage, Usage};
 pub use accounts::UsageAccount;
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage as ApiUsage};
 use wisp_plugin_api::prompt::{EnvironmentFacts, Item, JobNews, News, WorkspaceFacts};
+use wisp_plugin_api::questions::OpenPrompt;
 use wisp_plugin_api::tree::{Agent, AgentNode, AgentStates, AgentTree, Identity, ShownState};
 use wisp_plugin_api::types::{AskReply, ExitStatus, FileSlice, Level, Question, SliceKind};
 use wisp_plugin_api::{Kernel, Scope};
@@ -101,6 +102,7 @@ pub struct Snapshot {
     pub environment: Option<EnvironmentFacts>,
     pub terminal: Option<Size>,
     pub todos: Arc<[Todo]>,
+    pub prompts: Vec<OpenPrompt>,
     pub usage_accounts: Vec<UsageAccount>,
     pub usage_cache: crate::plan_usage::PlanUsageCache,
     pub no_rename: Option<&'static str>,
@@ -144,6 +146,7 @@ impl Default for Snapshot {
             environment: None,
             terminal: None,
             todos: Arc::from([]),
+            prompts: Vec::new(),
             usage_accounts: Vec::new(),
             usage_cache: crate::plan_usage::PlanUsageCache::default(),
             no_rename: Some(text::NOT_SAVED),
@@ -2113,6 +2116,13 @@ impl wisp_plugin_api::questions::Questions for PluginHost {
             call.user.withdraw(prompt, process).await
         }
         .boxed()
+    }
+
+    fn open(&self) -> Vec<OpenPrompt> {
+        if self.refuses(Import::QuestionsOpen) {
+            return Vec::new();
+        }
+        self.kernel.snapshot().prompts
     }
 }
 

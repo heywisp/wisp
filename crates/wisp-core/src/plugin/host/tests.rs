@@ -829,7 +829,7 @@ async fn a_jobs_label_and_failure_are_masked_for_a_secret_held_after_the_job_sta
 async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
     use super::super::imports::{ALL, Import, Inside};
     use wisp_plugin_api::host::{HoldSpec, Size, Typing, WaitFor};
-    use wisp_plugin_api::questions::{AttachPosted, Prompt, SecretPosted, Withdrawn};
+    use wisp_plugin_api::questions::{AttachPosted, OpenPrompt, Prompt, SecretPosted, Withdrawn};
     use wisp_plugin_api::types::SignalKind;
     let kernel = Arc::new(KernelHost::new());
     let root = std::env::temp_dir();
@@ -860,6 +860,12 @@ async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
         },
         terminal: Some(Size { cols: 80, rows: 24 }),
         todos: Arc::from(todo()),
+        prompts: vec![OpenPrompt {
+            prompt: Prompt::Questions,
+            call_id: "toolu_ask".to_owned(),
+            process: None,
+            title: "Database".to_owned(),
+        }],
         ..counting_snapshot()
     });
     let host = plugin_host(&["time"], &kernel);
@@ -1171,6 +1177,7 @@ async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
                         Withdrawn::NothingOpen
                     );
                 }
+                Import::QuestionsOpen => assert!(host.questions().open().is_empty()),
                 Import::KeptSecretsKeep => {
                     let source = wisp_plugin_api::kept_secrets::KeepSource::Command(
                         wisp_plugin_api::kept_secrets::KeepCommand {

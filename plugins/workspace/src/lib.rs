@@ -58,10 +58,7 @@ pub fn render(facts: Option<EnvironmentFacts>, previous: &Prior) -> Rendered {
 }
 
 pub fn render_terminal(size: Option<Size>, previous: &Prior) -> Rendered {
-    let seen = match previous {
-        Prior::Snapshot(seen) | Prior::Legacy(Some(seen)) => Some(seen.as_str()),
-        Prior::None | Prior::Legacy(None) => None,
-    };
+    let seen = previous.seen();
     let Some(size) = size else {
         return Rendered {
             snapshot: seen.unwrap_or_default().to_owned(),

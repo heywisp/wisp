@@ -48,6 +48,11 @@ pub(crate) fn secret_source() -> (String, Make) {
     (secret.manifest.to_owned(), Arc::new(secret.instantiate))
 }
 
+pub(crate) fn ask_user_source() -> (String, Make) {
+    let ask = wisp_plugin_ask_user::bundled();
+    (ask.manifest.to_owned(), Arc::new(ask.instantiate))
+}
+
 pub(crate) fn shell_on(host: Arc<KernelHost>, timing: wisp_plugin_shell::Timing) -> Toolbox {
     let sources = vec![shell_source(timing), secret_source()];
     start_on(

@@ -119,6 +119,7 @@ pub enum Import {
     QuestionsPostSecret,
     QuestionsPostAttach,
     QuestionsWithdraw,
+    QuestionsOpen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +130,7 @@ pub enum Inside {
     NeedsCall,
 }
 
-pub const ALL: [Import; 115] = [
+pub const ALL: [Import; 116] = [
     Import::SessionCurrent,
     Import::WorkspaceRoot,
     Import::WorkspaceHome,
@@ -245,6 +246,7 @@ pub const ALL: [Import; 115] = [
     Import::QuestionsPostSecret,
     Import::QuestionsPostAttach,
     Import::QuestionsWithdraw,
+    Import::QuestionsOpen,
 ];
 
 impl Import {
@@ -365,6 +367,7 @@ impl Import {
             Self::QuestionsPostSecret => "questions.post-secret",
             Self::QuestionsPostAttach => "questions.post-attach",
             Self::QuestionsWithdraw => "questions.withdraw",
+            Self::QuestionsOpen => "questions.open",
         }
     }
 
@@ -445,6 +448,7 @@ impl Import {
             | Self::ProjectKey
             | Self::WorkspaceFactsTerminal
             | Self::TodosChecklist
+            | Self::QuestionsOpen
             | Self::JobNewsOpening
             | Self::PointsFire
             | Self::HttpFetch
@@ -522,6 +526,7 @@ impl Import {
             | Self::QuestionsPostSecret
             | Self::QuestionsPostAttach
             | Self::QuestionsWithdraw
+            | Self::QuestionsOpen
             | Self::TodosChecklist
             | Self::MediaSlices => "0.4.0",
             Self::IndexEntries
@@ -629,6 +634,7 @@ impl Import {
                     Self::ProjectKey
                         | Self::SecretCheckCheck
                         | Self::TodosChecklist
+                        | Self::QuestionsOpen
                         | Self::KeptSecretsKeep
                         | Self::KeptSecretsNames
                 ) =>
