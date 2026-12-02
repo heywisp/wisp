@@ -159,6 +159,7 @@ pub(super) struct Moving {
 impl Agent {
     #[must_use]
     pub fn with_agents(mut self, handle: AgentsHandle, lines: Option<Vec<String>>) -> Self {
+        self.keep_warm.main_at_start = false;
         self.opening_replay |= handle.opening_replay();
         for host in self.hooks.host.iter().cloned().chain(self.toolbox.hosts()) {
             host.set_tree(handle.clone());

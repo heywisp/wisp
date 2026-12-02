@@ -4,7 +4,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use wisp_protocol::settings::names;
+use wisp_protocol::settings::{CACHE_LIFETIME_CHANGED, names};
 
 use jiff::Timestamp;
 use serde_json::Value;
@@ -15,8 +15,8 @@ use wisp_protocol::log::{
 use wisp_protocol::log::{LoggedHead, LoggedInput, Rebuilt, SectionSnapshot, ToolsCopy};
 use wisp_protocol::subscription_auth::{Followed, Stayed};
 use wisp_protocol::{
-    AgentEvent, ContentBlock, ErrorKind, HoldReason, InputId, InstructionsSource, Message, Role,
-    TurnOutcome,
+    AgentEvent, CacheTtl, ContentBlock, ErrorKind, HoldReason, InputId, InstructionsSource,
+    Message, Role, TurnOutcome,
 };
 use wisp_protocol::{InstructionsSummary, format_usd, marked_amount};
 
@@ -1524,9 +1524,14 @@ impl Agent {
             && now.duration_since(sent) < self.provider().cache_life(step.ttl)
     }
 
+    fn startup_next_cache_ttl(&self) -> CacheTtl {
+        let ttl = self.next_cache_ttl().unwrap_or(self.session.cache_ttl);
+        self.startup_cache_ttl(ttl)
+    }
+
     pub(super) fn rewrite_usd(&self, tokens: u64) -> Option<f64> {
         let pair = self.next_pair();
-        let ttl = self.next_cache_ttl().unwrap_or(self.session.cache_ttl);
+        let ttl = self.startup_next_cache_ttl();
         let info = self.priced_rates(pair.endpoint, &pair.model)?;
         Some(info.rewrite_usd(tokens, ttl))
     }
@@ -1554,8 +1559,15 @@ impl Agent {
                 ago(&logged.last_at, now)
             ),
         };
-        let mut notice = self.cache_notice(head, logged, now, notes);
-        let classed = notes.flags.causes().is_empty() && self.warm(logged, now, notes);
+        let cold_reason = if !self.warm(logged, now, notes) {
+            Some("cache has likely expired")
+        } else if self.keeps_warm() && self.cache_ttl_lengthens(self.startup_next_cache_ttl()) {
+            Some(CACHE_LIFETIME_CHANGED)
+        } else {
+            None
+        };
+        let mut notice = self.cache_notice(head, logged, notes, cold_reason);
+        let classed = notes.flags.causes().is_empty() && cold_reason.is_none();
         if let Some(next) = notes.flags.next_turn(classed) {
             notice.push(' ');
             notice.push_str(&next);
@@ -1647,8 +1659,8 @@ impl Agent {
         &self,
         head: String,
         logged: &LoggedSession,
-        now: Timestamp,
         notes: &Notes,
+        cold_reason: Option<&str>,
     ) -> String {
         let causes = notes.flags.causes();
         let image = if notes.images.rebuilt { LOST_IMAGE } else { "" };
@@ -1691,15 +1703,15 @@ impl Agent {
                 "{head} An image this session sent is no longer available, so the cache is rebuilt{cost}{REASONING_DROPPED}."
             );
         }
-        if self.warm(logged, now, notes) {
+        let Some(reason) = cold_reason else {
             return head;
-        }
+        };
         if self.last.is_none() {
-            return format!("{head} The cache has likely expired; your next message rewrites it.");
+            return format!("{head} The {reason}; your next message rewrites it.");
         }
         let (tokens, cost) = self.rewrite_cost();
         format!(
-            "{head} The cache has likely expired; your next message rewrites about {} tokens{cost}.",
+            "{head} The {reason}; your next message rewrites about {} tokens{cost}.",
             format_tokens(tokens)
         )
     }

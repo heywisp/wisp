@@ -13,6 +13,7 @@ use crate::test_guard::server_error_step;
 pub(super) struct Back {
     pub(super) run: Run,
     pub(super) warnings: Vec<String>,
+    pub(super) notice: Option<String>,
     pub(super) changed: Vec<crate::agents::ChangedPreset>,
     pub(super) live: Vec<String>,
     pub(super) ended: Vec<String>,
@@ -74,7 +75,6 @@ pub(super) async fn resume(old: Run, mut setup: Setup, scripts: Vec<(&str, Vec<S
     if flagged.is_some() {
         instructions = spec.instructions();
     }
-    let Built { agent, .. } = kit.build(spec).await.unwrap();
     let mut tree = TreeSetup {
         presets: setup.presets,
         tools_off: catalog_names(),
@@ -87,6 +87,8 @@ pub(super) async fn resume(old: Run, mut setup: Setup, scripts: Vec<(&str, Vec<S
         start: setup.start.map(str::to_owned),
         unusable: setup.unusable,
     };
+    let Built { agent, .. } = kit.build_main(spec, &tree).await.unwrap();
+    let notice = agent.resume_notice_text().map(str::to_owned);
     tree.loaded = load_tree(
         &kit,
         &tree,
@@ -117,6 +119,7 @@ pub(super) async fn resume(old: Run, mut setup: Setup, scripts: Vec<(&str, Vec<S
             next_request: 0,
         },
         warnings,
+        notice,
         changed,
         live,
         ended,

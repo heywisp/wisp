@@ -1086,7 +1086,7 @@ pub async fn build(
             .into_iter()
             .map(|w| format!("wisp: {w}")),
     );
-    let built = kit.build(spec).await.map_err(|e| {
+    let built = kit.build_main(spec, &tree).await.map_err(|e| {
         let unshown = plugin_problems
             .iter()
             .map(|problem| format!("wisp: {problem}"))
@@ -1268,8 +1268,7 @@ pub fn start(built: Built) -> Started {
         }),
     });
     let home = agent.secret_check_home();
-    let marked = wisp_core::agents::marks_main(tree.keep_warm_main, &agent);
-    opening.cache_ttl = wisp_core::agents::warm_ttl(marked, opening.cache_ttl);
+    opening.cache_ttl = agent.startup_cache_ttl(opening.cache_ttl);
     opening.write_multipliers = models::write_multipliers(opening.cache_ttl);
     let (commands, events, task) = wisp_core::agents::start_root(kit, tree, agent);
     let (commands, events, lane) = match voice {

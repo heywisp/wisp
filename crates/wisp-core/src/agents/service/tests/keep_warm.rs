@@ -332,7 +332,7 @@ async fn an_unmarked_main_session_keeps_its_5m_until_a_resume_marks_it() {
     let mut run = start(
         "warm-main-resume",
         setup(false),
-        vec![("/", vec![done("hi")])],
+        vec![("/", vec![cacheable_reply("hi")])],
     )
     .await;
     run.say("hello").await;
@@ -341,9 +341,20 @@ async fn an_unmarked_main_session_keeps_its_5m_until_a_resume_marks_it() {
     let old = run.quit().await;
     let cached = cacheable_reply("again");
     let mut back = super::resume::resume(old, setup(true), vec![("/", vec![cached])]).await;
+    let notice = back.notice.as_deref().unwrap();
+    assert!(
+        notice.contains("The cache lifetime changed; your next message rewrites about "),
+        "{notice}"
+    );
     back.run.say("once more").await;
     back.run.root_ended().await;
     assert_eq!(main_ttl(&back.run), CacheTtl::OneHour);
+    let causes: Vec<_> =
+        pick!(&back.run.seen, AgentEvent::CacheMiss { cause, .. } => cause.clone());
+    assert!(
+        matches!(causes.as_slice(), [Some(wisp_protocol::MissCause::Expected { reason })] if reason == "cache_ttl_change"),
+        "{causes:?}"
+    );
 
     let requests = back.run.requests("/");
     let [before, after] = requests.as_slice() else {

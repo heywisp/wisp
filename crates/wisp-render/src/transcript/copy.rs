@@ -3,7 +3,7 @@ use std::fmt;
 use wisp_protocol::agents::{AgentPath, ROOT_NAME, shown_agent};
 use wisp_protocol::context::format_tokens;
 use wisp_protocol::plugin::{CommandWait, PluginNote, PluginRecord, PluginSource};
-use wisp_protocol::settings::{CACHE_KEPT, CACHE_KEPT_TOOLS, thousands};
+use wisp_protocol::settings::{CACHE_KEPT, CACHE_KEPT_TOOLS, CACHE_LIFETIME_CHANGED, thousands};
 use wisp_protocol::{
     AccountSpend, BackgroundReason, BusyWait, CacheEffect, CompactionFailure, Cost, ErrorDetail,
     ErrorKind, ExitStatus, Fact as ToolFact, FailurePhase, FailureSource, FileSlice, GaveUp,
@@ -608,7 +608,7 @@ pub fn rebuild_why(reason: &RebuildReason) -> String {
         RebuildReason::NativeSearchRefused => {
             "web search isn't enabled for this account".to_owned()
         }
-        RebuildReason::CacheTtlChange => "cache lifetime changed".to_owned(),
+        RebuildReason::CacheTtlChange => CACHE_LIFETIME_CHANGED.to_owned(),
         RebuildReason::RequestOptionChange => "request options changed".to_owned(),
         RebuildReason::Compaction => "context compacted".to_owned(),
         RebuildReason::Rewind => "conversation rewound".to_owned(),

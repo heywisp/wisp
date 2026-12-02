@@ -10,6 +10,8 @@ mod registry;
 mod value;
 mod wire;
 
+pub const CACHE_LIFETIME_CHANGED: &str = "cache lifetime changed";
+
 pub use docs::render_docs;
 pub use listed::{
     Chat, EffortVariant, Landed, Landing, Offer, Remembered, display_effort, effort_on, every,

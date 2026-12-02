@@ -149,12 +149,7 @@ impl Agent {
 
     pub(in crate::agent) fn apply_cache_ttl(&mut self, ttl: CacheTtl) {
         let ttl = warm_ttl(self.agents.marked(), ttl);
-        let previous = self
-            .last
-            .as_ref()
-            .and_then(|l| l.ttl)
-            .unwrap_or(self.session.cache_ttl);
-        let longer = crate::context::ttl_span(ttl) > crate::context::ttl_span(previous);
+        let longer = self.cache_ttl_lengthens(ttl);
         match (longer, self.epoch.expected()) {
             (true, None) => self.epoch.expect(CACHE_TTL_CHANGE),
             (false, Some(CACHE_TTL_CHANGE)) => {
@@ -163,6 +158,15 @@ impl Agent {
             _ => {}
         }
         self.session.cache_ttl = ttl;
+    }
+
+    pub(in crate::agent) fn cache_ttl_lengthens(&self, ttl: CacheTtl) -> bool {
+        let previous = self
+            .last
+            .as_ref()
+            .and_then(|l| l.ttl)
+            .unwrap_or(self.session.cache_ttl);
+        crate::context::ttl_span(ttl) > crate::context::ttl_span(previous)
     }
 
     pub(in crate::agent) fn begin_kernel_turn(&mut self) {
