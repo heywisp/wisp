@@ -654,7 +654,7 @@ async fn the_inline_beta_alone_books_nothing_on_resume_and_another_beta_books_on
     let env = Env::new("switch-beta-resume");
     let server = Server::start(three()).await;
     let store = MemoryStore::default();
-    let kit = switching(&server, &env, &store);
+    let mut kit = switching(&server, &env, &store);
     let built = kit.build(on(CAPABLE, kit::Start::Fresh)).await.unwrap();
     let mut session = Session::start(built.agent);
     session.turn("u1", "one").await;
@@ -694,6 +694,7 @@ async fn the_inline_beta_alone_books_nothing_on_resume_and_another_beta_books_on
     let other = with_steps(&store, |value| {
         value["betas"] = json!([INLINE_TOOLS_BETA, "retired-beta-2026-01-01"]);
     });
+    kit.start_layers.flags.push(flag("time", "off"));
     let changed = resumed(&kit, &other, &server, CAPABLE).await;
     assert!(
         books_headers(&changed),
@@ -701,6 +702,11 @@ async fn the_inline_beta_alone_books_nothing_on_resume_and_another_beta_books_on
         changed.resume_notice_text()
     );
     assert!(changed.cache_rebuild().is_some());
+    let notice = changed.resume_notice_text().unwrap();
+    assert!(
+        notice.ends_with("From your next message: time stamps off."),
+        "{notice}"
+    );
 }
 
 #[tokio::test]
