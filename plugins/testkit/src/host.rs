@@ -18,7 +18,7 @@ use wisp_plugin_api::instructions::{Change, Diagnostic, InstructionsReport, Load
 use wisp_plugin_api::kept_secrets::{KeepEnd, KeepSource, KeptSecrets};
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage};
 use wisp_plugin_api::prompt::{EnvironmentFacts, JobNews, News, WorkspaceFacts};
-use wisp_plugin_api::questions::{Prompt, SecretPosted};
+use wisp_plugin_api::questions::{AttachPosted, Prompt, SecretPosted, Withdrawn};
 use wisp_plugin_api::secret_check::{SecretCheck, Verdict};
 use wisp_plugin_api::tree::{
     Activity, Agent, AgentNode, AgentState, AgentStates, AgentTree, Identity, ShownState,
@@ -58,6 +58,8 @@ pub type Renames = Arc<Mutex<Vec<(String, String, String)>>>;
 pub type Instructed = Arc<Mutex<Vec<Report>>>;
 pub type SecretCheckFn = dyn Fn(&str) -> Verdict + Send + Sync;
 pub type SecretCalls = Arc<Mutex<Vec<(String, SecretAsk)>>>;
+pub type AttachCalls = Arc<Mutex<Vec<(String, u32, String)>>>;
+pub type WithdrawCalls = Arc<Mutex<Vec<(String, Prompt, Option<u32>)>>>;
 pub type KeepCalls = Arc<Mutex<Vec<(String, KeepSource)>>>;
 pub type PostedCalls = Arc<Mutex<Vec<(String, Vec<Question>)>>>;
 
@@ -111,6 +113,8 @@ pub struct FakeHost {
     pub secret_end: Option<SecretEnd>,
     pub secret_posted: Option<SecretPosted>,
     pub secret_asked: SecretCalls,
+    pub attach_posted: Option<AttachPosted>,
+    pub attach_asked: AttachCalls,
     pub kept_end: Option<KeepEnd>,
     pub kept_names: Vec<String>,
     pub kept_asked: KeepCalls,
@@ -138,8 +142,8 @@ pub struct FakeHost {
     pub rename_reply: Option<Result<String, String>>,
     pub posted_questions: PostedCalls,
     pub post_reply: Option<wisp_plugin_api::questions::Posted>,
-    pub withdraw_calls: Arc<Mutex<Vec<(String, Prompt)>>>,
-    pub withdraw_reply: bool,
+    pub withdraw_calls: WithdrawCalls,
+    pub withdraw_reply: Withdrawn,
 }
 
 pub fn identity(path: &str) -> Identity {
@@ -772,11 +776,32 @@ impl wisp_plugin_api::questions::Questions for FakeHost {
         ))
     }
 
-    fn withdraw<'a>(&'a self, prompt: Prompt, ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> {
+    fn post_attach<'a>(
+        &'a self,
+        process: u32,
+        reason: String,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, AttachPosted> {
+        self.attach_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((ctx.id(), process, reason));
+        let reply = self.attach_posted.clone();
+        Box::pin(std::future::ready(
+            reply.unwrap_or(AttachPosted::Unavailable),
+        ))
+    }
+
+    fn withdraw<'a>(
+        &'a self,
+        prompt: Prompt,
+        process: Option<u32>,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, Withdrawn> {
         self.withdraw_calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((ctx.id(), prompt));
+            .push((ctx.id(), prompt, process));
         Box::pin(std::future::ready(self.withdraw_reply))
     }
 }

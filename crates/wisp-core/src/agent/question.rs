@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use wisp_plugin_api::host::{SecretAsk, SecretEnd, SecretRefusal};
-use wisp_plugin_api::questions::{self as api_questions, Prompt, SecretOpen, SecretPosted};
+use wisp_plugin_api::questions::{
+    self as api_questions, AttachPosted, OpenBox, Prompt, SecretOpen, SecretPosted, Withdrawn,
+};
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
     AgentEvent, Answer, AttachRequestEnd, Ends, ImageData, InputId, MailFrom, MailId, MailKind,
@@ -167,15 +169,6 @@ pub(super) struct OpenReport {
 }
 
 #[derive(Debug)]
-pub(super) struct OpenAttach {
-    call_id: String,
-    pub(super) id: u32,
-    reply: oneshot::Sender<AskReply>,
-    asked: Asked,
-    opened: Box<AgentEvent>,
-}
-
-#[derive(Debug)]
 pub(super) struct OpenSecret {
     call_id: String,
     reply: oneshot::Sender<SecretReply>,
@@ -192,6 +185,42 @@ pub(super) struct ProcessBox {
     end_input: bool,
     asked: Asked,
     opened: Box<AgentEvent>,
+    waiter: Option<oneshot::Sender<AskReply>>,
+}
+
+impl ProcessBox {
+    fn open_box(&self) -> OpenBox {
+        match self.prompt {
+            Prompt::Attach => OpenBox::Attach(self.id),
+            Prompt::Secret | Prompt::Questions => OpenBox::Secret(SecretOpen {
+                name: self.name.clone(),
+                process: self.id,
+            }),
+        }
+    }
+}
+
+fn attach_reply(how: AttachRequestEnd, typed: bool) -> Option<AskReply> {
+    match how {
+        AttachRequestEnd::Typed => Some(AskReply::Attached { typed: true }),
+        AttachRequestEnd::AttachedOnly => Some(AskReply::Attached { typed: false }),
+        AttachRequestEnd::Declined => Some(AskReply::Declined),
+        AttachRequestEnd::ProcessEnded => Some(AskReply::ProcessEnded { typed }),
+        _ => None,
+    }
+}
+
+fn attach_end(how: SecretRequestEnd) -> AttachRequestEnd {
+    match how {
+        SecretRequestEnd::ProcessEnded => AttachRequestEnd::ProcessEnded,
+        SecretRequestEnd::Withdrawn => AttachRequestEnd::Withdrawn,
+        SecretRequestEnd::Expired => AttachRequestEnd::Expired,
+        SecretRequestEnd::WindowGone => AttachRequestEnd::WindowGone,
+        SecretRequestEnd::Interrupted => AttachRequestEnd::Interrupted,
+        SecretRequestEnd::Stopped | SecretRequestEnd::Entered | SecretRequestEnd::NotTyped => {
+            AttachRequestEnd::Stopped
+        }
+    }
 }
 
 impl Agent {
@@ -216,14 +245,27 @@ impl Agent {
             AskRequest::PostSecret { ask, reply } => {
                 self.open_post_secret(call_id, ask, reply, events).await;
             }
+            AskRequest::PostAttach {
+                process,
+                reason,
+                reply,
+            } => {
+                self.open_post_attach(call_id, process, reason, reply, events)
+                    .await;
+            }
             AskRequest::Withdraw {
                 prompt: Prompt::Questions,
                 reply,
+                ..
             } => {
                 self.withdraw_posted(reply, events).await;
             }
-            AskRequest::Withdraw { prompt, reply } => {
-                self.withdraw_box(prompt, reply, events).await;
+            AskRequest::Withdraw {
+                prompt,
+                process,
+                reply,
+            } => {
+                self.withdraw_box((prompt, process), reply, events).await;
             }
             AskRequest::Secret { reply, .. }
                 if self.request_open() || self.process_box.is_some() =>
@@ -238,7 +280,8 @@ impl Agent {
                 self.open_question(call_id, questions, reply, events).await;
             }
             AskRequest::Attach { id, reason, reply } => {
-                self.open_attach(call_id, id, reason, reply, events).await;
+                self.open_attach(call_id, id, reason, Some(reply), events)
+                    .await;
             }
             AskRequest::Secret {
                 destination,
@@ -275,16 +318,8 @@ impl Agent {
         reply: oneshot::Sender<SecretPosted>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        if let Some(open) = &self.process_box {
-            let busy = (open.prompt == Prompt::Secret).then(|| SecretOpen {
-                name: open.name.clone(),
-                process: open.id,
-            });
+        if let Some(busy) = self.step_in_busy() {
             let _ = reply.send(SecretPosted::Busy(busy));
-            return;
-        }
-        if self.attach_request.is_some() || self.secret_request.is_some() {
-            let _ = reply.send(SecretPosted::Busy(None));
             return;
         }
         let opened = Box::new(AgentEvent::SecretRequested {
@@ -308,6 +343,7 @@ impl Agent {
             end_input: ask.end_input,
             asked: self.asked_now(),
             opened,
+            waiter: None,
         }));
         let _ = reply.send(SecretPosted::Open);
         if !self.mark_asked(ask.process) {
@@ -316,21 +352,52 @@ impl Agent {
         }
     }
 
-    async fn withdraw_box(
+    fn step_in_busy(&self) -> Option<Option<OpenBox>> {
+        match &self.process_box {
+            Some(open) if open.waiter.is_some() => Some(None),
+            Some(open) => Some(Some(open.open_box())),
+            None => self.secret_request.is_some().then_some(None),
+        }
+    }
+
+    async fn open_post_attach(
         &mut self,
-        prompt: Prompt,
-        reply: oneshot::Sender<bool>,
+        call_id: &str,
+        process: u32,
+        reason: String,
+        reply: oneshot::Sender<AttachPosted>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let open = self
-            .process_box
-            .as_ref()
-            .is_some_and(|open| open.prompt == prompt);
-        if open {
+        if let Some(busy) = self.step_in_busy() {
+            let _ = reply.send(AttachPosted::Busy(busy));
+            return;
+        }
+        self.open_attach(call_id, process, reason, None, events)
+            .await;
+        let _ = reply.send(AttachPosted::Open);
+    }
+
+    async fn withdraw_box(
+        &mut self,
+        (prompt, process): (Prompt, Option<u32>),
+        reply: oneshot::Sender<Withdrawn>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let open = self.process_box.as_ref().is_some_and(|open| {
+            open.prompt == prompt
+                && open.waiter.is_none()
+                && process.is_none_or(|process| process == open.id)
+        });
+        let withdrawn = if !open {
+            Withdrawn::NothingOpen
+        } else if self.attached_to_request() {
+            Withdrawn::UserTyping
+        } else {
             self.close_box(SecretRequestEnd::Withdrawn, None, events)
                 .await;
-        }
-        let _ = reply.send(open);
+            Withdrawn::Done
+        };
+        let _ = reply.send(withdrawn);
     }
 
     pub(super) async fn withdraw_dropped_box(
@@ -362,6 +429,10 @@ impl Agent {
         refusal: Option<SecretRefusal>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        if self.attach_requested().is_some() {
+            self.close_attach(attach_end(how), false, events).await;
+            return;
+        }
         let Some(open) = self.process_box.take() else {
             return;
         };
@@ -428,7 +499,7 @@ impl Agent {
         call_id: &str,
         id: u32,
         reason: String,
-        reply: oneshot::Sender<AskReply>,
+        waiter: Option<oneshot::Sender<AskReply>>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
         let opened = Box::new(AgentEvent::AttachRequested {
@@ -437,13 +508,16 @@ impl Agent {
             reason,
         });
         self.emit(events, (*opened).clone()).await;
-        self.attach_request = Some(OpenAttach {
+        self.process_box = Some(Box::new(ProcessBox {
+            prompt: Prompt::Attach,
             call_id: call_id.to_owned(),
             id,
-            reply,
+            name: String::new(),
+            end_input: false,
             asked: self.asked_now(),
             opened,
-        });
+            waiter,
+        }));
         if !self.mark_asked(id) {
             self.close_attach(AttachRequestEnd::ProcessEnded, false, events)
                 .await;
@@ -465,7 +539,10 @@ impl Agent {
     }
 
     pub(super) fn attach_requested(&self) -> Option<u32> {
-        self.attach_request.as_ref().map(|open| open.id)
+        self.process_box
+            .as_ref()
+            .filter(|open| open.prompt == Prompt::Attach)
+            .map(|open| open.id)
     }
 
     pub(super) async fn close_attach(
@@ -474,34 +551,50 @@ impl Agent {
         typed: bool,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let reply = match how {
-            AttachRequestEnd::Typed => Some(AskReply::Attached { typed: true }),
-            AttachRequestEnd::AttachedOnly => Some(AskReply::Attached { typed: false }),
-            AttachRequestEnd::Declined => Some(AskReply::Declined),
-            AttachRequestEnd::ProcessEnded => Some(AskReply::ProcessEnded { typed }),
-            AttachRequestEnd::Stopped => None,
+        let Some(open) = self
+            .process_box
+            .take_if(|open| open.prompt == Prompt::Attach)
+        else {
+            return;
         };
-        self.end_attach(how, reply, events).await;
+        let reply = attach_reply(how, typed);
+        self.end_attach(*open, how, typed, reply, events).await;
     }
 
     async fn end_attach(
         &mut self,
+        open: ProcessBox,
         how: AttachRequestEnd,
+        typed: bool,
         reply: Option<AskReply>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let Some(open) = self.attach_request.take() else {
-            return;
-        };
         self.unmark_asked(open.id);
         let event = AgentEvent::AttachRequestClosed {
-            call_id: open.call_id,
+            call_id: open.call_id.clone(),
             how,
         };
         self.emit(events, event).await;
-        if let Some(reply) = reply {
-            let _ = open.reply.send(reply);
+        let id = open.id;
+        if let Some(waiter) = open.waiter {
+            if let Some(reply) = reply {
+                let _ = waiter.send(reply);
+            }
+            return;
         }
+        let (text, wake) = match how {
+            AttachRequestEnd::Withdrawn => return,
+            AttachRequestEnd::Typed => (jobs::attach_typed(id), true),
+            AttachRequestEnd::AttachedOnly => (jobs::attach_looked(id), true),
+            AttachRequestEnd::Declined => (jobs::attach_declined(id), true),
+            AttachRequestEnd::Expired => (jobs::attach_expired(id), true),
+            AttachRequestEnd::Stopped => (jobs::attach_closed(id), false),
+            AttachRequestEnd::ProcessEnded => (jobs::attach_process_ended(id, typed), false),
+            AttachRequestEnd::WindowGone => (jobs::attach_window_gone(id), false),
+            AttachRequestEnd::Interrupted => (jobs::attach_interrupted(id), false),
+        };
+        self.question_letter(&open.call_id, text, wake, events)
+            .await;
     }
 
     pub(super) async fn decline_attach(
@@ -510,9 +603,9 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) {
         if self
-            .attach_request
+            .process_box
             .as_ref()
-            .is_some_and(|open| open.call_id == call_id)
+            .is_some_and(|open| open.prompt == Prompt::Attach && open.call_id == call_id)
         {
             self.close_attach(AttachRequestEnd::Declined, false, events)
                 .await;
@@ -555,7 +648,7 @@ impl Agent {
         let to_box = self
             .process_box
             .as_ref()
-            .is_some_and(|open| open.call_id == call_id);
+            .is_some_and(|open| open.prompt == Prompt::Secret && open.call_id == call_id);
         let known = to_box
             || self
                 .secret_request
@@ -593,15 +686,14 @@ impl Agent {
         }
     }
 
-    fn timed_boxes(&self) -> [Option<Asked>; 4] {
+    fn timed_boxes(&self) -> [Option<Asked>; 3] {
         [
             self.question.as_ref().map(|open| open.asked),
-            self.attach_request
+            self.secret_request.as_ref().map(|open| open.asked),
+            self.process_box
                 .as_ref()
                 .filter(|_| !self.attached_to_request())
                 .map(|open| open.asked),
-            self.secret_request.as_ref().map(|open| open.asked),
-            self.process_box.as_ref().map(|open| open.asked),
         ]
     }
 
@@ -615,15 +707,11 @@ impl Agent {
 
     pub(super) async fn time_up(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let now = tokio::time::Instant::now();
-        let [question, attach, secret, boxed] = self
+        let [question, secret, boxed] = self
             .timed_boxes()
             .map(|asked| asked.is_some_and(|asked| asked.until <= now));
         if question {
             self.end_question(QuestionEnd::Stopped, Some(AskReply::Expired), events)
-                .await;
-        }
-        if attach {
-            self.close_attach(AttachRequestEnd::Stopped, false, events)
                 .await;
         }
         if secret {
@@ -637,20 +725,20 @@ impl Agent {
     }
 
     pub(super) async fn message_instead(&mut self, events: &mpsc::Sender<AgentEvent>) {
-        let [question, attach, secret, _] = self
+        let [question, secret, boxed] = self
             .timed_boxes()
             .map(|asked| asked.is_some_and(|asked| self.inbox.arrived_since(asked.since)));
         if question {
             self.close_question(QuestionEnd::MessageInstead, events)
                 .await;
         }
-        if attach {
-            let reply = Some(AskReply::MessageInstead);
-            self.end_attach(AttachRequestEnd::Stopped, reply, events)
-                .await;
-        }
         if secret {
             self.close_secret(SecretRequestEnd::Stopped, None, events)
+                .await;
+        }
+        if boxed && let Some(open) = self.process_box.take_if(|open| open.waiter.is_some()) {
+            let reply = Some(AskReply::MessageInstead);
+            self.end_attach(*open, AttachRequestEnd::Stopped, false, reply, events)
                 .await;
         }
     }
@@ -663,9 +751,6 @@ impl Agent {
                 questions: open.questions.clone(),
             });
         }
-        if let Some(open) = &self.attach_request {
-            events.push((*open.opened).clone());
-        }
         if let Some(open) = &self.secret_request {
             events.push((*open.opened).clone());
         }
@@ -676,16 +761,22 @@ impl Agent {
     }
 
     pub(super) fn request_open(&self) -> bool {
-        self.question.is_some() || self.attach_request.is_some() || self.secret_request.is_some()
+        self.question.is_some() || self.secret_request.is_some()
     }
 
     pub(super) async fn stop_requests(&mut self, events: &mpsc::Sender<AgentEvent>) {
         self.screen_report = None;
         self.close_question(QuestionEnd::Stopped, events).await;
-        self.close_attach(AttachRequestEnd::Stopped, false, events)
-            .await;
         self.close_secret(SecretRequestEnd::Stopped, None, events)
             .await;
+        if self
+            .process_box
+            .as_ref()
+            .is_some_and(|open| open.waiter.is_some())
+        {
+            self.close_box(SecretRequestEnd::Stopped, None, events)
+                .await;
+        }
     }
 
     pub(super) async fn ask_logged(
@@ -748,15 +839,15 @@ impl Agent {
 
     async fn withdraw_posted(
         &mut self,
-        reply: oneshot::Sender<bool>,
+        reply: oneshot::Sender<Withdrawn>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
         if !self.posted.as_ref().is_some_and(Posted::is_open) {
-            let _ = reply.send(false);
+            let _ = reply.send(Withdrawn::NothingOpen);
             return;
         }
         self.close_posted(QuestionEnd::Withdrawn, events).await;
-        let _ = reply.send(true);
+        let _ = reply.send(Withdrawn::Done);
     }
 
     pub(super) async fn answer_command(

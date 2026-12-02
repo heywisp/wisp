@@ -7,8 +7,12 @@ interface questions {
   enum posted { open, busy, unavailable }
   enum prompt { questions, secret, attach }
   record secret-open { name: string, process: u32 }
-  variant secret-posted { open, busy(option<secret-open>), unavailable, refused(secret-refusal) }
+  variant open-box { secret(secret-open), attach(u32) }
+  variant secret-posted { open, busy(option<open-box>), unavailable, refused(secret-refusal) }
+  variant attach-posted { open, busy(option<open-box>), unavailable }
+  enum withdrawn { done, nothing-open, user-typing }
   post: async func(items: list<question>, ctx: borrow<call-context>) -> posted;
   post-secret: async func(ask: secret-ask, ctx: borrow<call-context>) -> secret-posted;
-  withdraw: async func(prompt: prompt, ctx: borrow<call-context>) -> bool;
+  post-attach: async func(process: u32, reason: string, ctx: borrow<call-context>) -> attach-posted;
+  withdraw: async func(prompt: prompt, process: option<u32>, ctx: borrow<call-context>) -> withdrawn;
 }

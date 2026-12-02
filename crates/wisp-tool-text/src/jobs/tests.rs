@@ -1,5 +1,6 @@
 use wisp_plugin_api::host::{JobEnd, LostReason, StoppedBy};
 use wisp_plugin_api::prompt::EndedJob;
+use wisp_plugin_api::questions::SecretOpen;
 use wisp_plugin_api::types::ExitStatus;
 
 use super::*;
@@ -231,4 +232,82 @@ fn each_secret_ending_has_its_letter() {
         "Not asked: the user is typing into process 3 themselves."
     );
     assert!(secret_not_typed(3, None).starts_with("The secret could not be typed into process 3"));
+}
+
+#[test]
+fn each_take_over_ending_has_its_letter_and_the_results_name_the_request() {
+    assert_eq!(
+        attach_typed(4),
+        "The user typed into process 4 and detached. Read it with process to see where it stands."
+    );
+    assert_eq!(
+        attach_looked(4),
+        "The user attached to process 4 and detached without typing."
+    );
+    assert_eq!(
+        attach_declined(4),
+        "The user declined to type into process 4."
+    );
+    assert_eq!(
+        attach_closed(4),
+        "Not answered: the user closed your request to type into process 4."
+    );
+    assert_eq!(
+        attach_process_ended(4, false),
+        "Process 4 ended while the user was asked to type into it."
+    );
+    assert_eq!(
+        attach_process_ended(4, true),
+        "Process 4 ended while the user was asked to type into it. They typed into it first."
+    );
+    assert_eq!(
+        attach_expired(4),
+        "Not answered: nobody took up your request to type into process 4 within 10 minutes, so it closed."
+    );
+    assert_eq!(
+        attach_window_gone(4),
+        format!(
+            "Not answered: the screen showing this chat closed, so your request to type into process 4 closed. {ONCE_A_SCREEN}"
+        )
+    );
+    assert_eq!(
+        attach_interrupted(4),
+        "Not answered: Wisp stopped while the user was asked to type into process 4."
+    );
+    assert_eq!(
+        attach_unavailable(),
+        format!(
+            "Not asked: no one can type into processes here: {NO_ONE_HERE}. {REACH_ANOTHER_WAY} {ONCE_A_SCREEN}"
+        )
+    );
+    assert_eq!(
+        attach_withdrawn(4),
+        "Withdrawn: the user no longer sees your request to type into process 4."
+    );
+    assert!(attach_nothing_open(4).starts_with("Nothing to withdraw: no request of yours"));
+    assert!(attach_user_typing(4).starts_with("Not withdrawn: the user is typing into process 4"));
+    let asked = attach_asked(4);
+    assert!(asked.starts_with("Asked. Your request to type into process 4 is open"));
+    assert!(asked.contains("The request closes by itself after 10 minutes."));
+    assert!(asked.ends_with("call process with id 4 and withdraw set to true."));
+}
+
+#[test]
+fn a_busy_box_is_named_by_what_it_is() {
+    let secret = OpenBox::Secret(SecretOpen {
+        name: "sudo password".to_owned(),
+        process: 3,
+    });
+    assert_eq!(
+        box_busy(Some(&secret)),
+        "Not asked: your box asking for \"sudo password\" for process 3 is still open. Withdraw it first (ask_secret with withdraw set to true), then ask again."
+    );
+    assert_eq!(
+        box_busy(Some(&OpenBox::Attach(3))),
+        "Not asked: your request that the user type into process 3 is still open. Withdraw it first (process with id 3 and withdraw set to true), then ask again."
+    );
+    assert_eq!(
+        box_busy(None),
+        "Not asked: another box or request is open on the user's screen. Ask again once it closes."
+    );
 }

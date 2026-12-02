@@ -24,11 +24,32 @@ pub struct SecretOpen {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenBox {
+    Secret(SecretOpen),
+    Attach(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretPosted {
     Open,
-    Busy(Option<SecretOpen>),
+    Busy(Option<OpenBox>),
     Unavailable,
     Refused(SecretRefusal),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachPosted {
+    Open,
+    Busy(Option<OpenBox>),
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Withdrawn {
+    Done,
+    #[default]
+    NothingOpen,
+    UserTyping,
 }
 
 pub trait Questions: Send + Sync {
@@ -40,7 +61,19 @@ pub trait Questions: Send + Sync {
         ctx: &'a dyn CallContext,
     ) -> BoxFuture<'a, SecretPosted>;
 
-    fn withdraw<'a>(&'a self, prompt: Prompt, ctx: &'a dyn CallContext) -> BoxFuture<'a, bool>;
+    fn post_attach<'a>(
+        &'a self,
+        process: u32,
+        reason: String,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, AttachPosted>;
+
+    fn withdraw<'a>(
+        &'a self,
+        prompt: Prompt,
+        process: Option<u32>,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, Withdrawn>;
 }
 
 impl Questions for () {
@@ -60,7 +93,21 @@ impl Questions for () {
         Box::pin(std::future::ready(SecretPosted::Unavailable))
     }
 
-    fn withdraw<'a>(&'a self, _prompt: Prompt, _ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> {
-        Box::pin(std::future::ready(false))
+    fn post_attach<'a>(
+        &'a self,
+        _process: u32,
+        _reason: String,
+        _ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, AttachPosted> {
+        Box::pin(std::future::ready(AttachPosted::Unavailable))
+    }
+
+    fn withdraw<'a>(
+        &'a self,
+        _prompt: Prompt,
+        _process: Option<u32>,
+        _ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, Withdrawn> {
+        Box::pin(std::future::ready(Withdrawn::NothingOpen))
     }
 }

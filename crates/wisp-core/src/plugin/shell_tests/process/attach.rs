@@ -6,26 +6,31 @@ use wisp_tool_text::question::SECRET_CAPABILITY;
 use super::*;
 use crate::jobs::exec::pty::TERMINAL_TESTS;
 use crate::jobs::state::Note;
-use crate::tool::{AskReply, AskRequest, UserChannel};
+use crate::tool::{AskRequest, UserChannel};
+use wisp_plugin_api::questions::{AttachPosted, OpenBox, SecretOpen, Withdrawn};
 use wisp_plugin_shell::not_a_terminal;
-use wisp_tool_text::jobs::attach_unanswered;
+use wisp_tool_text::jobs::{
+    attach_asked, attach_nothing_open, attach_unavailable, attach_user_typing, attach_withdrawn,
+    box_busy,
+};
 
 const PROMPT: &str = "stty -echo; printf 'Password: '; read -r x; stty echo; echo got-$x; sleep 30";
 
-fn answering(rig: &mut Rig, reply: AskReply) -> tokio::task::JoinHandle<Option<(u32, String)>> {
+fn answering(rig: &mut Rig, reply: AttachPosted) -> tokio::task::JoinHandle<Option<(u32, String)>> {
     let (tx, mut rx) = mpsc::channel(1);
     rig.user = UserChannel::new(tx);
     tokio::spawn(async move {
         match rx.recv().await? {
-            AskRequest::Attach {
-                id,
+            AskRequest::PostAttach {
+                process,
                 reason,
                 reply: sender,
             } => {
                 let _ = sender.send(reply);
-                Some((id, reason))
+                Some((process, reason))
             }
             AskRequest::Questions { .. }
+            | AskRequest::Attach { .. }
             | AskRequest::Report { .. }
             | AskRequest::Secret { .. }
             | AskRequest::Post { .. }
@@ -129,7 +134,7 @@ async fn asking_with_no_one_to_answer_says_so() {
         "{:?}",
         done.run.outcome
     );
-    assert!(done.text.contains(&attach_unanswered()), "{}", done.text);
+    assert!(done.text.contains(&attach_unavailable()), "{}", done.text);
     rig.finish().await;
 }
 
@@ -150,45 +155,90 @@ async fn a_pipe_process_cannot_be_typed_into() {
 }
 
 #[tokio::test]
-async fn each_answer_to_a_step_in_request_has_its_own_result() {
+async fn each_answer_to_posting_a_step_in_request_has_its_own_result() {
     if !has_ctty() {
         return;
     }
     let _serial = TERMINAL_TESTS.lock().await;
     let mut rig = Rig::new("ask-answers");
     rig.bash(terminal("sleep 30")).await;
+    let secret = OpenBox::Secret(SecretOpen {
+        name: "sudo password".to_owned(),
+        process: 2,
+    });
     let cases = [
+        (AttachPosted::Open, attach_asked(1), true),
         (
-            AskReply::Attached { typed: true },
-            "The user typed into process 1 and detached.",
+            AttachPosted::Busy(Some(OpenBox::Attach(2))),
+            box_busy(Some(&OpenBox::Attach(2))),
+            false,
         ),
         (
-            AskReply::Attached { typed: false },
-            "The user attached to process 1 and detached without typing.",
+            AttachPosted::Busy(Some(secret.clone())),
+            box_busy(Some(&secret)),
+            false,
         ),
-        (
-            AskReply::Declined,
-            "The user declined to type into process 1.",
-        ),
-        (
-            AskReply::MessageInstead,
-            "Not answered: a message arrived before anyone typed into process 1.",
-        ),
+        (AttachPosted::Busy(None), box_busy(None), false),
+        (AttachPosted::Unavailable, attach_unavailable(), false),
     ];
-    for (reply, want) in cases {
+    for (reply, want, completed) in cases {
         let responder = answering(&mut rig, reply);
         let done = rig
             .process(json!({"id": 1, "ask_user_to_attach": "sudo password for apt"}))
             .await;
-        assert!(done.text.starts_with(want), "{}", done.text);
-        assert!(
-            !done.text.contains("sudo password for apt"),
-            "{}",
-            done.text
+        assert_eq!(done.text, want, "{}", done.text);
+        assert_eq!(
+            matches!(done.run.outcome, ToolOutcome::Completed { .. }),
+            completed,
+            "{:?}",
+            done.run.outcome
         );
         assert_eq!(
             responder.await.unwrap(),
             Some((1, "sudo password for apt".to_owned()))
+        );
+    }
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_withdraw_says_whether_a_request_was_taken_back() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = TERMINAL_TESTS.lock().await;
+    let mut rig = Rig::new("ask-withdraw");
+    rig.bash(terminal("sleep 30")).await;
+    for (reply, want, completed) in [
+        (Withdrawn::Done, attach_withdrawn(1), true),
+        (Withdrawn::NothingOpen, attach_nothing_open(1), false),
+        (Withdrawn::UserTyping, attach_user_typing(1), false),
+    ] {
+        let (tx, mut rx) = mpsc::channel(1);
+        rig.user = UserChannel::new(tx);
+        let responder = tokio::spawn(async move {
+            let Some(AskRequest::Withdraw {
+                prompt,
+                process,
+                reply: sender,
+            }) = rx.recv().await
+            else {
+                return None;
+            };
+            let _ = sender.send(reply);
+            Some((prompt, process))
+        });
+        let done = rig.process(json!({"id": 1, "withdraw": true})).await;
+        assert_eq!(done.text, want, "{}", done.text);
+        assert_eq!(
+            matches!(done.run.outcome, ToolOutcome::Completed { .. }),
+            completed,
+            "{:?}",
+            done.run.outcome
+        );
+        assert_eq!(
+            responder.await.unwrap(),
+            Some((wisp_plugin_api::questions::Prompt::Attach, Some(1)))
         );
     }
     rig.finish().await;
@@ -257,10 +307,13 @@ async fn the_time_limit_pauses_while_the_user_is_attached_or_asked() {
 }
 
 #[test]
-fn a_step_in_call_has_no_kernel_limit_and_a_repair_text() {
+fn a_step_in_call_returns_at_once_and_has_a_repair_text() {
     let tool = entry(NAME);
     let ask = json!({"id": 5, "ask_user_to_attach": "sudo password"});
-    assert_eq!(futures::executor::block_on(tool.time_limit(&ask)), None);
+    assert_eq!(
+        futures::executor::block_on(tool.time_limit(&ask)),
+        Some(Duration::ZERO)
+    );
     assert_eq!(
         futures::executor::block_on(tool.interrupted_result(&ask)).as_deref(),
         Some("Not answered: Wisp stopped while the user was asked to type into process 5.")
@@ -292,10 +345,8 @@ fn a_step_in_reason_is_checked() {
     }
     let fine = "x".repeat(200);
     assert!(
-        futures::executor::block_on(
-            tool.prepare(&json!({"id": 5, "ask_user_to_attach": fine, "read": "tail"}))
-        )
-        .is_ok()
+        futures::executor::block_on(tool.prepare(&json!({"id": 5, "ask_user_to_attach": fine})))
+            .is_ok()
     );
 }
 

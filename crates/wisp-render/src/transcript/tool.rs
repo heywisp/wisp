@@ -765,12 +765,24 @@ impl ToolCell {
                 title_spans("", &copy::process_ended_first(stepped.id), muted),
                 vec![],
             ),
-            Some(AttachRequestEnd::Stopped) => head(
-                g.stopped,
-                muted,
-                title_spans(copy::STEP_IN_NOT_ANSWERED, "", muted),
-                vec![Said::state(name)],
-            ),
+            Some(
+                ended @ (AttachRequestEnd::Stopped
+                | AttachRequestEnd::Expired
+                | AttachRequestEnd::WindowGone
+                | AttachRequestEnd::Interrupted
+                | AttachRequestEnd::Withdrawn),
+            ) => {
+                let mut facts = vec![Said::state(name)];
+                if ended == AttachRequestEnd::Withdrawn {
+                    facts.push(Said::count(copy::ANSWER_WITHDRAWN));
+                }
+                head(
+                    g.stopped,
+                    muted,
+                    title_spans(copy::STEP_IN_NOT_ANSWERED, "", muted),
+                    facts,
+                )
+            }
         }
     }
 

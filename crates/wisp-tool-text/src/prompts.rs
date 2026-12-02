@@ -1,5 +1,6 @@
 use wisp_plugin_api::types::{Action, Display, OutputKind, Verbs};
 
+use crate::output::and_list;
 use crate::question::WITHDRAW_FIELD;
 
 pub const PROMPT_LIMIT_MS: u64 = 600_000;
@@ -12,17 +13,31 @@ pub fn limit_words() -> String {
     format!("{} minutes", PROMPT_LIMIT_MS / 60_000)
 }
 
-pub fn withdraw_description(what: &str) -> String {
+fn withdraw_with(with: &[&str]) -> String {
+    if with.is_empty() {
+        return "no other field".to_owned();
+    }
+    let fields: Vec<String> = with.iter().map(|field| format!("`{field}`")).collect();
+    format!("only {}", and_list(&fields))
+}
+
+pub fn withdraw_description(what: &str, with: &[&str]) -> String {
     format!(
-        "Set to true, with no other field, to take {what} off the user's screen instead of asking."
+        "Set to true, with {}, to take {what} off the user's screen instead of asking.",
+        withdraw_with(with)
     )
 }
 
-pub fn withdraw_check(given: Option<Option<bool>>, alone: bool) -> Result<bool, String> {
+pub fn withdraw_check(
+    given: Option<Option<bool>>,
+    alone: bool,
+    with: &[&str],
+) -> Result<bool, String> {
     match given {
         None => Ok(false),
         Some(_) if !alone => Err(format!(
-            "give `{WITHDRAW_FIELD}` with no other field, or leave it out to ask"
+            "give `{WITHDRAW_FIELD}` with {}, or leave it out to ask",
+            withdraw_with(with)
         )),
         Some(Some(true)) => Ok(true),
         Some(_) => Err(format!(

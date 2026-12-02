@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use wisp_plugin_api::host::{CallContext, Host};
-use wisp_plugin_api::questions::{Posted, Prompt};
+use wisp_plugin_api::questions::{Posted, Prompt, Withdrawn};
 use wisp_plugin_api::tools::{
     BuildContext, ClientTool, Effect, Prepared, Purpose, Tags, Timeouts, ToolDef, ToolKind,
     ToolMeta,
@@ -103,7 +103,7 @@ pub fn schema() -> Value {
             },
             WITHDRAW_FIELD: {
                 "type": "boolean",
-                "description": withdraw_description("your open questions")
+                "description": withdraw_description("your open questions", &[])
             }
         },
         "additionalProperties": false
@@ -212,7 +212,7 @@ pub fn parse(input: &Value) -> Result<Call, String> {
     let map = object(input, "input")?;
     only_fields(map, &["questions", WITHDRAW_FIELD], "")?;
     let alone = map.keys().all(|key| key == WITHDRAW_FIELD);
-    if withdraw_check(map.get(WITHDRAW_FIELD).map(Value::as_bool), alone)? {
+    if withdraw_check(map.get(WITHDRAW_FIELD).map(Value::as_bool), alone, &[])? {
         return Ok(Call::Withdraw);
     }
     let items = map
@@ -363,7 +363,13 @@ impl Plugin for AskUser {
                     .with_result(unavailable()),
                 },
                 Call::Withdraw => {
-                    if self.host.questions().withdraw(Prompt::Questions, ctx).await {
+                    if self
+                        .host
+                        .questions()
+                        .withdraw(Prompt::Questions, None, ctx)
+                        .await
+                        == Withdrawn::Done
+                    {
                         ToolRun::completed().with_result(WITHDRAWN)
                     } else {
                         ToolRun::new(Outcome::Failed(Failure {

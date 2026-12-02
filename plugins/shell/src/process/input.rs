@@ -4,6 +4,8 @@ use wisp_plugin_api::host::Size;
 use wisp_plugin_api::types::{Key, ReadKind, SignalKind};
 use wisp_tool_text::jobs::no_process;
 use wisp_tool_text::output::group;
+use wisp_tool_text::prompts::withdraw_check;
+use wisp_tool_text::question::WITHDRAW_FIELD;
 use wisp_tool_text::terminal::{
     MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS, key_names, parse_size, size_allowed,
 };
@@ -23,10 +25,11 @@ pub const INTERRUPT_QUIET_MS: u64 = 500;
 pub const NO_ID: &str = "give `id` to act on a process; without it the call lists this session's processes and takes nothing but read and description";
 pub const UNTIL_IGNORED: &str = "until and quiet_ms only apply while waiting; give wait_ms.";
 
+pub(crate) const WITHDRAW_WITH: [&str; 2] = ["id", "description"];
 pub const MAX_ATTACH_REASON: usize = 200;
-pub const ATTACH_ALONE: &str = "only `read` and `description` may accompany `ask_user_to_attach`";
+pub const ATTACH_ALONE: &str = "only `id` and `description` may accompany `ask_user_to_attach`";
 
-const FIELDS: [&str; 16] = [
+const FIELDS: [&str; 17] = [
     "ask_user_to_attach",
     "context",
     "description",
@@ -43,6 +46,7 @@ const FIELDS: [&str; 16] = [
     "timeout_ms",
     "until",
     "wait_ms",
+    WITHDRAW_FIELD,
 ];
 
 #[derive(Debug, Clone)]
@@ -63,6 +67,7 @@ pub(crate) struct Call {
     pub context: u64,
     pub notes: Vec<String>,
     pub attach: Option<String>,
+    pub withdraw: bool,
     pub description: Option<String>,
 }
 
@@ -85,6 +90,7 @@ impl Call {
             context: 0,
             notes: Vec::new(),
             attach: None,
+            withdraw: false,
             description,
         }
     }
@@ -243,6 +249,13 @@ pub(crate) fn parse(input: &Value) -> Result<Call, String> {
                 .ok_or_else(|| err(no_process(n)))?,
         ),
     };
+    if withdrawing(map)? {
+        return Ok(Call {
+            id,
+            withdraw: true,
+            ..Call::list(description)
+        });
+    }
     let input_text = text(map, "input")?;
     if let Some(text) = &input_text
         && text.len() > MAX_INPUT
@@ -338,6 +351,7 @@ pub(crate) fn parse(input: &Value) -> Result<Call, String> {
         context,
         notes,
         attach,
+        withdraw: false,
         description,
     };
     Ok(call)
@@ -348,14 +362,8 @@ fn attach_reason(map: &Map<String, Value>) -> Result<Option<String>, String> {
         return Ok(None);
     };
     if map.iter().any(|(k, v)| {
-        !matches!(
-            k.as_str(),
-            "id" | "read" | "ask_user_to_attach" | "description"
-        ) && !v.is_null()
+        !matches!(k.as_str(), "id" | "ask_user_to_attach" | "description") && !v.is_null()
     }) {
-        return Err(err(ATTACH_ALONE));
-    }
-    if matches!(read_kind(map)?, Some(ReadKind::Search)) {
         return Err(err(ATTACH_ALONE));
     }
     let reason = reason.trim();
@@ -366,6 +374,14 @@ fn attach_reason(map: &Map<String, Value>) -> Result<Option<String>, String> {
         )));
     }
     Ok(Some(reason.to_owned()))
+}
+
+fn withdrawing(map: &Map<String, Value>) -> Result<bool, String> {
+    let alone = map.iter().all(|(key, value)| {
+        key.as_str() == WITHDRAW_FIELD || WITHDRAW_WITH.contains(&key.as_str()) || value.is_null()
+    });
+    let given = map.get(WITHDRAW_FIELD).filter(|value| !value.is_null());
+    withdraw_check(given.map(Value::as_bool), alone, &WITHDRAW_WITH)
 }
 
 fn err(message: impl Into<String>) -> String {

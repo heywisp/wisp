@@ -2,10 +2,11 @@ use std::fs;
 use std::path::Path;
 
 use tokio::sync::oneshot;
+use wisp_plugin_api::questions::{OpenBox, SecretOpen};
 use wisp_protocol::log::{LogRecord, no_images, rebuild_history};
 use wisp_protocol::{
-    AgentPath, Answer, Ends, Fact, KEY_MAX, MailId, MailKind, Question, QuestionOption,
-    RewindPoint, Secret, SecretRequestEnd,
+    AgentPath, Answer, AttachRequestEnd, Ends, Fact, KEY_MAX, MailId, MailKind, Question,
+    QuestionOption, RewindPoint, Secret, SecretRequestEnd,
 };
 
 use super::attaching::{asking, background_terminal, logged, tool_text};
@@ -813,6 +814,72 @@ async fn a_second_box_is_busy_withdraw_closes_the_first_without_a_letter_and_a_f
     assert_eq!(server.await.unwrap(), SecretReply::Busy);
     h.agent.stop_requests(&shown).await;
     assert_eq!(waiting.await.ok(), None::<AskReply>);
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_secret_and_a_take_over_request_are_each_busy_while_the_other_is_open() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let attach = |id: &str| {
+        uses(&[call(
+            id,
+            "process",
+            json!({"id": 1, "ask_user_to_attach": "a login"}),
+        )])
+    };
+    let mut h = asking(
+        "secret-and-attach-busy",
+        vec![
+            background_terminal(PROMPT),
+            attach("t"),
+            asked("b", 0),
+            uses(&[call("c", "process", json!({"id": 1, "withdraw": true}))]),
+            asked("d", 0),
+            attach("e"),
+            withdraw("f"),
+            done("ok"),
+        ],
+    );
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    let asked = tool_text(&h, "t");
+    assert!(
+        asked.contains("Asked. Your request to type into process 1"),
+        "{asked}"
+    );
+    let busy = tool_text(&h, "b");
+    assert!(
+        busy.contains(&wisp_tool_text::jobs::box_busy(Some(&OpenBox::Attach(1)))),
+        "{busy}"
+    );
+    assert!(tool_text(&h, "c").contains("Withdrawn: the user no longer sees your request"));
+    assert!(tool_text(&h, "d").contains("Asked. A box asking for"));
+    let busy = tool_text(&h, "e");
+    let named = OpenBox::Secret(SecretOpen {
+        name: "sudo password".to_owned(),
+        process: 1,
+    });
+    let named = wisp_tool_text::jobs::box_busy(Some(&named)).replace('"', "\\\"");
+    assert!(busy.contains(&named), "{busy}");
+    assert!(tool_text(&h, "f").contains(wisp_tool_text::jobs::SECRET_WITHDRAWN));
+    let attach_shown = position(
+        &events,
+        |e| matches!(e, AgentEvent::AttachRequested { call_id, .. } if call_id == "t"),
+    );
+    let attach_withdrawn = position(&events, |e| {
+        matches!(
+            e,
+            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::Withdrawn } if call_id == "t"
+        )
+    });
+    let secret_shown = position(
+        &events,
+        |e| matches!(e, AgentEvent::SecretRequested { call_id, .. } if call_id == "d"),
+    );
+    assert!(attach_shown < attach_withdrawn && attach_withdrawn < secret_shown);
+    assert!(!logged(&h).contains("wisp-question-"));
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 

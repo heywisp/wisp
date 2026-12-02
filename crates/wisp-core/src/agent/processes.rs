@@ -976,9 +976,6 @@ impl Agent {
                     }
                     if self.attachment.as_ref().is_some_and(|a| a.id == id) {
                         self.detach(DetachReason::Ended, events).await;
-                    } else if self.attach_requested() == Some(id) {
-                        self.close_attach(AttachRequestEnd::ProcessEnded, false, events)
-                            .await;
                     } else if self.boxed_process() == Some(id) {
                         self.close_box(SecretRequestEnd::ProcessEnded, None, events)
                             .await;

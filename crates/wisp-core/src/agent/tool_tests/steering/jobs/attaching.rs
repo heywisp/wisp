@@ -1,12 +1,21 @@
+use wisp_plugin_api::host::{CallContext, Host};
+use wisp_plugin_api::tools::Prepared;
+use wisp_plugin_api::types::ToolRun;
 use wisp_protocol::{
-    AttachInput, AttachItems, AttachKey, AttachKeyCode, AttachRequestEnd, DetachReason,
-    NeedsInputKind, RequestId, TermSize,
+    AttachInput, AttachItems, AttachKey, AttachKeyCode, AttachRequestEnd, DetachReason, RequestId,
+    TermSize,
 };
-use wisp_tool_text::jobs::attach_unanswered;
+use wisp_tool_text::jobs::{
+    attach_asked, attach_expired, attach_nothing_open, attach_process_ended, attach_user_typing,
+    attach_window_gone, attach_withdrawn,
+};
 
 use super::*;
 use crate::agent::processes::MAX_ATTACH_INPUT;
 use crate::agent::question::ASK_LIMIT;
+use crate::agent::tool_tests::assert_extends;
+use crate::agent::view::Leaving;
+use crate::plugin::testing::{self, TestTool};
 use crate::session::mirror::live_event;
 use crate::test_guard::has_ctty;
 
@@ -185,7 +194,7 @@ async fn a_pipe_process_refuses_attaching() {
 }
 
 #[tokio::test]
-async fn a_step_in_request_waits_for_the_user_to_type_and_detach() {
+async fn a_step_in_request_returns_at_once_and_its_detach_comes_as_a_waking_letter() {
     if !has_ctty() {
         return;
     }
@@ -201,58 +210,39 @@ async fn a_step_in_request_waits_for_the_user_to_type_and_detach() {
                 "process",
                 json!({"id": 1, "ask_user_to_attach": "sudo password"}),
             )]),
+            done("asked"),
             done("thanks"),
         ],
     );
-    let (mut requested, mut hidden) = (false, false);
-    let events = h
-        .drive(
-            vec![steer("go")],
-            |e| {
-                match e {
-                    AgentEvent::AttachRequested { id: 1, .. } => requested = true,
-                    AgentEvent::ProcessNeedsInput {
-                        id: 1,
-                        kind: NeedsInputKind::HiddenInput,
-                    } => hidden = true,
-                    _ => return Vec::new(),
-                }
-                if !(requested && hidden) {
-                    return Vec::new();
-                }
-                requested = false;
-                vec![
-                    ClientCommand::AttachProcess { id: 1, size: None },
-                    ClientCommand::ProcessInput {
-                        id: 1,
-                        items: typed(),
-                    },
-                    steer("hurry"),
-                    ClientCommand::DetachProcess { id: 1 },
-                ]
-            },
-            turns(1),
-            PATIENT,
-        )
-        .await;
+    let first = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
     assert!(
-        events.iter().any(|e| matches!(
+        first.iter().any(|e| matches!(
             e,
             AgentEvent::AttachRequested { call_id, id: 1, reason }
                 if call_id == "b" && reason == "sudo password"
         )),
-        "{events:#?}"
+        "{first:#?}"
     );
     assert!(
-        events.iter().any(|e| matches!(
-            e,
-            AgentEvent::ProcessNeedsInput {
-                id: 1,
-                kind: NeedsInputKind::HiddenInput
-            }
-        )),
-        "{events:#?}"
+        !first
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AttachRequestClosed { .. })),
+        "{first:#?}"
     );
+    let result = tool_text(&h, "b");
+    assert!(result.contains(&attach_asked(1)), "{result}");
+    assert!(result.contains("The request closes by itself after 10 minutes."));
+    let later = h
+        .idle(vec![
+            ClientCommand::AttachProcess { id: 1, size: None },
+            ClientCommand::ProcessInput {
+                id: 1,
+                items: typed(),
+            },
+            ClientCommand::DetachProcess { id: 1 },
+        ])
+        .await;
+    let events = [first, later].concat();
     let needs = |e: &AgentEvent| {
         matches!(
             e,
@@ -276,19 +266,20 @@ async fn a_step_in_request_waits_for_the_user_to_type_and_detach() {
                 if call_id == "b"
         )
     });
-    let finished = position(
-        &events,
-        |e| matches!(e, AgentEvent::ToolCallFinished { call_id, .. } if call_id == "b"),
-    );
-    assert!(closed < finished);
+    let woken = events
+        .iter()
+        .rposition(|e| matches!(e, AgentEvent::TurnStarted { .. }))
+        .unwrap();
+    assert!(closed < woken, "{events:#?}");
+    assert_eq!(terminal(&events), 2, "{events:#?}");
     let last = format!("{:?}", h.requests().last());
     assert!(
         last.contains("The user typed into process 1 and detached."),
         "{last}"
     );
-    assert!(!last.contains("(the user attached to it)"), "{last}");
     assert!(!last.contains(SECRET), "{last}");
     assert!(!logged(&h).contains(SECRET));
+    assert_extends(&h.provider.texts());
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
@@ -308,6 +299,7 @@ async fn a_declined_step_in_request_says_so() {
                 json!({"id": 1, "ask_user_to_attach": "a login"}),
             )]),
             done("ok"),
+            done("noted"),
         ],
     );
     let events = h
@@ -325,7 +317,7 @@ async fn a_declined_step_in_request_says_so() {
                 }
                 commands
             },
-            turns(1),
+            |events| turns(2)(events) && attach_closed(events),
             PATIENT,
         )
         .await;
@@ -625,23 +617,75 @@ async fn the_model_cannot_type_resize_or_kill_while_the_user_is_attached() {
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
+struct StepIn {
+    host: std::sync::OnceLock<Arc<dyn Host>>,
+}
+
+impl TestTool for StepIn {
+    fn name(&self) -> String {
+        "step_in".to_owned()
+    }
+
+    fn meta(&self) -> wisp_plugin_api::tools::ToolMeta {
+        wisp_plugin_api::tools::ToolMeta {
+            asks_user: true,
+            ..testing::meta(60_000, None)
+        }
+    }
+
+    fn attach(&self, host: Arc<dyn Host>) {
+        let _ = self.host.set(host);
+    }
+
+    fn prepare(&self, input: &str) -> Result<Box<dyn Prepared>, String> {
+        Ok(testing::Call::boxed(
+            testing::fallback("step_in", input),
+            (),
+        ))
+    }
+
+    fn run<'a>(
+        &'a self,
+        _call: Box<dyn Prepared>,
+        ctx: &'a dyn CallContext,
+    ) -> futures::future::BoxFuture<'a, ToolRun> {
+        Box::pin(async move {
+            let Some(host) = self.host.get() else {
+                return ToolRun::failed_to_start("no host");
+            };
+            let Some(job) = host.adopt(1, ctx) else {
+                return ToolRun::failed_to_start("no process");
+            };
+            let reply = job.ask_attach("a login".to_owned()).await;
+            ToolRun::completed().with_result(format!("{reply:?}"))
+        })
+    }
+}
+
+fn stepping_in(name: &str, plan: Vec<Step>) -> Harness {
+    let step_in = testing::entry(Arc::new(StepIn {
+        host: std::sync::OnceLock::new(),
+    }));
+    let h = jobs_with(name, plan, true, job_tools().with_entries([step_in]), GRACE);
+    Harness {
+        agent: h.agent.with_user_input(true),
+        ..h
+    }
+}
+
 #[tokio::test]
-async fn a_steer_before_a_step_in_request_leaves_it_open_and_one_after_ends_it() {
+async fn a_world_0_1_ask_attach_still_waits_and_a_message_ends_it() {
     if !has_ctty() {
         return;
     }
     let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
-    let mut h = asking(
+    let mut h = stepping_in(
         "attach-steer-waiting",
         vec![
             background_terminal("exec sleep 30"),
             uses(&[
                 call("w", "bash", json!({"command": "sleep 0.5"})),
-                call(
-                    "b",
-                    "process",
-                    json!({"id": 1, "ask_user_to_attach": "a login"}),
-                ),
+                call("b", "step_in", json!({})),
             ])
             .then(steer("wait")),
             done("ok"),
@@ -660,11 +704,8 @@ async fn a_steer_before_a_step_in_request_leaves_it_open_and_one_after_ends_it()
         )),
         "{events:#?}"
     );
-    let said = tool_text(&h, "b");
-    assert!(
-        said.contains("a message arrived before anyone typed"),
-        "{said}"
-    );
+    assert!(tool_text(&h, "b").contains("MessageInstead"));
+    assert!(!logged(&h).contains("wisp-question-"));
     let last = h.requests().pop().and_then(|mut m| m.pop()).unwrap();
     assert!(
         matches!(
@@ -680,6 +721,28 @@ async fn a_steer_before_a_step_in_request_leaves_it_open_and_one_after_ends_it()
         "{last:?}"
     );
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+    let mut h = stepping_in(
+        "attach-waiting-declined",
+        vec![
+            background_terminal("exec sleep 30"),
+            uses(&[call("b", "step_in", json!({}))]),
+            done("ok"),
+        ],
+    );
+    let events = h
+        .drive(vec![steer("go")], declining, turns(1), PATIENT)
+        .await;
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::Declined }
+                if call_id == "b"
+        )),
+        "{events:#?}"
+    );
+    assert!(tool_text(&h, "b").contains("Declined"));
+    assert!(!logged(&h).contains("wisp-question-"));
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
 fn asked_to_attach(name: &str) -> Harness {
@@ -693,8 +756,23 @@ fn asked_to_attach(name: &str) -> Harness {
                 json!({"id": 1, "ask_user_to_attach": "a login"}),
             )]),
             done("ok"),
+            done("noted"),
         ],
     )
+}
+
+fn attach_closed(events: &[AgentEvent]) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::AttachRequestClosed { .. }))
+}
+
+fn attach_ended(how: AttachRequestEnd) -> impl Fn(&[AgentEvent]) -> bool {
+    move |events| {
+        events.iter().any(
+            |e| matches!(e, AgentEvent::AttachRequestClosed { how: closed, .. } if *closed == how),
+        )
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -718,7 +796,14 @@ async fn a_user_attached_to_the_process_is_not_cut_off_at_the_time_limit() {
         vec![attach(1, None)]
     };
     let quiet = ASK_LIMIT * 3;
-    let events = h.drive(vec![steer("go")], on_ask, turns(1), quiet).await;
+    let events = h
+        .drive(
+            vec![steer("go")],
+            on_ask,
+            attach_ended(AttachRequestEnd::AttachedOnly),
+            quiet,
+        )
+        .await;
     assert!(start.elapsed() > ASK_LIMIT, "{:?}", start.elapsed());
     assert!(
         events.iter().any(|e| matches!(
@@ -728,6 +813,40 @@ async fn a_user_attached_to_the_process_is_not_cut_off_at_the_time_limit() {
         )),
         "{events:#?}"
     );
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AgentEvent::AttachRequestClosed {
+                how: AttachRequestEnd::Expired,
+                ..
+            }
+        )),
+        "{events:#?}"
+    );
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_take_over_request_closes_at_the_time_limit_unless_the_user_is_attached() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let mut h = asked_to_attach("attach-time");
+    let start = tokio::time::Instant::now();
+    let events = h
+        .drive(
+            vec![steer("go")],
+            nothing,
+            attach_ended(AttachRequestEnd::Expired),
+            ASK_LIMIT * 2,
+        )
+        .await;
+    assert!(start.elapsed() >= ASK_LIMIT, "{:?}", start.elapsed());
+    let later = [events, h.idle(Vec::new()).await].concat();
+    assert_eq!(terminal(&later), 2, "{later:#?}");
+    let last = format!("{:?}", h.requests().last());
+    assert!(last.contains(&attach_expired(1)), "{last}");
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
@@ -742,17 +861,24 @@ async fn a_lost_window_closes_a_step_in_request_for_the_model() {
         AgentEvent::AttachRequested { .. } => vec![ClientCommand::WindowGone],
         _ => Vec::new(),
     };
-    let events = h.drive(vec![steer("go")], gone, turns(1), PATIENT).await;
+    let events = h
+        .drive(
+            vec![steer("go")],
+            gone,
+            |events| turns(1)(events) && attach_closed(events),
+            PATIENT,
+        )
+        .await;
     assert!(
         events.iter().any(|e| matches!(
             e,
-            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::Stopped }
+            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::WindowGone }
                 if call_id == "b"
         )),
         "{events:#?}"
     );
-    let said = tool_text(&h, "b");
-    assert!(said.contains(&attach_unanswered()), "{said}");
+    let said = logged(&h);
+    assert!(said.contains(&attach_window_gone(1)), "{said}");
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
@@ -785,7 +911,12 @@ async fn a_takeover_leaves_a_step_in_request_open_unless_the_user_was_attached()
             commands
         };
         let events = h
-            .drive(vec![steer("go")], takeover, turns(1), PATIENT)
+            .drive(
+                vec![steer("go")],
+                takeover,
+                |events| turns(1)(events) && attach_closed(events),
+                PATIENT,
+            )
             .await;
         let how = if attached {
             AttachRequestEnd::AttachedOnly
@@ -832,9 +963,17 @@ async fn an_end_while_asked_closes_the_request_without_anyone_attached() {
                 json!({"id": 1, "ask_user_to_attach": "a login"}),
             )]),
             done("ok"),
+            done("noted"),
         ],
     );
-    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    let events = h
+        .drive(
+            vec![steer("go")],
+            nothing,
+            attach_ended(AttachRequestEnd::ProcessEnded),
+            PATIENT,
+        )
+        .await;
     assert!(
         events.iter().any(|e| matches!(
             e,
@@ -849,6 +988,170 @@ async fn an_end_while_asked_closes_the_request_without_anyone_attached() {
             .any(|e| matches!(e, AgentEvent::ProcessAttached { .. })),
         "{events:#?}"
     );
+    let said = logged(&h);
+    assert!(said.contains(&attach_process_ended(1, false)), "{said}");
+}
+
+#[tokio::test]
+async fn withdraw_closes_a_take_over_request_and_is_refused_while_the_user_types() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let withdraw = |id: &str| uses(&[call(id, "process", json!({"id": 1, "withdraw": true}))]);
+    let mut h = asking(
+        "attach-withdraw",
+        vec![
+            background_terminal("exec sleep 30"),
+            uses(&[call(
+                "b",
+                "process",
+                json!({"id": 1, "ask_user_to_attach": "a login"}),
+            )]),
+            withdraw("w"),
+            withdraw("w2"),
+            done("ok"),
+        ],
+    );
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    assert!(tool_text(&h, "w").contains(&attach_withdrawn(1)));
+    assert!(tool_text(&h, "w2").contains(&attach_nothing_open(1)));
+    let closed = position(&events, |e| {
+        matches!(
+            e,
+            AgentEvent::AttachRequestClosed { call_id, how: AttachRequestEnd::Withdrawn }
+                if call_id == "b"
+        )
+    });
+    let finished = position(
+        &events,
+        |e| matches!(e, AgentEvent::ToolCallFinished { call_id, .. } if call_id == "w"),
+    );
+    assert!(closed < finished, "{events:#?}");
+    assert!(!logged(&h).contains("wisp-question-"));
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+    let mut h = asking(
+        "attach-withdraw-typing",
+        vec![
+            background_terminal("exec sleep 30"),
+            uses(&[call(
+                "b",
+                "process",
+                json!({"id": 1, "ask_user_to_attach": "a login"}),
+            )]),
+            done("asked"),
+            withdraw("w"),
+            done("refused"),
+            done("noted"),
+        ],
+    );
+    h.run(vec![steer("go")], 1).await;
+    h.idle(vec![attach(1, None)]).await;
+    let events = h.run(vec![steer("try")], 1).await;
+    assert!(tool_text(&h, "w").contains(&attach_user_typing(1)));
+    assert!(!attach_closed(&events), "{events:#?}");
+    let later = h.idle(vec![ClientCommand::DetachProcess { id: 1 }]).await;
+    assert!(
+        attach_ended(AttachRequestEnd::AttachedOnly)(&later),
+        "{later:#?}"
+    );
+    assert!(logged(&h).contains("The user attached to process 1 and detached without typing."));
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_withdraw_for_another_process_takes_nothing_back() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let withdraw = |call_id: &str, id: u32| {
+        uses(&[call(
+            call_id,
+            "process",
+            json!({"id": id, "withdraw": true}),
+        )])
+    };
+    let mut h = asking(
+        "attach-withdraw-other",
+        vec![
+            background_terminal("exec sleep 30"),
+            uses(&[call(
+                "a2",
+                "bash",
+                json!({"command": "exec sleep 30", "tty": true, "run_in_background": true}),
+            )]),
+            uses(&[call(
+                "b",
+                "process",
+                json!({"id": 1, "ask_user_to_attach": "a login"}),
+            )]),
+            withdraw("w", 2),
+            withdraw("w2", 1),
+            done("ok"),
+        ],
+    );
+    let events = h.drive(vec![steer("go")], nothing, turns(1), PATIENT).await;
+    assert!(tool_text(&h, "w").contains(&attach_nothing_open(2)));
+    assert!(tool_text(&h, "w2").contains(&attach_withdrawn(1)));
+    let closed = pick!(
+        &events,
+        AgentEvent::AttachRequestClosed { call_id, how } => (call_id.clone(), *how)
+    );
+    assert_eq!(closed, [("b".to_owned(), AttachRequestEnd::Withdrawn)]);
+    h.idle(vec![
+        ClientCommand::StopProcess { id: 1 },
+        ClientCommand::StopProcess { id: 2 },
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn esc_and_wisp_ending_close_a_take_over_request_without_waking_the_agent() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let mut h = asked_to_attach("attach-esc-quiet");
+    h.run(vec![steer("go")], 1).await;
+    let events = h.idle(vec![ClientCommand::Cancel]).await;
+    assert!(
+        attach_ended(AttachRequestEnd::Stopped)(&events),
+        "{events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TurnStarted { .. })),
+        "{events:#?}"
+    );
+    h.run(vec![steer("next")], 1).await;
+    let said = format!("{:?}", h.requests().last());
+    assert!(
+        said.contains(&wisp_tool_text::jobs::attach_closed(1)),
+        "{said}"
+    );
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+
+    let mut h = asked_to_attach("attach-ending-quiet");
+    h.run(vec![steer("go")], 1).await;
+    let (sender, mut shown) = mpsc::channel(16);
+    h.agent.window_left(&sender, Leaving::Ending).await;
+    let mut events = Vec::new();
+    while let Ok(event) = shown.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        attach_ended(AttachRequestEnd::Interrupted)(&events),
+        "{events:#?}"
+    );
+    h.run(vec![steer("next")], 1).await;
+    let said = format!("{:?}", h.requests().last());
+    assert!(
+        said.contains(&wisp_tool_text::jobs::attach_interrupted(1)),
+        "{said}"
+    );
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
 }
 
 #[tokio::test]

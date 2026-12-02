@@ -6,6 +6,7 @@ pub const TIME_LIMIT_MS: u64 = 600_000;
 pub const QUESTION_TOOL: &str = "ask_user";
 pub const WITHDRAW_FIELD: &str = "withdraw";
 pub const SECRET_TOOL: &str = "ask_secret";
+pub const PROCESS_TOOL: &str = "process";
 pub const SECRET_CAPABILITY: &str = "secret";
 pub const ANSWERED: &str = "The user answered:";
 pub const SKIPPED: &str = "Skipped. Decide yourself and say what you assumed.";

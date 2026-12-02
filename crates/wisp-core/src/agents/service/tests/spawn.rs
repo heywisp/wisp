@@ -669,7 +669,7 @@ async fn an_attach_in_a_child_says_no_one_can_type() {
         let third = &run.requests("/term")[2];
         let text = third.all_text();
         assert!(
-            text.contains(&wisp_tool_text::jobs::attach_unanswered()),
+            text.contains(&wisp_tool_text::jobs::attach_unavailable()),
             "{text}"
         );
         let _ = run.quit().await;

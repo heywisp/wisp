@@ -316,3 +316,52 @@ fn a_secret_row_follows_its_box() {
     };
     assert!(!rows_of(&server).contains("waiting for your answer"));
 }
+
+fn finished_step_in(id: &str) -> Vec<AgentEvent> {
+    let mut events = step_in(id);
+    events.push(finished(
+        id,
+        ToolOutcome::Completed {
+            is_error: false,
+            exit: None,
+        },
+        ToolOutputView::default(),
+        10,
+    ));
+    events
+}
+
+#[test]
+fn a_step_in_row_outlives_its_call_and_each_ending_without_the_user_says_not_answered() {
+    let open = rows_of(&finished_step_in("s"));
+    assert!(open.contains(copy::WAITING_TO_TAKE_OVER), "{open}");
+    for how in [
+        AttachRequestEnd::Stopped,
+        AttachRequestEnd::Expired,
+        AttachRequestEnd::WindowGone,
+        AttachRequestEnd::Interrupted,
+        AttachRequestEnd::Withdrawn,
+    ] {
+        let mut events = finished_step_in("s");
+        events.push(AgentEvent::AttachRequestClosed {
+            call_id: "s".to_owned(),
+            how,
+        });
+        let rows = rows_of(&events);
+        let head = rows
+            .lines()
+            .find(|l| l.contains(copy::STEP_IN_NOT_ANSWERED))
+            .unwrap_or_else(|| panic!("{how:?}: {rows}"));
+        assert!(
+            head.trim_start()
+                .starts_with(&format!("\u{25e6} {}", copy::STEP_IN_NOT_ANSWERED)),
+            "{how:?}: {rows}"
+        );
+        let tail = match how {
+            AttachRequestEnd::Withdrawn => "process 5 \u{b7} withdrawn",
+            _ => "process 5",
+        };
+        assert!(head.ends_with(tail), "{how:?}: {rows}");
+        assert!(!rows.contains(copy::WAITING_TO_TAKE_OVER), "{rows}");
+    }
+}

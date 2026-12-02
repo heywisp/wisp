@@ -3,18 +3,18 @@ use std::path::PathBuf;
 use wisp_plugin_api::host::{
     CallContext, Host, Job, JobEnd, JobError, Mode, Typing, WaitFor, Waited, Written,
 };
-use wisp_plugin_api::types::{
-    AskReply, Fact, Failure, Outcome, ReadKind, SignalKind, ToolRun, Typed,
-};
+use wisp_plugin_api::questions::{AttachPosted, Prompt, Withdrawn};
+use wisp_plugin_api::types::{Fact, Failure, Outcome, ReadKind, SignalKind, ToolRun, Typed};
 use wisp_tool_text::jobs::{
-    KEPT_RESTORED_LIST, KEPT_WORDS, LIST_TARGET_CHARS, attach_unanswered, kept_no_limit, no_process,
+    KEPT_RESTORED_LIST, KEPT_WORDS, LIST_TARGET_CHARS, attach_asked, attach_nothing_open,
+    attach_nothing_open_message, attach_unavailable, attach_user_typing, attach_withdrawn,
+    box_busy, kept_no_limit, no_process,
 };
 use wisp_tool_text::output::{count, cut_chars, group, invalid_input_text, seconds};
 use wisp_tool_text::terminal::size_text;
 
 use super::input::{self, Call};
 use super::{STEERED_NOTE, view};
-use crate::{START_MAX_MS, START_QUIET_MS};
 
 pub(crate) const WRITE_AT_LEAST_MS: u64 = 1_000;
 const STOPPED: &str = "[stopped by the user]";
@@ -103,6 +103,9 @@ async fn answer(call: Call, env: &Env<'_>) -> ToolRun {
     let Some(id) = call.id else {
         return list(env).await;
     };
+    if call.withdraw {
+        return withdraw(id, env).await;
+    }
     let Some(job) = env.host.adopt(id, env.ctx) else {
         return refused(no_process(id));
     };
@@ -238,45 +241,32 @@ async fn ask(
     if job.info().await.end.is_some() {
         return reply(id, job, call, env, (Vec::new(), Vec::new(), Vec::new())).await;
     }
-    let lead = |text: String| (vec![text], Vec::new(), Vec::new());
-    match job.ask_attach(reason).await {
-        AskReply::Stopped => {
-            let text = format!(
-                "Not answered: the user stopped the turn while asked to type into process {id}."
-            );
-            let mut run = ToolRun::new(Outcome::Cancelled).with_result(text);
-            run.facts.push(Fact::Process(id));
-            run
-        }
-        AskReply::Attached(true) => {
-            job.settle(START_QUIET_MS, START_MAX_MS).await;
-            let text = format!("The user typed into process {id} and detached.");
-            reply(id, job, call, env, lead(text)).await
-        }
-        AskReply::Attached(false) => {
-            let text = format!("The user attached to process {id} and detached without typing.");
-            reply(id, job, call, env, lead(text)).await
-        }
-        AskReply::ProcessEnded(typed) => {
-            let before = if typed {
-                vec![format!("The user typed into process {id} before it ended.")]
-            } else {
-                Vec::new()
-            };
-            reply(id, job, call, env, (before, Vec::new(), Vec::new())).await
-        }
-        AskReply::Declined => answered(
-            Some(id),
-            format!("The user declined to type into process {id}."),
-        ),
-        AskReply::MessageInstead => answered(
-            Some(id),
-            format!("Not answered: a message arrived before anyone typed into process {id}."),
-        ),
-        AskReply::Unavailable | AskReply::Answered(_) => {
-            let text = attach_unanswered();
+    match env.host.questions().post_attach(id, reason, env.ctx).await {
+        AttachPosted::Open => answered(Some(id), attach_asked(id)),
+        AttachPosted::Busy(open) => {
+            let text = box_busy(open.as_ref());
             failed(text.clone(), text)
         }
+        AttachPosted::Unavailable => {
+            let text = attach_unavailable();
+            failed(text.clone(), text)
+        }
+    }
+}
+
+async fn withdraw(id: u32, env: &Env<'_>) -> ToolRun {
+    match env
+        .host
+        .questions()
+        .withdraw(Prompt::Attach, Some(id), env.ctx)
+        .await
+    {
+        Withdrawn::Done => answered(Some(id), attach_withdrawn(id)),
+        Withdrawn::UserTyping => {
+            let text = attach_user_typing(id);
+            failed(text.clone(), text)
+        }
+        Withdrawn::NothingOpen => failed(attach_nothing_open_message(id), attach_nothing_open(id)),
     }
 }
 

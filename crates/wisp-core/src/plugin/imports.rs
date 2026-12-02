@@ -117,6 +117,7 @@ pub enum Import {
     McpSignInFinish,
     QuestionsPost,
     QuestionsPostSecret,
+    QuestionsPostAttach,
     QuestionsWithdraw,
 }
 
@@ -128,7 +129,7 @@ pub enum Inside {
     NeedsCall,
 }
 
-pub const ALL: [Import; 114] = [
+pub const ALL: [Import; 115] = [
     Import::SessionCurrent,
     Import::WorkspaceRoot,
     Import::WorkspaceHome,
@@ -242,6 +243,7 @@ pub const ALL: [Import; 114] = [
     Import::McpSignInFinish,
     Import::QuestionsPost,
     Import::QuestionsPostSecret,
+    Import::QuestionsPostAttach,
     Import::QuestionsWithdraw,
 ];
 
@@ -361,6 +363,7 @@ impl Import {
             Self::McpSignInFinish => "mcp.sign-in-finish",
             Self::QuestionsPost => "questions.post",
             Self::QuestionsPostSecret => "questions.post-secret",
+            Self::QuestionsPostAttach => "questions.post-attach",
             Self::QuestionsWithdraw => "questions.withdraw",
         }
     }
@@ -479,6 +482,7 @@ impl Import {
             | Self::ManageManage
             | Self::QuestionsPost
             | Self::QuestionsPostSecret
+            | Self::QuestionsPostAttach
             | Self::QuestionsWithdraw
             | Self::AccountsList => (NeedsCall, NeedsCall),
         };
@@ -516,6 +520,7 @@ impl Import {
             | Self::McpRemove
             | Self::QuestionsPost
             | Self::QuestionsPostSecret
+            | Self::QuestionsPostAttach
             | Self::QuestionsWithdraw
             | Self::TodosChecklist
             | Self::MediaSlices => "0.4.0",

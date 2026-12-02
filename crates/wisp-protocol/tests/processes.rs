@@ -428,6 +428,10 @@ fn the_process_events_match_their_fixtures() {
         (AttachRequestEnd::Declined, "declined"),
         (AttachRequestEnd::ProcessEnded, "process_ended"),
         (AttachRequestEnd::Stopped, "stopped"),
+        (AttachRequestEnd::Withdrawn, "withdrawn"),
+        (AttachRequestEnd::Expired, "expired"),
+        (AttachRequestEnd::WindowGone, "window_gone"),
+        (AttachRequestEnd::Interrupted, "interrupted"),
     ];
     for (how, text) in hows {
         assert_eq!(serde_json::to_value(how).unwrap(), json!(text));

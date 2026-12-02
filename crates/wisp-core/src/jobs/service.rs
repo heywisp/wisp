@@ -1155,13 +1155,17 @@ impl JobRef {
         }
     }
 
+    pub fn attachable(&self) -> Option<u32> {
+        let (id, handle) = self.live()?;
+        (handle.state.terminal().is_some() && handle.state.is_running())
+            .then_some(id)
+            .flatten()
+    }
+
     pub async fn ask_attach(&self, reason: String) -> AskReply {
-        let Some((Some(id), handle)) = self.live() else {
+        let Some(id) = self.attachable() else {
             return AskReply::Unavailable;
         };
-        if handle.state.terminal().is_none() || !handle.state.is_running() {
-            return AskReply::Unavailable;
-        }
         tokio::select! {
             biased;
             () = self.scope.cancel.cancelled() => AskReply::Stopped,

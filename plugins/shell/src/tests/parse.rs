@@ -237,7 +237,6 @@ fn a_description_goes_with_every_call_trimmed_and_blank_means_none() {
         json!({"id": 1, "size": "120x40"}),
         json!({"id": 1, "timeout_ms": 0}),
         json!({"id": 1, "ask_user_to_attach": "log in"}),
-        json!({"id": 1, "read": "screen", "ask_user_to_attach": "log in"}),
     ] {
         let mut input = action;
         input["description"] = json!("Check the dev server");
@@ -261,7 +260,7 @@ fn the_list_and_attach_refusals_still_fire_and_name_description() {
     assert!(NO_ID.ends_with("takes nothing but read and description"));
     assert_eq!(
         ATTACH_ALONE,
-        "only `read` and `description` may accompany `ask_user_to_attach`"
+        "only `id` and `description` may accompany `ask_user_to_attach`"
     );
     assert_eq!(
         refused(json!({"description": "List them", "wait_ms": 1000})),
@@ -275,6 +274,35 @@ fn the_list_and_attach_refusals_still_fire_and_name_description() {
     );
     assert_eq!(
         refused(json!({"id": 1, "ask_user_to_attach": "log in", "keys": ["Enter"]})),
+        ATTACH_ALONE
+    );
+    assert_eq!(
+        refused(json!({"id": 1, "ask_user_to_attach": "log in", "read": "tail"})),
+        ATTACH_ALONE
+    );
+    assert_eq!(
+        refused(json!({"id": 1, "ask_user_to_attach": "log in", "read": "search", "pattern": "x"})),
+        ATTACH_ALONE
+    );
+}
+
+#[test]
+fn a_withdraw_is_true_and_alone_with_an_id_and_a_description() {
+    let call = ok(json!({"id": 4, "withdraw": true, "description": "Take it back"}));
+    assert!(call.withdraw && call.attach.is_none());
+    assert_eq!(call.id, Some(4));
+    assert!(!ok(json!({"id": 4, "withdraw": null})).withdraw);
+    assert_eq!(
+        refused(json!({"id": 4, "withdraw": true, "read": "tail"})),
+        "give `withdraw` with only `id` and `description`, or leave it out to ask"
+    );
+    assert_eq!(
+        refused(json!({"id": 4, "withdraw": false})),
+        "`withdraw` must be true; leave it out to ask"
+    );
+    assert_eq!(refused(json!({"withdraw": true})), NO_ID);
+    assert_eq!(
+        refused(json!({"id": 4, "withdraw": true, "ask_user_to_attach": "why"})),
         ATTACH_ALONE
     );
 }

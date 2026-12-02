@@ -120,7 +120,7 @@ pub use inbox::{MAX_WAITING, SEEN_IDS};
 pub use mail::{MAX_MAIL_PER_SENDER, Mail, MailRefused, MailSender, NOT_YOURS, render_mail};
 use native::SearchRefusal;
 pub use processes::{MAX_ATTACH_INPUT, STOP_MARGIN, WAKE_SETTLE};
-use question::{OpenAttach, OpenQuestion, OpenReport, OpenSecret, Posted, ProcessBox};
+use question::{OpenQuestion, OpenReport, OpenSecret, Posted, ProcessBox};
 use queue::{CommandQueue, Queued};
 pub use queue::{NO_HOST, QUIT_MARGIN, SWITCH_FIRST};
 pub use repair::{FINISHED_MESSAGE, INTERRUPTED_MESSAGE, ReturnedImage, ReturnedInput};
@@ -1050,7 +1050,6 @@ pub struct Agent {
     posted: Option<Posted>,
     question_letters: u64,
     screen_report: Option<OpenReport>,
-    attach_request: Option<OpenAttach>,
     secret_request: Option<OpenSecret>,
     process_box: Option<Box<ProcessBox>>,
     screen: bool,
@@ -1213,7 +1212,6 @@ impl Agent {
             posted: None,
             question_letters: 0,
             screen_report: None,
-            attach_request: None,
             secret_request: None,
             process_box: None,
             screen: true,
