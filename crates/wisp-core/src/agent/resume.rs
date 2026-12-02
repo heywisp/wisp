@@ -12,7 +12,9 @@ use wisp_protocol::context::format_tokens;
 use wisp_protocol::log::{
     BlockPosition, Cut, FeatureState, LogEvent, LogRecord, LoggedBlock, compacted_view, rewind_mask,
 };
-use wisp_protocol::log::{LoggedHead, LoggedInput, Rebuilt, SectionSnapshot, ToolsCopy};
+use wisp_protocol::log::{
+    LoggedHead, LoggedInput, LoggedProcessBox, Rebuilt, SectionSnapshot, ToolsCopy,
+};
 use wisp_protocol::subscription_auth::{Followed, Stayed};
 use wisp_protocol::{
     AgentEvent, CacheTtl, ContentBlock, ErrorKind, HoldReason, InputId, InstructionsSource,
@@ -54,6 +56,7 @@ pub(super) struct ResumedFrom {
     source_written: Option<InstructionsSource>,
     extra_written: Option<String>,
     pub(super) fell_back: Option<LogEvent>,
+    pub(super) process_box: Option<LoggedProcessBox>,
     pub(super) fresh: bool,
     replied: bool,
     process_wake: bool,
@@ -807,6 +810,7 @@ impl Agent {
             source_written,
             extra_written: block.extra_flagged.clone().filter(|_| block.loaded),
             fell_back: fell_back.map(|f| f.event.clone()),
+            process_box: logged.process_box.clone(),
             fresh: false,
             replied: logged.last_turn.as_ref().is_some_and(|t| t.replied),
             process_wake,
@@ -868,6 +872,7 @@ impl Agent {
             source_written: None,
             extra_written: None,
             fell_back: Some(fell_back.event.clone()),
+            process_box: None,
             fresh: true,
             replied: false,
             process_wake: false,

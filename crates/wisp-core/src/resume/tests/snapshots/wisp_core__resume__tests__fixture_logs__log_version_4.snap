@@ -195,6 +195,7 @@ Ok(
         todos: [],
         todos_provenance: [],
         posted: None,
+        process_box: None,
         rendered: {},
         unreadable: {},
         marker_dropped: {},

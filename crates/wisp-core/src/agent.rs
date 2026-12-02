@@ -1993,6 +1993,7 @@ impl Agent {
             self.announce_waiting_mail(events, true).await;
             self.announce_posted(events).await;
             self.apply_repair(events).await;
+            self.close_resumed_box(events).await;
             self.log_restarted(events).await;
             return;
         }

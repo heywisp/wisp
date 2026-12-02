@@ -232,6 +232,8 @@ fn place(event: &LogEvent) -> Place<'_> {
         | LogEvent::ProcessDetached { .. }
         | LogEvent::ProcessNeedsInput { .. }
         | LogEvent::ProcessNeedsInputCleared { .. }
+        | LogEvent::ProcessBoxOpened(_)
+        | LogEvent::ProcessBoxWithdrawn { .. }
         | LogEvent::Rewound { .. }
         | LogEvent::RebuildMarked { .. }
         | LogEvent::InstructionsChanged { .. }

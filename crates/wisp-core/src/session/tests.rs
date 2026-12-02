@@ -2587,6 +2587,8 @@ fn masked_rule(event: &LogEvent) -> &'static str {
         LogEvent::InputDelivered { .. } => "kept",
         LogEvent::QuestionAsked { .. } => "dropped",
         LogEvent::QuestionClosed { .. } => "dropped",
+        LogEvent::ProcessBoxOpened(_) => "dropped",
+        LogEvent::ProcessBoxWithdrawn { .. } => "kept",
         LogEvent::TailClosed { .. } => "dropped",
         LogEvent::RenderingForm { .. } => "kept",
         LogEvent::ThinkingCut { .. } => "tools_cut",
@@ -2648,7 +2650,7 @@ fn every_record_has_a_rule_for_when_a_rewind_masks_it() {
     );
 }
 
-fn masked_fold(extra: Option<&LogEvent>) -> String {
+fn masked_records(kept: Option<&LogEvent>, extra: Option<&LogEvent>) -> Vec<LogRecord> {
     let started = one_of_every_event()
         .into_iter()
         .find(|e| matches!(e, LogEvent::SessionStarted { .. }))
@@ -2660,11 +2662,14 @@ fn masked_fold(extra: Option<&LogEvent>) -> String {
         serde_json::from_value(json!({"type": "message_committed", "turn": turn, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}))
             .unwrap()
     };
-    let mut events = vec![started, turn(1, "one"), reply(1, "one"), turn(2, "two")];
+    let mut events = vec![started, turn(1, "one"), reply(1, "one")];
+    events.extend(kept.cloned());
+    let to = u64::try_from(events.len()).unwrap() - 1;
+    events.push(turn(2, "two"));
     events.extend(extra.cloned());
     events.push(reply(2, "two"));
     events.push(LogEvent::Rewound {
-        to: 2,
+        to,
         point: wisp_protocol::RewindPoint::Turn { turn: 2 },
         reason: wisp_protocol::RewindReason::User,
         messages: 2,
@@ -2675,7 +2680,7 @@ fn masked_fold(extra: Option<&LogEvent>) -> String {
         },
         cache: wisp_protocol::CacheEffect::Kept,
     });
-    let records: Vec<LogRecord> = events
+    events
         .into_iter()
         .zip(0..)
         .map(|(event, seq)| LogRecord {
@@ -2684,7 +2689,11 @@ fn masked_fold(extra: Option<&LogEvent>) -> String {
             at: "2026-10-25T12:00:00Z".into(),
             event,
         })
-        .collect();
+        .collect()
+}
+
+fn masked_fold(extra: Option<&LogEvent>) -> String {
+    let records = masked_records(None, extra);
     let rebuilt = rebuild_checked(&MemoryStore::default(), &records, None)
         .map(Option::unwrap)
         .map_err(|e| e.error);
@@ -2766,6 +2775,28 @@ fn a_masked_record_changes_the_fold_only_where_its_rule_says() {
         ]
         .map(|(name, rule)| (name.to_owned(), rule))
     );
+    let opened = LogEvent::ProcessBoxOpened(wisp_protocol::log::LoggedProcessBox {
+        call_id: "box".into(),
+        kind: wisp_protocol::log::ProcessBoxKind::Secret,
+        process: 1,
+    });
+    let withdrawn = LogEvent::ProcessBoxWithdrawn {
+        call_id: "box".into(),
+    };
+    let letter = serde_json::from_value(json!({
+        "type": "input_accepted", "turn": 2, "id": "wisp-question-1", "mode": "steer",
+        "text": "The box closed.", "from": {"agent": "/", "kind": "question", "mail": "box", "wake": false}
+    }))
+    .unwrap();
+    let restored_box = |closed| {
+        crate::resume::LoggedSession::read(&masked_records(Some(&opened), closed))
+            .unwrap()
+            .process_box
+    };
+    assert!(restored_box(None).is_some());
+    for closed in [&withdrawn, &letter] {
+        assert!(restored_box(Some(closed)).is_none(), "{closed:?}");
+    }
 }
 
 fn one_of_every_event() -> Vec<LogEvent> {
@@ -3071,6 +3102,14 @@ fn one_of_every_event() -> Vec<LogEvent> {
             how: wisp_protocol::QuestionEnd::Answered {
                 answers: vec![wisp_protocol::Answer::choose(0)],
             },
+        },
+        LogEvent::ProcessBoxOpened(wisp_protocol::log::LoggedProcessBox {
+            call_id: "t".into(),
+            kind: wisp_protocol::log::ProcessBoxKind::Secret,
+            process: 1,
+        }),
+        LogEvent::ProcessBoxWithdrawn {
+            call_id: "t".into(),
         },
         LogEvent::TurnEnded {
             turn: 1,

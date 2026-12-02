@@ -6,7 +6,7 @@ use wisp_plugin_api::questions::{
     self as api_questions, AttachPosted, OpenBox, OpenPrompt, Prompt, SecretOpen, SecretPosted,
     Withdrawn,
 };
-use wisp_protocol::log::{LogEvent, LogRecord};
+use wisp_protocol::log::{LogEvent, LogRecord, LoggedProcessBox, ProcessBoxKind};
 use wisp_protocol::{
     AgentEvent, Answer, AttachRequestEnd, Ends, ImageData, InputId, MailFrom, MailId, MailKind,
     Question, QuestionEnd, RejectKind, Secret, SecretRequestEnd, answer_refusal, check_answers,
@@ -177,23 +177,63 @@ pub(super) struct OpenSecret {
     opened: Box<AgentEvent>,
 }
 
+#[derive(Default)]
+pub(crate) struct ProcessBoxFold {
+    open: Option<LoggedProcessBox>,
+}
+
+impl ProcessBoxFold {
+    pub(crate) fn see(&mut self, event: &LogEvent, masked: bool) {
+        let closed = match event {
+            LogEvent::ProcessBoxOpened(open) if !masked => {
+                self.open = Some(open.clone());
+                return;
+            }
+            LogEvent::ProcessBoxWithdrawn { call_id } => call_id,
+            LogEvent::InputAccepted {
+                from: Some(from), ..
+            } if from.kind == MailKind::Question => &from.mail.0,
+            _ => return,
+        };
+        self.open.take_if(|open| &open.call_id == closed);
+    }
+
+    pub(crate) fn open(self) -> Option<LoggedProcessBox> {
+        self.open
+    }
+}
+
+fn process_box_interrupted(kind: ProcessBoxKind, process: u32) -> String {
+    match kind {
+        ProcessBoxKind::Secret => jobs::secret_interrupted(process),
+        ProcessBoxKind::Attach => jobs::attach_interrupted(process),
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ProcessBox {
-    prompt: Prompt,
+    kind: ProcessBoxKind,
     call_id: String,
     id: u32,
     name: String,
     end_input: bool,
-    asked: Asked,
+    asked: Option<Asked>,
     opened: Box<AgentEvent>,
     waiter: Option<oneshot::Sender<AskReply>>,
 }
 
 impl ProcessBox {
+    fn prompt(&self) -> Prompt {
+        match self.kind {
+            ProcessBoxKind::Secret => Prompt::Secret,
+            ProcessBoxKind::Attach => Prompt::Attach,
+        }
+    }
+
     fn open_box(&self) -> OpenBox {
-        match self.prompt {
-            Prompt::Attach => OpenBox::Attach(self.id),
-            Prompt::Secret | Prompt::Questions => OpenBox::Secret(SecretOpen {
+        match self.kind {
+            ProcessBoxKind::Attach => OpenBox::Attach(self.id),
+            ProcessBoxKind::Secret => OpenBox::Secret(SecretOpen {
                 name: self.name.clone(),
                 process: self.id,
             }),
@@ -335,17 +375,17 @@ impl Agent {
                 end: ask.show_end,
             },
         });
-        self.emit(events, (*opened).clone()).await;
-        self.process_box = Some(Box::new(ProcessBox {
-            prompt: Prompt::Secret,
+        let open = Box::new(ProcessBox {
+            kind: ProcessBoxKind::Secret,
             call_id: call_id.to_owned(),
             id: ask.process,
             name: ask.name,
             end_input: ask.end_input,
-            asked: self.asked_now(),
+            asked: None,
             opened,
             waiter: None,
-        }));
+        });
+        self.publish_process_box(open, events).await;
         let _ = reply.send(SecretPosted::Open);
         if !self.mark_asked(ask.process) {
             self.close_box(SecretRequestEnd::ProcessEnded, None, events)
@@ -385,7 +425,7 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) {
         let open = self.process_box.as_ref().is_some_and(|open| {
-            open.prompt == prompt
+            open.prompt() == prompt
                 && open.waiter.is_none()
                 && process.is_none_or(|process| process == open.id)
         });
@@ -430,6 +470,18 @@ impl Agent {
         refusal: Option<SecretRefusal>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        if how == SecretRequestEnd::Withdrawn
+            && let Some(open) = self
+                .process_box
+                .as_ref()
+                .filter(|open| open.waiter.is_none())
+        {
+            let event = LogEvent::ProcessBoxWithdrawn {
+                call_id: open.call_id.clone(),
+            };
+            self.log(events, event).await;
+            self.sync_log(events).await;
+        }
         if self.attach_requested().is_some() {
             self.close_attach(attach_end(how), false, events).await;
             return;
@@ -454,7 +506,7 @@ impl Agent {
             SecretRequestEnd::Stopped => (jobs::secret_closed(&open.name), false),
             SecretRequestEnd::ProcessEnded => (jobs::secret_process_ended(id), false),
             SecretRequestEnd::WindowGone => (jobs::secret_window_gone(id), false),
-            SecretRequestEnd::Interrupted => (jobs::secret_interrupted(id), false),
+            SecretRequestEnd::Interrupted => (process_box_interrupted(open.kind, id), false),
         };
         self.question_letter(&open.call_id, text, wake, events)
             .await;
@@ -495,6 +547,25 @@ impl Agent {
         }
     }
 
+    async fn publish_process_box(
+        &mut self,
+        mut open: Box<ProcessBox>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        if open.waiter.is_none() {
+            let event = LogEvent::ProcessBoxOpened(LoggedProcessBox {
+                call_id: open.call_id.clone(),
+                kind: open.kind,
+                process: open.id,
+            });
+            self.log(events, event).await;
+            self.sync_log(events).await;
+        }
+        self.emit(events, (*open.opened).clone()).await;
+        open.asked = Some(self.asked_now());
+        self.process_box = Some(open);
+    }
+
     async fn open_attach(
         &mut self,
         call_id: &str,
@@ -508,17 +579,17 @@ impl Agent {
             id,
             reason,
         });
-        self.emit(events, (*opened).clone()).await;
-        self.process_box = Some(Box::new(ProcessBox {
-            prompt: Prompt::Attach,
+        let open = Box::new(ProcessBox {
+            kind: ProcessBoxKind::Attach,
             call_id: call_id.to_owned(),
             id,
             name: String::new(),
             end_input: false,
-            asked: self.asked_now(),
+            asked: None,
             opened,
             waiter,
-        }));
+        });
+        self.publish_process_box(open, events).await;
         if !self.mark_asked(id) {
             self.close_attach(AttachRequestEnd::ProcessEnded, false, events)
                 .await;
@@ -542,7 +613,7 @@ impl Agent {
     pub(super) fn attach_requested(&self) -> Option<u32> {
         self.process_box
             .as_ref()
-            .filter(|open| open.prompt == Prompt::Attach)
+            .filter(|open| open.kind == ProcessBoxKind::Attach)
             .map(|open| open.id)
     }
 
@@ -554,7 +625,7 @@ impl Agent {
     ) {
         let Some(open) = self
             .process_box
-            .take_if(|open| open.prompt == Prompt::Attach)
+            .take_if(|open| open.kind == ProcessBoxKind::Attach)
         else {
             return;
         };
@@ -592,7 +663,7 @@ impl Agent {
             AttachRequestEnd::Stopped => (jobs::attach_closed(id), false),
             AttachRequestEnd::ProcessEnded => (jobs::attach_process_ended(id, typed), false),
             AttachRequestEnd::WindowGone => (jobs::attach_window_gone(id), false),
-            AttachRequestEnd::Interrupted => (jobs::attach_interrupted(id), false),
+            AttachRequestEnd::Interrupted => (process_box_interrupted(open.kind, id), false),
         };
         self.question_letter(&open.call_id, text, wake, events)
             .await;
@@ -606,7 +677,7 @@ impl Agent {
         if self
             .process_box
             .as_ref()
-            .is_some_and(|open| open.prompt == Prompt::Attach && open.call_id == call_id)
+            .is_some_and(|open| open.kind == ProcessBoxKind::Attach && open.call_id == call_id)
         {
             self.close_attach(AttachRequestEnd::Declined, false, events)
                 .await;
@@ -649,7 +720,7 @@ impl Agent {
         let to_box = self
             .process_box
             .as_ref()
-            .is_some_and(|open| open.prompt == Prompt::Secret && open.call_id == call_id);
+            .is_some_and(|open| open.kind == ProcessBoxKind::Secret && open.call_id == call_id);
         let known = to_box
             || self
                 .secret_request
@@ -694,7 +765,7 @@ impl Agent {
             self.process_box
                 .as_ref()
                 .filter(|_| !self.attached_to_request())
-                .map(|open| open.asked),
+                .and_then(|open| open.asked),
         ]
     }
 
@@ -775,7 +846,7 @@ impl Agent {
                 .join(", "),
         });
         let boxed = self.process_box.as_ref().map(|open| OpenPrompt {
-            prompt: open.prompt,
+            prompt: open.prompt(),
             call_id: open.call_id.clone(),
             process: Some(open.id),
             title: open.name.clone(),
@@ -959,6 +1030,14 @@ impl Agent {
             self.posted = None;
         }
         true
+    }
+
+    pub(super) async fn close_resumed_box(&mut self, events: &mpsc::Sender<AgentEvent>) {
+        if let Some(open) = self.resumed.as_mut().and_then(|r| r.process_box.take()) {
+            let text = process_box_interrupted(open.kind, open.process);
+            self.question_letter(&open.call_id, text, false, events)
+                .await;
+        }
     }
 
     async fn question_letter(

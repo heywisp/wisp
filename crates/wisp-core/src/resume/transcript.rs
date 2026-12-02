@@ -813,6 +813,8 @@ impl<'a> Replay<'a> {
             | LogEvent::ProcessHeard { .. }
             | LogEvent::ProcessNeedsInput { .. }
             | LogEvent::ProcessNeedsInputCleared { .. }
+            | LogEvent::ProcessBoxOpened(_)
+            | LogEvent::ProcessBoxWithdrawn { .. }
             | LogEvent::EndpointSaved { .. }
             | LogEvent::EndpointNotSaved { .. }
             | LogEvent::EndpointEdited { .. }

@@ -1,7 +1,8 @@
 use wisp_protocol::log::{LogEvent, LogRecord};
-use wisp_protocol::{RequestId, Role};
+use wisp_protocol::{MailKind, RequestId, Role};
 
 use super::*;
+use crate::agent::tool_tests::assert_extends;
 
 pub(super) fn reopened(name: &str, plan: Vec<Step>, records: &[LogRecord]) -> Harness {
     let env = Env::new(name);
@@ -24,6 +25,72 @@ pub(super) fn reopened(name: &str, plan: Vec<Step>, records: &[LogRecord]) -> Ha
         rx,
         store,
         _env: env,
+    }
+}
+
+pub(super) fn box_letters<'a>(records: &'a [LogRecord], call: &str) -> Vec<(&'a str, bool)> {
+    records
+        .iter()
+        .filter_map(|r| match &r.event {
+            LogEvent::InputAccepted {
+                text,
+                from: Some(from),
+                ..
+            } if from.kind == MailKind::Question && from.mail.0 == call => {
+                Some((text.as_str(), from.wake))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+async fn start_without_a_box(h: &mut Harness) {
+    let (send, mut receive) = mpsc::channel(128);
+    h.agent.start_log(&send).await;
+    let events: Vec<_> = std::iter::from_fn(|| receive.try_recv().ok()).collect();
+    assert!(!h.agent.inbox.mail_wakes(), "recovery mail woke the agent");
+    assert!(h.agent.open_prompts().is_empty());
+    assert!(!events.iter().any(is_box_event), "{events:#?}");
+}
+
+fn is_box_event(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::SecretRequested { .. }
+            | AgentEvent::SecretRequestClosed { .. }
+            | AgentEvent::AttachRequested { .. }
+            | AgentEvent::AttachRequestClosed { .. }
+    )
+}
+
+pub(super) async fn a_box_ends_on_resume(
+    killed: &[LogRecord],
+    cut_request: Option<&str>,
+    quit: &[LogRecord],
+    text: &str,
+) {
+    assert!(box_letters(killed, "b").is_empty());
+    assert_eq!(box_letters(quit, "b"), [(text, false)]);
+    for (saved, prefix) in [(killed, cut_request), (quit, None)] {
+        let restored = crate::resume::transcript(saved, &job_tools(), None);
+        assert!(!restored.iter().any(is_box_event), "{restored:#?}");
+        let mut back = reopened("box-resume", vec![done("got it"), done("second")], saved);
+        start_without_a_box(&mut back).await;
+        assert_eq!(box_letters(&records(&back.store), "b"), [(text, false)]);
+        back.run(vec![steer("hello")], 1).await;
+        back.run(vec![steer("later")], 1).await;
+        let mut bodies: Vec<_> = prefix.into_iter().map(str::to_owned).collect();
+        bodies.extend(back.provider.texts());
+        assert_extends(&bodies);
+        for request in back.requests() {
+            assert_eq!(format!("{request:?}").matches(text).count(), 1);
+        }
+        let after = records(&back.store);
+        let mut again = reopened("box-resume-again", vec![done("again")], &after);
+        start_without_a_box(&mut again).await;
+        again.run(vec![steer("again")], 1).await;
+        assert_eq!(format!("{:?}", again.requests()).matches(text).count(), 1);
+        assert_eq!(box_letters(&records(&again.store), "b"), [(text, false)]);
     }
 }
 
