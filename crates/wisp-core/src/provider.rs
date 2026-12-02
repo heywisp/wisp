@@ -1434,9 +1434,23 @@ fn scrub_error_text(message: &str, mode: ErrorText) -> String {
         }
     };
     let without_email = redact_emails(fields.as_deref().unwrap_or(text));
-    let without_bearer = bearer.replace_all(&without_email, |found: &regex::Captures<'_>| {
-        format!("{}{REDACTED}", &found[1])
-    });
+    let mut without_bearer = String::with_capacity(without_email.len());
+    let mut from = 0;
+    let mut next = bearer.captures_at(&without_email, from);
+    while let Some(found) = next {
+        let (Some(whole), Some(prefix)) = (found.get(0), found.get(1)) else {
+            return REDACTED.to_owned();
+        };
+        without_bearer.push_str(without_email.get(from..prefix.end()).unwrap_or_default());
+        without_bearer.push_str(REDACTED);
+        from = whole.end();
+        let search_from = from.saturating_sub("bearer=".len()).max(prefix.end());
+        next = bearer.captures_at(
+            &without_email,
+            without_email.ceil_char_boundary(search_from),
+        );
+    }
+    without_bearer.push_str(without_email.get(from..).unwrap_or_default());
     without_secret_tokens(&without_bearer)
 }
 

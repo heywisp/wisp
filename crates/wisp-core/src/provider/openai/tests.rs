@@ -1637,6 +1637,26 @@ fn stream_errors_keep_the_classification_and_a_scrubbed_reason() {
             format!("{start}: Bearer Bearer [redacted]"),
         ),
         (
+            "Bearer CANARYBeArEr==".to_owned(),
+            format!("{start}: Bearer [redacted]"),
+        ),
+        (
+            format!("Bearer auth=Bearer {opaque}"),
+            format!("{start}: Bearer [redacted] [redacted]"),
+        ),
+        (
+            format!("Bearer x=bearer= {opaque}"),
+            format!("{start}: Bearer [redacted] [redacted]"),
+        ),
+        (
+            format!("Bearer x=bearer=y=\u{212A}Bearer {opaque}"),
+            format!("{start}: Bearer [redacted] [redacted]"),
+        ),
+        (
+            "Bearer auth=Bearer".to_owned(),
+            format!("{start}: Bearer [redacted]"),
+        ),
+        (
             format!("auth_bearer {opaque}"),
             format!("{start}: auth_bearer [redacted]"),
         ),
