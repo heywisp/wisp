@@ -1,7 +1,9 @@
 use serde::Serialize;
 
+pub const DISPLAY_SEPARATORS: [char; 2] = ['\u{200B}', '\u{FEFF}'];
+
 pub fn is_display_separator(c: char) -> bool {
-    matches!(c, '\u{200B}' | '\u{FEFF}')
+    DISPLAY_SEPARATORS.contains(&c)
 }
 
 pub fn hidden_format(c: char) -> bool {
