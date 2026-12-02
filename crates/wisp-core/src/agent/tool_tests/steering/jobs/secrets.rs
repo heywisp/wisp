@@ -1243,3 +1243,87 @@ async fn a_resumed_chat_hides_a_marked_secret_and_sends_the_same_request() {
     assert_eq!(crate::session::held().mask(SEEN), "[redacted]");
     assert_eq!(crate::session::held().mask(SENT), SENT);
 }
+
+fn open_lines(h: &Harness) -> usize {
+    let last = h.provider.texts().pop().unwrap();
+    last.matches("Still open on the user's screen").count()
+}
+
+#[tokio::test]
+async fn the_turn_opening_names_open_boxes_once_and_a_head_names_them_again() {
+    if !has_ctty() {
+        return;
+    }
+    let _serial = crate::jobs::exec::pty::TERMINAL_TESTS.lock().await;
+    let ask = |id: &str, input: Value| uses(&[call(id, "ask_user", input)]);
+    let process = |id: &str, input: Value| uses(&[call(id, "process", input)]);
+    let tools = job_tools().with_entries([crate::tool::testkit::ask_user()]);
+    let mut h = jobs_with(
+        "open-line",
+        vec![
+            background_terminal(PROMPT),
+            ask("q", crate::agent::tests::question()),
+            done("asked"),
+            asked("b", 0),
+            done("boxed"),
+            done("same"),
+            withdraw("w"),
+            process("t", json!({"id": 1, "ask_user_to_attach": "a login"})),
+            done("attached"),
+            done("quiet"),
+            super::wakes::native_summary(),
+            ask("wq", json!({"withdraw": true})),
+            done("question gone"),
+            process("wt", json!({"id": 1, "withdraw": true})),
+            done("request gone"),
+            done("all gone"),
+        ],
+        true,
+        tools,
+        GRACE,
+    );
+    h.agent = crate::plugin::testing::with_test_hooks(
+        h.agent.with_user_input(true),
+        vec![crate::tool::testkit::ask_user_source()],
+    );
+    let boxed = "the box asking for \\\"sudo password\\\" for process 1";
+    let both = "your questions (Plan); your request that the user type into process 1";
+    h.run(vec![steer("go")], 1).await;
+    assert_eq!(open_lines(&h), 0);
+    h.run(vec![steer("two")], 1).await;
+    assert_eq!(open_lines(&h), 1);
+    h.run(vec![steer("three")], 1).await;
+    let said = h.provider.texts().pop().unwrap();
+    assert_eq!(open_lines(&h), 2);
+    assert_eq!(said.matches(boxed).count(), 1, "{said}");
+    h.run(vec![steer("four")], 1).await;
+    assert_eq!(open_lines(&h), 2);
+    h.run(vec![steer("five")], 1).await;
+    let said = h.provider.texts().pop().unwrap();
+    assert_eq!(open_lines(&h), 3);
+    assert_eq!(said.matches(both).count(), 1, "{said}");
+    assert_extends(&h.provider.texts());
+    h.idle(vec![ClientCommand::Compact {
+        focus: None,
+        request: RequestId(1),
+    }])
+    .await;
+    h.run(vec![steer("six")], 1).await;
+    let said = h.provider.texts().pop().unwrap();
+    assert_eq!(open_lines(&h), 1);
+    assert_eq!(said.matches(both).count(), 1, "{said}");
+    h.run(vec![steer("seven")], 1).await;
+    let said = h.provider.texts().pop().unwrap();
+    assert_eq!(open_lines(&h), 2);
+    assert!(
+        said.contains(
+            "Still open on the user's screen: your request that the user type into process 1."
+        ),
+        "{said}"
+    );
+    h.run(vec![steer("eight")], 1).await;
+    let said = h.provider.texts().pop().unwrap();
+    let nothing = "Nothing you asked the user is open on their screen any more.";
+    assert_eq!(said.matches(nothing).count(), 1, "{said}");
+    h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}

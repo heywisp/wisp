@@ -5,3 +5,10 @@ summary = "Asks the user multiple-choice questions"
 
 [[tools]]
 name = "ask_user"
+
+[[prompt_sections]]
+name = "open"
+place = "lead"
+in = ["core/notes"]
+after = ["time/sent", "context/fill", "idle/note"]
+before = []

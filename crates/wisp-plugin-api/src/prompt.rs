@@ -14,6 +14,15 @@ pub enum Prior {
     Legacy(Option<String>),
 }
 
+impl Prior {
+    pub fn seen(&self) -> Option<&str> {
+        match self {
+            Self::Snapshot(seen) | Self::Legacy(Some(seen)) => Some(seen),
+            Self::None | Self::Legacy(None) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rendered {
     pub snapshot: String,

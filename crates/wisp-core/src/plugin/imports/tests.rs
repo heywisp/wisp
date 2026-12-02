@@ -114,7 +114,7 @@ fn a_slot_render_may_call_only_the_reads_that_answer_at_once() {
             || import.wit().starts_with("secrets.")
             || import.wit().starts_with("config.")
             || import.wit().starts_with("accounts.")
-            || import.wit().starts_with("questions.")
+            || (import.wit().starts_with("questions.") && import != Import::QuestionsOpen)
             || matches!(
                 import,
                 Import::JobsSpawn
@@ -259,6 +259,7 @@ fn a_quiet_jobs_call_lists_jobs_quietly_and_leaves_every_other_import_allowed() 
             Import::ProjectKey
                 | Import::SecretCheckCheck
                 | Import::TodosChecklist
+                | Import::QuestionsOpen
                 | Import::KeptSecretsKeep
                 | Import::KeptSecretsNames
         ) {

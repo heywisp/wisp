@@ -346,6 +346,17 @@ fn mirrors() -> Vec<Mirror> {
                 UserTyping
             }
         ),
+        fields!(
+            Record,
+            "questions",
+            "open-prompt",
+            questions::OpenPrompt {
+                prompt,
+                call_id,
+                process,
+                title
+            }
+        ),
         cases!(
             Enum,
             "manage",
@@ -2778,6 +2789,7 @@ probe!(questions_methods, impl Questions {
     fn post_secret<'a>(&'a self, _ask: SecretAsk, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::SecretPosted> { ready(questions::SecretPosted::Unavailable) }
     fn post_attach<'a>(&'a self, _process: u32, _reason: String, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::AttachPosted> { ready(questions::AttachPosted::Unavailable) }
     fn withdraw<'a>(&'a self, _prompt: questions::Prompt, _process: Option<u32>, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::Withdrawn> { ready(questions::Withdrawn::NothingOpen) }
+    fn open(&self) -> Vec<questions::OpenPrompt> { Vec::new() }
 });
 
 probe!(model_methods, impl Model {

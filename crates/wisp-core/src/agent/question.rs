@@ -3,7 +3,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use wisp_plugin_api::host::{SecretAsk, SecretEnd, SecretRefusal};
 use wisp_plugin_api::questions::{
-    self as api_questions, AttachPosted, OpenBox, Prompt, SecretOpen, SecretPosted, Withdrawn,
+    self as api_questions, AttachPosted, OpenBox, OpenPrompt, Prompt, SecretOpen, SecretPosted,
+    Withdrawn,
 };
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
@@ -758,6 +759,28 @@ impl Agent {
             events.push((*open.opened).clone());
         }
         events
+    }
+
+    pub(super) fn open_prompts(&self) -> Vec<OpenPrompt> {
+        let posted = self.posted.as_ref().filter(|posted| posted.is_open());
+        let questions = posted.map(|open| OpenPrompt {
+            prompt: Prompt::Questions,
+            call_id: open.call_id.clone(),
+            process: None,
+            title: open
+                .questions
+                .iter()
+                .map(|question| question.header.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        });
+        let boxed = self.process_box.as_ref().map(|open| OpenPrompt {
+            prompt: open.prompt,
+            call_id: open.call_id.clone(),
+            process: Some(open.id),
+            title: open.name.clone(),
+        });
+        questions.into_iter().chain(boxed).collect()
     }
 
     pub(super) fn request_open(&self) -> bool {

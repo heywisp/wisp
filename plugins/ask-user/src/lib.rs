@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use wisp_plugin_api::host::{CallContext, Host};
+use wisp_plugin_api::prompt::{At, Prior, Rendered};
 use wisp_plugin_api::questions::{Posted, Prompt, Withdrawn};
 use wisp_plugin_api::tools::{
     BuildContext, ClientTool, Effect, Prepared, Purpose, Tags, Timeouts, ToolDef, ToolKind,
@@ -13,7 +14,7 @@ use wisp_plugin_api::types::{
 };
 use wisp_plugin_api::{BoxFuture, Bundled, Plugin};
 use wisp_tool_text::output::cut_chars;
-use wisp_tool_text::prompts::{withdraw_check, withdraw_description, withdraw_display};
+use wisp_tool_text::prompts::{open_line, withdraw_check, withdraw_description, withdraw_display};
 use wisp_tool_text::question::{
     BUSY_MESSAGE, NOTHING_OPEN, NOTHING_OPEN_MESSAGE, QUESTION_TOOL, UNAVAILABLE_MESSAGE,
     WITHDRAW_FIELD, WITHDRAWN, busy, posted, unavailable,
@@ -37,6 +38,7 @@ fn invalid(message: impl Into<String>) -> String {
 }
 
 pub const NAME: &str = QUESTION_TOOL;
+const OPEN_SECTION: &str = "open";
 pub const MIN_QUESTIONS: usize = 1;
 pub const MAX_QUESTIONS: usize = 4;
 pub const MIN_OPTIONS: usize = 2;
@@ -337,6 +339,20 @@ impl Plugin for AskUser {
             let call: Box<dyn Prepared> = Box::new(PreparedCall(parse_text(input)?));
             Ok(call)
         })
+    }
+
+    fn render_section<'a>(
+        &'a self,
+        name: &'a str,
+        _at: At,
+        previous: Prior,
+        _target: Option<&'a str>,
+    ) -> BoxFuture<'a, Rendered> {
+        let rendered = match name {
+            OPEN_SECTION => open_line(&self.host.questions().open(), &previous),
+            _ => Rendered::default(),
+        };
+        Box::pin(std::future::ready(rendered))
     }
 
     fn run<'a>(

@@ -402,6 +402,7 @@ fn a_blocked_line_is_rejected_and_the_next_line_runs_a_turn() {
             ("context/fill", "applied"),
             ("idle/note", "none"),
             ("agents/kept-warm", "none"),
+            ("ask-user/open", "none"),
             ("shell/processes", "none"),
             ("idle/done", "none")
         ],

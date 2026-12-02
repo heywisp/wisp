@@ -2313,6 +2313,7 @@ const PLUGIN_HOOKS: &[&str] = &[
     "  time/sent \u{b7} in core/notes \u{b7} follows time \u{b7} off\n",
     "  idle/note \u{b7} in core/notes \u{b7} on\n",
     "  agents/kept-warm \u{b7} prompt section\n",
+    "  ask-user/open \u{b7} prompt section\n",
     "  shell/processes \u{b7} in core/news \u{b7} continues core/processes \u{b7} off\n",
     "  core/typed\n",
     "rewound\n",

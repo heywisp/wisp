@@ -604,10 +604,7 @@ fn kept_warm(host: &dyn Host, previous: &Prior) -> Rendered {
             Some((n, line))
         })
         .collect();
-    let seen = match previous {
-        Prior::Snapshot(seen) | Prior::Legacy(Some(seen)) => seen.as_str(),
-        Prior::None | Prior::Legacy(None) => "",
-    };
+    let seen = previous.seen().unwrap_or_default();
     let now = now_ms(host);
     let named: Vec<(&str, u64)> = children
         .iter()

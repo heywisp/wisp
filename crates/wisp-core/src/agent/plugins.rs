@@ -59,6 +59,7 @@ impl Agent {
             environment: self.environment_facts(),
             terminal: self.terminal.map(crate::jobs::screen::api_size),
             todos: self.snapshot_todos(),
+            prompts: self.open_prompts(),
             usage_accounts: self
                 .account_basics()
                 .into_iter()

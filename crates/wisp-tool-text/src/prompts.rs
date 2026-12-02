@@ -1,3 +1,5 @@
+use wisp_plugin_api::prompt::{Prior, Rendered};
+use wisp_plugin_api::questions::{OpenPrompt, Prompt};
 use wisp_plugin_api::types::{Action, Display, OutputKind, Verbs};
 
 use crate::output::and_list;
@@ -44,6 +46,56 @@ pub fn withdraw_check(
             "`{WITHDRAW_FIELD}` must be true; leave it out to ask"
         )),
     }
+}
+
+fn prompt_word(prompt: Prompt) -> &'static str {
+    match prompt {
+        Prompt::Questions => "questions",
+        Prompt::Secret => "secret",
+        Prompt::Attach => "attach",
+    }
+}
+
+pub fn box_asking_for(name: &str, target: &str) -> String {
+    format!("box asking for \"{name}\" for {target}")
+}
+
+pub fn request_to_type(target: &str) -> String {
+    format!("request that the user type into {target}")
+}
+
+fn open_item(open: &OpenPrompt) -> String {
+    let target = open
+        .process
+        .map_or_else(|| "a process".to_owned(), |n| format!("process {n}"));
+    match open.prompt {
+        Prompt::Questions if open.title.is_empty() => "your questions".to_owned(),
+        Prompt::Questions => format!("your questions ({})", open.title),
+        Prompt::Secret => format!("the {}", box_asking_for(&open.title, &target)),
+        Prompt::Attach => format!("your {}", request_to_type(&target)),
+    }
+}
+
+const NOTHING_STILL_OPEN: &str = "Nothing you asked the user is open on their screen any more.";
+
+pub fn open_line(open: &[OpenPrompt], previous: &Prior) -> Rendered {
+    let snapshot = open
+        .iter()
+        .map(|item| format!("{}\t{}", prompt_word(item.prompt), item.call_id))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = if snapshot == previous.seen().unwrap_or_default() {
+        None
+    } else if open.is_empty() {
+        Some(NOTHING_STILL_OPEN.to_owned())
+    } else {
+        let items: Vec<String> = open.iter().map(open_item).collect();
+        Some(format!(
+            "Still open on the user's screen: {}. What happens to each comes in a later message; to withdraw one that no longer matters, call the tool that opened it with {WITHDRAW_FIELD} set to true.",
+            items.join("; ")
+        ))
+    };
+    Rendered { snapshot, text }
 }
 
 pub fn withdraw_display(tool: &str, target: &str) -> Display {

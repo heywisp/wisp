@@ -150,13 +150,6 @@ pub(super) const PRESET_SECTION: &str = "core/preset";
 
 pub(super) const CHANGE_SECTIONS: [&str; 2] = [INSTRUCTIONS_SECTION, PRESET_SECTION];
 
-pub(super) fn text_of(prior: &Prior) -> Option<String> {
-    match prior {
-        Prior::Snapshot(text) | Prior::Legacy(Some(text)) => Some(text.clone()),
-        Prior::None | Prior::Legacy(None) => None,
-    }
-}
-
 pub(super) fn entry_prior(entry: &LeadEntry) -> Option<Prior> {
     match &entry.snapshot {
         Some(snapshot) => Some(Prior::Snapshot(snapshot.clone())),
@@ -295,7 +288,7 @@ impl Agent {
             .section_names()
             .into_iter()
             .map(|name| {
-                let text = text_of(&self.section_previous(&name));
+                let text = self.section_previous(&name).seen().map(str::to_owned);
                 (name, text)
             })
             .collect();

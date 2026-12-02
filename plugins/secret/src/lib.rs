@@ -279,12 +279,9 @@ const KEPT_LIST: &str = "Kept secrets, set in each command that writes $NAME:";
 
 fn render_kept(mut names: Vec<String>, previous: &Prior) -> Rendered {
     names.sort_unstable();
-    let seen: Vec<&str> = match previous {
-        Prior::Snapshot(seen) | Prior::Legacy(Some(seen)) => {
-            seen.split(',').filter(|name| !name.is_empty()).collect()
-        }
-        Prior::None | Prior::Legacy(None) => Vec::new(),
-    };
+    let seen: Vec<&str> = previous.seen().map_or_else(Vec::new, |seen| {
+        seen.split(',').filter(|name| !name.is_empty()).collect()
+    });
     let gone: Vec<&str> = seen
         .iter()
         .copied()
