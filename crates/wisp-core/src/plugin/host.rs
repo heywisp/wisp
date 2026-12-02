@@ -2063,19 +2063,54 @@ impl wisp_plugin_api::questions::Questions for PluginHost {
         }
     }
 
+    fn post_attach<'a>(
+        &'a self,
+        process: u32,
+        reason: String,
+        ctx: &'a dyn CallContext,
+    ) -> BoxFuture<'a, wisp_plugin_api::questions::AttachPosted> {
+        use wisp_plugin_api::questions::AttachPosted;
+        if self.refuses(Import::QuestionsPostAttach) {
+            return ready(AttachPosted::Unavailable);
+        }
+        #[cfg(unix)]
+        {
+            let id = ctx.id();
+            async move {
+                let (Some(call), Some(jobs)) = (self.kernel.call(&id), self.kernel.jobs()) else {
+                    return AttachPosted::Unavailable;
+                };
+                match jobs.adopt(process, &call.scope()) {
+                    Some(job) if job.attachable().is_some() => {
+                        call.user.post_attach(process, reason).await
+                    }
+                    _ => AttachPosted::Unavailable,
+                }
+            }
+            .boxed()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (process, reason, ctx);
+            ready(AttachPosted::Unavailable)
+        }
+    }
+
     fn withdraw<'a>(
         &'a self,
         prompt: wisp_plugin_api::questions::Prompt,
+        process: Option<u32>,
         ctx: &'a dyn CallContext,
-    ) -> BoxFuture<'a, bool> {
+    ) -> BoxFuture<'a, wisp_plugin_api::questions::Withdrawn> {
+        use wisp_plugin_api::questions::Withdrawn;
         async move {
             if self.refuses(Import::QuestionsWithdraw) {
-                return false;
+                return Withdrawn::NothingOpen;
             }
             let Some(call) = self.kernel.call(&ctx.id()) else {
-                return false;
+                return Withdrawn::NothingOpen;
             };
-            call.user.withdraw(prompt).await
+            call.user.withdraw(prompt, process).await
         }
         .boxed()
     }

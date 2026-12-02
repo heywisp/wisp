@@ -4,7 +4,7 @@ use wisp_plugin_api::kept_secrets::{
     KeepCommand, KeepEnd, KeepRefusal, KeepSource, Kept, Ran, SeenEnds,
 };
 use wisp_plugin_api::manifest::{Capability, Manifest, Origin, Platform};
-use wisp_plugin_api::questions::SecretOpen;
+use wisp_plugin_api::questions::{OpenBox, SecretOpen, Withdrawn};
 use wisp_plugin_api::types::{Completed, ExitStatus, Fact};
 use wisp_plugin_testkit::host::{FakeCall, FakeHost};
 use wisp_tool_text::question::SECRET_CAPABILITY;
@@ -266,9 +266,15 @@ fn each_posting_has_its_own_sentence_and_outcome() {
             failed(&jobs::secret_unavailable()),
         ),
         (
-            SecretPosted::Busy(Some(open)),
+            SecretPosted::Busy(Some(OpenBox::Secret(open))),
             failed(
                 "Not asked: your box asking for \"sudo password\" for process 3 is still open. Withdraw it first (ask_secret with withdraw set to true), then ask again.",
+            ),
+        ),
+        (
+            SecretPosted::Busy(Some(OpenBox::Attach(4))),
+            failed(
+                "Not asked: your request that the user type into process 4 is still open. Withdraw it first (process with id 4 and withdraw set to true), then ask again.",
             ),
         ),
         (
@@ -371,7 +377,7 @@ fn the_host_is_asked_once_with_the_ask_as_the_model_gave_it() {
 fn a_withdraw_asks_the_host_for_the_secret_box_and_says_whether_one_was_open() {
     for (reply, outcome, result) in [
         (
-            true,
+            Withdrawn::Done,
             Outcome::Completed(Completed {
                 is_error: false,
                 exit: None,
@@ -379,7 +385,7 @@ fn a_withdraw_asks_the_host_for_the_secret_box_and_says_whether_one_was_open() {
             jobs::SECRET_WITHDRAWN,
         ),
         (
-            false,
+            Withdrawn::NothingOpen,
             Outcome::Failed(Failure {
                 message: jobs::SECRET_NOTHING_OPEN_MESSAGE.to_owned(),
                 before_start: false,
@@ -404,7 +410,7 @@ fn a_withdraw_asks_the_host_for_the_secret_box_and_says_whether_one_was_open() {
         assert_eq!(run.result.as_deref(), Some(result));
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            [("toolu_08".to_owned(), Prompt::Secret)]
+            [("toolu_08".to_owned(), Prompt::Secret, None)]
         );
     }
 }

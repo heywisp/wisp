@@ -363,7 +363,7 @@ fn withdraw_results_match_open_and_none_open() {
     };
 
     let host = FakeHost {
-        withdraw_reply: true,
+        withdraw_reply: Withdrawn::Done,
         ..FakeHost::default()
     };
     let seen = host.withdraw_calls.clone();
@@ -372,7 +372,7 @@ fn withdraw_results_match_open_and_none_open() {
     assert_eq!(run.result.as_deref(), Some(WITHDRAWN));
     assert_eq!(
         seen.lock().unwrap().as_slice(),
-        [("call-w".to_owned(), Prompt::Questions)]
+        [("call-w".to_owned(), Prompt::Questions, None)]
     );
 
     let host = FakeHost::default();
@@ -388,7 +388,7 @@ fn withdraw_results_match_open_and_none_open() {
     assert_eq!(run.result.as_deref(), Some(NOTHING_OPEN));
     assert_eq!(
         seen.lock().unwrap().as_slice(),
-        [("call-w".to_owned(), Prompt::Questions)]
+        [("call-w".to_owned(), Prompt::Questions, None)]
     );
 }
 

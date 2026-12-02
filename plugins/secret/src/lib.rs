@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 use wisp_plugin_api::host::{CallContext, Host, SecretAsk};
 use wisp_plugin_api::prompt::{At, Prior, Rendered};
-use wisp_plugin_api::questions::{Prompt, SecretPosted};
+use wisp_plugin_api::questions::{Prompt, SecretPosted, Withdrawn};
 use wisp_plugin_api::tools::{
     BuildContext, ClientTool, Effect, Prepared, Purpose, Tags, Timeouts, ToolDef, ToolKind,
     ToolMeta,
@@ -93,7 +93,7 @@ pub fn schema() -> Value {
             },
             WITHDRAW_FIELD: {
                 "type": "boolean",
-                "description": withdraw_description("your open secret box")
+                "description": withdraw_description("your open secret box", &[])
             }
         },
         "additionalProperties": false
@@ -139,7 +139,7 @@ pub fn parse(input: &Value) -> Result<Call, String> {
         return Err(format!("unknown field `{key}`"));
     }
     let alone = map.keys().all(|key| key == WITHDRAW_FIELD);
-    if withdraw_check(map.get(WITHDRAW_FIELD).map(Value::as_bool), alone)? {
+    if withdraw_check(map.get(WITHDRAW_FIELD).map(Value::as_bool), alone, &[])? {
         return Ok(Call::Withdraw);
     }
     let process = map
@@ -202,17 +202,14 @@ pub fn asked(ask: &SecretAsk, posted: SecretPosted) -> ToolRun {
             ask.process,
             ask.end_input,
         )),
-        SecretPosted::Busy(open) => {
-            let open = open.as_ref().map(|open| (open.name.as_str(), open.process));
-            failed(jobs::secret_busy(open))
-        }
+        SecretPosted::Busy(open) => failed(jobs::box_busy(open.as_ref())),
         SecretPosted::Unavailable => failed(jobs::secret_unavailable()),
         SecretPosted::Refused(refusal) => failed(jobs::secret_refused(refusal, ask.process)),
     }
 }
 
-pub fn withdrawn(open: bool) -> ToolRun {
-    if open {
+pub fn withdrawn(withdrawn: Withdrawn) -> ToolRun {
+    if withdrawn == Withdrawn::Done {
         return ToolRun::completed().with_result(jobs::SECRET_WITHDRAWN);
     }
     ToolRun::new(Outcome::Failed(Failure {
@@ -378,7 +375,11 @@ impl Plugin for AskSecret {
                             asked(&ask, posted)
                         }
                         Call::Withdraw => {
-                            let open = self.host.questions().withdraw(Prompt::Secret, ctx).await;
+                            let open = self
+                                .host
+                                .questions()
+                                .withdraw(Prompt::Secret, None, ctx)
+                                .await;
                             withdrawn(open)
                         }
                     };

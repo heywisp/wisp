@@ -12,7 +12,7 @@ use crate::test_guard::{until_event, until_turn_end};
 use crate::tool::ToolEntry;
 use crate::tool::question;
 use wisp_plugin_api::host::SecretAsk;
-use wisp_plugin_api::questions::SecretPosted;
+use wisp_plugin_api::questions::{AttachPosted, SecretPosted};
 use wisp_plugin_ask_user as ask_user;
 
 const KEEP: &str = "The user answered:\n\n1. [Plan] Which plan should go ahead?\n   Keep the plan";
@@ -1275,6 +1275,14 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
     };
     agent.open_request("a", request, &shown).await;
     assert_eq!(attach.await.unwrap(), AskReply::Unavailable);
+    let (reply, posted_attach) = oneshot::channel();
+    let request = AskRequest::PostAttach {
+        process: 1,
+        reason: "a login".into(),
+        reply,
+    };
+    agent.open_request("pa", request, &shown).await;
+    assert_eq!(posted_attach.await.unwrap(), AttachPosted::Unavailable);
     let (reply, blocking) = oneshot::channel();
     let request = AskRequest::Questions {
         questions: Vec::new(),

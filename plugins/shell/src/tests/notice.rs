@@ -91,7 +91,7 @@ fn the_manifest_declares_the_processes_hook_in_the_news_set() {
         wisp_plugin_api::manifest::Origin::Bundled,
     )
     .unwrap();
-    assert_eq!(manifest.world, "0.2.0");
+    assert_eq!(manifest.world, "0.4.0");
     let hook = manifest.hooks.iter().find(|h| h.name == PROCESSES).unwrap();
     assert_eq!(hook.point, "before-turn");
     assert_eq!(hook.sets, ["core/news"]);

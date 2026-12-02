@@ -3446,15 +3446,16 @@ impl Transcript {
                 reason,
             } => {
                 self.asking.insert(*id, call_id.clone());
-                if let Some((cell, t)) = self.call(call_id) {
+                if let Some((cell, t)) = self.question_cell(call_id) {
                     t.ask_attach(*id, reason);
+                    self.questions.insert(call_id.clone(), cell);
                     self.touch(cell);
                     self.tools_seen += 1;
                 }
             }
             AgentEvent::AttachRequestClosed { call_id, how } => {
                 self.asking.retain(|_, open| open != call_id);
-                if let Some((cell, t)) = self.call(call_id) {
+                if let Some((cell, t)) = self.question_cell(call_id) {
                     t.attach_closed(*how);
                     self.touch(cell);
                     self.tools_seen += 1;

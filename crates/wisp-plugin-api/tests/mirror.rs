@@ -312,12 +312,38 @@ fn mirrors() -> Vec<Mirror> {
         cases!(
             Variant,
             "questions",
+            "open-box",
+            questions::OpenBox { Secret, Attach }
+        ),
+        cases!(
+            Variant,
+            "questions",
             "secret-posted",
             questions::SecretPosted {
                 Open,
                 Busy,
                 Unavailable,
                 Refused
+            }
+        ),
+        cases!(
+            Variant,
+            "questions",
+            "attach-posted",
+            questions::AttachPosted {
+                Open,
+                Busy,
+                Unavailable
+            }
+        ),
+        cases!(
+            Enum,
+            "questions",
+            "withdrawn",
+            questions::Withdrawn {
+                Done,
+                NothingOpen,
+                UserTyping
             }
         ),
         cases!(
@@ -2750,7 +2776,8 @@ probe!(mcp_methods, impl Mcp {
 probe!(questions_methods, impl Questions {
     fn post<'a>(&'a self, _items: Vec<Question>, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::Posted> { ready(questions::Posted::Unavailable) }
     fn post_secret<'a>(&'a self, _ask: SecretAsk, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::SecretPosted> { ready(questions::SecretPosted::Unavailable) }
-    fn withdraw<'a>(&'a self, _prompt: questions::Prompt, _ctx: &'a dyn CallContext) -> BoxFuture<'a, bool> { ready(false) }
+    fn post_attach<'a>(&'a self, _process: u32, _reason: String, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::AttachPosted> { ready(questions::AttachPosted::Unavailable) }
+    fn withdraw<'a>(&'a self, _prompt: questions::Prompt, _process: Option<u32>, _ctx: &'a dyn CallContext) -> BoxFuture<'a, questions::Withdrawn> { ready(questions::Withdrawn::NothingOpen) }
 });
 
 probe!(model_methods, impl Model {

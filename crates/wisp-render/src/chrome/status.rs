@@ -1001,6 +1001,7 @@ impl Status {
                 );
             }
             AgentEvent::QuestionAsked { call_id, .. }
+            | AgentEvent::AttachRequested { call_id, .. }
             | AgentEvent::SecretRequested {
                 call_id,
                 id: Some(_),
@@ -1011,6 +1012,7 @@ impl Status {
                 self.go(Phase::Asking { since }, t, cx);
             }
             AgentEvent::QuestionClosed { call_id, .. }
+            | AgentEvent::AttachRequestClosed { call_id, .. }
             | AgentEvent::SecretRequestClosed { call_id, .. } => {
                 self.questions.remove(call_id);
                 if matches!(self.phase, Phase::Asking { .. }) {

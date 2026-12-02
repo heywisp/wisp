@@ -104,3 +104,12 @@ fn a_description_repeating_typed_text_is_left_off_the_row() {
     };
     assert_eq!(view.text, None);
 }
+
+#[test]
+fn a_withdraw_shows_the_request_it_takes_back() {
+    let shown = shown(json!({"id": 4, "withdraw": true, "description": "Take it back"}));
+    assert_eq!(shown.action, Action::Other("process".to_owned()));
+    assert_eq!(shown.target, "the request for process 4");
+    assert_eq!(shown.title.as_deref(), Some("Take it back"));
+    assert_eq!(shown.verbs.unwrap().done, "Withdrew");
+}

@@ -246,7 +246,8 @@ fn the_process_tool_has_bash_metadata_and_asks_the_user() {
             "size",
             "timeout_ms",
             "until",
-            "wait_ms"
+            "wait_ms",
+            "withdraw"
         ]
     );
     assert_eq!(

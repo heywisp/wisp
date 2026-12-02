@@ -30,7 +30,7 @@ pub use process::{KILL_ALLOWANCE_MS, SEARCH_ALLOWANCE_MS, STEERED_NOTE, hidden_l
 
 pub const MANIFEST: &str = include_str!("../wisp-plugin.toml");
 pub const BASH: &str = "bash";
-pub const PROCESS: &str = "process";
+pub const PROCESS: &str = wisp_tool_text::question::PROCESS_TOOL;
 pub const SHELL: &str = "shell";
 pub const VERSION_LIMIT_MS: u64 = 2_000;
 

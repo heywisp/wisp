@@ -12,7 +12,9 @@ use wisp_plugin_api::types::{
     Action, Display, Key, OutputKind, ProcessView, ReadKind, SignalKind, View,
 };
 
-use wisp_tool_text::question::SECRET_TOOL;
+use wisp_tool_text::jobs::attach_interrupted;
+use wisp_tool_text::prompts::{withdraw_description, withdraw_display};
+use wisp_tool_text::question::{SECRET_TOOL, WITHDRAW_FIELD};
 
 use crate::PROCESS;
 use input::Call;
@@ -39,7 +41,7 @@ pub(crate) fn schema(secret: bool) -> Value {
         "properties": {
             "ask_user_to_attach": {
                 "type": "string",
-                "description": format!("{ask} The call waits until they have typed and detached, decline, or the process ends.")
+                "description": format!("{ask} The call returns at once; a later message says when they have typed and detached, decline, or the process ends.")
             },
             "context": {
                 "type": "integer",
@@ -103,6 +105,13 @@ pub(crate) fn schema(secret: bool) -> Value {
             "wait_ms": {
                 "type": "integer",
                 "description": "The longest to wait, in milliseconds, at most 600000, for the process to exit, until to match or quiet_ms to pass. Defaults to 30000 after input or keys, 2000 after signal interrupt, otherwise 0."
+            },
+            WITHDRAW_FIELD: {
+                "type": "boolean",
+                "description": withdraw_description(
+                    "your request that the user type into that process",
+                    &input::WITHDRAW_WITH
+                )
             }
         },
         "additionalProperties": false
@@ -136,10 +145,10 @@ fn meta() -> ToolMeta {
 pub(crate) fn def(secret: bool) -> ToolDef {
     let ask = if secret {
         format!(
-            "ask_user_to_attach asks the user to type into a terminal process themselves, for a login or a program you can't drive, and waits until they are done; for a password or any other secret call {SECRET_TOOL} instead, and never ask for one in the chat."
+            "ask_user_to_attach asks the user to type into a terminal process themselves, for a login or a program you can't drive, and returns at once; a later message says when they are done; for a password or any other secret call {SECRET_TOOL} instead, and never ask for one in the chat."
         )
     } else {
-        "ask_user_to_attach asks the user to type into a terminal process themselves, for a password prompt, a login or a program you can't drive, and waits until they are done; never ask for a secret in the chat.".to_owned()
+        "ask_user_to_attach asks the user to type into a terminal process themselves, for a password prompt, a login or a program you can't drive, and returns at once; a later message says when they are done; never ask for a secret in the chat.".to_owned()
     };
     ToolDef {
         name: PROCESS.to_owned(),
@@ -195,6 +204,15 @@ fn title(description: Option<&str>, typed: Option<&str>) -> Option<String> {
 }
 
 pub(crate) fn display(call: &Call) -> Display {
+    if call.withdraw {
+        let target = call
+            .id
+            .map_or_else(String::new, |id| format!("the request for process {id}"));
+        return Display {
+            title: title(call.description.as_deref(), None),
+            ..withdraw_display(PROCESS, &target)
+        };
+    }
     let title = title(call.description.as_deref(), call.input.as_deref());
     if let (Some(id), Some(reason)) = (call.id, &call.attach) {
         return Display {
@@ -302,7 +320,6 @@ pub(crate) fn allowance_ms(call: &Call) -> u64 {
 
 pub(crate) fn time_limit_ms(input: &Value) -> Option<u64> {
     match input::parse(input) {
-        Ok(call) if call.attach.is_some() => None,
         Ok(call) => Some(allowance_ms(&call)),
         Err(_) => Some(0),
     }
@@ -312,7 +329,5 @@ pub(crate) fn interrupted_result(input: &Value) -> Option<String> {
     let call = input::parse(input).ok()?;
     call.attach.as_ref()?;
     let id = call.id?;
-    Some(format!(
-        "Not answered: Wisp stopped while the user was asked to type into process {id}."
-    ))
+    Some(attach_interrupted(id))
 }

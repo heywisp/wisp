@@ -1,10 +1,11 @@
 use wisp_plugin_api::host::{JobEnd, SecretRefusal, StoppedBy};
 use wisp_plugin_api::prompt::{Item, KeptJob, LostJob, RewoundJob};
+use wisp_plugin_api::questions::OpenBox;
 use wisp_plugin_api::types::ExitStatus;
 
 use crate::output::{INLINE_LIMIT, and_list, count, cut_chars, line_range, seconds};
 use crate::prompts::{NO_ONE_HERE, ONCE_A_SCREEN, REACH_ANOTHER_WAY, limit_words};
-use crate::question::{SECRET_TOOL, WITHDRAW_FIELD};
+use crate::question::{PROCESS_TOOL, SECRET_TOOL, WITHDRAW_FIELD};
 
 pub const LIST_TARGET_CHARS: usize = 60;
 pub const SHOWN_LINE: usize = 1024;
@@ -104,10 +105,14 @@ pub fn secret_asked(name: &str, id: u32, end_input: bool) -> String {
     )
 }
 
-pub fn secret_busy(open: Option<(&str, u32)>) -> String {
+pub fn box_busy(open: Option<&OpenBox>) -> String {
     match open {
-        Some((name, id)) => format!(
-            "Not asked: your box asking for \"{name}\" for process {id} is still open. Withdraw it first ({SECRET_TOOL} with {WITHDRAW_FIELD} set to true), then ask again."
+        Some(OpenBox::Secret(open)) => format!(
+            "Not asked: your box asking for \"{}\" for process {} is still open. Withdraw it first ({SECRET_TOOL} with {WITHDRAW_FIELD} set to true), then ask again.",
+            open.name, open.process
+        ),
+        Some(OpenBox::Attach(id)) => format!(
+            "Not asked: your request that the user type into process {id} is still open. Withdraw it first ({PROCESS_TOOL} with id {id} and {WITHDRAW_FIELD} set to true), then ask again."
         ),
         None => "Not asked: another box or request is open on the user's screen. Ask again once it closes.".to_owned(),
     }
@@ -169,11 +174,81 @@ pub fn secret_interrupted(id: u32) -> String {
     )
 }
 
-pub fn attach_unanswered() -> String {
+pub fn attach_unavailable() -> String {
     format!(
-        "Not answered: no one typed into the process. Either no one could ({NO_ONE_HERE}), or {} passed. {REACH_ANOTHER_WAY} {ONCE_A_SCREEN}",
+        "Not asked: no one can type into processes here: {NO_ONE_HERE}. {REACH_ANOTHER_WAY} {ONCE_A_SCREEN}"
+    )
+}
+
+pub fn attach_asked(id: u32) -> String {
+    format!(
+        "Asked. Your request to type into process {id} is open on the user's screen; a later message tells you when they have typed and detached, decline, or the process ends. Until then, don't type into process {id} yourself; go on with other work, and end your turn when nothing is left. The request closes by itself after {}. If it stops mattering, withdraw it: call {PROCESS_TOOL} with id {id} and {WITHDRAW_FIELD} set to true.",
         limit_words()
     )
+}
+
+pub fn attach_withdrawn(id: u32) -> String {
+    format!("Withdrawn: the user no longer sees your request to type into process {id}.")
+}
+
+pub fn attach_nothing_open(id: u32) -> String {
+    format!(
+        "Nothing to withdraw: no request of yours to type into process {id} is open. If the user answered it, a message says so."
+    )
+}
+
+pub fn attach_nothing_open_message(id: u32) -> String {
+    format!("no request to type into process {id} is open")
+}
+
+pub fn attach_user_typing(id: u32) -> String {
+    format!(
+        "Not withdrawn: the user is typing into process {id} now; a message tells you when they detach."
+    )
+}
+
+pub fn attach_typed(id: u32) -> String {
+    format!(
+        "The user typed into process {id} and detached. Read it with {PROCESS_TOOL} to see where it stands."
+    )
+}
+
+pub fn attach_looked(id: u32) -> String {
+    format!("The user attached to process {id} and detached without typing.")
+}
+
+pub fn attach_declined(id: u32) -> String {
+    format!("The user declined to type into process {id}.")
+}
+
+pub fn attach_closed(id: u32) -> String {
+    format!("Not answered: the user closed your request to type into process {id}.")
+}
+
+pub fn attach_process_ended(id: u32, typed: bool) -> String {
+    let first = if typed {
+        " They typed into it first."
+    } else {
+        ""
+    };
+    format!("Process {id} ended while the user was asked to type into it.{first}")
+}
+
+pub fn attach_expired(id: u32) -> String {
+    format!(
+        "Not answered: nobody took up your request to type into process {id} within {}, so it closed.",
+        limit_words()
+    )
+}
+
+pub fn attach_window_gone(id: u32) -> String {
+    format!(
+        "Not answered: the screen showing this chat closed, so your request to type into process {id} closed. {ONCE_A_SCREEN}"
+    )
+}
+
+pub fn attach_interrupted(id: u32) -> String {
+    format!("Not answered: Wisp stopped while the user was asked to type into process {id}.")
 }
 
 pub fn numbered(id: u32, label: Option<&str>) -> String {

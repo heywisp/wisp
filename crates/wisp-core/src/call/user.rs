@@ -1,6 +1,6 @@
 use tokio::sync::{mpsc, oneshot};
 use wisp_plugin_api::host::SecretAsk;
-use wisp_plugin_api::questions::{Posted, Prompt, SecretPosted};
+use wisp_plugin_api::questions::{AttachPosted, Posted, Prompt, SecretPosted, Withdrawn};
 use wisp_plugin_api::types as api;
 use wisp_protocol::{Answer, Ends, ImageData, Question, Secret, SecretDestination};
 
@@ -39,9 +39,15 @@ pub enum AskRequest {
         ask: SecretAsk,
         reply: oneshot::Sender<SecretPosted>,
     },
+    PostAttach {
+        process: u32,
+        reason: String,
+        reply: oneshot::Sender<AttachPosted>,
+    },
     Withdraw {
         prompt: Prompt,
-        reply: oneshot::Sender<bool>,
+        process: Option<u32>,
+        reply: oneshot::Sender<Withdrawn>,
     },
 }
 
@@ -78,8 +84,11 @@ impl AskRequest {
             Self::PostSecret { reply, .. } => {
                 let _ = reply.send(SecretPosted::Unavailable);
             }
+            Self::PostAttach { reply, .. } => {
+                let _ = reply.send(AttachPosted::Unavailable);
+            }
             Self::Withdraw { reply, .. } => {
-                let _ = reply.send(false);
+                let _ = reply.send(Withdrawn::NothingOpen);
             }
         }
     }
@@ -155,9 +164,28 @@ impl UserChannel {
         .await
     }
 
-    pub async fn withdraw(&self, prompt: Prompt) -> bool {
-        self.request(|reply| AskRequest::Withdraw { prompt, reply }, false)
-            .await
+    pub async fn post_attach(&self, process: u32, reason: String) -> AttachPosted {
+        self.request(
+            |reply| AskRequest::PostAttach {
+                process,
+                reason,
+                reply,
+            },
+            AttachPosted::Unavailable,
+        )
+        .await
+    }
+
+    pub async fn withdraw(&self, prompt: Prompt, process: Option<u32>) -> Withdrawn {
+        self.request(
+            |reply| AskRequest::Withdraw {
+                prompt,
+                process,
+                reply,
+            },
+            Withdrawn::NothingOpen,
+        )
+        .await
     }
 
     pub async fn attach(&self, id: u32, reason: String) -> AskReply {

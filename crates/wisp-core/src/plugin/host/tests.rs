@@ -829,7 +829,7 @@ async fn a_jobs_label_and_failure_are_masked_for_a_secret_held_after_the_job_sta
 async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
     use super::super::imports::{ALL, Import, Inside};
     use wisp_plugin_api::host::{HoldSpec, Size, Typing, WaitFor};
-    use wisp_plugin_api::questions::{Prompt, SecretPosted};
+    use wisp_plugin_api::questions::{AttachPosted, Prompt, SecretPosted, Withdrawn};
     use wisp_plugin_api::types::SignalKind;
     let kernel = Arc::new(KernelHost::new());
     let root = std::env::temp_dir();
@@ -1157,8 +1157,19 @@ async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
                         SecretPosted::Unavailable
                     );
                 }
+                Import::QuestionsPostAttach => {
+                    assert_eq!(
+                        host.questions()
+                            .post_attach(1, "why".to_owned(), &ctx)
+                            .await,
+                        AttachPosted::Unavailable
+                    );
+                }
                 Import::QuestionsWithdraw => {
-                    assert!(!host.questions().withdraw(Prompt::Questions, &ctx).await);
+                    assert_eq!(
+                        host.questions().withdraw(Prompt::Questions, None, &ctx).await,
+                        Withdrawn::NothingOpen
+                    );
                 }
                 Import::KeptSecretsKeep => {
                     let source = wisp_plugin_api::kept_secrets::KeepSource::Command(
@@ -3571,7 +3582,7 @@ fn chat_names_are_cleaned_and_only_accepted_in_a_saved_main_agents_call_or_comma
 
 #[tokio::test]
 async fn questions_interface_needs_world_0_4_0_and_a_running_call() {
-    use wisp_plugin_api::questions::{Posted, Prompt};
+    use wisp_plugin_api::questions::{Posted, Prompt, Withdrawn};
     use wisp_plugin_api::types::{Question, QuestionOption};
     let item = || {
         vec![Question {
@@ -3601,12 +3612,23 @@ async fn questions_interface_needs_world_0_4_0_and_a_running_call() {
         old.questions().post(item(), &ctx).await,
         Posted::Unavailable
     );
-    assert!(!old.questions().withdraw(Prompt::Questions, &ctx).await);
+    assert_eq!(
+        old.questions()
+            .withdraw(Prompt::Questions, None, &ctx)
+            .await,
+        Withdrawn::NothingOpen
+    );
     assert_eq!(
         current.questions().post(item(), &ctx).await,
         Posted::Unavailable
     );
-    assert!(!current.questions().withdraw(Prompt::Questions, &ctx).await);
+    assert_eq!(
+        current
+            .questions()
+            .withdraw(Prompt::Questions, None, &ctx)
+            .await,
+        Withdrawn::NothingOpen
+    );
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let _call = open_with(&kernel, "call-q", "ask-user", None, UserChannel::new(tx));
     for render in [Render::Slot, Render::Start] {
@@ -3614,33 +3636,52 @@ async fn questions_interface_needs_world_0_4_0_and_a_running_call() {
             .scope(async {
                 (
                     current.questions().post(item(), &ctx).await,
-                    current.questions().withdraw(Prompt::Questions, &ctx).await,
+                    current
+                        .questions()
+                        .withdraw(Prompt::Questions, None, &ctx)
+                        .await,
                 )
             })
             .await;
-        assert_eq!(got, (Posted::Unavailable, false));
+        assert_eq!(got, (Posted::Unavailable, Withdrawn::NothingOpen));
     }
     let server = tokio::spawn(async move {
         let Some(crate::call::user::AskRequest::Post { reply, .. }) = rx.recv().await else {
             panic!("expected Post");
         };
         let _ = reply.send(Posted::Open);
-        let Some(crate::call::user::AskRequest::Withdraw { prompt, reply }) = rx.recv().await
+        let Some(crate::call::user::AskRequest::Withdraw {
+            prompt,
+            process,
+            reply,
+        }) = rx.recv().await
         else {
             panic!("expected Withdraw");
         };
-        assert_eq!(prompt, Prompt::Secret);
-        let _ = reply.send(true);
+        assert_eq!((prompt, process), (Prompt::Secret, None));
+        let _ = reply.send(Withdrawn::Done);
     });
     assert_eq!(current.questions().post(item(), &ctx).await, Posted::Open);
-    assert!(current.questions().withdraw(Prompt::Secret, &ctx).await);
+    assert_eq!(
+        current
+            .questions()
+            .withdraw(Prompt::Secret, None, &ctx)
+            .await,
+        Withdrawn::Done
+    );
     server.await.unwrap();
     kernel.close_call("call-q");
     assert_eq!(
         current.questions().post(item(), &ctx).await,
         Posted::Unavailable
     );
-    assert!(!current.questions().withdraw(Prompt::Secret, &ctx).await);
+    assert_eq!(
+        current
+            .questions()
+            .withdraw(Prompt::Secret, None, &ctx)
+            .await,
+        Withdrawn::NothingOpen
+    );
 }
 
 #[tokio::test]

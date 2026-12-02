@@ -86,6 +86,10 @@ pub enum AttachRequestEnd {
     Declined,
     ProcessEnded,
     Stopped,
+    Withdrawn,
+    Expired,
+    WindowGone,
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
