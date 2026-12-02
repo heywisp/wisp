@@ -1512,7 +1512,7 @@ impl Agent {
     }
 
     fn warm(&self, logged: &LoggedSession, now: Timestamp, notes: &Notes) -> bool {
-        if notes.changed || notes.images.rebuilt || notes.moved.is_some() {
+        if notes.changed || notes.headers || notes.images.rebuilt || notes.moved.is_some() {
             return false;
         }
         let Some(step) = &logged.last_step else {

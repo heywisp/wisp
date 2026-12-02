@@ -2933,11 +2933,11 @@ impl AgentsHandle {
     }
 }
 
-pub fn warm_ttl(marked: bool, otherwise: CacheTtl) -> CacheTtl {
+pub(crate) fn warm_ttl(marked: bool, otherwise: CacheTtl) -> CacheTtl {
     if marked { CacheTtl::OneHour } else { otherwise }
 }
 
-pub fn marks_main(keep_warm_main: bool, agent: &Agent) -> bool {
+pub(crate) fn marks_main(keep_warm_main: bool, agent: &Agent) -> bool {
     keep_warm_main && agent.keeps_warm()
 }
 

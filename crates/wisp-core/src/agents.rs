@@ -31,7 +31,9 @@ mod names;
 pub(crate) mod news;
 pub mod report;
 mod service;
-pub(crate) use service::{OnAccount, ROOT_COMMANDS, ROOT_EVENTS, still_working};
+pub(crate) use service::{
+    OnAccount, ROOT_COMMANDS, ROOT_EVENTS, marks_main, still_working, warm_ttl,
+};
 #[cfg(test)]
 pub(crate) use service::{attach_test_tree, test_root_next};
 pub mod state;
@@ -50,7 +52,7 @@ pub(crate) use service::Settled;
 pub use service::{
     AgentsHandle, AgentsService, Caller, ChangedPreset, LoadedTree, MAX_PEER_MESSAGES,
     NO_SUCH_AGENT, NOT_FOR_AGENTS, REFUSED, Reach, Spawned, TreeSetup, TurnSignals, load_tree,
-    marks_main, start_root, warm_ttl,
+    start_root,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
