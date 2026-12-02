@@ -366,6 +366,42 @@ fn pending(events: &[Value]) -> Vec<String> {
 }
 
 #[test]
+fn a_held_ttl_resumes_to_its_setting_and_pending_compares_with_it() {
+    let mut start = started();
+    start["cache_ttl"] = json!("one_hour");
+    start["cache_ttl_setting"] = json!("five_minutes");
+    let mut events = vec![start];
+    let current = |events: &[Value]| LoggedSession::read(&log(events)).unwrap().current.cache_ttl;
+    assert_eq!(current(&events), CacheTtl::FiveMinutes);
+
+    let held = |n| {
+        let mut turn = turn_on(n, OPUS, "medium", "env");
+        turn["cache_ttl"] = json!("one_hour");
+        turn["cache_ttl_setting"] = json!("five_minutes");
+        turn
+    };
+    events.push(held(1));
+    assert_eq!(current(&events), CacheTtl::FiveMinutes);
+    events.push(change(
+        OPUS,
+        "medium",
+        "env",
+        vec![entry("cache_ttl", setting_text("1h"), false)],
+    ));
+    assert_eq!(pending(&events), ["cache_ttl 1h"]);
+
+    let mut retry = held(2);
+    retry["retry_of"] = json!(1);
+    events.push(retry);
+    assert_eq!(current(&events), CacheTtl::FiveMinutes);
+    let mut ordinary = turn_on(3, OPUS, "medium", "env");
+    ordinary["cache_ttl"] = json!("one_hour");
+    events.push(ordinary);
+    assert_eq!(current(&events), CacheTtl::OneHour);
+    assert!(pending(&events).is_empty());
+}
+
+#[test]
 fn a_change_after_the_last_ordinary_turn_is_pending_until_undone() {
     let mut events = vec![started()];
     events.extend(full_turn(1, 0.25));

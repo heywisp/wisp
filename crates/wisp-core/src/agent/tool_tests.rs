@@ -17,7 +17,7 @@ use wisp_protocol::{
 
 use super::*;
 use crate::agent::testing::{
-    Caps, Fake, Knobs, Script, Sent, Step, Wait, classified, ended, fallback_marker, opaque,
+    Caps, Fake, Knobs, Script, Sent, Step, Wait, classified, ended, fallback_marker, flag, opaque,
     started, text, thinking, tool_use,
 };
 use crate::agent::tests::usage;
@@ -3160,14 +3160,6 @@ fn delivered(events: &[AgentEvent]) -> Vec<(Vec<InputId>, u32)> {
 
 fn reasons(events: &[AgentEvent]) -> Vec<&str> {
     pick!(events, AgentEvent::Rejected { reason, .. } => reason.as_str())
-}
-
-pub(super) fn flag(name: &str, value: &str) -> crate::settings::Given {
-    crate::settings::Given {
-        target: wisp_protocol::settings::Target::Name(wisp_protocol::settings::find(name).unwrap()),
-        value: SettingValue::Text(value.into()),
-        origin: format!("--{name}"),
-    }
 }
 
 pub(super) fn retry_turn(turn: u64, endpoint: Option<&str>, request: u64) -> ClientCommand {

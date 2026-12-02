@@ -21,6 +21,7 @@ const CACHE_TTL_CHANGE: &str = "cache_ttl_change";
 #[derive(Debug, Clone, Default)]
 pub(in crate::agent) struct KernelSettings {
     pub(in crate::agent) options: RequestOptions,
+    pub(in crate::agent) cache_ttl_setting: Option<CacheTtl>,
     later: Later,
 }
 
@@ -147,8 +148,8 @@ impl Agent {
         self.settings.kernel.options
     }
 
-    pub(in crate::agent) fn apply_cache_ttl(&mut self, ttl: CacheTtl) {
-        let ttl = warm_ttl(self.agents.marked(), ttl);
+    pub(in crate::agent) fn apply_cache_ttl(&mut self, setting: CacheTtl) {
+        let ttl = warm_ttl(self.agents.marked(), setting);
         let longer = self.cache_ttl_lengthens(ttl);
         match (longer, self.epoch.expected()) {
             (true, None) => self.epoch.expect(CACHE_TTL_CHANGE),
@@ -158,6 +159,14 @@ impl Agent {
             _ => {}
         }
         self.session.cache_ttl = ttl;
+        self.settings.kernel.cache_ttl_setting = (ttl != setting).then_some(setting);
+    }
+
+    pub(in crate::agent) fn cache_ttl_setting(&self) -> CacheTtl {
+        self.settings
+            .kernel
+            .cache_ttl_setting
+            .unwrap_or(self.session.cache_ttl)
     }
 
     pub(in crate::agent) fn cache_ttl_lengthens(&self, ttl: CacheTtl) -> bool {
@@ -445,7 +454,10 @@ impl Agent {
         if !later.set(name, value.as_ref()) {
             return None;
         }
-        let later = later.beyond(&now);
+        let later = later.beyond(&LaterOptions {
+            cache_ttl: Some(self.cache_ttl_setting()),
+            ..now.clone()
+        });
         let reason = later.rebuilds(&now).into_iter().find(|(n, ..)| *n == name);
         self.settings.kernel.later.options = later;
         Some(Effect::rebuilt_if(reason.map(|(.., reason)| reason)))

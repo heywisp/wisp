@@ -426,6 +426,7 @@ impl LoggedSession {
             model,
             effort,
             cache_ttl,
+            cache_ttl_setting,
             system_prompt_sha256,
             endpoint,
             endpoint_name,
@@ -453,7 +454,7 @@ impl LoggedSession {
         let started = Started {
             model: model.clone(),
             effort: *effort,
-            cache_ttl: *cache_ttl,
+            cache_ttl: cache_ttl_setting.unwrap_or(*cache_ttl),
             message_time: message_time.unwrap_or_default(),
             context_note: context_note_enabled.unwrap_or(true),
             debug_cache: debug_cache.unwrap_or(false),
@@ -972,6 +973,7 @@ impl Fold {
                 effort,
                 endpoint_name,
                 cache_ttl,
+                cache_ttl_setting,
                 debug_cache,
                 refusal_fallback,
                 binding_controls,
@@ -1041,7 +1043,9 @@ impl Fold {
                     provider,
                     model: next_model,
                     effort: next_effort,
-                    cache_ttl: cache_ttl.unwrap_or(self.out.started.cache_ttl),
+                    cache_ttl: cache_ttl_setting
+                        .or(*cache_ttl)
+                        .unwrap_or(self.out.started.cache_ttl),
                     debug_cache: debug_cache.unwrap_or(self.out.started.debug_cache),
                     refusal_fallback: refusal_fallback.unwrap_or(self.out.started.refusal_fallback),
                     binding_controls: *binding_controls,

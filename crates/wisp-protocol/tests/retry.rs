@@ -32,6 +32,7 @@ fn started(turn: u64, text: &str, images: Vec<ImageRef>, retry_of: Option<u64>) 
         input_id: None,
         inputs: Vec::new(),
         cache_ttl: None,
+        cache_ttl_setting: None,
         debug_cache: None,
         refusal_fallback: None,
         binding_controls: None,

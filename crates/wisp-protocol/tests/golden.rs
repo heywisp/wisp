@@ -631,6 +631,7 @@ fn every_new_log_record_matches_its_fixture() {
                     model: "claude-opus-5-5".into(),
                     effort: Effort::High,
                     cache_ttl: CacheTtl::OneHour,
+                    cache_ttl_setting: None,
                     system_prompt: Some("You are Jarvis.".into()),
                     system_prompt_sha256: Some("ab".repeat(32)),
                     endpoint: "https://api.anthropic.com".into(),
@@ -679,6 +680,7 @@ fn every_new_log_record_matches_its_fixture() {
                     input_id: None,
                     inputs: Vec::new(),
                     cache_ttl: None,
+                    cache_ttl_setting: None,
                     debug_cache: None,
                     refusal_fallback: None,
                     binding_controls: None,
@@ -1597,6 +1599,17 @@ fn settings_records_carry_their_changes_and_request_settings_from_version_sixtee
         *binding_controls = Some(true);
     }
     golden("log_turn_started_binding_controls", &record(13, bound));
+    let mut held = turn_started(5, "held", None);
+    if let LogEvent::TurnStarted {
+        cache_ttl,
+        cache_ttl_setting,
+        ..
+    } = &mut held
+    {
+        *cache_ttl = Some(CacheTtl::OneHour);
+        *cache_ttl_setting = Some(CacheTtl::FiveMinutes);
+    }
+    golden("log_turn_started_held", &record(14, held));
     for (reason, text) in [
         (RebuildReason::CacheTtlChange, "cache_ttl_change"),
         (RebuildReason::RequestOptionChange, "request_option_change"),
@@ -1616,6 +1629,7 @@ fn settings_records_carry_their_changes_and_request_settings_from_version_sixtee
     let read: LogRecord = serde_json::from_value(older).unwrap();
     let LogEvent::TurnStarted {
         cache_ttl,
+        cache_ttl_setting,
         debug_cache,
         refusal_fallback,
         ..
@@ -1624,8 +1638,8 @@ fn settings_records_carry_their_changes_and_request_settings_from_version_sixtee
         panic!("{read:?}");
     };
     assert_eq!(
-        (cache_ttl, debug_cache, refusal_fallback),
-        (None, None, None)
+        (cache_ttl, cache_ttl_setting, debug_cache, refusal_fallback),
+        (None, None, None, None)
     );
 }
 
@@ -1644,6 +1658,7 @@ fn turn_started(turn: u64, text: &str, marker: Option<EffortMarker>) -> LogEvent
         input_id: None,
         inputs: Vec::new(),
         cache_ttl: None,
+        cache_ttl_setting: None,
         debug_cache: None,
         refusal_fallback: None,
         binding_controls: None,
@@ -3699,6 +3714,7 @@ fn session_started(credential_source: CredentialSource) -> LogRecord {
             model: "claude-opus-5-5".into(),
             effort: Effort::Low,
             cache_ttl: CacheTtl::OneHour,
+            cache_ttl_setting: None,
             system_prompt: None,
             system_prompt_sha256: None,
             endpoint: "https://gw.example.com".into(),
@@ -4269,6 +4285,7 @@ fn instructions_events_and_records_match_their_fixtures_from_version_thirteen() 
                 model: "claude-opus-5-5".into(),
                 effort: Effort::Medium,
                 cache_ttl: CacheTtl::OneHour,
+                cache_ttl_setting: None,
                 system_prompt: Some("You are Wisp.".into()),
                 system_prompt_sha256: Some("ab".repeat(32)),
                 endpoint: "https://api.anthropic.com".into(),
@@ -4306,6 +4323,7 @@ fn instructions_events_and_records_match_their_fixtures_from_version_thirteen() 
                 model: "claude-opus-5-5".into(),
                 effort: Effort::Medium,
                 cache_ttl: CacheTtl::OneHour,
+                cache_ttl_setting: None,
                 system_prompt: Some("You are Wisp.".into()),
                 system_prompt_sha256: Some("ab".repeat(32)),
                 endpoint: "https://api.anthropic.com".into(),
@@ -4439,6 +4457,7 @@ fn the_context_line_is_logged_from_version_fourteen_and_rebuilt_after_the_stamp(
         input_id: Some(InputId("tui-1".into())),
         inputs: Vec::new(),
         cache_ttl: None,
+        cache_ttl_setting: None,
         debug_cache: None,
         refusal_fallback: None,
         binding_controls: None,
@@ -5797,6 +5816,7 @@ fn the_tool_change_records_match_their_fixtures() {
                     input_id: None,
                     inputs: Vec::new(),
                     cache_ttl: None,
+                    cache_ttl_setting: None,
                     debug_cache: None,
                     refusal_fallback: None,
                     binding_controls: None,

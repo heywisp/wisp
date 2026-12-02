@@ -396,7 +396,7 @@ fn call(
 
 content!(LogEvent, redactions, {
     Self::SessionStarted {
-        session_id: _, wisp_version: _, model, effort: _, cache_ttl: _, system_prompt,
+        session_id: _, wisp_version: _, model, effort: _, cache_ttl: _, cache_ttl_setting: _, system_prompt,
         system_prompt_sha256: _, system_base_sha256: _, endpoint, credential_source: _, endpoint_name,
         message_time: _, tools, tools_sha256: _, whole, cwd: _, output_dir, instructions: _,
         instructions_sha256: _, instructions_source: _, instructions_extra: _, preset: _,
@@ -405,7 +405,7 @@ content!(LogEvent, redactions, {
     } => [model, system_prompt, endpoint, endpoint_name, tools, whole, output_dir, parent, plugins],
     Self::TurnStarted {
         turn: _, origin: _, lead: _, ends: _, text: _, model: _, effort: _, effort_marker: _,
-        tool_message: _, images: _, endpoint_name: _, input_id: _, inputs: _, cache_ttl: _, debug_cache: _,
+        tool_message: _, images: _, endpoint_name: _, input_id: _, inputs: _, cache_ttl: _, cache_ttl_setting: _, debug_cache: _,
         refusal_fallback: _, binding_controls: _, retry_of: _, kept_tools_sha256: _,
     } => [],
     Self::InputAccepted { turn: _, id: _, mode: _, text, images: _, replaces: _, held: _, from: _, checklist_spans } => [] {

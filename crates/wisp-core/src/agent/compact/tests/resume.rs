@@ -275,6 +275,7 @@ fn with_open_turn(records: &[LogRecord]) -> Vec<LogRecord> {
             input_id: None,
             inputs: Vec::new(),
             cache_ttl: None,
+            cache_ttl_setting: None,
             debug_cache: None,
             refusal_fallback: None,
             binding_controls: None,

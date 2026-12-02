@@ -135,6 +135,7 @@ fn turn_started(turn: u64, text: &str, effort_marker: Option<EffortMarker>) -> L
         input_id: None,
         inputs: Vec::new(),
         cache_ttl: None,
+        cache_ttl_setting: None,
         debug_cache: None,
         refusal_fallback: None,
         binding_controls: None,

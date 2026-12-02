@@ -1,0 +1,11 @@
+{
+  "schema_version": "LOG_SCHEMA_VERSION",
+  "seq": 14,
+  "at": "2026-10-23T12:00:00Z",
+  "type": "turn_started",
+  "turn": 5,
+  "text": "held",
+  "model": "claude-opus-5-5",
+  "cache_ttl": "one_hour",
+  "cache_ttl_setting": "five_minutes"
+}

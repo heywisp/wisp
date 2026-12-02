@@ -156,7 +156,7 @@ impl Agent {
     }
 
     pub(crate) fn hold_warm_ttl(&mut self) {
-        self.apply_cache_ttl(self.session.cache_ttl);
+        self.apply_cache_ttl(self.cache_ttl_setting());
     }
 
     fn warm_limit(&self) -> Option<u32> {

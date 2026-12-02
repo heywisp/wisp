@@ -2,6 +2,7 @@ use wisp_protocol::InstructionsSource;
 use wisp_protocol::log::Rebuilt;
 
 use super::*;
+use crate::agent::testing::flag;
 use crate::instructions::Paths;
 use crate::kit::{self, Kit};
 use crate::provider::RequestOptions;
@@ -726,14 +727,6 @@ async fn a_resume_renders_once_and_sends_the_logged_block_and_summary() {
     );
     one_turn(built.agent, "u2").await;
     assert_eq!(start_renders(&store), 2);
-}
-
-fn flag(name: &str, value: &str) -> crate::settings::Given {
-    crate::settings::Given {
-        target: wisp_protocol::settings::Target::Name(wisp_protocol::settings::find(name).unwrap()),
-        value: wisp_protocol::settings::SettingValue::Text(value.to_owned()),
-        origin: format!("--set {name}"),
-    }
 }
 
 fn logged_block(store: &MemoryStore) -> String {
