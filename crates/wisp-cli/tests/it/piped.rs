@@ -414,14 +414,7 @@ fn a_blocked_line_is_rejected_and_the_next_line_runs_a_turn() {
     assert!(!bodies[0].contains("block this"), "{}", bodies[0]);
 }
 
-fn delivered(home: &Home, port: u16, extra: &[&str], line: &str) -> Vec<String> {
-    let output = run(
-        home.logged(&[WISP], port)
-            .args(["--output", "jsonl"])
-            .args(extra),
-        &format!("{line}\n"),
-    );
-    assert_eq!(output.status.code(), Some(0), "{}", both(&output));
+fn delivered(output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -443,8 +436,28 @@ fn a_resumed_jsonl_session_numbers_its_inputs_past_the_log() {
     let server = replying_server();
     let port = server.port;
     let home = Home::new("resume-ids");
-    assert_eq!(delivered(&home, port, &[], "hello"), ["jsonl-1"]);
-    assert_eq!(delivered(&home, port, &["--resume"], "again"), ["jsonl-2"]);
+    let first = run_logged(
+        &home,
+        port,
+        &["--set", "keep_warm=false", "--cache-ttl", "5m"],
+        "hello",
+    );
+    let resumed = run_logged(
+        &home,
+        port,
+        &["--resume", "--set", "keep_warm=true", "--debug-cache"],
+        "again",
+    );
+    assert_eq!(delivered(&first), ["jsonl-1"]);
+    assert_eq!(delivered(&resumed), ["jsonl-2"]);
+    let notice = err(&resumed);
+    assert!(
+        notice.lines().any(|line| {
+            line.contains("The cache lifetime changed; your next message rewrites about ")
+                && line.ends_with("From your next message: cache debugging on.")
+        }),
+        "{notice}"
+    );
     assert_eq!(turns(&server).len(), 2);
     assert_eq!(session_logs(&home).len(), 1);
     let started: Vec<String> = home
@@ -464,17 +477,22 @@ fn a_pinned_id_starts_a_chat_and_the_next_run_continues_it() {
     let home = Home::new("pinned-id");
     let file = home.file(&format!("{SESSIONS}/{PINNED_ID}.jsonl"));
     assert_eq!(
-        delivered(
+        delivered(&run_logged(
             &home,
             server.port,
             &["--session-id", "550E8400E29B41D4A716446655440000"],
             "hello"
-        ),
+        )),
         ["jsonl-1"]
     );
     assert_eq!(session_logs(&home).as_slice(), std::slice::from_ref(&file));
     assert_eq!(
-        delivered(&home, server.port, &["--session-id", PINNED_ID], "again"),
+        delivered(&run_logged(
+            &home,
+            server.port,
+            &["--session-id", PINNED_ID],
+            "again"
+        )),
         ["jsonl-2"]
     );
     assert_eq!(session_logs(&home), [file]);

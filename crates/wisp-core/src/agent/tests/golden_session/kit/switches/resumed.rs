@@ -1323,6 +1323,33 @@ async fn a_resume_reads_the_copy_a_rebuilding_resume_wrote() {
 }
 
 #[tokio::test]
+async fn a_rebuilding_resume_quotes_the_held_ttl_even_with_a_pending_five_minute_flag() {
+    use wisp_protocol::CacheTtl;
+
+    let (env, server, store, _) =
+        rebased_session(CAPABLE, three(), |_| "Older base.".to_owned(), true).await;
+    let mut kit = switching(&server, &env, &store);
+    kit.start_layers = StartLayers::default();
+    kit.start_layers.flags.push(flag("cache_ttl", "5m"));
+    let (log, recovered, logged, rebuilt) = reopen(&store, &server);
+    let mut spec = spec_resumed(log, &recovered, logged.as_ref().unwrap(), rebuilt);
+    spec.choices.model = CAPABLE.into();
+    let mut tree = crate::test_support::rooted::tree();
+    tree.keep_warm_main = true;
+    let agent = kit.build_main(spec, &tree).await.unwrap().agent;
+    assert_eq!(agent.next_cache_ttl(), Some(CacheTtl::FiveMinutes));
+    let rates = crate::pricing::model_info(CAPABLE).unwrap();
+    let tokens = agent.fill_estimate();
+    let hour = rates.rewrite_usd(tokens, CacheTtl::OneHour);
+    let five = rates.rewrite_usd(tokens, CacheTtl::FiveMinutes);
+    assert_ne!(hour, five);
+    assert_eq!(agent.cache_rebuild().unwrap().usd, Some(hour));
+    assert_eq!(agent.resume_quote(), Some(hour));
+    let attached = agent.with_agents(crate::agents::AgentsHandle::none(), None);
+    assert_eq!(attached.resume_quote(), Some(five));
+}
+
+#[tokio::test]
 async fn a_13a_era_resume_over_a_by_value_addition_keeps_the_bytes_as_logged() {
     let env = Env::new("resumed-13a-era");
     let mut replies = three();

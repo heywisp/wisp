@@ -1104,8 +1104,11 @@ post-cut events or change the stored conversation.
   the cache is still warm: "From your next message: effort low (cache kept),
   cache TTL 5m (may rebuild the cache)." (`--cache-ttl` and `--debug-cache`
   "may rebuild the cache"; `--no-fallback`, `--time` and `--context-note`
-  keep it); after "The cache has likely expired" the list carries no class. A
-  model is named only through the shared display rule, so a key-shaped
+  keep it). The list carries no class after "The cache has likely expired"
+  or "The cache lifetime changed", the latter when a live entry can't be read
+  at the next request's longer TTL. The rewrite estimate uses the effective
+  next TTL, including any `keep_warm` hold. A model is named only through the
+  shared display rule, so a key-shaped
   `--model` is never echoed. A child agent never takes the root's flags: on a
   tree resume each child keeps its logged settings (`docs/agents.md`,
   "Resume").

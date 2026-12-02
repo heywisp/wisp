@@ -590,10 +590,18 @@ impl Kit {
         &'a self,
         spec: Spec<'a>,
     ) -> Pin<Box<impl Future<Output = Result<Built, KitError>> + 'a>> {
-        Box::pin(self.build_unboxed(spec))
+        Box::pin(self.build_unboxed(spec, false))
     }
 
-    async fn build_unboxed(&self, spec: Spec<'_>) -> Result<Built, KitError> {
+    pub fn build_main<'a>(
+        &'a self,
+        spec: Spec<'a>,
+        tree: &crate::agents::TreeSetup,
+    ) -> Pin<Box<impl Future<Output = Result<Built, KitError>> + 'a>> {
+        Box::pin(self.build_unboxed(spec, tree.keep_warm_main))
+    }
+
+    async fn build_unboxed(&self, spec: Spec<'_>, keep_warm_main: bool) -> Result<Built, KitError> {
         crate::session::register(&self.log_context.redactions);
         self.mcp.refresh_keys().await;
         let connected = self
@@ -643,6 +651,9 @@ impl Kit {
             .with_hooks(hooks, host)
             .with_user_input(self.user_input)
             .with_naming(self.naming);
+        if keep_warm_main {
+            agent = agent.with_main_keep_warm();
+        }
         let (workspace, note) = self.workspace(spec.logged(), toolbox.is_empty())?;
         if let Some(workspace) = workspace {
             agent = if toolbox.is_empty()

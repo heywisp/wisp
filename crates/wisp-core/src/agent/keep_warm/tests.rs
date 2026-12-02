@@ -1342,8 +1342,7 @@ pub(in crate::agent) fn resumed(
     provider: &Arc<Fake>,
     clock: &Arc<ShiftedClock>,
 ) -> Agent {
-    let records = records(&closed.store);
-    resumed_from(&records, &closed.store, provider, clock)
+    resumed_from(&records(&closed.store), &closed.store, provider, clock)
 }
 
 pub(in crate::agent) fn resumed_from(
@@ -1352,10 +1351,20 @@ pub(in crate::agent) fn resumed_from(
     provider: &Arc<Fake>,
     clock: &Arc<ShiftedClock>,
 ) -> Agent {
+    let agent = Agent::new(provider.clone(), default_session());
+    resume_on(records, store, agent, clock)
+}
+
+fn resume_on(
+    records: &[LogRecord],
+    store: &MemoryStore,
+    agent: Agent,
+    clock: &Arc<ShiftedClock>,
+) -> Agent {
     let seq = u64::try_from(records.len()).unwrap();
     let log = SessionLog::continuing(Box::new(store.clone()), "s1", seq);
     let clock: Arc<dyn Clock> = clock.clone();
-    Agent::new(provider.clone(), default_session())
+    agent
         .with_clock(clock)
         .with_retry_policy(policy())
         .with_log(log, implicit_context())
@@ -1487,32 +1496,54 @@ async fn an_idle_rewind_disarms_the_refresh() {
 
 #[tokio::test(start_paused = true)]
 async fn a_resume_within_the_refreshed_hour_calls_the_cache_warm() {
-    for (refresh, age_mins, logged_ttl, idle_mins, warm) in [
-        (true, 100, CacheTtl::OneHour, None, true),
-        (false, 100, CacheTtl::OneHour, None, false),
-        (false, 20, CacheTtl::FiveMinutes, None, true),
-        (false, 20, CacheTtl::FiveMinutes, Some(10), false),
-    ] {
+    let five = CacheTtl::FiveMinutes;
+    let hour = CacheTtl::OneHour;
+    let expired = Some("expired");
+    let lifted = Some("lifetime changed");
+    let cases = [
+        (true, 100, hour, hour, None, false, true, None),
+        (false, 100, hour, hour, None, false, true, expired),
+        (false, 20, hour, five, None, false, true, None),
+        (false, 20, hour, five, Some(10), false, true, expired),
+        (false, 1, five, five, None, false, true, None),
+        (false, 1, five, five, None, true, true, lifted),
+        (false, 1, five, hour, None, false, false, None),
+    ];
+    for (refresh, age_mins, written_ttl, logged_ttl, idle_mins, held, supports_hold, cold_reason) in
+        cases
+    {
         let mut steps = vec![answer("msg_1")];
         if refresh {
             steps.push(refreshed());
         }
-        let mut rig = Rig::new(steps, if refresh { 8 } else { 0 });
+        let mut rig = Rig::with(steps, |mut agent| {
+            agent.session.cache_ttl = written_ttl;
+            agent.with_keep_warm(if refresh { 8 } else { 0 })
+        });
         let provider = rig.provider.clone();
-        provider.knobs(|k| k.cache_life = idle_mins.map(SignedDuration::from_mins));
+        provider.knobs(|k| {
+            k.cache_life = idle_mins.map(SignedDuration::from_mins);
+            k.keeps_warm = Some(supports_hold);
+        });
         rig.completed("hello").await;
         rig.idle(56).await;
         let closed = rig.close().await;
-        if logged_ttl == CacheTtl::FiveMinutes {
+        if logged_ttl != written_ttl {
             set_logged_cache_ttl(&closed.store, "s1", logged_ttl);
         }
         let clock = shifted();
         clock.advance(SignedDuration::from_mins(age_mins));
-        let back = resumed(&closed, &provider, &clock);
-        let notice = back.resume_notice_text().unwrap().to_owned();
+        let mut agent = Agent::new(provider, default_session());
+        if held {
+            agent = agent.with_main_keep_warm();
+        }
+        let back = resume_on(&records(&closed.store), &closed.store, agent, &clock);
+        let notice = back.resume_notice_text().unwrap();
         assert_eq!(
-            !notice.contains("The cache has likely expired"),
-            warm,
+            ["expired", "lifetime changed"]
+                .into_iter()
+                .find(|words| notice.contains(words)),
+            cold_reason,
             "{notice}"
         );
         if refresh {

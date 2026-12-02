@@ -16,6 +16,7 @@ use wisp_protocol::{
 use super::retry::{backoff, is_busy};
 use super::side::{Landed, Replies, kind_name};
 use super::{Agent, Spend, emit};
+use crate::agents::{marks_main, warm_ttl};
 use crate::lanes::{Lanes, Pass};
 use crate::provider::{ProviderError, Request, RequestOptions};
 
@@ -29,6 +30,7 @@ type Admission = Pin<Box<dyn Future<Output = Option<Pass>> + Send>>;
 #[derive(Default)]
 pub(super) struct KeepWarm {
     forced: Option<u32>,
+    pub(super) main_at_start: bool,
     pub(super) resumed: Option<crate::resume::WarmSpell>,
     spell: Option<Spell>,
     flight: Option<Flight>,
@@ -136,6 +138,16 @@ fn retry_after(error: &ProviderError) -> Option<Duration> {
 }
 
 impl Agent {
+    #[must_use]
+    pub(crate) fn with_main_keep_warm(mut self) -> Self {
+        self.keep_warm.main_at_start = true;
+        self
+    }
+
+    pub fn startup_cache_ttl(&self, otherwise: CacheTtl) -> CacheTtl {
+        warm_ttl(marks_main(self.keep_warm.main_at_start, self), otherwise)
+    }
+
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_keep_warm(mut self, limit: u32) -> Self {
