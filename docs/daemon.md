@@ -238,20 +238,22 @@ to the replay. A window opened with `Open` while finishing gets the latest row,
 aged since it was observed. These additive frames leave `CONTRACT` and `DAEMON` at 1.
 
 `Hello { contract, build }` changes nothing. `Open` takes the chat from its
-previous window, which gets `Taken`; the kernel hears `WindowOpened`, never
-`WindowGone`, so the takeover closes no open request and the new window's
-description carries each open one. A lost connection leaves the chat running;
-only a connection that had opened it causes `WindowGone`. Probes, including a
+previous window, which gets `Taken`. On a screen-to-screen takeover the kernel
+hears `WindowOpened`, not `WindowGone`, so no open request closes and the new
+window's description carries each open one. A lost connection leaves the chat
+running; only losing the current window causes `WindowGone`. Probes, including a
 connection sending no frame, do not step a window out of a terminal program.
 No idle timer ends a session.
 
 `OpenLive` is for an external client that delivers a message and reads live
 events. It opens a chat that has no window, without its history. The host
 answers `OpenedLive`, or `WindowOpen` when a window already has the chat, the
-asking connection included. The connection is then the window, for commands,
-live events and `WindowGone`, until an `Open` takes it. It gets no view, state
-rows, replay, opening or the latest restart row, and the kernel is asked for no
-description; the chat's next `Open` gets one. `Open` from a live window is
+asking connection included. The connection owns the window slot for commands and
+live events but is not a screen: the kernel hears no `WindowOpened` from it.
+Its departure still sends `WindowGone` for cleanup. An `Open` taking it sends
+`WindowGone` before `WindowOpened`. It gets no view, state rows, replay, opening
+or latest restart row. The kernel is not asked for a description until the
+chat's next `Open`. `Open` from a live window is
 ignored, as from any window, so a client that wants the history reconnects and
 sends `Open`. An older host answers `OpenLive` with `Rejected`, and the client
 may send `Open` on the same connection.
@@ -407,7 +409,7 @@ made into a turn end.
 and steps out of its terminal program. It does not stop the turn or programs.
 `WindowGone` also reaches the session's children and closes a secret, attach or blocking question request that is open.
 
-The host tells the kernel which way the screen stands, and a client may not send either command (`Rejected`, as for `GetReady`). It queues `WindowGone` when it starts, since no window shows the chat yet, and `WindowOpened` when an `Open` or `OpenLive` takes the chat. While the kernel has heard `WindowGone` and no `WindowOpened` since, every request for the user is answered `Unavailable` at once; a kernel that was never told (an in-process client) counts the screen as shown. A `WindowOpened` that arrives while the screen is already shown is a takeover: the old window's attachment is detached (an attach request the user was typing into ends as answered), its slots and watches are dropped, and nothing else closes. A closed command channel
+The host tells the kernel which way the screen stands, and a client may not send either command (`Rejected`, as for `GetReady`). It queues `WindowGone` when it starts, since no window shows the chat yet, and `WindowOpened` when an `Open` takes the chat. While the kernel has heard `WindowGone` and no `WindowOpened` since, every request for the user is answered `Unavailable` at once; a kernel that was never told (an in-process client) counts the screen as shown. A `WindowOpened` that arrives while the screen is already shown is a takeover: the old window's attachment is detached (an attach request the user was typing into ends as answered), its slots and watches are dropped, and nothing else closes. A closed command channel
 instead ends the session after that same local cleanup; each child cleans up
 when its own channel closes.
 

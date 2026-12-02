@@ -165,6 +165,7 @@ pub struct Host {
     first: bool,
     peers: BTreeMap<u64, Peer>,
     window: Option<u64>,
+    screen: bool,
     restart: Option<u64>,
     restart_view: Option<(tokio::time::Instant, AgentEvent)>,
     live: bool,
@@ -187,6 +188,7 @@ impl Host {
             first: true,
             peers: BTreeMap::new(),
             window: None,
+            screen: false,
             restart: None,
             restart_view: None,
             live: false,
@@ -324,6 +326,7 @@ impl Host {
         if self.window == Some(id) {
             self.window = None;
             self.live = false;
+            self.screen = false;
             self.queued.push_back(ClientCommand::WindowGone);
         }
     }
@@ -460,8 +463,12 @@ impl Host {
         }
         if let Some(previous) = self.window.take() {
             self.send(previous, vec![ToClient::Taken]);
+            if !self.screen {
+                self.queued.push_back(ClientCommand::WindowGone);
+            }
         }
         self.window = Some(id);
+        self.screen = true;
         self.queued.push_back(ClientCommand::WindowOpened);
         self.live = false;
         if let Some(view) = self.startup() {
@@ -492,7 +499,6 @@ impl Host {
             return;
         }
         self.window = Some(id);
-        self.queued.push_back(ClientCommand::WindowOpened);
         drop(self.startup());
         self.open_with(id, vec![ToClient::OpenedLive]);
     }

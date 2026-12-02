@@ -124,6 +124,7 @@ async fn a_live_window_skips_the_history_and_never_takes_another_window() {
     assert_eq!(script.command().await, ClientCommand::Cancel);
     let (opening, _) = reopening(&script).await;
     assert_eq!(window.next::<ToClient>().await, ToClient::Taken);
+    assert_eq!(script.command().await, ClientCommand::WindowGone);
     let request = script.describe().await;
     script
         .snapshot(request, SessionView::default(), vec![])
@@ -1186,12 +1187,21 @@ async fn the_chat_hears_when_a_window_opens_goes_or_is_taken_over() {
     let mut live = script.hello().await;
     live.send(&ToHost::OpenLive).await;
     assert_eq!(live.next::<ToClient>().await, ToClient::OpenedLive);
-    assert_eq!(heard(&mut script).await, ClientCommand::WindowOpened);
+    live.send(&ToHost::Command(ClientCommand::Cancel)).await;
+    assert_eq!(script.command().await, ClientCommand::Cancel);
+    assert!(script.window.try_recv().is_err());
     drop(live);
     left(&mut script).await;
+    let mut live = script.hello().await;
+    live.send(&ToHost::OpenLive).await;
+    assert_eq!(live.next::<ToClient>().await, ToClient::OpenedLive);
     let mut links = Vec::new();
-    for _ in 0..2 {
+    for index in 0..2 {
         let (opening, _) = reopening(&script).await;
+        if index == 0 {
+            assert_eq!(live.next::<ToClient>().await, ToClient::Taken);
+            left(&mut script).await;
+        }
         assert_eq!(heard(&mut script).await, ClientCommand::WindowOpened);
         let request = script.describe().await;
         script
