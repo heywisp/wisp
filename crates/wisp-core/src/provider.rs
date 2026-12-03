@@ -564,6 +564,10 @@ pub trait Provider: Send + Sync {
 
     fn cache_prefix(&self, request: &Request<'_>) -> Option<String>;
 
+    fn fixed_cache_tokens(&self, _request: &Request<'_>) -> Option<u64> {
+        None
+    }
+
     fn betas(&self, _request: &Request<'_>) -> Vec<String> {
         Vec::new()
     }

@@ -170,6 +170,9 @@ impl Provider for Guarded {
     fn cache_prefix(&self, request: &Request<'_>) -> Option<String> {
         self.inner.cache_prefix(request)
     }
+    fn fixed_cache_tokens(&self, request: &Request<'_>) -> Option<u64> {
+        self.inner.fixed_cache_tokens(request)
+    }
     fn betas(&self, request: &Request<'_>) -> Vec<String> {
         self.inner.betas(request)
     }

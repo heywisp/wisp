@@ -40,11 +40,12 @@ impl ModelInfo {
         }
     }
 
-    pub fn rewrite_usd(&self, tokens: u64, ttl: CacheTtl) -> f64 {
+    pub fn rewrite_usd(&self, tokens: u64, resident: u64, ttl: CacheTtl) -> f64 {
         estimate_usd(
             self,
             &Usage {
                 cache_creation_input_tokens: tokens,
+                cache_read_input_tokens: resident,
                 ..Usage::default()
             },
             ttl,
@@ -318,7 +319,7 @@ mod tests {
         let info = model_info("gpt-6.1-sol").unwrap();
         for ttl in [CacheTtl::FiveMinutes, CacheTtl::OneHour] {
             assert_eq!(info.write_multiplier(ttl), 1.0);
-            assert_eq!(info.rewrite_usd(1000, ttl), 0.002);
+            assert_eq!(info.rewrite_usd(1000, 0, ttl), 0.002);
             assert_eq!(prefix_quote(info, 1000, ttl).1, 0.002);
         }
         assert_eq!(
@@ -644,6 +645,10 @@ mod tests {
     #[test]
     fn haiku_5_5_cache_reads_alone_can_cross_the_threshold() {
         let info = model_info("claude-haiku-5-5").unwrap();
+        close(
+            info.rewrite_usd(1, 100_000, CacheTtl::OneHour),
+            (0.50 * 2.0 + 100_000.0 * 0.05) / 1_000_000.0,
+        );
         let usage = haiku_usage(1, 100_000, 0, 0);
         close(
             estimate_usd(info, &usage, CacheTtl::OneHour),
