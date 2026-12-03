@@ -1,6 +1,8 @@
+use std::collections::BTreeSet;
+
+use wisp_plugin_api::manifest::KERNEL_CAPABILITIES;
 use wisp_protocol::log::LOG_SCHEMA_VERSION;
 use wisp_protocol::{Answer, QuestionEnd, RejectKind, WithdrawnBy};
-use wisp_tool_text::NO_USER;
 
 use super::*;
 use crate::session::{jsonl_line, parse_jsonl};
@@ -1073,13 +1075,42 @@ async fn a_root_without_user_input_hands_its_waiting_call_the_screen_report() {
     );
     let answer = finished_result(&events, "p");
     assert_eq!(answer.as_deref(), Some("Shown on the board, 380 × 560 px."));
-    let host = agent.toolbox.get("show_page").unwrap().tool().host();
-    let capabilities = host.snapshot().facts.capabilities;
-    assert!(!capabilities.iter().any(|c| c == NO_USER));
     assert!(
         !events
             .iter()
             .any(|e| matches!(e, AgentEvent::Rejected { .. }))
+    );
+
+    let toolbox_capabilities = agent.toolbox.capabilities();
+    let kernel_capabilities = |capabilities: Vec<String>| -> BTreeSet<_> {
+        capabilities
+            .into_iter()
+            .filter(|name| !toolbox_capabilities.contains(name))
+            .collect()
+    };
+    let host = agent
+        .toolbox
+        .get("show_page")
+        .unwrap()
+        .tool()
+        .host()
+        .clone();
+    assert_eq!(
+        kernel_capabilities(host.snapshot().facts.capabilities),
+        BTreeSet::new(),
+    );
+
+    let mut child = agent.with_parent(wisp_protocol::ParentLink {
+        session_id: "parent".to_owned(),
+        agent: AgentPath::root(),
+        depth: 1,
+        config: Default::default(),
+        todos: Vec::new(),
+    });
+    child.session.model = NEON.into();
+    assert_eq!(
+        kernel_capabilities(child.plugin_snapshot(&host).facts.capabilities),
+        BTreeSet::from(KERNEL_CAPABILITIES.map(str::to_owned)),
     );
 }
 
