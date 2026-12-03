@@ -83,14 +83,14 @@ wisp flow classify [--base REV] [--head REV] [--reviews FILE]
 
 ### The lane's order
 
-The merge lane works in a merge worktree and compiles nothing; GitHub's CI is the build and test gate, and its passing `pull_request` run of every workflow on the exact pushed head (`ci.yml`'s `ci-ok` and `title.yml`) is the pass `merge-reviewed.sh` waits for.
+The merge lane works in a merge worktree and compiles nothing; GitHub's CI is the build and test gate, and its passing `pull_request` run of every workflow on the exact pushed head (`ci.yml`'s `ci-ok` and `title.yml`) is the pass `merge-reviewed.sh` waits for. If the first CI attempt failed only because the macOS job was cancelled before it got a runner, the merge tool reruns CI once and still waits for all required checks to pass.
 
 1. Snapshot the coordinator's worktree as one commit on the record's base.
 2. `review-gate.sh mark <branch> <snapshot>`.
 3. Fetch, then replay only the marked commit onto freshly fetched `origin/main` with `git rebase --onto origin/main <marked parent> <marked>`; a stacked MR replays onto the pushed head ahead instead.
 4. Privacy and secret scans.
 5. One push, through the hook.
-6. `create-mr.sh`, then `merge-reviewed.sh` once CI has passed; `merge-stacked.sh` when it says the branch needs a restack.
+6. `create-mr.sh`, then `merge-reviewed.sh`, which waits for CI to pass; `merge-stacked.sh` when it says the branch needs a restack.
 
 A fix round, or a conflict resolution that changes the change, needs a new record (a new tree id) and a new mark.
 
