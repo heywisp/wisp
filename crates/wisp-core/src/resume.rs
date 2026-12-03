@@ -747,15 +747,6 @@ impl LaterOptions {
             RebuildReason::RequestOptionChange
         })
     }
-
-    pub(crate) fn rebuilds(&self, now: &Self) -> Vec<(&'static str, SettingValue, RebuildReason)> {
-        self.clone()
-            .beyond(now)
-            .values()
-            .into_iter()
-            .filter_map(|(name, value)| Some((name, value, Self::reason(name)?)))
-            .collect()
-    }
 }
 
 fn compaction_retry(step: Option<u32>, schema_version: u16) -> bool {

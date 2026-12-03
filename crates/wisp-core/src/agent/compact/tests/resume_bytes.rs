@@ -2900,7 +2900,7 @@ async fn a_carried_binding_record_binds_a_fresh_start_as_a_later_resume_does() {
     assert!(later.settings.binding_controls);
 }
 
-fn last_message_lines(body: &Value) -> Vec<String> {
+pub(super) fn last_message_lines(body: &Value) -> Vec<String> {
     body["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_array()
         .unwrap()

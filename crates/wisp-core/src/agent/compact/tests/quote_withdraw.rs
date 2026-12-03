@@ -1,11 +1,22 @@
 use wisp_protocol::settings::{
-    AppliedChange, Consequence, SettingChange, SettingTarget, SettingValue, SwitchTarget,
-    Withdrawal,
+    AppliedChange, Consequence, Layer, SettingChange, SettingTarget, SettingValue, SwitchTarget,
+    Withdrawal, site_path,
 };
-use wisp_protocol::{Effort, SessionConfig};
+use wisp_protocol::{CacheTtl, Effort, SessionConfig};
+
+use crate::agent::testing::flag;
+use crate::agent::tool_tests::settings_queue::Host;
+use crate::clock::StillClock;
+use crate::resume::LoggedSession;
+use crate::settings::Given;
+use crate::settings::host::StartLayers;
+use crate::test_guard::records;
+
+use super::background::extends;
 
 use super::marker::{assert_rebuilds, change, other_without_native};
 use super::quote::{describe, withdrawal};
+use super::resume_bytes::last_message_lines;
 use super::*;
 
 const SONNET: &str = "claude-sonnet-4-6";
@@ -28,13 +39,21 @@ async fn ask(live: &mut Live, request: u64, changes: Vec<SettingChange>) -> Agen
 }
 
 fn hanging() -> Arc<Fake> {
-    scripted(vec![
-        answer("Hello.", 1_000),
-        compaction(SUMMARY),
-        answer("Second.", 300),
-        Step::hang(),
-        answer("Fourth.", 400),
-    ])
+    hanging_with_cancellations(1)
+}
+
+fn hanging_with_cancellations(cancellations: usize) -> Arc<Fake> {
+    scripted(
+        [
+            answer("Hello.", 1_000),
+            compaction(SUMMARY),
+            answer("Second.", 300),
+        ]
+        .into_iter()
+        .chain((0..cancellations).map(|_| Step::hang()))
+        .chain([answer("Fourth.", 400)])
+        .collect(),
+    )
 }
 
 fn on_sonnet(store: &MemoryStore, provider: &Arc<Fake>, config: &str) -> Agent {
@@ -55,8 +74,8 @@ async fn compacted_with_a_turn(live: &mut Live) {
     assert!(completed(&live.turn("u2", "second").await));
 }
 
-async fn start_third(live: &mut Live) {
-    live.send(send("u3", "third")).await;
+async fn start_switch(live: &mut Live, id: &str, message: &str) {
+    live.send(send(id, message)).await;
     live.until(|e| {
         matches!(
             e,
@@ -69,7 +88,7 @@ async fn start_third(live: &mut Live) {
     .await;
 }
 
-async fn cancel_third(live: &mut Live) -> AgentEvent {
+async fn cancel_switch(live: &mut Live) -> AgentEvent {
     live.send(ClientCommand::Cancel).await;
     live.until(|e| matches!(e, AgentEvent::TurnEnded { .. }))
         .await;
@@ -91,7 +110,7 @@ fn text(value: &str) -> Option<SettingValue> {
 fn logged_withdrawal(store: &MemoryStore) -> LogEvent {
     log_events(store)
         .into_iter()
-        .find(|e| {
+        .rfind(|e| {
             matches!(
                 e,
                 LogEvent::SettingsChanged {
@@ -111,8 +130,8 @@ async fn a_withdrawal_puts_back_an_effort_the_old_model_cant_take_and_restates_t
     let mut live = Live::start(on_sonnet(&store, &provider, config));
     compacted_with_a_turn(&mut live).await;
     change_model(&mut live, 3, "claude-opus-5-5", Some(Effort::Xhigh)).await;
-    start_third(&mut live).await;
-    let withdrawn = cancel_third(&mut live).await;
+    start_switch(&mut live, "u3", "third").await;
+    let withdrawn = cancel_switch(&mut live).await;
     let snapshot = describe_rows(&mut live, 4).await;
     let (agent, _) = live.close().await;
     let AgentEvent::SettingsChanged {
@@ -220,8 +239,8 @@ async fn a_withdrawal_keeps_a_pending_effort_the_old_model_takes_and_reports_its
     let mut live = Live::start(on_sonnet(&store, &provider, config));
     compacted_with_a_turn(&mut live).await;
     change(&mut live, 3, Some("other"), Some(Effort::Low)).await;
-    start_third(&mut live).await;
-    let withdrawn = cancel_third(&mut live).await;
+    start_switch(&mut live, "u3", "third").await;
+    let withdrawn = cancel_switch(&mut live).await;
     assert!(completed(&live.turn("u4", "fourth").await));
     let (agent, _) = live.close().await;
     let AgentEvent::SettingsChanged {
@@ -254,11 +273,12 @@ async fn a_withdrawal_keeps_a_pending_effort_the_old_model_takes_and_reports_its
 }
 
 #[tokio::test]
-async fn a_withdrawal_carries_every_pending_request_option_that_rebuilds() {
+async fn a_withdrawal_carries_every_pending_request_option() {
     let store = MemoryStore::default();
     let provider = hanging();
-    let agent = other_without_native(&store, &provider);
+    let agent = other_without_native(&store, &provider).with_clock(Arc::new(StillClock));
     let options = agent.request_options();
+    let message_time = agent.session.message_time.as_str();
     let mut live = Live::start(agent);
     compacted_with_a_turn(&mut live).await;
     change(&mut live, 3, Some("other"), None).await;
@@ -269,6 +289,7 @@ async fn a_withdrawal_carries_every_pending_request_option_that_rebuilds() {
         vec![
             set("cache_ttl", SettingValue::Text("5m".into())),
             set("debug_cache", SettingValue::Bool(!options.debug_cache)),
+            set("time", SettingValue::Text(message_time.into())),
             set(
                 "refusal_fallback",
                 SettingValue::Bool(!options.refusal_fallback),
@@ -276,8 +297,8 @@ async fn a_withdrawal_carries_every_pending_request_option_that_rebuilds() {
         ],
     )
     .await;
-    start_third(&mut live).await;
-    let withdrawn = cancel_third(&mut live).await;
+    start_switch(&mut live, "u3", "third").await;
+    let withdrawn = cancel_switch(&mut live).await;
     let (agent, _) = live.close().await;
     let AgentEvent::SettingsChanged {
         cache,
@@ -303,20 +324,223 @@ async fn a_withdrawal_carries_every_pending_request_option_that_rebuilds() {
             "debug_cache",
             Some(SettingValue::Bool(!options.debug_cache)),
         ),
+        (
+            "refusal_fallback",
+            Some(SettingValue::Bool(!options.refusal_fallback)),
+        ),
     ];
     assert_eq!(named(changes), expected);
+    assert_eq!(changes[4].cache, Some(CacheEffect::Kept));
+    assert_eq!(changes[4].layer, Layer::Session);
     let LogEvent::SettingsChanged {
-        changes: logged, ..
+        changes: logged,
+        cache: logged_cache,
+        ..
     } = logged_withdrawal(&store)
     else {
         unreachable!()
     };
+    assert_eq!(&logged_cache, cache);
+    assert_eq!(logged[4].layer, Layer::Session);
     let logged: Vec<_> = logged
         .iter()
         .map(|c| (c.target.known().unwrap().spec().name, c.value.clone()))
         .collect();
     assert_eq!(logged, expected);
     assert_rebuilds(&store, &agent);
+    let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
+    let mut live = Live::start(resumed);
+    assert!(completed(&live.turn("u4", "fourth").await));
+    live.close().await;
+    let before = provider.body(2);
+    let after = provider.body(4);
+    extends(&provider, 2, 4);
+    assert_eq!(before["fallbacks"].is_string(), options.refusal_fallback);
+    assert_eq!(after["fallbacks"].is_string(), !options.refusal_fallback);
+
+    let mut legacy = records(&store);
+    for record in &mut legacy {
+        if let LogEvent::SettingsChanged {
+            changes,
+            withdrawn: Some(_),
+            ..
+        } = &mut record.event
+        {
+            changes.retain(|c| c.target.known().unwrap().spec().name != "refusal_fallback");
+        }
+    }
+    let legacy = LoggedSession::read(&legacy).unwrap();
+    assert_eq!(legacy.later.cache_ttl, Some(CacheTtl::FiveMinutes));
+    assert_eq!(legacy.later.debug_cache, Some(!options.debug_cache));
+    assert_eq!(legacy.later.refusal_fallback, None);
+}
+
+fn resume_withdrawal(
+    store: &MemoryStore,
+    provider: &Arc<Fake>,
+    flags: Vec<Given>,
+) -> (MemoryStore, Agent) {
+    let records = records(store);
+    let (store, log) = continued(&records);
+    let agent = other_without_native(&store, provider)
+        .with_clock(Arc::new(StillClock))
+        .with_start_layers(StartLayers {
+            flags,
+            ..Default::default()
+        })
+        .with_log(log, log_context())
+        .resume(&records, 0)
+        .unwrap();
+    (store, agent)
+}
+
+fn assert_withdrawn_time(store: &MemoryStore, layer: Layer, session_time: Option<&str>) {
+    let LogEvent::SettingsChanged { changes, .. } = logged_withdrawal(store) else {
+        unreachable!()
+    };
+    let time = changes
+        .iter()
+        .find(|c| c.target.known().unwrap().spec().name == "time")
+        .unwrap();
+    assert_eq!(time.layer, layer);
+    assert_eq!(time.value, text("off"));
+
+    let folded = LoggedSession::read(&records(store)).unwrap();
+    assert_eq!(
+        folded
+            .session_values
+            .iter()
+            .find(|v| v.target.spec().name == "time")
+            .and_then(|v| v.value.clone()),
+        session_time.and_then(text),
+    );
+}
+
+async fn check_withdrawn_time(layer: Layer) {
+    let store = MemoryStore::default();
+    let from_flag = layer == Layer::Flag;
+    let provider = hanging_with_cancellations(if from_flag { 2 } else { 1 });
+    let agent = other_without_native(&store, &provider).with_clock(Arc::new(StillClock));
+    let mut live = Live::start(agent);
+    if from_flag {
+        ask(
+            &mut live,
+            1,
+            vec![SettingChange::named("time", SettingValue::Text("utc".into())).unwrap()],
+        )
+        .await;
+    }
+    compacted_with_a_turn(&mut live).await;
+    live.close().await;
+
+    let flags = from_flag.then(|| flag("time", "off")).into_iter().collect();
+    let (store, agent) = resume_withdrawal(&store, &provider, flags);
+    let host = Host::new(false);
+    host.open();
+    let mut live = Live::start(agent.with_settings_host(host));
+    change(&mut live, 3, Some("other"), None).await;
+    if layer == Layer::Config {
+        live.send(ClientCommand::ChangeSettings {
+            request: RequestId(4),
+            changes: vec![SettingChange {
+                target: SettingTarget::Path(site_path("time").unwrap()),
+                value: text("off"),
+            }],
+            save: true,
+        })
+        .await;
+        assert!(matches!(
+            live.until(|e| settled(e, 4)).await,
+            AgentEvent::SettingsChanged { .. }
+        ));
+    }
+    start_switch(&mut live, "u3", "third").await;
+    cancel_switch(&mut live).await;
+    live.close().await;
+    assert_withdrawn_time(&store, layer, from_flag.then_some("utc"));
+
+    let store = if from_flag {
+        let (store, agent) = resume_withdrawal(&store, &provider, Vec::new());
+        let mut live = Live::start(agent);
+        change(&mut live, 5, Some("other"), None).await;
+        start_switch(&mut live, "u4", "fourth").await;
+        cancel_switch(&mut live).await;
+        live.close().await;
+        assert_withdrawn_time(&store, Layer::Default, Some("utc"));
+        store
+    } else {
+        store
+    };
+    let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
+    let mut live = Live::start(resumed);
+    assert!(completed(&live.turn("u5", "after cancellation").await));
+    live.close().await;
+    let after = if from_flag { 5 } else { 4 };
+    extends(&provider, 2, after);
+    assert!(
+        last_message_lines(&provider.body(2))
+            .iter()
+            .any(|line| line == "Sent:")
+    );
+    assert!(
+        !last_message_lines(&provider.body(after))
+            .iter()
+            .any(|line| line == "Sent:")
+    );
+}
+
+#[tokio::test]
+async fn a_withdrawal_preserves_a_pending_resume_flag_without_promoting_it_to_session() {
+    Box::pin(check_withdrawn_time(Layer::Flag)).await;
+}
+
+#[tokio::test]
+async fn a_withdrawal_preserves_a_pending_saved_path_without_promoting_it_to_session() {
+    Box::pin(check_withdrawn_time(Layer::Config)).await;
+}
+
+#[tokio::test]
+async fn a_withdrawal_preserves_a_pending_ttl_that_matches_the_keep_warm_hold() {
+    let store = MemoryStore::default();
+    let provider = hanging();
+    provider.knobs(|k| k.keeps_warm = Some(true));
+    let mut agent = other_without_native(&store, &provider).with_clock(Arc::new(StillClock));
+    agent.session.cache_ttl = CacheTtl::FiveMinutes;
+    let (mut agent, _) = crate::agents::attach_test_tree(agent, true);
+    assert!(agent.agents.marked());
+    agent.hold_warm_ttl();
+    assert_eq!(agent.session.cache_ttl, CacheTtl::OneHour);
+    assert_eq!(agent.cache_ttl_setting(), CacheTtl::FiveMinutes);
+    let mut live = Live::start(agent);
+    compacted_with_a_turn(&mut live).await;
+    change(&mut live, 3, Some("other"), None).await;
+    ask(
+        &mut live,
+        4,
+        vec![SettingChange::named("cache_ttl", SettingValue::Text("1h".into())).unwrap()],
+    )
+    .await;
+    start_switch(&mut live, "u3", "third").await;
+    let withdrawn = cancel_switch(&mut live).await;
+    live.close().await;
+
+    let AgentEvent::SettingsChanged { cache, changes, .. } = withdrawn else {
+        panic!("{withdrawn:?}");
+    };
+    assert_eq!(cache, CacheEffect::Kept);
+    let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
+    assert!(!resumed.agents.marked());
+    let mut live = Live::start(resumed);
+    assert!(completed(&live.turn("u4", "fourth").await));
+    live.close().await;
+    extends(&provider, 2, 4);
+    assert_eq!(provider.body(4)["cache_control"]["ttl"], "1h");
+    let ttl = changes
+        .iter()
+        .find(|c| c.target.spec().name == "cache_ttl")
+        .unwrap();
+    assert_eq!(ttl.value, text("1h"));
+    assert_eq!(ttl.cache, Some(CacheEffect::Kept));
 }
 
 #[tokio::test]
@@ -326,9 +550,9 @@ async fn a_switch_accepted_while_the_compaction_runs_is_withdrawn_too() {
     let mut live = Live::start(other_without_native(&store, &provider));
     compacted_with_a_turn(&mut live).await;
     change(&mut live, 3, Some("other"), None).await;
-    start_third(&mut live).await;
+    start_switch(&mut live, "u3", "third").await;
     change_model(&mut live, 4, "claude-sonnet-5-5", None).await;
-    let withdrawn = cancel_third(&mut live).await;
+    let withdrawn = cancel_switch(&mut live).await;
     assert!(completed(&live.turn("u4", "fourth").await));
     let (agent, _) = live.close().await;
     assert!(matches!(
@@ -354,8 +578,8 @@ async fn a_withdrawal_logs_the_tools_of_the_pair_it_returns_to() {
     let mut live = Live::start(agent);
     compacted_with_a_turn(&mut live).await;
     change(&mut live, 3, Some("other"), None).await;
-    start_third(&mut live).await;
-    cancel_third(&mut live).await;
+    start_switch(&mut live, "u3", "third").await;
+    cancel_switch(&mut live).await;
     let (agent, _) = live.close().await;
     let digests: Vec<Option<String>> = pick!(
         log_events(&store),

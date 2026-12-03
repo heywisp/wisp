@@ -2039,15 +2039,6 @@ fn legacy_mixed_compaction_without_a_split_is_not_assumed_plan_covered() {
     assert_eq!(plan_split(&records), None);
 }
 
-#[test]
-fn rebuilds_leaves_out_a_stored_value_equal_to_now() {
-    let off = LaterOptions {
-        debug_cache: Some(false),
-        ..LaterOptions::default()
-    };
-    assert!(off.rebuilds(&off).is_empty());
-}
-
 mod fixture_logs;
 mod record_types;
 

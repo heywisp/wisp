@@ -224,7 +224,7 @@ async fn a_value_set_back_before_the_turn_leaves_nothing_pending() {
     let provider = scripted(vec![done("one"), done("two")]);
     let mut tree = None;
     let mut live = Live::with(provider.clone(), None, |agent| {
-        let (agent, attached) = crate::agents::attach_test_tree(agent);
+        let (agent, attached) = crate::agents::attach_test_tree(agent, false);
         tree = Some(attached);
         agent
     });

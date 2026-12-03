@@ -239,14 +239,35 @@ impl Agent {
         }
     }
 
-    pub(in crate::agent) fn pending_option_values(
-        &self,
-    ) -> Vec<(&'static str, SettingValue, RebuildReason)> {
+    fn setting_options(&self) -> LaterOptions {
+        LaterOptions {
+            cache_ttl: Some(self.cache_ttl_setting()),
+            ..self.now_options()
+        }
+    }
+
+    pub(super) fn pending_option_values(&self) -> Vec<(&'static str, SettingValue, CacheEffect)> {
         self.settings
             .kernel
             .later
             .options
-            .rebuilds(&self.now_options())
+            .clone()
+            .beyond(&self.setting_options())
+            .values()
+            .into_iter()
+            .map(|(name, value)| {
+                let effect = match name {
+                    names::CACHE_TTL
+                        if text(Some(&value)) == Some(self.session.cache_ttl.as_str()) =>
+                    {
+                        CacheEffect::Kept
+                    }
+                    _ => LaterOptions::reason(name)
+                        .map_or(CacheEffect::Kept, |reason| CacheEffect::Rebuilt { reason }),
+                };
+                (name, value, effect)
+            })
+            .collect()
     }
 
     pub(in crate::agent) fn next_auto_compact(&self) -> bool {
@@ -343,8 +364,10 @@ impl Agent {
     pub(in crate::agent) fn pending_option(&self) -> Option<RebuildReason> {
         self.pending_option_values()
             .into_iter()
-            .next()
-            .map(|(.., reason)| reason)
+            .find_map(|(.., effect)| match effect {
+                CacheEffect::Rebuilt { reason } => Some(reason),
+                _ => None,
+            })
     }
 
     pub(in crate::agent) fn current_at(&self, place: &Place) -> Current {
@@ -449,18 +472,19 @@ impl Agent {
 
     fn apply_next_turn(&mut self, name: &str) -> Option<Effect> {
         let value = self.global(name);
-        let now = self.now_options();
         let mut later = self.settings.kernel.later.options.clone();
         if !later.set(name, value.as_ref()) {
             return None;
         }
-        let later = later.beyond(&LaterOptions {
-            cache_ttl: Some(self.cache_ttl_setting()),
-            ..now.clone()
-        });
-        let reason = later.rebuilds(&now).into_iter().find(|(n, ..)| *n == name);
-        self.settings.kernel.later.options = later;
-        Some(Effect::rebuilt_if(reason.map(|(.., reason)| reason)))
+        self.settings.kernel.later.options = later.beyond(&self.setting_options());
+        let reason = self
+            .pending_option_values()
+            .into_iter()
+            .find_map(|(pending, _, effect)| match effect {
+                CacheEffect::Rebuilt { reason } if pending == name => Some(reason),
+                _ => None,
+            });
+        Some(Effect::rebuilt_if(reason))
     }
 
     pub(in crate::agent) fn apply_kernel(
