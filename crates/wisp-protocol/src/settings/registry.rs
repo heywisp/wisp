@@ -125,6 +125,16 @@ pub const CACHE_KEPT: &str = cache_kept!("", "");
 pub const CACHE_KEPT_EFFORT: &str = cache_kept!("", " if the gateway passes per-message effort on");
 pub const CACHE_KEPT_TOOLS: &str = cache_kept!("", " if passed on");
 
+pub const HELD_BY_KEEP_WARM: &str = "1h while keep-warm is on";
+
+macro_rules! may_rebuild {
+    ($prefix:literal) => {
+        concat!($prefix, "may rebuild the cache")
+    };
+}
+
+pub const MAY_REBUILD: &str = may_rebuild!("");
+
 macro_rules! new_chats {
     ($suffix:literal) => {
         concat!("new chats", $suffix)
@@ -139,7 +149,7 @@ impl Applies {
             Self::Now => "now",
             Self::NextTurnKept => cache_kept!("next turn \u{b7} ", ""),
             Self::NextTurnRebuild => "next turn \u{b7} cache rebuild",
-            Self::NextTurnMayRebuild => "next turn \u{b7} may rebuild the cache",
+            Self::NextTurnMayRebuild => may_rebuild!("next turn \u{b7} "),
             Self::NextTurnEffort => {
                 cache_kept!(
                     "next turn \u{b7} ",

@@ -169,7 +169,7 @@ impl Agent {
             endpoint: self.endpoint_name().to_owned(),
             model: self.session.model.clone(),
             effort: self.session.effort,
-            cache_ttl: self.session.cache_ttl,
+            cache_ttl: self.cache_ttl_in_use(),
             next: self.next_turn(),
             endpoints: self.settings.layers.endpoints.clone(),
         }
@@ -177,7 +177,7 @@ impl Agent {
 
     pub fn next_turn(&self) -> Option<NextTurn> {
         let pending = self.pending_settings();
-        let cache_ttl = self.next_cache_ttl();
+        let cache_ttl = self.next_cache_ttl_moves();
         if pending.is_none() && cache_ttl.is_none() {
             return None;
         }

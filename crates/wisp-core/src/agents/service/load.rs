@@ -15,6 +15,7 @@ use wisp_protocol::{
 
 use super::{
     AgentsService, CHILD_COMMANDS, Entry, Place, TreeSetup, brief, checklist_of, inherited_tools,
+    warm_mark,
 };
 use crate::agent::{Agent, MailSender};
 use crate::agents::endpoints::{EndpointView, ExactAccount, LoggedKind};
@@ -995,7 +996,8 @@ impl AgentsService {
             entry.processes = child.processes();
             entry.leave = Some(child.leave_sender());
             entry.context = ContextFill::of(&child.context_now());
-            entry.warm = self.warm_at_start(entry.config.keep_warm && child.keeps_warm(), true);
+            entry.warm =
+                self.warm_at_start(warm_mark(entry.config.keep_warm, child.keeps_warm()), true);
             entry.preset_change = preset_changes
                 .iter()
                 .find(|c| c.agents.contains(&path))

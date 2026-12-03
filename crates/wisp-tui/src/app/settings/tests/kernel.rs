@@ -456,55 +456,69 @@ fn a_screen_reset_says_the_saved_value_is_gone_and_what_now_wins() {
 
 #[test]
 fn a_cache_lifetime_change_is_priced_at_its_own_lifetime_and_follows_at_the_next_turn() {
-    let mut f = facts(Endpoint::Official, CacheTtl::OneHour);
-    let mut t = Tracker::new(&f);
-    warm(&mut t, &f);
-    t.asked_settings(RequestId(1), None, None, None);
-    let change = applied(
-        "cache_ttl",
-        Some(SettingValue::Text("5m".into())),
-        When::NextTurn,
-        Some(ttl_rebuild()),
-    );
-    let before = t.rebuild(&f, "claude-opus-5-5", Scope::UpTo, s(2));
-    let all = notes(t.apply(
-        &answer(RequestId(1), vec![change], ttl_rebuild()),
-        &f,
-        s(2),
-        UNI,
-    ));
-    let after = t.rebuild(&f, "claude-opus-5-5", Scope::UpTo, s(2));
-    assert_ne!(before, after);
-    assert_eq!(all.len(), 1);
-    assert!(
-        all[0].starts_with("Cache lifetime \u{2192} 5m \u{b7} next turn \u{b7} cache rebuild"),
-        "{all:?}"
-    );
-    assert!(all[0].contains(&after.line(UNI)), "{all:?}");
-    assert_eq!(t.cache_ttl(), CacheTtl::OneHour);
-    assert!(!t.show(&mut f));
-    assert_eq!(f.cache_ttl, CacheTtl::OneHour);
-    t.apply(&started(), &f, s(3), UNI);
-    assert_eq!(t.cache_ttl(), CacheTtl::FiveMinutes);
-    assert!(t.show(&mut f));
-    assert_eq!(f.cache_ttl, CacheTtl::FiveMinutes);
-    assert!((f.write_multipliers.tail - 1.25).abs() < f64::EPSILON);
-    t.asked_settings(RequestId(2), None, None, None);
-    let reset = applied("cache_ttl", None, When::NextTurn, Some(ttl_rebuild()));
-    let all = notes(t.apply(
-        &answer(RequestId(2), vec![reset], ttl_rebuild()),
-        &f,
-        s(4),
-        UNI,
-    ));
-    assert!(
-        all[0].starts_with("Cache lifetime reset \u{b7} next turn"),
-        "{all:?}"
-    );
-    t.apply(&started(), &f, s(5), UNI);
-    t.show(&mut f);
-    assert_eq!(f.cache_ttl, CacheTtl::OneHour);
-    assert!((f.write_multipliers.tail - 2.0).abs() < f64::EPSILON);
+    for cache in [ttl_rebuild(), CacheEffect::Kept] {
+        let mut f = facts(Endpoint::Official, CacheTtl::OneHour);
+        let mut t = Tracker::new(&f);
+        warm(&mut t, &f);
+        t.asked_settings(RequestId(1), None, None, None);
+        let change = applied(
+            "cache_ttl",
+            Some(SettingValue::Text("5m".into())),
+            When::NextTurn,
+            Some(cache.clone()),
+        );
+        let before = t.rebuild(&f, "claude-opus-5-5", Scope::UpTo, s(2));
+        let all = notes(t.apply(
+            &answer(RequestId(1), vec![change], cache.clone()),
+            &f,
+            s(2),
+            UNI,
+        ));
+        let after = t.rebuild(&f, "claude-opus-5-5", Scope::UpTo, s(2));
+        if cache == CacheEffect::Kept {
+            assert_eq!(before, after);
+            assert_eq!(
+                all,
+                ["Cache lifetime \u{2192} 5m \u{b7} next turn \u{b7} cache kept"]
+            );
+            t.apply(&started(), &f, s(3), UNI);
+            assert_eq!(t.cache_ttl(), CacheTtl::OneHour);
+            assert!(!t.show(&mut f));
+            assert_eq!(f.cache_ttl, CacheTtl::OneHour);
+            continue;
+        }
+        assert_ne!(before, after);
+        assert_eq!(all.len(), 1);
+        assert!(
+            all[0].starts_with("Cache lifetime \u{2192} 5m \u{b7} next turn \u{b7} cache rebuild"),
+            "{all:?}"
+        );
+        assert!(all[0].contains(&after.line(UNI)), "{all:?}");
+        assert_eq!(t.cache_ttl(), CacheTtl::OneHour);
+        assert!(!t.show(&mut f));
+        assert_eq!(f.cache_ttl, CacheTtl::OneHour);
+        t.apply(&started(), &f, s(3), UNI);
+        assert_eq!(t.cache_ttl(), CacheTtl::FiveMinutes);
+        assert!(t.show(&mut f));
+        assert_eq!(f.cache_ttl, CacheTtl::FiveMinutes);
+        assert!((f.write_multipliers.tail - 1.25).abs() < f64::EPSILON);
+        t.asked_settings(RequestId(2), None, None, None);
+        let reset = applied("cache_ttl", None, When::NextTurn, Some(ttl_rebuild()));
+        let all = notes(t.apply(
+            &answer(RequestId(2), vec![reset], ttl_rebuild()),
+            &f,
+            s(4),
+            UNI,
+        ));
+        assert!(
+            all[0].starts_with("Cache lifetime reset \u{b7} next turn"),
+            "{all:?}"
+        );
+        t.apply(&started(), &f, s(5), UNI);
+        t.show(&mut f);
+        assert_eq!(f.cache_ttl, CacheTtl::OneHour);
+        assert!((f.write_multipliers.tail - 2.0).abs() < f64::EPSILON);
+    }
 }
 
 #[test]

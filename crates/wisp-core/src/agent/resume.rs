@@ -17,8 +17,8 @@ use wisp_protocol::log::{
 };
 use wisp_protocol::subscription_auth::{Followed, Stayed};
 use wisp_protocol::{
-    AgentEvent, CacheTtl, ContentBlock, ErrorKind, HoldReason, InputId, InstructionsSource,
-    Message, Role, TurnOutcome,
+    AgentEvent, ContentBlock, ErrorKind, HoldReason, InputId, InstructionsSource, Message, Role,
+    TurnOutcome,
 };
 use wisp_protocol::{InstructionsSummary, format_usd, marked_amount};
 
@@ -1529,14 +1529,9 @@ impl Agent {
             && now.duration_since(sent) < self.provider().cache_life(step.ttl)
     }
 
-    fn startup_next_cache_ttl(&self) -> CacheTtl {
-        let ttl = self.next_cache_ttl().unwrap_or(self.session.cache_ttl);
-        self.startup_cache_ttl(ttl)
-    }
-
     pub(super) fn rewrite_usd(&self, tokens: u64) -> Option<f64> {
         let pair = self.next_pair();
-        let ttl = self.startup_next_cache_ttl();
+        let ttl = self.next_cache_ttl_in_use();
         let info = self.priced_rates(pair.endpoint, &pair.model)?;
         Some(info.rewrite_usd(tokens, ttl))
     }
@@ -1566,7 +1561,7 @@ impl Agent {
         };
         let cold_reason = if !self.warm(logged, now, notes) {
             Some("cache has likely expired")
-        } else if self.keeps_warm() && self.cache_ttl_lengthens(self.startup_next_cache_ttl()) {
+        } else if self.keeps_warm() && self.cache_ttl_lengthens(self.next_cache_ttl_in_use()) {
             Some(CACHE_LIFETIME_CHANGED)
         } else {
             None

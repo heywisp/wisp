@@ -59,6 +59,12 @@ pub struct TreeSetup {
     pub unusable: Vec<wisp_protocol::subscription_auth::Unusable>,
 }
 
+impl TreeSetup {
+    pub fn start_cache_ttl(&self, keeps_warm: bool, setting: CacheTtl) -> CacheTtl {
+        warm_ttl(warm_mark(self.keep_warm_main, keeps_warm), setting)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub session_id: String,
@@ -860,7 +866,7 @@ impl AgentsService {
 
     fn register_root(&self, agent: &Agent) {
         let caller = agent.caller();
-        let marked = marks_main(self.shared.keep_warm_main, agent);
+        let marked = warm_mark(self.shared.keep_warm_main, agent.keeps_warm());
         let entry = Entry {
             brief_owner: Some(agent.brief_owner()),
             processes: agent.processes(),
@@ -1129,7 +1135,7 @@ impl AgentsService {
         } else {
             Vec::new()
         };
-        let keep_warm = request.keep_warm && target.keeps_warm();
+        let keep_warm = warm_mark(request.keep_warm, target.keeps_warm());
         let cache_ttl = warm_ttl(
             keep_warm,
             preset
@@ -2937,8 +2943,8 @@ pub(crate) fn warm_ttl(marked: bool, otherwise: CacheTtl) -> CacheTtl {
     if marked { CacheTtl::OneHour } else { otherwise }
 }
 
-pub(crate) fn marks_main(keep_warm_main: bool, agent: &Agent) -> bool {
-    keep_warm_main && agent.keeps_warm()
+pub(crate) fn warm_mark(requested: bool, keeps_warm: bool) -> bool {
+    requested && keeps_warm
 }
 
 pub fn start_root(

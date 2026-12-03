@@ -617,7 +617,7 @@ pub fn rebuild_why(reason: &RebuildReason) -> String {
     }
 }
 
-pub const MAY_REBUILD: &str = "may rebuild the cache";
+pub use wisp_protocol::settings::MAY_REBUILD;
 
 pub fn cache_rebuilt(reason: &RebuildReason) -> String {
     match reason {
@@ -836,7 +836,7 @@ pub fn effort_rebuilds(model: &str, cost: &str) -> String {
 
 pub fn gateway_unproven(cost: &str) -> String {
     format!(
-        "This gateway hasn't shown it passes per-message effort on, so a change may rebuild the cache ({cost}). {USE_EFFORT}"
+        "This gateway hasn't shown it passes per-message effort on, so a change {MAY_REBUILD} ({cost}). {USE_EFFORT}"
     )
 }
 

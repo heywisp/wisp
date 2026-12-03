@@ -66,6 +66,12 @@ pub(crate) fn flag(name: &str, value: &str) -> crate::settings::Given {
     }
 }
 
+pub(crate) fn writable_settings_host() -> Arc<dyn crate::settings::host::SettingsHost> {
+    let host = super::tool_tests::settings_queue::Host::new(false);
+    host.open();
+    host
+}
+
 pub(super) fn todo_item(text: &str, status: TodoStatus) -> TodoItem {
     TodoItem {
         text: text.to_owned(),

@@ -16,7 +16,7 @@ use wisp_protocol::{
 use super::retry::{backoff, is_busy};
 use super::side::{Landed, Replies, kind_name};
 use super::{Agent, Spend, emit};
-use crate::agents::{marks_main, warm_ttl};
+use crate::agents::{warm_mark, warm_ttl};
 use crate::lanes::{Lanes, Pass};
 use crate::provider::{ProviderError, Request, RequestOptions};
 
@@ -144,8 +144,27 @@ impl Agent {
         self
     }
 
-    pub fn startup_cache_ttl(&self, otherwise: CacheTtl) -> CacheTtl {
-        warm_ttl(marks_main(self.keep_warm.main_at_start, self), otherwise)
+    pub(super) fn held_cache_ttl(&self, setting: CacheTtl) -> CacheTtl {
+        warm_ttl(
+            self.agents.marked() || warm_mark(self.keep_warm.main_at_start, self.keeps_warm()),
+            setting,
+        )
+    }
+
+    pub fn cache_ttl_in_use(&self) -> CacheTtl {
+        self.held_cache_ttl(self.cache_ttl_setting())
+    }
+
+    pub(super) fn next_cache_ttl_in_use(&self) -> CacheTtl {
+        self.held_cache_ttl(
+            self.next_cache_ttl()
+                .unwrap_or_else(|| self.cache_ttl_setting()),
+        )
+    }
+
+    pub(super) fn next_cache_ttl_moves(&self) -> Option<CacheTtl> {
+        let next = self.next_cache_ttl_in_use();
+        (next != self.cache_ttl_in_use()).then_some(next)
     }
 
     #[cfg(test)]

@@ -3,14 +3,15 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use wisp_plugin_api::config::AccountRow;
 use wisp_protocol::settings::{
-    AppliedChange, Applies, By, Chat, Dynamic, FileState, Form, Kind, LoggedChange, ModelEntry,
-    Overridden, OverrideScope, Owner, Place, Remembered, ResolvedSetting, Saved, SavedValue,
-    Secrecy, SettingChange, SettingSpec, SettingTarget, SettingValue, SettingsSnapshot, Site,
-    SitePath, SnapshotContext, SwitchTarget, Target, When, names, offered, offers,
+    AppliedChange, Applies, By, Chat, Dynamic, FileState, Form, HELD_BY_KEEP_WARM, Kind,
+    LoggedChange, ModelEntry, Overridden, OverrideScope, Owner, Place, Remembered, ResolvedSetting,
+    Saved, SavedValue, Secrecy, SettingChange, SettingSpec, SettingTarget, SettingValue,
+    SettingsSnapshot, Site, SitePath, SnapshotContext, SwitchTarget, Target, When, names, offered,
+    offers,
 };
 use wisp_protocol::subscription_auth::Way;
 use wisp_protocol::{
-    AgentEvent, CacheEffect, Effort, PluginEntry, RequestId, SearchForm, shown_model,
+    AgentEvent, CacheEffect, CacheTtl, Effort, PluginEntry, RequestId, SearchForm, shown_model,
 };
 
 use super::Pending;
@@ -26,7 +27,7 @@ use crate::plugin::host::accounts::{self, AccountsView};
 use crate::plugin::host::{CallView, MENUS_PLUGIN};
 use crate::settings::host::{SavedFile, SavedRead};
 use crate::settings::{
-    Current, EndpointRow, Given, Layer, Layers, START_ORIGIN, resolve_one, snapshot_rows,
+    Current, EndpointRow, Given, Layer, Layers, START_ORIGIN, resolve_one, snapshot_rows, text,
 };
 
 const SESSION_ORIGIN: &str = "session";
@@ -1040,6 +1041,7 @@ impl Agent {
                     (effect.when, effect.cache)
                 }
             };
+            let overridden = self.overridden(choice, saved.is_some());
             let change = AppliedChange {
                 target: choice.applied_target(),
                 value: choice.value.clone(),
@@ -1047,8 +1049,6 @@ impl Agent {
                 when,
                 cache,
                 consequence: moved,
-                overridden: self.overridden(choice, saved.is_some()),
-                saved,
                 warnings: if choice.spec.settles_on_save() {
                     self.background_point_note(&choice.place)
                         .into_iter()
@@ -1057,8 +1057,11 @@ impl Agent {
                     let mut notes = self.unknown_sections(choice.spec, choice.value.as_ref());
                     notes.extend(self.add_back_notes(choice));
                     notes.extend(self.stays_note(choice));
+                    notes.extend(self.held_note(choice, overridden.is_some()));
                     notes
                 },
+                overridden,
+                saved,
             };
             let resolved = match (&choice.value, choice.class) {
                 (None, Class::Pair | Class::Kernel) => self.resolved_at(choice.spec, &choice.place),
@@ -1552,6 +1555,14 @@ impl Agent {
             tool.unavailable = why.why().map(str::to_owned);
         }
         plugins
+    }
+
+    fn held_note(&self, choice: &Choice, beaten: bool) -> Option<String> {
+        if beaten || choice.spec.name != names::CACHE_TTL {
+            return None;
+        }
+        let ttl = text(choice.value.as_ref())?.parse::<CacheTtl>().ok()?;
+        (self.held_cache_ttl(ttl) != ttl).then(|| HELD_BY_KEEP_WARM.to_owned())
     }
 
     fn stays_note(&self, choice: &Choice) -> Option<String> {
