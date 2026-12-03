@@ -110,6 +110,26 @@ fn each_component_is_the_bytes_the_body_sends() {
 }
 
 #[test]
+fn fixed_cache_estimates_follow_the_wire_markers() {
+    use crate::context::text_tokens;
+    use crate::provider::anthropic::api_fixed_cache_tokens;
+
+    let mut parts = parts();
+    let count = |parts: &Parts| api_fixed_cache_tokens(&parts.request());
+    let fixed = count(&parts).unwrap();
+    parts.rendering.drop_base_marker = true;
+    assert_eq!(count(&parts), Some(fixed));
+    parts.session.instructions = None;
+    assert_eq!(count(&parts), None);
+    parts.rendering.drop_base_marker = false;
+    let base = count(&parts).unwrap();
+    assert_eq!(fixed - base, text_tokens("Answer briefly."));
+    parts.session.system = None;
+    let tools_only = count(&parts).unwrap();
+    assert!(tools_only > 0 && tools_only < base);
+}
+
+#[test]
 fn the_tail_and_request_options_leave_the_prefix_alone() {
     let base = parts().print();
     let changes: Vec<Change> = vec![

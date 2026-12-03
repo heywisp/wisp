@@ -13,12 +13,12 @@ use wisp_protocol::log::{
     BlockPosition, Cut, FeatureState, LogEvent, LogRecord, LoggedBlock, compacted_view, rewind_mask,
 };
 use wisp_protocol::log::{
-    LoggedHead, LoggedInput, LoggedProcessBox, Rebuilt, SectionSnapshot, ToolsCopy,
+    LoggedHead, LoggedInput, LoggedProcessBox, LoggedRequest, Rebuilt, SectionSnapshot, ToolsCopy,
 };
 use wisp_protocol::subscription_auth::{Followed, Stayed};
 use wisp_protocol::{
-    AgentEvent, ContentBlock, ErrorKind, HoldReason, InputId, InstructionsSource, Message, Role,
-    TurnOutcome,
+    AgentEvent, CacheTtl, ContentBlock, ErrorKind, HoldReason, InputId, InstructionsSource,
+    Message, Role, TurnOutcome, Usage,
 };
 use wisp_protocol::{InstructionsSummary, format_usd, marked_amount};
 
@@ -34,7 +34,7 @@ use crate::agents::fold::exit_named;
 use crate::kit::ChildResume;
 use crate::provider::forms::server_call;
 use crate::provider::forms::thinking_shaped;
-use crate::provider::{Feature, Provider, RequestOptions};
+use crate::provider::{Feature, Provider, Request, RequestOptions};
 use crate::resume::{
     FeatureFact, FellBack, LoggedSession, Lost, Recovered, ago, feature_state, lost_notes, recover,
     replayed, with_notes,
@@ -51,6 +51,7 @@ pub(super) struct ResumedFrom {
     gap_ms: Option<u64>,
     truncated_bytes: u64,
     notice: String,
+    quote: Option<f64>,
     instructions: Option<InstructionsSummary>,
     block_written: bool,
     source_written: Option<InstructionsSource>,
@@ -91,6 +92,13 @@ struct Notes {
     lost: Vec<String>,
     images: LostImages,
     flags: FlagNotes,
+    rewrite: Option<Rewrite>,
+}
+
+#[derive(Clone, Copy)]
+struct Rewrite {
+    tokens: u64,
+    usd: Option<f64>,
 }
 
 struct RestoredBlock {
@@ -706,7 +714,18 @@ impl Agent {
         let images = self.restore_lost(&recovered.lost, &turns);
         self.last = self.resumed_last(&logged, &sources);
         self.search.drops_covered = false;
-        let headers = self.resumed_betas_differ(&logged);
+        let now = self.clock.now();
+        let (headers, resident) = self.with_resume_request(|request| {
+            let headers = self.resumed_betas_differ(&logged, request);
+            let resident =
+                if headers || moved.is_some() || fell_back.is_some() || self.last.is_none() {
+                    0
+                } else {
+                    self.resumed_fixed_tokens(&logged, records, request)
+                        .unwrap_or(0)
+                };
+            (headers, resident)
+        });
         self.note_committed(
             logged
                 .last_step
@@ -773,7 +792,19 @@ impl Agent {
         self.resume_marks(records, &masked, (&points, restored), (&turns, ledgers));
         let saved = fell_back.and_then(|f| self.return_dropped(f));
 
-        let now = self.clock.now();
+        let rewrite = self.last.as_ref().map(|_| {
+            let total = self.fill_estimate();
+            let resident = if self.request_warm(now, CacheTtl::OneHour) {
+                resident.min(total)
+            } else {
+                0
+            };
+            let tokens = total - resident;
+            Rewrite {
+                tokens,
+                usd: self.rewrite_usd_with_reads(tokens, resident),
+            }
+        });
         let notes = Notes {
             changed,
             headers,
@@ -782,6 +813,7 @@ impl Agent {
             lost,
             images,
             flags,
+            rewrite,
         };
         let notice = self.resume_notice(&logged, now, &notes, fell_back, saved.as_deref());
         let switched = !self.child_resume.unbound()
@@ -789,9 +821,9 @@ impl Agent {
             && logged
                 .endpoint()
                 .is_some_and(|ran_on| ran_on != self.endpoint_name());
-        self.cache_rebuild = (notes.changed || notes.headers).then(|| super::CacheRebuild {
-            usd: self.resume_quote(),
-        });
+        let quote = rewrite.and_then(|estimate| estimate.usd);
+        self.cache_rebuild =
+            (notes.changed || notes.headers).then_some(super::CacheRebuild { usd: quote });
         let instructions = if block.loaded {
             self.instructions.as_ref().map(|s| s.summary.clone())
         } else {
@@ -806,6 +838,7 @@ impl Agent {
             gap_ms: later(&logged.last_at, now),
             truncated_bytes,
             notice,
+            quote,
             instructions,
             block_written: block.loaded && (block_changed || !block.restorable),
             source_written,
@@ -868,6 +901,7 @@ impl Agent {
             gap_ms: None,
             truncated_bytes: 0,
             notice,
+            quote: None,
             instructions: None,
             block_written: false,
             source_written: None,
@@ -1016,20 +1050,12 @@ impl Agent {
         }
     }
 
-    fn resumed_betas_differ(&self, logged: &LoggedSession) -> bool {
-        if logged
-            .endpoint()
-            .is_some_and(|ran_on| ran_on != self.endpoint_name())
-        {
-            return false;
-        }
-        let Some(logged) = &logged.sent_betas else {
-            return false;
-        };
+    fn with_resume_request<T>(&self, use_request: impl FnOnce(&Request<'_>) -> T) -> T {
         let (session, features) = self.request_parts();
         let messages = self.view_messages();
+        let rendering = self.kept_rendering(messages.len());
         let (tools, server_tools) = self.wire(&self.sent, self.server_tools());
-        let request = crate::provider::Request {
+        use_request(&Request {
             session: &session,
             tools: &tools,
             deferred: super::tool_changes::deferred_for(&self.deferred, features),
@@ -1039,8 +1065,20 @@ impl Agent {
             previous_response_id: None,
             features,
             options: self.request_options(),
-            rendering: &crate::provider::UNRENDERED,
+            rendering: &rendering,
             compaction: None,
+        })
+    }
+
+    fn resumed_betas_differ(&self, logged: &LoggedSession, request: &Request<'_>) -> bool {
+        if logged
+            .endpoint()
+            .is_some_and(|ran_on| ran_on != self.endpoint_name())
+        {
+            return false;
+        }
+        let Some(logged) = &logged.sent_betas else {
+            return false;
         };
         let compared = |betas: &[String]| -> Vec<String> {
             betas
@@ -1049,12 +1087,67 @@ impl Agent {
                 .cloned()
                 .collect()
         };
-        compared(logged) != compared(&self.provider().betas(&request))
+        compared(logged) != compared(&self.provider().betas(request))
+    }
+
+    fn resumed_fixed_tokens(
+        &self,
+        logged: &LoggedSession,
+        records: &[LogRecord],
+        request: &Request<'_>,
+    ) -> Option<u64> {
+        let step = logged.last_step.as_ref()?;
+        let next = self.next_pair();
+        if step.endpoint_name.as_deref() != Some(self.endpoint_name())
+            || logged.endpoint() != Some(self.endpoint_name())
+            || logged.origins.get(self.endpoint_name()) != Some(&self.connection().context.endpoint)
+            || next.endpoint != self.endpoint
+            || step.model != next.model
+            || request.session.model != step.model
+            || step.served.as_deref() != Some(step.model.as_str())
+            || step.effort != Some(next.effort)
+            || next.effort != self.session.effort
+            || step.prefix.is_none()
+            || logged.sent_betas.is_none()
+            || self.system_differs(logged)
+            || self.instructions_differ(logged)
+            || crate::tool::array_json_sha256(request.tools, request.deferred, request.server_tools)
+                != logged.tools.digest()
+        {
+            return None;
+        }
+        let provider = self.provider();
+        let usage = last_fixed_prefix_usage(records, step)?;
+        if usage.billing != provider.billing() {
+            return None;
+        }
+        let writes = match usage.cache_creation_1h_input_tokens {
+            Some(writes) => writes,
+            None if usage.cache_creation_5m_input_tokens.is_none()
+                && usage.cache_creation_30m_input_tokens.is_none()
+                && usage.cache_creation_12h_input_tokens.is_none() =>
+            {
+                usage.cache_creation_input_tokens
+            }
+            None => 0,
+        };
+        let cached = usage
+            .cache_read_input_tokens
+            .saturating_add(writes)
+            .min(step.used);
+        let minimum = crate::models::ModelTable::shared()
+            .find(&next.model)?
+            .min_cacheable?;
+        let tokens = provider.fixed_cache_tokens(request)?.min(cached);
+        (tokens >= minimum).then_some(tokens)
+    }
+
+    fn system_differs(&self, logged: &LoggedSession) -> bool {
+        self.session.system.as_deref().map(sha256_hex) != logged.system_prompt_sha256
     }
 
     fn prefix_digests_differ(&self, logged: &LoggedSession) -> bool {
-        let system = self.session.system.as_deref().map(sha256_hex);
-        system != logged.system_prompt_sha256
+        self.system_differs(logged)
             || self
                 .logged_tools_now(logged)
                 .is_some_and(|digest| digest != logged.tools.digest())
@@ -1069,10 +1162,7 @@ impl Agent {
     }
 
     pub fn resume_quote(&self) -> Option<f64> {
-        self.last
-            .is_some()
-            .then(|| self.rewrite_usd(self.fill_estimate()))
-            .flatten()
+        self.resumed.as_ref()?.quote
     }
 
     fn tools_difference(&self, logged: &LoggedSession) -> String {
@@ -1519,22 +1609,25 @@ impl Agent {
         let Some(step) = &logged.last_step else {
             return false;
         };
-        let same_pair = step.endpoint_name.as_deref() == Some(self.endpoint_name())
-            && step.model == self.session.model;
-        let Ok(sent) = step.started_at.parse::<Timestamp>() else {
-            return false;
-        };
-        let sent = refreshed_at(logged).map_or(sent, |at| at.max(sent));
-        same_pair
-            && self.last.is_some()
-            && now.duration_since(sent) < self.provider().cache_life(step.ttl)
+        step.endpoint_name.as_deref() == Some(self.endpoint_name())
+            && step.model == self.session.model
+            && self.request_warm(now, step.ttl)
+    }
+
+    fn request_warm(&self, now: Timestamp, ttl: CacheTtl) -> bool {
+        self.last_used_at()
+            .is_some_and(|at| now.duration_since(at) < self.provider().cache_life(ttl))
     }
 
     pub(super) fn rewrite_usd(&self, tokens: u64) -> Option<f64> {
+        self.rewrite_usd_with_reads(tokens, 0)
+    }
+
+    fn rewrite_usd_with_reads(&self, tokens: u64, resident: u64) -> Option<f64> {
         let pair = self.next_pair();
         let ttl = self.next_cache_ttl_in_use();
         let info = self.priced_rates(pair.endpoint, &pair.model)?;
-        Some(info.rewrite_usd(tokens, ttl))
+        Some(info.rewrite_usd(tokens, resident, ttl))
     }
 
     fn resume_notice(
@@ -1589,11 +1682,6 @@ impl Agent {
             notice.push_str(&extra);
         }
         notice
-    }
-
-    fn rewrite_cost(&self) -> (u64, String) {
-        let tokens = self.fill_estimate();
-        (tokens, rewrite_cost_text(self.rewrite_usd(tokens)))
     }
 
     fn fallback_head(
@@ -1665,12 +1753,8 @@ impl Agent {
     ) -> String {
         let causes = notes.flags.causes();
         let image = if notes.images.rebuilt { LOST_IMAGE } else { "" };
+        let cost = rewrite_cost_text(notes.rewrite.and_then(|estimate| estimate.usd));
         if notes.changed || !causes.is_empty() {
-            let cost = if self.last.is_some() {
-                self.rewrite_cost().1
-            } else {
-                String::new()
-            };
             if !causes.is_empty() {
                 return self.flags_rebuild(head, logged, notes, &causes, &cost);
             }
@@ -1680,11 +1764,6 @@ impl Agent {
             );
         }
         if notes.headers {
-            let cost = if self.last.is_some() {
-                self.rewrite_cost().1
-            } else {
-                String::new()
-            };
             let reasoning = if notes.images.rebuilt {
                 REASONING_DROPPED
             } else {
@@ -1695,11 +1774,6 @@ impl Agent {
             );
         }
         if notes.images.rebuilt {
-            let cost = if self.last.is_some() {
-                self.rewrite_cost().1
-            } else {
-                String::new()
-            };
             return format!(
                 "{head} An image this session sent is no longer available, so the cache is rebuilt{cost}{REASONING_DROPPED}."
             );
@@ -1707,13 +1781,12 @@ impl Agent {
         let Some(reason) = cold_reason else {
             return head;
         };
-        if self.last.is_none() {
+        let Some(rewrite) = notes.rewrite else {
             return format!("{head} The {reason}; your next message rewrites it.");
-        }
-        let (tokens, cost) = self.rewrite_cost();
+        };
         format!(
             "{head} The {reason}; your next message rewrites about {} tokens{cost}.",
-            format_tokens(tokens)
+            format_tokens(rewrite.tokens)
         )
     }
 
@@ -1811,6 +1884,32 @@ fn first_call(history: &[Message], calls: &[String]) -> Option<BlockPosition> {
             .position(|b| server_call(b).is_some_and(|id| calls.iter().any(|c| c == id)))
             .map(|block| BlockPosition { message, block })
     })
+}
+
+fn last_fixed_prefix_usage<'a>(
+    records: &'a [LogRecord],
+    request: &LoggedRequest,
+) -> Option<&'a Usage> {
+    let tail = records.get(request.reply?..)?;
+    for record in tail.iter().rev() {
+        match &record.event {
+            LogEvent::StepEnded {
+                turn,
+                step,
+                accepted: true,
+                usage,
+                ..
+            } if (*turn, *step) == (request.turn, request.step) => return usage.as_ref(),
+            LogEvent::StepEnded { .. }
+            | LogEvent::SessionResumed { .. }
+            | LogEvent::SettingsChanged { .. }
+            | LogEvent::ToolsChanged { .. }
+            | LogEvent::TurnStarted { .. }
+            | LogEvent::SystemMarkerDropped { .. } => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn refreshed_at(logged: &LoggedSession) -> Option<Timestamp> {

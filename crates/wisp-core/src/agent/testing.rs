@@ -271,6 +271,7 @@ pub(crate) struct Knobs {
     pub(crate) wire_print: bool,
     pub(crate) threads: bool,
     pub(crate) prefix_bytes: Option<Prints>,
+    pub(crate) fixed_cache_tokens: bool,
     pub(crate) count: Option<u64>,
     pub(crate) hang_when_out: bool,
     pub(crate) kind: Option<ProviderKind>,
@@ -758,6 +759,12 @@ impl Provider for Fake {
             Prefix::Sent => anthropic::sent_prefix(request),
             Prefix::Fixed(digest) => Some(digest),
         }
+    }
+
+    fn fixed_cache_tokens(&self, request: &Request<'_>) -> Option<u64> {
+        self.knobs(|k| k.fixed_cache_tokens)
+            .then(|| anthropic::api_fixed_cache_tokens(request))
+            .flatten()
     }
 
     fn prefix_bytes(&self, request: &Request<'_>) -> Option<PrefixBytes> {

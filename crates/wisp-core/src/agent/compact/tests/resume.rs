@@ -102,6 +102,186 @@ async fn after_the_cache_expired_a_resumed_session_sends_what_the_live_one_would
 }
 
 #[tokio::test]
+async fn a_resumed_rewrite_does_not_count_the_live_hour_prefix_as_a_write() {
+    use crate::provider::anthropic::api_fixed_cache_tokens;
+    use crate::settings::Given;
+    use wisp_protocol::{Billing, CacheTtl, context::format_tokens, settings::parse_target};
+
+    let clock = shifted();
+    let store = MemoryStore::default();
+    let session = SessionConfig {
+        system: Some("Base ".repeat(520)),
+        instructions: Some("Instructions ".repeat(96)),
+        cache_ttl: CacheTtl::FiveMinutes,
+        ..default_session()
+    };
+    let measured = Usage {
+        cache_creation_input_tokens: 3_000,
+        cache_creation_1h_input_tokens: Some(1_800),
+        cache_creation_5m_input_tokens: Some(1_200),
+        output_tokens: 40,
+        ..Usage::default()
+    };
+    let mut script = vec![Ok(started(Some("msg_cached"), DEFAULT_MODEL, measured))];
+    script.extend(text(0, "Done."));
+    script.extend(ended(StopReason::EndTurn, measured, vec![]));
+    let provider = scripted(vec![Step::from(script)]);
+    provider.knobs(|k| k.fixed_cache_tokens = true);
+    let build = |session, clock| Agent::new(provider.clone(), session).with_clock(clock);
+    let mut live = Live::start(build(session.clone(), clock).with_log(
+        SessionLog::new(Box::new(store.clone()), "s1"),
+        log_context(),
+    ));
+    assert!(completed(&live.turn("u1", "first").await));
+    live.close().await;
+    let records = store.read("s1").unwrap();
+    let rates = crate::pricing::model_info(&session.model).unwrap();
+    let fixed = api_fixed_cache_tokens(&provider.sent()[0].request()).unwrap();
+    let minimum = crate::models::ModelTable::shared()
+        .find(&session.model)
+        .unwrap()
+        .min_cacheable
+        .unwrap();
+    assert!((minimum..=1_800).contains(&fixed));
+    let expired = "cache has likely expired";
+    let lifted = "cache lifetime changed";
+    let changed = "prompt or tools changed";
+    let instructions = "the project instructions";
+    for (age, held, read, why) in [
+        (6, false, fixed, expired),
+        (1, true, fixed, lifted),
+        (120, false, 0, expired),
+        (6, false, 0, changed),
+        (6, false, 0, instructions),
+    ] {
+        let ttl = if held {
+            CacheTtl::OneHour
+        } else {
+            CacheTtl::FiveMinutes
+        };
+        let clock = shifted();
+        clock.advance(jiff::SignedDuration::from_mins(age));
+        let mut current = session.clone();
+        if why == changed {
+            current.system.as_mut().unwrap().push_str("Changed.");
+        } else if why == instructions {
+            current.instructions = None;
+        }
+        let mut agent =
+            build(current.clone(), clock.clone()).with_log(continued(&records).1, log_context());
+        if why == instructions {
+            agent.settings.layers.flags.push(Given {
+                target: parse_target("instructions.source").unwrap(),
+                value: SettingValue::Text("none".into()),
+                origin: "--instructions".into(),
+            });
+        }
+        if held {
+            agent = agent.with_main_keep_warm();
+        }
+        let mut agent = agent.resume(&records, 0).unwrap();
+        let notice = agent.resume_notice_text().unwrap().to_owned();
+        assert!(notice.contains(why), "{notice}");
+        let writes = agent.fill_estimate() - read;
+        let cost = rates.rewrite_usd(writes, read, ttl);
+        assert_eq!(agent.resume_quote(), Some(cost), "{notice}");
+        assert!(
+            notice.contains(&format!(" (~{})", wisp_protocol::format_usd(cost))),
+            "{notice}"
+        );
+        if why == changed {
+            let mut stamped = records.clone();
+            stamped.push(LogRecord {
+                schema_version: wisp_protocol::log::LOG_SCHEMA_VERSION,
+                seq: u64::try_from(stamped.len()).unwrap(),
+                at: records.last().unwrap().at.clone(),
+                event: agent.resumed_record().unwrap(),
+            });
+            let reopened = build(current, clock)
+                .with_log(continued(&stamped).1, log_context())
+                .resume(&stamped, 0)
+                .unwrap();
+            assert!(reopened.resume_notice_text().unwrap().contains(expired));
+            assert_eq!(
+                reopened.resume_quote(),
+                Some(rates.rewrite_usd(reopened.fill_estimate(), 0, ttl))
+            );
+        }
+        if [changed, instructions].contains(&why) {
+            assert_eq!(agent.cache_rebuild().unwrap().usd, Some(cost));
+        } else {
+            assert!(
+                notice.contains(&format!("rewrites about {} tokens", format_tokens(writes))),
+                "{notice}"
+            );
+        }
+    }
+
+    let capped = Usage {
+        cache_read_input_tokens: 100,
+        cache_creation_input_tokens: 2_900,
+        cache_creation_1h_input_tokens: Some(700),
+        cache_creation_5m_input_tokens: Some(2_200),
+        ..measured
+    };
+    let five_only = Usage {
+        cache_creation_1h_input_tokens: None,
+        cache_creation_5m_input_tokens: Some(3_000),
+        ..measured
+    };
+    let unsplit = Usage {
+        input_tokens: 2_200,
+        cache_creation_input_tokens: 700,
+        cache_creation_1h_input_tokens: None,
+        cache_creation_5m_input_tokens: None,
+        ..capped
+    };
+    assert!((minimum..fixed).contains(&800));
+    let different_billing = Usage {
+        billing: Billing::AnthropicPlan,
+        ..measured
+    };
+    for (what, usage, served, reads) in [
+        ("only 5m writes", Some(five_only), true, 0),
+        ("measured cap", Some(capped), true, 800),
+        ("unsplit writes", Some(unsplit), true, 800),
+        ("missing usage", None, true, 0),
+        ("missing served model", Some(measured), false, 0),
+        ("different billing", Some(different_billing), true, 0),
+    ] {
+        let mut records = records.clone();
+        for record in &mut records {
+            match &mut record.event {
+                LogEvent::StepEnded {
+                    usage: slot,
+                    accepted: true,
+                    ..
+                } => *slot = usage,
+                LogEvent::MessageCommitted { model, .. } if !served => *model = None,
+                _ => {}
+            }
+        }
+        let clock = shifted();
+        clock.advance(jiff::SignedDuration::from_mins(6));
+        let agent = build(session.clone(), clock)
+            .with_log(continued(&records).1, log_context())
+            .resume(&records, 0)
+            .unwrap();
+        let writes = agent.fill_estimate() - reads;
+        assert_eq!(
+            agent.resume_quote(),
+            Some(rates.rewrite_usd(writes, reads, CacheTtl::FiveMinutes)),
+            "{what}"
+        );
+        let notice = agent.resume_notice_text().unwrap();
+        assert!(
+            notice.contains(&format!("rewrites about {} tokens", format_tokens(writes))),
+            "{what}: {notice}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn within_the_ttl_a_resumed_session_sends_the_same_bytes() {
     let clock = shifted();
     let (mut live, sent_live, store) = two_turns(&clock, vec![answer("Third.", 1_400)]).await;

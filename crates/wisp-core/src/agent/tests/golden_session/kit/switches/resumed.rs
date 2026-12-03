@@ -1344,10 +1344,10 @@ async fn a_rebuilding_resume_quotes_the_held_ttl_even_with_a_pending_five_minute
         assert_eq!(agent.next_cache_ttl(), Some(CacheTtl::FiveMinutes));
         let rates = crate::pricing::model_info(CAPABLE).unwrap();
         let tokens = agent.fill_estimate();
-        let quote = Some(rates.rewrite_usd(tokens, ttl));
+        let quote = Some(rates.rewrite_usd(tokens, 0, ttl));
         assert_ne!(
-            rates.rewrite_usd(tokens, CacheTtl::OneHour),
-            rates.rewrite_usd(tokens, CacheTtl::FiveMinutes)
+            rates.rewrite_usd(tokens, 0, CacheTtl::OneHour),
+            rates.rewrite_usd(tokens, 0, CacheTtl::FiveMinutes)
         );
         assert_eq!(agent.cache_rebuild().unwrap().usd, quote);
         assert_eq!(agent.resume_quote(), quote);

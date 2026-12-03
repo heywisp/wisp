@@ -1053,6 +1053,10 @@ impl Provider for AnthropicProvider {
         sent_prefix_for(request, self.profile)
     }
 
+    fn fixed_cache_tokens(&self, request: &Request<'_>) -> Option<u64> {
+        fixed_cache_tokens(request, self.profile)
+    }
+
     fn prefix_bytes(&self, request: &Request<'_>) -> Option<PrefixBytes> {
         prefix_bytes_for(request, self.profile)
     }
@@ -1735,6 +1739,40 @@ fn wire_prefix<'a>(
         );
     }
     (system, tools)
+}
+
+#[cfg(test)]
+pub(crate) fn api_fixed_cache_tokens(request: &Request<'_>) -> Option<u64> {
+    fixed_cache_tokens(request, Profile::Api)
+}
+
+fn fixed_cache_tokens(request: &Request<'_>, profile: Profile) -> Option<u64> {
+    use crate::context::text_tokens;
+
+    let (system, mut tools) = wire_prefix(request, profile);
+    let hour = |marker: CacheControl| marker.ttl == CacheControl::new(CacheTtl::OneHour).ttl;
+    let mut tokens = 0u64;
+    let mut fixed = None;
+    for tool in &mut tools {
+        let marker = match tool {
+            WireTool::Client { cache_control, .. } | WireTool::Server { cache_control, .. } => {
+                cache_control.take()
+            }
+        };
+        if !tool.deferred() {
+            tokens = tokens.saturating_add(text_tokens(&serde_json::to_string(tool).ok()?));
+        }
+        if marker.is_some_and(hour) {
+            fixed = Some(tokens);
+        }
+    }
+    for block in system {
+        tokens = tokens.saturating_add(text_tokens(block.text));
+        if block.cache_control.is_some_and(hour) {
+            fixed = Some(tokens);
+        }
+    }
+    fixed
 }
 
 pub fn prefix_bytes(request: &Request<'_>) -> Option<PrefixBytes> {

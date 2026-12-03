@@ -1141,7 +1141,12 @@ post-cut events or change the stored conversation.
   at the next request's longer TTL. A `--cache-ttl 5m` flag shown while
   `keep_warm` holds this chat at 1h adds `(1h while keep-warm is on)` whether
   the cache is warm or cold. The rewrite estimate uses the effective next TTL,
-  including any `keep_warm` hold. A model is named only through the
+  including any `keep_warm` hold. Its token count leaves out the 1h system,
+  tools and instructions entry when none of them changed since the last request
+  and that request or a keep-warm refresh was less than an hour ago, up to that
+  request's cache reads and 1h cache writes (or all cache writes if the request
+  did not report a TTL split); its cost adds what reading those tokens costs.
+  A model is named only through the
   shared display rule, so a key-shaped
   `--model` is never echoed. A child agent never takes the root's flags: on a
   tree resume each child keeps its logged settings (`docs/agents.md`,
