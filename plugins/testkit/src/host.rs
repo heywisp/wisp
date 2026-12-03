@@ -58,6 +58,7 @@ pub type Renames = Arc<Mutex<Vec<(String, String, String)>>>;
 pub type Instructed = Arc<Mutex<Vec<Report>>>;
 pub type SecretCheckFn = dyn Fn(&str) -> Verdict + Send + Sync;
 pub type SecretCalls = Arc<Mutex<Vec<(String, SecretAsk)>>>;
+pub type SecretPostFn = dyn Fn(SecretAsk) -> BoxFuture<'static, SecretPosted> + Send + Sync;
 pub type AttachCalls = Arc<Mutex<Vec<(String, u32, String)>>>;
 pub type WithdrawCalls = Arc<Mutex<Vec<(String, Prompt, Option<u32>)>>>;
 pub type KeepCalls = Arc<Mutex<Vec<(String, KeepSource)>>>;
@@ -112,6 +113,7 @@ pub struct FakeHost {
     pub screen_report: Option<ScreenReport>,
     pub secret_end: Option<SecretEnd>,
     pub secret_posted: Option<SecretPosted>,
+    pub secret_post: Option<Arc<SecretPostFn>>,
     pub secret_asked: SecretCalls,
     pub attach_posted: Option<AttachPosted>,
     pub attach_asked: AttachCalls,
@@ -770,7 +772,10 @@ impl wisp_plugin_api::questions::Questions for FakeHost {
         self.secret_asked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((ctx.id(), ask));
+            .push((ctx.id(), ask.clone()));
+        if let Some(post) = &self.secret_post {
+            return post(ask);
+        }
         let reply = self.secret_posted.clone();
         Box::pin(std::future::ready(
             reply.unwrap_or(SecretPosted::Unavailable),

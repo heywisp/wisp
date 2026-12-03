@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use tokio::sync::oneshot;
-use wisp_plugin_api::questions::{OpenBox, SecretOpen, SecretPosted};
+use wisp_plugin_api::questions::{OpenBox, SecretOpen};
 use wisp_protocol::log::{LogEvent, LogRecord, no_images, rebuild_history};
 use wisp_protocol::{
     AgentPath, Answer, AttachRequestEnd, ContentBlock, Ends, Fact, KEY_MAX, MailId, MailKind,
@@ -889,7 +889,30 @@ async fn a_secret_box_closes_without_mail_when_its_retained_owner_or_tool_is_off
 #[tokio::test]
 async fn a_process_gone_when_a_secret_box_opens_sends_its_letter_at_once()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut h = asking("secret-immediate-end", Vec::new());
+    use std::sync::Arc;
+
+    use wisp_plugin_testkit::host::{FakeCall, FakeHost};
+
+    use crate::call::user::UserChannel;
+
+    let (asks, mut requests) = mpsc::channel(1);
+    let user = UserChannel::new(asks);
+    let host = Arc::new(FakeHost {
+        secret_post: Some(Arc::new(move |ask| {
+            let user = user.clone();
+            Box::pin(async move { user.post_secret(ask).await })
+        })),
+        ..FakeHost::default()
+    });
+    let tools = crate::tool::testkit::start(
+        vec![(
+            wisp_plugin_secret::MANIFEST.to_owned(),
+            Arc::new(move |_| Arc::new(wisp_plugin_secret::AskSecret::new(host.clone()))),
+        )],
+        &["ask_secret"],
+    );
+    let mut h = jobs_with("secret-immediate-end", Vec::new(), true, tools, GRACE);
+    h.agent = h.agent.with_user_input(true);
     let (shown, mut seen) = mpsc::channel(16);
     h.agent.window_opened(&shown).await;
     let tool = h
@@ -898,19 +921,23 @@ async fn a_process_gone_when_a_secret_box_opens_sends_its_letter_at_once()
         .ok_or("missing ask_secret tool")?
         .clone();
     let input = json!({"process": 7, "name": "login", "reason": "to sign in"});
-    let wisp_plugin_secret::Call::Ask(ask) = wisp_plugin_secret::parse(&input)? else {
-        return Err("expected a secret ask".into());
+    let prepared = tool.prepare(&input).await.map_err(|err| err.message)?;
+    let ctx = FakeCall {
+        id: "b".into(),
+        ..FakeCall::default()
     };
-    let (reply, posted) = oneshot::channel();
-    h.agent
-        .open_request(
-            "b",
-            (&tool, &input),
-            AskRequest::PostSecret { ask, reply },
-            &shown,
-        )
-        .await;
-    assert_eq!(posted.await?, SecretPosted::Open);
+    let mut run = tool.tool().plugin().run(prepared.into_plugin(), &ctx);
+    assert!(
+        futures::poll!(&mut run).is_pending(),
+        "run must wait for its post reply"
+    );
+    let request = requests.try_recv()?;
+    tokio::time::timeout(
+        PATIENT,
+        h.agent
+            .open_request(&ctx.id, (&tool, &input), request, &shown),
+    )
+    .await?;
     let events: Vec<_> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
     let opened = position(&events, |e| {
         matches!(e, AgentEvent::SecretRequested { id: Some(7), .. })
@@ -923,6 +950,10 @@ async fn a_process_gone_when_a_secret_box_opens_sends_its_letter_at_once()
     assert!(
         said.contains("Process 7 ended before the user entered the secret, so nothing was typed."),
         "{said}"
+    );
+    assert_eq!(
+        tokio::time::timeout(PATIENT, run).await?.result,
+        Some(wisp_tool_text::jobs::secret_asked("login", 7, false))
     );
     Ok(())
 }
