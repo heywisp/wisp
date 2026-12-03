@@ -4,8 +4,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use wisp_protocol::log::{FeatureState, LogEvent};
 use wisp_protocol::settings::{
-    AppliedChange, Landed, LoggedChange, Remembered, Restored, SettingTarget, SettingValue, When,
-    Withdrawal, names,
+    AppliedChange, Landed, LoggedChange, Place, Remembered, Restored, SettingTarget, SettingValue,
+    When, Withdrawal, names,
 };
 use wisp_protocol::{
     AgentEvent, CacheEffect, Effort, EffortMarker, Message, RebuildReason, RequestId, SessionConfig,
@@ -17,8 +17,8 @@ use crate::endpoints::{EndpointName, unknown_endpoint};
 use crate::provider::{
     Feature, FeatureUse, Features, Provider, Request, UNRENDERED, pair_features,
 };
-use crate::settings::Given;
 use crate::settings::host::StartLayers;
+use crate::settings::{Given, Layer, resolve_one};
 
 mod change;
 mod kernel;
@@ -1039,19 +1039,28 @@ impl Agent {
         for (name, value, _) in &restated {
             self.restate_session(name, value.clone());
         }
+        let layers = self.layers();
+        let current = self.current_at(&Place::Global);
         let options = self
             .pending_option_values()
             .into_iter()
-            .map(|(name, value, reason)| (name, value, CacheEffect::Rebuilt { reason }));
+            .map(|(name, value, cache)| (name, value, cache, None));
         let (applied, logged): (Vec<AppliedChange>, Vec<LoggedChange>) = restated
             .into_iter()
+            .map(|(name, value, cache)| (name, value, cache, Some(Layer::Session)))
             .chain(options)
-            .filter_map(|(name, value, cache)| {
+            .filter_map(|(name, value, cache, layer)| {
                 let spec = wisp_protocol::settings::find(name)?;
+                let layer = layer.unwrap_or_else(|| {
+                    resolve_one(spec, &layers, &current)
+                        .winner()
+                        .filter(|found| found.value == value)
+                        .map_or(Layer::Default, |found| found.layer)
+                });
                 let change = AppliedChange {
                     target: SettingTarget::Name(wisp_protocol::settings::SettingName::of(spec)),
                     value: Some(value),
-                    layer: crate::settings::Layer::Session.wire(),
+                    layer: layer.wire(),
                     when: When::NextTurn,
                     cache: Some(cache),
                     consequence: None,

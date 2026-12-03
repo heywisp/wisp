@@ -965,7 +965,7 @@ async fn rooted(name: &str, mut setup: Setup, scripts: Vec<(&str, Vec<Step>)>) -
     }
 }
 
-pub(crate) fn attach_test_tree(agent: Agent) -> (Agent, AgentsService) {
+pub(crate) fn attach_test_tree(agent: Agent, keep_warm_main: bool) -> (Agent, AgentsService) {
     let env = ScratchDir::new("wisp-agents-test-", "placement");
     let kit = kit_for(
         &env,
@@ -980,7 +980,7 @@ pub(crate) fn attach_test_tree(agent: Agent) -> (Agent, AgentsService) {
         limits: Limits::default(),
         instructions: tree_instructions(false),
         loaded: LoadedTree::default(),
-        keep_warm_main: false,
+        keep_warm_main,
         restarted: false,
         start: None,
         unusable: Vec::new(),

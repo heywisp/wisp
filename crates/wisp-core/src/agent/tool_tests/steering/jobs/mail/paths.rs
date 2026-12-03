@@ -654,7 +654,7 @@ async fn brief_revision_after_spend_wait(provider: bool, plain: bool) {
         checklist_mail("spend", "Task prose", &[&first, &second])
     };
     prime_brief(&mut built.agent, waiting).await;
-    let (agent, _tree) = crate::agents::attach_test_tree(built.agent);
+    let (agent, _tree) = crate::agents::attach_test_tree(built.agent, false);
     built.agent = agent;
     let agent = &mut built.agent;
     let input = agent.inbox.waiting_mail_cloned(0).unwrap();

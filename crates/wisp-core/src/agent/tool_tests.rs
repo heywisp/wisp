@@ -2803,7 +2803,7 @@ mod purpose;
 mod questions;
 mod repair;
 mod retry_choice;
-mod settings_queue;
+pub(in crate::agent) mod settings_queue;
 mod show_diff;
 mod slots;
 pub(in crate::agent) mod steering;

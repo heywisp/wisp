@@ -17,7 +17,7 @@ const SHOWN: &str = "~/.config/wisp/config.toml";
 const SONNET: &str = "claude-sonnet-5-5";
 const QUIET: Duration = Duration::from_millis(300);
 
-struct Host {
+pub(in crate::agent) struct Host {
     gate: Semaphore,
     fail: bool,
     saves: Mutex<Vec<Vec<SiteEdit>>>,
@@ -25,7 +25,7 @@ struct Host {
 }
 
 impl Host {
-    fn new(fail: bool) -> Arc<Self> {
+    pub(in crate::agent) fn new(fail: bool) -> Arc<Self> {
         Arc::new(Self {
             gate: Semaphore::new(0),
             fail,
@@ -34,7 +34,7 @@ impl Host {
         })
     }
 
-    fn open(&self) {
+    pub(in crate::agent) fn open(&self) {
         self.gate.add_permits(Semaphore::MAX_PERMITS / 2);
     }
 
