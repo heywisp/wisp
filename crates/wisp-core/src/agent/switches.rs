@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tokio::sync::mpsc;
-use wisp_protocol::log::LogEvent;
 use wisp_protocol::settings::{
     ENABLED_KEY, INSTALLED_KEY, LoggedChange, Place, PlacedValue, SettingTarget, SettingValue,
     SitePath, Target, When,
@@ -433,23 +432,13 @@ impl Agent {
         if changes.is_empty() {
             return;
         }
-        let endpoint = self.endpoint_name().to_owned();
-        let (tools, tools_sha256) = self.tools_to_log(&endpoint, &self.session.model.clone());
-        let context = &self.connection().context;
-        let record = LogEvent::SettingsChanged {
-            model: self.session.model.clone(),
-            effort: self.session.effort,
-            cache: CacheEffect::Kept,
-            endpoint_name: Some(endpoint),
-            provider: Some(self.provider().kind().as_str().to_owned()),
-            endpoint: Some(context.endpoint.clone()),
-            credential_source: Some(context.credential_source.clone()),
-            account_bound: Vec::new(),
-            tools,
-            tools_sha256,
+        let record = self.settings_record(
+            &self.session_pair(),
+            CacheEffect::Kept,
+            Vec::new(),
             changes,
-            withdrawn: None,
-        };
+            None,
+        );
         self.log(events, record).await;
     }
 

@@ -248,9 +248,11 @@ async fn run_third_turn_pair(
 }
 
 fn assert_sends_live_last(resumed: &Fake, live: &Fake, at: &str) {
-    let last = live.sent().len() - 1;
-    assert_eq!(resumed.body(0), live.body(last), "{at}");
-    assert_eq!(resumed.beta(0), live.beta(last), "{at}");
+    let resumed = &resumed.sent()[0];
+    let live = live.sent();
+    let live = live.last().unwrap();
+    assert_eq!(resumed.text(), live.text(), "{at}");
+    assert_eq!(resumed.beta(), live.beta(), "{at}");
 }
 
 fn three_answers() -> Arc<Fake> {
@@ -1499,6 +1501,7 @@ fn flagged_agent(
 async fn session_values_are_restored_and_a_flag_given_on_resume_wins() {
     Box::pin(check_restored_session_and_flags()).await;
     Box::pin(check_session_winner_after_resume_flag()).await;
+    Box::pin(check_options_after_resuming_twice()).await;
 }
 
 async fn check_restored_session_and_flags() {
@@ -1679,6 +1682,132 @@ async fn check_session_winner_after_resume_flag() {
     assert_eq!(again.close().await.0.session.message_time, MessageTime::Utc);
     assert!(last_stamp_is_utc(provider.body(1)));
     assert!(last_stamp_is_utc(provider.body(2)));
+}
+
+async fn check_options_after_resuming_twice() {
+    let start = |provider, store: &MemoryStore| {
+        let mut agent = live_agent(provider, store, Endpoints::One);
+        agent.session.message_time = MessageTime::Off;
+        Live::start(agent)
+    };
+    let provider = three_answers();
+    let mut live = start(provider.clone(), &MemoryStore::default());
+    let store = MemoryStore::default();
+    let mut first = start(scripted(vec![answer("One.", 1_000)]), &store);
+    assert!(completed(&live.turn("u1", "first").await));
+    assert!(completed(&first.turn("u1", "first").await));
+    let initial = first.close().await.0.now_options();
+
+    let flags = vec![
+        flag("time", "utc"),
+        given("context.context_note", SettingValue::Bool(false)),
+        given("context.auto_compact", SettingValue::Bool(false)),
+        flag("cache_ttl", "5m"),
+        given("debug_cache", SettingValue::Bool(true)),
+        given("refusal_fallback", SettingValue::Bool(false)),
+    ];
+    for setting in &flags {
+        set_option(&mut live, setting.target.spec().name, setting.value.clone()).await;
+    }
+    let reopen = |steps, flags| {
+        resumed_copy(
+            scripted(steps),
+            &store,
+            &records(&store),
+            Endpoints::One,
+            |agent| {
+                agent.with_start_layers(crate::settings::host::StartLayers {
+                    flags,
+                    ..Default::default()
+                })
+            },
+        )
+        .unwrap()
+    };
+    let (idle_store, idle) = reopen(Vec::new(), flags.clone());
+    Live::start(idle).close().await;
+    let idle_records = records(&idle_store);
+    let plain = resumed_agent(
+        scripted(Vec::new()),
+        &idle_store,
+        &idle_records,
+        Endpoints::One,
+    )
+    .unwrap();
+    assert_eq!(plain.now_options(), initial);
+    assert_eq!(
+        LoggedSession::read(&idle_records).unwrap().later,
+        LaterOptions::default()
+    );
+
+    let (bare_store, mut bare) = reopen(vec![answer("Two.", 1_100)], flags.clone());
+    bare.hooks = Default::default();
+    let mut bare = Live::start(bare);
+    assert!(completed(&bare.turn("u2", "second").await));
+    let bare = bare.close().await.0;
+    let bare_records = records(&bare_store);
+    let opening = bare_records
+        .iter()
+        .find(|r| matches!(r.event, LogEvent::TurnStarted { turn: 2, .. }))
+        .unwrap();
+    let replayed = resumed_agent(
+        scripted(Vec::new()),
+        &bare_store,
+        &bare_records,
+        Endpoints::One,
+    )
+    .unwrap();
+    for agent in [&bare, &replayed] {
+        let view = agent.history_view();
+        let said = view.said.iter().find(|said| said.turn == 2).unwrap();
+        assert_eq!(
+            (said.text.as_str(), said.seq),
+            ("second", Some(opening.seq))
+        );
+    }
+
+    let (flagged_store, flagged) = reopen(vec![answer("Two.", 1_100)], flags);
+    let mut flagged = Live::start(flagged);
+    assert!(completed(&live.turn("u2", "second").await));
+    assert!(completed(&flagged.turn("u2", "second").await));
+    let (flagged, live_events) = flagged.close().await;
+    let applied = flagged.now_options();
+    assert_eq!(
+        applied,
+        LaterOptions {
+            cache_ttl: Some(CacheTtl::FiveMinutes),
+            debug_cache: Some(true),
+            refusal_fallback: Some(false),
+            time: Some(MessageTime::Utc),
+            context_note: Some(false),
+            auto_compact: Some(false),
+        }
+    );
+
+    let flagged_records = records(&flagged_store);
+    let replay = crate::resume::transcript(&flagged_records, &Toolbox::default(), None);
+    for events in [&live_events, &replay] {
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::SettingsChanged { .. }))
+        );
+    }
+    let turn_start = flagged_records
+        .iter()
+        .position(|r| matches!(r.event, LogEvent::TurnStarted { turn: 2, .. }))
+        .unwrap();
+    let open_flagged = |provider, records: &[LogRecord]| {
+        resumed_agent(provider, &flagged_store, records, Endpoints::One).unwrap()
+    };
+    let mid_turn = open_flagged(scripted(Vec::new()), &flagged_records[..=turn_start]);
+    assert_eq!(mid_turn.now_options(), applied);
+
+    let reopened = scripted(vec![answer("Three.", 1_200)]);
+    let plain = open_flagged(reopened.clone(), &flagged_records);
+    assert_eq!(plain.now_options(), applied);
+    let (expected, third) = run_third_turn_pair(live, &provider, plain, &reopened).await;
+    assert_eq!(third, expected);
 }
 
 #[tokio::test]

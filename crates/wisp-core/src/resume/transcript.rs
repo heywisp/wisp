@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use wisp_protocol::log::{Letters, LogEvent, LogRecord, LoggedBlock, LoggedInput, LoggedMessage};
-use wisp_protocol::settings::{LoggedChange, Owner};
+use wisp_protocol::settings::{Layer, LoggedChange, Owner, SettingTarget, When};
 use wisp_protocol::{
     AgentEvent, BlockKind, CacheEffect, ContentBlock, DeliveryMode, ErrorKind, Feature, InputId,
     RebuildReason, RetryOffer, Role, TextSpan, TodoItem, TurnOutcome,
@@ -393,6 +393,15 @@ impl<'a> Replay<'a> {
     }
 
     fn event(&mut self, record_index: usize, schema_version: u16, event: &'a LogEvent) {
+        if let LogEvent::SettingsChanged {
+            withdrawn: None,
+            changes,
+            ..
+        } = event
+            && only_flag_restatements(changes)
+        {
+            return;
+        }
         match event {
             LogEvent::SessionStarted { model, .. } | LogEvent::SettingsChanged { model, .. } => {
                 self.model.clone_from(model);
@@ -882,6 +891,16 @@ fn same_compaction_reason(earlier: &str, terminal: &str) -> bool {
 fn only_client_owned(changes: &[LoggedChange]) -> bool {
     let mut known = changes.iter().filter_map(|c| c.target.known()).peekable();
     known.peek().is_some() && known.all(|t| t.spec().owner == Owner::Client)
+}
+
+fn only_flag_restatements(changes: &[LoggedChange]) -> bool {
+    !changes.is_empty()
+        && changes.iter().all(|change| {
+            matches!(change.target.known(), Some(SettingTarget::Name(_)))
+                && change.layer == Layer::Flag
+                && change.when == When::NextTurn
+                && change.saved.is_none()
+        })
 }
 
 fn run_of(records: &[LogRecord], start: usize) -> &[LogRecord] {

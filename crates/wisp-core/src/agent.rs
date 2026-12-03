@@ -2832,6 +2832,11 @@ impl Agent {
         };
         let fresh_news = news.is_some();
         let ends_seen = self.ends_seen();
+        let resume_flags = if retry.is_none() && self.track().settings_applied {
+            self.with_log_writer(|agent, writer| agent.record_resume_flags(writer))
+        } else {
+            (true, None)
+        };
         let seq = self.logged_seq();
         self.drain_deferred(commands, events).await;
         let replay = retry.as_ref().map(|r| r.replay(self.epoch_number()));
@@ -2916,6 +2921,9 @@ impl Agent {
             self.with_log_writer(|agent, mut writer| {
                 let mut durability = Durability::Flush;
                 let result = loop {
+                    if !resume_flags.0 {
+                        break resume_flags;
+                    }
                     let generation = agent.scrub_brief_inputs(&mut inputs);
                     let revised: Vec<_> = inputs
                         .iter()
