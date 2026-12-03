@@ -1060,22 +1060,27 @@ post-cut events or change the stored conversation.
   `context.context_note` and
   `context.auto_compact` the last ordinary turn applied (the session's
   starting values, then each change entry before an ordinary
-  `turn_started`; `context.auto_compact`'s starting value isn't logged, so
-  a session that never changed it takes this run's own, which applies at
-  once, a Retry included), so a Retry after resume sends
-  what the old process would have sent, except that a `keep_warm` hold
+  `turn_started` that applies settings). When the log gives no evidence of
+  the current `context.auto_compact`, this run's value applies at once.
+  A Retry after resume sends what the old process would have sent, except
+  that a `keep_warm` hold
   applies only when this run marks the main agent. **Pending** is the last
   `settings_changed` after the last ordinary `turn_started` (one without
   `retry_of`) where its endpoint, model or effort differ from the current
-  ones, and the last change entry for each of the six other settings after
-  that turn where it differs; the next ordinary turn applies them. A pending endpoint that isn't configured now is
-  dropped, and the notice says so ("Your switch to endpoint other wasn't
-  restored: it can't be used now.").
+  ones. The six other settings are pending when their last unapplied named
+  change differs from the current value. The next ordinary turn that
+  applies settings takes the pending values. A pending endpoint that isn't
+  configured now is dropped, and the notice says so ("Your switch to endpoint
+  other wasn't restored: it can't be used now.").
   A switch withdrawal restates still-pending request options by name: it
   records the layer supplying each pending value, or `default` when no
   current winning layer matches it. This carries a flag or saved edit to
-  the next turn without installing it as a session override. Older
-  withdrawals with only cache changes still fold the same way.
+  the next turn without installing it as a session override. When switch
+  compaction is cancelled, `time`, `context.context_note` and
+  `context.auto_compact` stay pending. For older cache-only withdrawals,
+  resume can carry those three forward only from earlier named changes.
+  It does not recover missing values or synthesize an omitted
+  `refusal_fallback` restatement.
 - Resume replays every kernel setting's last `layer: session` change entry,
   in log order, onto the session layer (an `unset` entry removes it).
   A later saved-layer change to a per-model kernel setting ends every
