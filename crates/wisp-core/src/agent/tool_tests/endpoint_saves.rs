@@ -13,7 +13,7 @@ use crate::endpoints::host::{
 };
 use crate::session::MemoryStore;
 
-const KEY: &str = "sk-ant-CANARYKEY0001";
+const KEY: &str = "sk-ant-CANARYKEY-0001";
 const URL_SECRET: &str = "CANARYPATHTOKEN";
 const NOTE: &str = "note: credentials.json is in ~/dotfiles/wisp, inside the git repository";
 

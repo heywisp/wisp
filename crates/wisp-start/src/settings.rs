@@ -54,15 +54,8 @@ pub fn target_key(target: &Target) -> String {
     }
 }
 
-pub fn model_of(path: &SitePath) -> Option<&str> {
-    match &path.place {
-        Place::Model(m) | Place::EndpointModel { model: m, .. } => Some(m.as_str()),
-        _ => None,
-    }
-}
-
 pub fn error_name(path: &SitePath) -> String {
-    match model_of(path) {
+    match path.place.model() {
         Some(model) if hidden_model(model) => path.spec().name.to_owned(),
         _ => path_text(path),
     }
@@ -154,6 +147,10 @@ pub fn flag_layer(typed: Vec<Flag>, sets: &[String]) -> Result<Vec<Given>, Strin
             return Err("--set needs NAME=VALUE (what was given isn't shown)".to_owned());
         };
         let target = target(name)?;
+        if matches!(&target, Target::Path(path) if path.place.model().is_some_and(wisp_protocol::model_withheld))
+        {
+            return Err(format!("--set: {KEY_SHAPED_MODEL}"));
+        }
         let spec = target.spec();
         match spec.secrecy {
             Secrecy::Secret => {

@@ -939,3 +939,185 @@ async fn a_skill_found_and_read_appends_only_results_to_the_request() {
     assert!(!tail.contains("description: Placeholder"));
     check("skill_found_read", &seen);
 }
+
+#[tokio::test]
+async fn an_old_log_naming_a_key_shaped_model_resumes_with_the_placeholder() {
+    use crate::agent::compact::overflow::smaller_window;
+    use crate::session::Line;
+    use wisp_protocol::log::LOG_SCHEMA_VERSION;
+    use wisp_protocol::plan_usage::{UsageScope, UsageSource, UsageWindow};
+    use wisp_protocol::settings::{SettingChange, SettingValue};
+    use wisp_protocol::{ErrorDetail, FailurePhase, FailureSource, NOT_SHOWN, RetryClass};
+
+    const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
+    let (_env, server, store, kit) = logged_once("kit-withheld-model").await;
+    let mut detail = ErrorDetail::new(
+        FailurePhase::Response,
+        FailureSource::Endpoint,
+        RetryClass::Never,
+    );
+    detail.model = Some(KEY.into());
+    let mut limited = detail.clone();
+    limited.limit_reached = Some(Box::new(UsageWindow {
+        key: "retry-after".into(),
+        label: "Retry after".into(),
+        duration_seconds: None,
+        scope: UsageScope::Model(KEY.into()),
+        used_percent: None,
+        resets_at: Some(1_700_000_120),
+        observed_at: 1_700_000_000,
+        source: UsageSource::RetryAfter,
+    }));
+    store.edit("s1", |rows| {
+        for row in rows.iter_mut() {
+            let wire = serde_json::to_string(&row.event).unwrap();
+            row.event = serde_json::from_str(&wire.replace(
+                &format!("\"model\":\"{MODEL}\""),
+                &format!("\"model\":\"{KEY}\""),
+            ))
+            .unwrap();
+        }
+        let mut append = |event| {
+            rows.push(LogRecord {
+                seq: rows.len() as u64,
+                schema_version: LOG_SCHEMA_VERSION,
+                at: "2023-11-14T22:13:20Z".into(),
+                event,
+            });
+        };
+        append(LogEvent::SettingsChanged {
+            model: KEY.into(),
+            effort: Effort::Medium,
+            cache: wisp_protocol::CacheEffect::KeptIfPassedOn,
+            endpoint_name: Some("env".into()),
+            endpoint: None,
+            credential_source: None,
+            account_bound: vec![KEY.into()],
+            tools: Vec::new(),
+            provider: None,
+            tools_sha256: None,
+            changes: Vec::new(),
+            withdrawn: None,
+        });
+        for (turn, (message, detail)) in [
+            (
+                format!("unknown model {}", KEY.to_ascii_lowercase()),
+                Some(detail),
+            ),
+            (smaller_window(KEY, 100_000, "gw"), None),
+            ("retry guard".into(), Some(limited)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            append(LogEvent::TurnEnded {
+                turn: turn as u64 + 2,
+                outcome: TurnOutcome::Error {
+                    kind: ErrorKind::InvalidRequest,
+                    message,
+                    usage: None,
+                    cost: None,
+                    committed_steps: 0,
+                    detail,
+                    attempts: 0,
+                    gave_up: None,
+                    offer: None,
+                },
+                stats: Default::default(),
+                partial_output: None,
+            });
+        }
+    });
+    let old = records(&store);
+    let (log, recovered, logged, rebuilt) = reopen(&store, &server);
+    let logged = logged.unwrap();
+    assert_eq!(logged.current.model, NOT_SHOWN);
+    assert_eq!(logged.pending.as_ref().unwrap().model, NOT_SHOWN);
+    assert_eq!(records(&store), old);
+    let built = kit
+        .build(spec_resumed(log, &recovered, &logged, rebuilt))
+        .await
+        .unwrap();
+    assert_eq!(built.agent.session().model, NOT_SHOWN);
+    let parsed = reread(&old).unwrap().into_iter().map(|line| match line {
+        Line::Record(row) => *row,
+        other => panic!("{other:?}"),
+    });
+    store.edit("s1", |rows| {
+        rows.splice(..old.len(), parsed);
+    });
+    let (commands, mut inbox) = mpsc::channel(64);
+    let (sink, mut events) = mpsc::channel(8_192);
+    let task = tokio::spawn(async move {
+        let mut agent = built.agent;
+        agent.serve(&mut inbox, &sink).await;
+    });
+    for (index, command) in [
+        ClientCommand::ChangeSettings {
+            request: RequestId(1),
+            changes: vec![
+                SettingChange::named("context_window", SettingValue::Tokens(100_000)).unwrap(),
+            ],
+            save: false,
+        },
+        ClientCommand::DescribeSession {
+            request: RequestId(2),
+        },
+        ClientCommand::DescribeSettings {
+            request: RequestId(3),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        commands.send(command).await.unwrap();
+        let request = index + 1;
+        let event = until_event(
+            &mut events,
+            &mut Vec::new(),
+            "the requested view or refusal",
+            |event| {
+                matches!(
+                    (request, event),
+                    (
+                        1,
+                        AgentEvent::Rejected {
+                            request: Some(RequestId(1)),
+                            ..
+                        }
+                    ) | (
+                        2,
+                        AgentEvent::SessionSnapshot {
+                            answers: RequestId(2),
+                            ..
+                        }
+                    ) | (3, AgentEvent::SettingsSnapshot(_))
+                )
+            },
+        )
+        .await;
+        let wire = serde_json::to_string(&event).unwrap();
+        assert!(!wire.to_ascii_lowercase().contains("canary"), "{wire}");
+        if request == 1 {
+            assert!(
+                wire.contains("this looks like a key, not a model ID, so it can't be used"),
+                "{wire}"
+            );
+        } else if request == 2 {
+            assert!(
+                wire.contains(&smaller_window(NOT_SHOWN, 100_000, "gw")),
+                "{wire}"
+            );
+            assert!(!wire.contains("limit_reached"), "{wire}");
+        }
+    }
+    commands
+        .send(ClientCommand::send("u2", "hello"))
+        .await
+        .unwrap();
+    until_turn_end(&mut events, &mut Vec::new()).await;
+    drop(commands);
+    within("the agent's end", task).await.unwrap();
+    let wire = serde_json::to_string(&records(&store)).unwrap();
+    assert!(!wire.to_ascii_lowercase().contains("canary"), "{wire}");
+}

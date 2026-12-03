@@ -433,10 +433,10 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
         start = sources.book().ok().map(|b| b.start.to_string());
     }
     if let Some(preset) = preset.as_mut() {
-        preset.model = preset
-            .model
-            .take()
-            .filter(|model| resume::start_model(&sources, model, &models, &start_ready).is_none());
+        preset.model = preset.model.take().filter(|model| {
+            wisp_protocol::model_withheld(model)
+                || resume::start_model(&sources, model, &models, &start_ready).is_none()
+        });
     }
     let resolved = Run::resolve_with(
         setup,

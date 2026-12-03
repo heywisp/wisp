@@ -7,11 +7,12 @@ use wisp_protocol::settings::{
     LoggedChange, ModelEntry, Overridden, OverrideScope, Owner, Place, Remembered, ResolvedSetting,
     Saved, SavedValue, Secrecy, SettingChange, SettingSpec, SettingTarget, SettingValue,
     SettingsSnapshot, Site, SitePath, SnapshotContext, SwitchTarget, Target, When, names, offered,
-    offers,
+    offers, scrubbed, scrubbed_settings,
 };
 use wisp_protocol::subscription_auth::Way;
 use wisp_protocol::{
-    AgentEvent, CacheEffect, CacheTtl, Effort, PluginEntry, RequestId, SearchForm, shown_model,
+    AgentEvent, CacheEffect, CacheTtl, Effort, KEY_SHAPED_MODEL, PluginEntry, RequestId,
+    SearchForm, model_withheld, setting_looks_like_key, shown_model,
 };
 
 use super::Pending;
@@ -199,7 +200,18 @@ fn bind(
     if matches!(place, Place::Agent(_)) {
         return Err(not_yet(spec));
     }
+    if place.model().is_some_and(model_withheld) {
+        return Err(KEY_SHAPED_MODEL.to_owned());
+    }
     Ok(place)
+}
+
+fn withheld_change(change: &SettingChange) -> bool {
+    matches!(&change.target, SettingTarget::Path(path) if path.place.model().is_some_and(model_withheld))
+        || change
+            .value
+            .as_ref()
+            .is_some_and(|value| setting_looks_like_key(change.target.spec().kind, value))
 }
 
 fn connection_words(spec: &SettingSpec) -> String {
@@ -440,14 +452,13 @@ impl Agent {
         else {
             return Ok(());
         };
-        let model = match &choice.place {
-            Place::Model(model) | Place::EndpointModel { model, .. } => model.clone(),
-            _ => return Ok(()),
+        let Some(model) = choice.place.model() else {
+            return Ok(());
         };
         let mut pair = self.next_pair();
-        pair.model.clone_from(&model);
+        model.clone_into(&mut pair.model);
         let max_tokens = self.max_tokens_on(pair.endpoint, &pair.model);
-        crate::context::check_limit(&model, *window, max_tokens).map_err(|e| e.to_string())
+        crate::context::check_limit(model, *window, max_tokens).map_err(|e| e.to_string())
     }
 
     pub(in crate::agent) async fn refreshed_verdict(
@@ -496,6 +507,9 @@ impl Agent {
         save: bool,
         projected: &Projected,
     ) -> Result<(Verdict, bool, Option<Effort>), Refusal> {
+        if changes.iter().any(withheld_change) {
+            return Err(KEY_SHAPED_MODEL.to_owned().into());
+        }
         let base = self.next_pair();
         let current = self.current_for(&base);
         let mut session = self.settings.session.clone();
@@ -1403,8 +1417,10 @@ impl Agent {
     pub(in crate::agent) fn call_view(&self, plugin: &str) -> Option<Arc<CallView>> {
         (plugin == MENUS_PLUGIN).then(|| {
             Arc::new(CallView {
-                settings: self
-                    .setting_rows(crate::config::keys_file_of(&self.settings.layers.endpoints)),
+                settings: scrubbed_settings(
+                    &self
+                        .setting_rows(crate::config::keys_file_of(&self.settings.layers.endpoints)),
+                ),
                 accounts: self.accounts_view(),
             })
         })
@@ -1537,7 +1553,7 @@ impl Agent {
         crate::config::shown_for_keys_file(&mut saved, keys_file);
         let mut endpoints = self.settings.layers.endpoints.clone();
         endpoints.retain(|e| self.may_move_to(&e.name));
-        SettingsSnapshot {
+        scrubbed(&SettingsSnapshot {
             often,
             answers: request,
             context: SnapshotContext {
@@ -1557,7 +1573,7 @@ impl Agent {
             compaction: self.compaction_quote(self.max_tokens_on(pair.endpoint, &pair.model)),
             plugins: self.search_marked(self.catalog().plugins.clone(), &pair),
             placed: self.placed(),
-        }
+        })
     }
 
     fn search_marked(&self, mut plugins: Vec<PluginEntry>, pair: &Pending) -> Vec<PluginEntry> {

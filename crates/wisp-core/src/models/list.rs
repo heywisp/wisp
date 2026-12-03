@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 use wisp_protocol::settings::AccountModel;
 use wisp_protocol::{Effort, ErrorDetail, ErrorKind, FailurePhase, FailureSource, RetryClass};
-use wisp_protocol::{check_model_id, valid_model_id};
+use wisp_protocol::{model_withheld, valid_model_id};
 
 use crate::agent::{COMPACTION_MAX_TOKENS, DEFAULT_MAX_TOKENS};
 use crate::context::check_limit;
@@ -196,6 +196,10 @@ pub fn key(url: &str, credential: &Credential, account: &str) -> Option<String> 
         .map(str::to_owned)
 }
 
+pub(crate) fn listable(id: &str) -> bool {
+    valid_model_id(id) && !model_withheld(id)
+}
+
 pub fn ids_only(bytes: &[u8]) -> Result<Vec<String>, Unusable> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| Unusable::Invalid)?;
     let models = value
@@ -205,7 +209,7 @@ pub fn ids_only(bytes: &[u8]) -> Result<Vec<String>, Unusable> {
     Ok(models
         .iter()
         .filter_map(|model| model.get("id").and_then(Value::as_str))
-        .filter(|id| check_model_id(id).is_ok())
+        .filter(|id| listable(id))
         .map(str::to_owned)
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -217,7 +221,7 @@ impl ModelList {
         let mut entries = serde_json::from_slice::<Wire>(bytes)
             .map_err(|_| Unusable::Invalid)?
             .models;
-        entries.retain(|entry| valid_model_id(&entry.slug));
+        entries.retain(|entry| listable(&entry.slug));
         entries.sort_by_key(|entry| entry.priority);
         Self::new(entries.into_iter().map(ListedModel::from).collect())
     }
@@ -237,7 +241,7 @@ impl ModelList {
         let mut seen = BTreeSet::new();
         let mut models = Vec::new();
         for (id, input_limit, output_limit) in ids {
-            if !valid_model_id(&id) || !seen.insert(id.clone()) {
+            if !listable(&id) || !seen.insert(id.clone()) {
                 continue;
             }
             models.push(ListedModel {
@@ -569,9 +573,9 @@ impl SavedList {
 
     pub fn load(folder: &Path, key: &str) -> Option<Self> {
         let mut saved: Self = record::read(folder, key)?;
-        saved.list.0.retain(|model| valid_model_id(&model.id));
-        saved.default_model = saved.default_model.filter(|id| valid_model_id(id));
-        saved.web_search_models.retain(|id| valid_model_id(id));
+        saved.list.0.retain(|model| listable(&model.id));
+        saved.default_model = saved.default_model.filter(|id| listable(id));
+        saved.web_search_models.retain(|id| listable(id));
         Some(saved)
     }
 

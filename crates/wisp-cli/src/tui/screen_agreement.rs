@@ -60,8 +60,12 @@ fn saved() -> SavedSettings {
 const RUNNING: Effort = Effort::High;
 
 fn agent_with(layers: StartLayers) -> Agent {
+    agent_on(MODEL, layers)
+}
+
+fn agent_on(model: &str, layers: StartLayers) -> Agent {
     let mut session = default_session();
-    session.model = MODEL.to_owned();
+    session.model = model.to_owned();
     session.effort = RUNNING;
     with_turn_lines(Agent::new(Arc::new(Silent(None)), session)).with_start_layers(layers)
 }
@@ -804,37 +808,23 @@ async fn a_key_given_as_the_model_is_never_shown() {
 
 #[tokio::test]
 async fn a_key_as_the_context_model_stays_out_of_every_row_and_detail() {
-    let saved = windows(&[(KEY_AS_MODEL, 300_000, 3)]);
-    let switch = ClientCommand::ChangeSettings {
-        request: RequestId(1),
-        changes: vec![
-            wisp_protocol::settings::SettingChange::named("model", text(KEY_AS_MODEL)).unwrap(),
-        ],
-        save: false,
-    };
-    let snapshot = ask(agent_with(saved.clone()), vec![switch]).await;
-    assert_eq!(snapshot.context.model, KEY_AS_MODEL);
-    let shown = rows(&snapshot, &Display::default());
-    agrees(&shown, &saved, &snapshot);
-    let window = window_row(&snapshot);
-    agrees(std::slice::from_ref(&window), &saved, &snapshot);
-    assert_eq!(
-        (window.value.as_str(), window.source.as_str()),
-        ("300,000", "model")
+    let dir = crate::scratch_dir("screen-agreement-key-model-window");
+    let saved = format!(
+        "model = '{KEY_AS_MODEL}'\n{GATEWAY}\n[models.\"{KEY_AS_MODEL}\"]\ncontext_window = 300000\n"
     );
-    assert_eq!(
-        wisp_tui::app::config_screen::set_command(&window),
-        "wisp config set 'models.\"MODEL\".context_window' VALUE"
-    );
-    let quote = wisp_tui::app::config_screen::Quote::default();
-    let detail = wisp_tui::app::config_screen::detail(&window, idle_view(&quote));
+    let config = dir.write("config.toml", &saved);
+    let start = started(&dir, &config, &gateway_keys, None, &[], None);
+    let snapshot = ask(agent_on(wisp_protocol::NOT_SHOWN, start.layers), Vec::new()).await;
+    assert_eq!(snapshot.context.model, wisp_protocol::NOT_SHOWN);
+    assert!(!format!("{snapshot:?}").contains("CANARY"));
     assert!(
-        detail
-            .layers
+        !snapshot
+            .saved
             .iter()
-            .any(|l| l.origin.starts_with("models.\"MODEL\".context_window")),
-        "{detail:?}"
+            .any(|v| v.path.place.model().is_some())
     );
+    let shown = rows(&snapshot, &Display::default());
+    let quote = wisp_tui::app::config_screen::Quote::default();
     let mut screen =
         wisp_tui::app::config_screen::Screen::opening(snapshot.answers, "context_window");
     assert!(screen.answered(&snapshot, &Display::default()));
@@ -848,13 +838,8 @@ async fn a_key_as_the_context_model_stays_out_of_every_row_and_detail() {
         wisp_tui::app::config_screen::set_command(window),
         "wisp config set 'models.\"MODEL\".context_window' VALUE"
     );
-    let pane = screen.detail(&quote).unwrap();
-    assert!(
-        pane.layers
-            .iter()
-            .any(|l| l.origin.starts_with("models.\"MODEL\".context_window")),
-        "{pane:?}"
-    );
+    assert_ne!(window.value, "300,000");
+    assert!(screen.detail(&quote).is_some());
     for row in screen.rows() {
         let text = format!(
             "{} {:?}",

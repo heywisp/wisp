@@ -454,6 +454,7 @@ impl Spec<'_> {
             session.message_time = logged.started.message_time;
             session.context_note = logged.started.context_note;
         }
+        session.model = wisp_protocol::shown_text(&session.model).to_owned();
         session.effort =
             crate::models::ModelTable::shared().own_effort(&session.model, session.effort);
         session

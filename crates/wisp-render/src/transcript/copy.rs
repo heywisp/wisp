@@ -507,7 +507,7 @@ pub const FREE_TEXT: &str = "(any model ID, enter to use)";
 
 pub const KEY_SHAPED_COMMAND: &str = "this looks like a key, so it can't be used in a command";
 
-pub const KEY_SHAPED_MODEL: &str = "this looks like a key, not a model ID, so it can't be used";
+pub use wisp_protocol::KEY_SHAPED_MODEL;
 pub const MODEL_TITLE: &str = "Model";
 pub const EFFORT_TITLE: &str = "Effort";
 pub const PRICE_TITLE: &str = "$/MTok in";

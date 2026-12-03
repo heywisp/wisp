@@ -755,10 +755,10 @@ fn both_logged_checklists_scrub_unregistered_values_without_a_registry() {
 fn redactions_scrub_every_string_but_the_conversation() {
     register_secrets([
         "/p/secret".to_owned(),
-        "fake-CANARY-key-0123456789abcdef".to_owned(),
+        "fake-CANARY-key-0123456789-abcdef".to_owned(),
     ]);
     let redactions = Redactions::new([
-        "fake-CANARY-key-0123456789abcdef".to_owned(),
+        "fake-CANARY-key-0123456789-abcdef".to_owned(),
         "/p/secret".to_owned(),
     ]);
     assert_eq!(format!("{redactions:?}"), "Redactions(5 items)");
@@ -767,7 +767,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
     register(&redactions);
     log.record(LogEvent::Rejected {
         turn: Some(1),
-        reason: "sent fake-CANARY-key-0123456789abcdef to http://h/p/secret/v1/messages".into(),
+        reason: "sent fake-CANARY-key-0123456789-abcdef to http://h/p/secret/v1/messages".into(),
         id: None,
         kind: None,
     });
@@ -795,7 +795,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
     });
     let committed = LogEvent::MessageCommitted {
         turn: 2,
-        message: wisp_protocol::Message::user_text("fake-CANARY-key-0123456789abcdef /p/secret")
+        message: wisp_protocol::Message::user_text("fake-CANARY-key-0123456789-abcdef /p/secret")
             .into(),
         model: None,
         stop_reason: None,
@@ -806,7 +806,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
         .find(|event| matches!(event, LogEvent::InputAccepted { .. }))
         .unwrap();
     if let LogEvent::InputAccepted { text, .. } = &mut accepted {
-        *text = "fake-CANARY-key-0123456789abcdef".into();
+        *text = "fake-CANARY-key-0123456789-abcdef".into();
     }
     log.record(accepted.clone());
     let records = store.read("s").unwrap();
@@ -829,7 +829,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
         crate::spend::Record {
             at: now_rfc3339(),
             session: "s".into(),
-            account: "fake-CANARY-key-0123456789abcdef".into(),
+            account: "fake-CANARY-key-0123456789-abcdef".into(),
             model: "/p/secret".into(),
             spend: Default::default(),
         }
@@ -837,7 +837,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
     let record: crate::spend::Record = serde_json::from_str(&store.spend_lines()[0]).unwrap();
     assert_eq!(record.account, REDACTED);
     assert_eq!(record.model, REDACTED);
-    let secret = "fake-CANARY-key-0123456789abcdef";
+    let secret = "fake-CANARY-key-0123456789-abcdef";
     let source = json!({
         "scope": "project", "name": secret, "display_path": secret, "bytes": 1,
         "sha256": "abc", "imported_by": secret
@@ -5144,4 +5144,245 @@ fn session_log_scrubs_viewless_show_cutoff_identity_with_empty_held_while_preser
             code: "echo [redacted]".into(),
         })
     );
+}
+
+#[test]
+fn held_and_model_spans_are_masked_in_both_directions() {
+    const TENANT: &str = "CANARYTENANT2026";
+    const TOKEN: &str = "CANARYTENANT2026-private-CANARY";
+    let reason = |text: String, held: &Redactions, kind| {
+        let given = LogEvent::Rejected {
+            turn: None,
+            reason: text,
+            id: None,
+            kind,
+        };
+        let LogEvent::Rejected { reason, .. } = redaction::scrub(held, given, None) else {
+            unreachable!()
+        };
+        reason
+    };
+    let refused = |text: &str| format!("refused: {text}");
+    assert_eq!(
+        reason(refused(TOKEN), &Redactions::default(), None),
+        refused(wisp_protocol::NOT_SHOWN)
+    );
+    for (held, text) in [
+        (
+            "CANARYMODEL0000/private-CANARY-tail",
+            "CANARYMODEL0000/private-CANARY-tail",
+        ),
+        (
+            "CANARYMODEL0000.private-CANARY",
+            "CANARYMODEL0000.private-CANARY",
+        ),
+        (
+            "CANARYMODEL0000/private-CANARY-tail",
+            r"CANARYMODEL0000\/private-CANARY-tail",
+        ),
+        (TENANT, TOKEN),
+    ] {
+        let redactions = Redactions::new([held.to_owned()]);
+        assert_eq!(reason(refused(text), &redactions, None), refused(REDACTED));
+    }
+    let known = Redactions::log_only([TENANT.to_owned()]);
+    let audit = Some(wisp_protocol::RejectKind::InputBlocked);
+    assert_eq!(
+        reason(
+            format!("Compaction stopped: {TOKEN}"),
+            &known,
+            audit.clone()
+        ),
+        "Compaction stopped: [redacted]"
+    );
+    let across_heading = Redactions::log_only([format!("Compaction stopped: {TENANT}")]);
+    assert_eq!(
+        reason(
+            format!("Compaction stopped: {TOKEN}"),
+            &across_heading,
+            audit
+        ),
+        REDACTED
+    );
+}
+
+#[test]
+fn withheld_models_are_masked_on_write_and_on_read() {
+    use wisp_protocol::NOT_SHOWN;
+
+    const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
+    const OVERLAP: &str = "production2026";
+    const VALID: &str = "claude-opus-5-5";
+
+    fn fixture(model: &str, masked: bool) -> Vec<LogEvent> {
+        let shown = if masked { NOT_SHOWN } else { model };
+        let lower = if masked {
+            NOT_SHOWN.to_owned()
+        } else {
+            model.to_ascii_lowercase()
+        };
+        let reason = format!("unknown model {shown}");
+        let choice = json!({"endpoint": OVERLAP, "model": shown});
+        let config = json!({"choices": [choice], "preset_values": {
+            "name": "review", "description": "Review", "model": shown, "fallback": [choice]
+        }});
+        let check = json!({"outcome": "failed", "reason": reason});
+        let detail = json!({"phase": "response", "source": "endpoint", "retry": {"type": "never"},
+            "possibly_billed": false, "model": shown});
+        let window = |key, label, scope| {
+            json!({"key": key, "label": label, "scope": scope,
+            "observed_at": 1_700_000_000, "resets_at": 1_700_000_120, "source": "retry_after"})
+        };
+        let mut windows = detail.clone();
+        if !masked {
+            windows["limit_reached"] =
+                window("retry-after", "Retry after", json!({"model": model}));
+        }
+        windows["model_limit"] = window("family", "Family", json!({"model_family": VALID}));
+        let change = |target, value| json!({"target": target, "value": value, "layer": "session", "when": "now"});
+        let value = |kind, text| json!({"kind": kind, "text": text});
+        let finished = |message, detail| {
+            json!({"status": "error", "kind": "invalid_request",
+            "message": message, "detail": detail, "offer": {"retry": true, "switch": true,
+                "focus": "retry", "suggest": OVERLAP}})
+        };
+        let mut out = Vec::new();
+        for event in one_of_every_event() {
+            let mut wire = serde_json::to_value(&event).unwrap();
+            let patch = match kind_of(&event).as_str() {
+                "session_started" => json!({"model": shown, "endpoint_name": OVERLAP,
+                    "system_prompt": format!("Working on {OVERLAP}."),
+                    "tool_definitions": [{"name": "tool", "description": format!("Look at {OVERLAP}.")}],
+                    "parent": {"session_id": "parent", "agent": "/", "depth": 1, "config": config}}),
+                "agent_spawned" => json!({"model": shown, "config": config}),
+                "settings_changed" => {
+                    json!({"model": shown, "account_bound": [shown, VALID], "changes": [
+                        change(json!({"name": "model"}), value("text", shown)),
+                        change(json!({"path": format!("models.\"{shown}\".context_window")}), value("tokens", "100000")),
+                        change(json!({"path": "models.\"claude-opus-5-5\".aliases"}), value("list", shown)),
+                        change(json!({"name": format!("future {shown}")}), serde_json::Value::Null)
+                    ]})
+                }
+                "endpoints_changed" => {
+                    json!({"endpoints": [{"name": OVERLAP, "provider": "anthropic",
+                    "priced": true, "default": false, "models": [{"id": shown}],
+                    "default_model": shown, "voice_model": shown}]})
+                }
+                "retrying" => json!({"model": shown, "detail": detail, "reason": reason}),
+                "fallback" => json!({"from": shown, "to": shown}),
+                "turn_started" => json!({"model": shown, "text": model}),
+                "message_committed" => {
+                    json!({"model": shown, "message": wisp_protocol::log::LoggedMessage::from(Message::user_text(model))})
+                }
+                "tool_call_finished" => {
+                    wire["output"]["tail"] = json!(model);
+                    json!({})
+                }
+                "agent_renamed" => json!({"to": format!("/{OVERLAP}")}),
+                "per_message_effort"
+                | "binding_controls"
+                | "native_compaction"
+                | "inline_tools"
+                | "deferred_tools"
+                | "attachments_as_notes"
+                | "web_search_not_run"
+                | "window_lowered"
+                | "step_ended"
+                | "context_compacted"
+                | "compaction_prepared" => json!({"model": shown}),
+                "cache_refresh" | "model_asked" | "session_named" => {
+                    json!({"model": shown, "detail": format!("unknown model {lower}")})
+                }
+                "voice_call" => {
+                    json!({"model": shown, "outcome": {"type": "failed", "kind": "invalid_request", "message": reason}})
+                }
+                "rejected" | "agent_refused" => json!({"reason": reason}),
+                "compaction_failed" => json!({"model": shown, "message": reason}),
+                "endpoint_saved" | "endpoint_edited" => json!({"check": check}),
+                "endpoint_not_saved" => json!({"why": {"check": check}}),
+                "turn_ended" => {
+                    for outcome in [
+                        json!({"status": "completed", "model": shown, "stop_reason": "end_turn", "usage": Usage::default(), "committed": true}),
+                        finished(
+                            format!(
+                                "the conversation doesn't fit {shown}'s 100k window on gw, even after compacting"
+                            ),
+                            serde_json::Value::Null,
+                        ),
+                        finished(reason.clone(), windows.clone()),
+                    ] {
+                        wire["outcome"] = outcome;
+                        out.push(serde_json::from_value(wire.clone()).unwrap());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            wire.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            out.push(
+                serde_json::from_value(wire.clone()).unwrap_or_else(|err| panic!("{err}: {wire}")),
+            );
+        }
+        out
+    }
+
+    let held = Redactions::default();
+    for model in [KEY, OVERLAP, VALID] {
+        let given = fixture(model, false);
+        let expected = fixture(model, model != VALID);
+        let mut mismatches = Vec::new();
+        for (event, want) in given.into_iter().zip(expected) {
+            let written = redaction::scrub(&held, event.clone(), None);
+            let line = jsonl_line(&LogRecord {
+                seq: 0,
+                schema_version: LOG_SCHEMA_VERSION,
+                at: "2023-11-14T22:13:20Z".into(),
+                event,
+            })
+            .unwrap();
+            let want = serde_json::to_vec(&want).unwrap();
+            for (way, result) in [
+                ("write", written),
+                ("read", parse_jsonl(line).unwrap().remove(0).event),
+            ] {
+                if serde_json::to_vec(&result).unwrap() != want {
+                    mismatches.push(format!("{way}: {}", kind_of(&result)));
+                }
+                if model == KEY {
+                    let mut wire = serde_json::to_value(&result).unwrap();
+                    let field = match kind_of(&result).as_str() {
+                        "turn_started" => "text",
+                        "message_committed" => "message",
+                        "tool_call_finished" => "output",
+                        _ => "",
+                    };
+                    wire.as_object_mut().unwrap().remove(field);
+                    if wire.to_string().to_ascii_lowercase().contains("canary") {
+                        mismatches.push(format!("{way} leaked CANARY: {}", kind_of(&result)));
+                    }
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{model}: {mismatches:?}");
+    }
+
+    let held = Redactions::new(["/api".to_owned(), KEY.to_owned()]);
+    for (kind, model, want) in [
+        ("session_started", "/api", REDACTED),
+        ("turn_started", "/api", "/api"),
+        ("session_started", KEY, NOT_SHOWN),
+    ] {
+        let event = fixture(model, false)
+            .into_iter()
+            .find(|event| kind_of(event) == kind)
+            .unwrap();
+        let written = redaction::scrub(&held, event, None);
+        assert_eq!(
+            serde_json::to_value(written).unwrap()["model"],
+            want,
+            "{kind}"
+        );
+    }
 }

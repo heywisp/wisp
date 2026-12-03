@@ -474,10 +474,48 @@ async fn settings_the_kernel_cant_apply_are_refused_by_name() {
         save: false,
     })
     .await;
+    const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
+    let aliases = SettingChange {
+        target: SettingTarget::Path(site_path("models.\"claude-opus-5-5\".aliases").unwrap()),
+        value: Some(SettingValue::List(vec![KEY.into()])),
+    };
+    let window = SettingChange {
+        target: SettingTarget::Path(
+            site_path(&format!("models.\"{KEY}\".context_window")).unwrap(),
+        ),
+        value: Some(SettingValue::Tokens(100_000)),
+    };
+    for (i, changes) in [
+        vec![SettingChange::named("model", SettingValue::Text(KEY.into())).unwrap()],
+        vec![aliases],
+        vec![window.clone()],
+        vec![window.clone(), window],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        live.send(ClientCommand::ChangeSettings {
+            request: RequestId(i as u64 + 6),
+            changes,
+            save: false,
+        })
+        .await;
+    }
     let events = live.quiet().await;
+    assert!(!serde_json::to_string(&events).unwrap().contains("CANARY"));
     assert_eq!(
         answers(&events),
-        [(1, false), (2, false), (3, false), (5, false), (4, false)]
+        [
+            (1, false),
+            (2, false),
+            (3, false),
+            (5, false),
+            (4, false),
+            (6, false),
+            (7, false),
+            (8, false),
+            (9, false)
+        ]
     );
     assert_eq!(
         reasons(&events),
@@ -487,6 +525,10 @@ async fn settings_the_kernel_cant_apply_are_refused_by_name() {
             NO_HOST,
             "voice.voice applies from the next call, so it can only be saved.",
             "effort names a saved place, so it can only be saved.",
+            "this looks like a key, not a model ID, so it can't be used",
+            "this looks like a key, not a model ID, so it can't be used",
+            "this looks like a key, not a model ID, so it can't be used",
+            "this looks like a key, not a model ID, so it can't be used",
         ]
     );
     live.end().await;

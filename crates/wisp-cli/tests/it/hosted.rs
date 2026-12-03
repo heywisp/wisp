@@ -733,9 +733,23 @@ fn headless(
     args: &[&str],
     start: &Start,
 ) -> (std::process::Child, std::path::PathBuf) {
+    headless_on(Some(MODEL), home, server, program, args, start)
+}
+
+fn headless_on(
+    model: Option<&str>,
+    home: &Home,
+    server: &Server,
+    program: &str,
+    args: &[&str],
+    start: &Start,
+) -> (std::process::Child, std::path::PathBuf) {
     let mut command = command(home, server, program);
+    if let Some(model) = model {
+        command.args(["--model", model]);
+    }
     let mut child = command
-        .args(["--host", "--model", MODEL, "--time", "off"])
+        .args(["--host", "--time", "off"])
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -750,11 +764,125 @@ fn headless(
         .unwrap();
     let mut ready = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
-    ready.read_line(&mut line).unwrap();
-    let Ready::Socket { path } = link::read(&line).unwrap() else {
-        panic!("host didn't start");
+    let path = loop {
+        line.clear();
+        assert!(
+            ready.read_line(&mut line).unwrap() > 0,
+            "host exited before becoming ready"
+        );
+        match link::read(&line) {
+            Some(Ready::Socket { path }) => break path,
+            Some(Ready::Notice { .. }) => continue,
+            _ => panic!("host didn't start: {line}"),
+        }
     };
     (child, path)
+}
+
+#[test]
+fn a_key_shaped_model_never_reaches_the_opening_or_the_settings_snapshot() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use wisp_core::models::list::{SavedList, key};
+    use wisp_core::provider::credential::Credential;
+    use wisp_protocol::NOT_SHOWN;
+
+    const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
+    let home = Home::configured("host-key-as-model");
+    let server = serve();
+    let url = server.url();
+    home.write(CONFIG, &format!(
+        "model = '{KEY}'\n[models.\"{KEY}\"]\ncontext_window = 120000\n[endpoints.gw]\nauth = 'api_key'\nkey_env = 'ANTHROPIC_API_KEY'\nurl = '{url}'\n[agents.presets.keyed]\ndescription = 'K'\nmodel = '{KEY}'\n"
+    ));
+    let list = SavedList {
+        attempted: jiff::Timestamp::now().as_second(),
+        failed: false,
+        list: serde_json::from_value(json!([
+            {"id": KEY, "shown": true, "levels": ["high"], "default_level": "high", "adaptive": true, "images": false, "search": false},
+            {"id": MODEL, "shown": true, "levels": [], "images": false, "search": false}
+        ])).unwrap(),
+        default_model: None,
+        web_search_models: Vec::new(),
+    };
+    let key = key(&url, &Credential::ApiKey(HOST_KEY.into()), "gw").unwrap();
+    list.save(&home.dir(".local/share/wisp/models"), &key)
+        .unwrap();
+    let (mut child, path) = headless_on(
+        None,
+        &home,
+        &server,
+        WISP,
+        &["--account", "gw"],
+        &Start::default(),
+    );
+    runtime().block_on(async {
+        let mut stream = tokio::io::BufReader::new(wisp_client::link::dial(&path).await.unwrap());
+        let mut line = String::new();
+        let hello = ToHost::Hello {
+            contract: link::CONTRACT,
+            build: 0,
+        };
+        stream
+            .write_all(jsonl::line(&hello).unwrap().as_bytes())
+            .await
+            .unwrap();
+        stream.read_line(&mut line).await.unwrap();
+        let Some(ToClient::Welcome(welcome)) = link::read(&line) else {
+            panic!("{line}")
+        };
+        stream
+            .write_all(jsonl::line(&ToHost::Open).unwrap().as_bytes())
+            .await
+            .unwrap();
+        line.clear();
+        stream.read_line(&mut line).await.unwrap();
+        let opened = line.clone();
+        let Some(ToClient::Opened { opening, .. }) = link::read(&opened) else {
+            panic!("{opened}")
+        };
+        let describe = ToHost::Command(ClientCommand::DescribeSettings {
+            request: welcome.first_request,
+        });
+        stream
+            .write_all(jsonl::line(&describe).unwrap().as_bytes())
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        let settings = tokio::time::timeout(PATIENCE, async {
+            loop {
+                line.clear();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0, "{seen:?}");
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                let kind = (frame["type"].clone(), frame["data"]["type"].clone());
+                if kind.0 == "event" && kind.1 == "settings_snapshot" {
+                    break line.clone();
+                }
+                seen.push(kind);
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "no settings snapshot; opening leaks: {}; frames: {seen:?}",
+                opened.contains("CANARYMODEL")
+            )
+        });
+        stream
+            .write_all(
+                jsonl::line(&ToHost::End { forced: false })
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !opened.contains("CANARYMODEL") && !settings.contains("CANARYMODEL"),
+            "opened leaks: {}, settings leaks: {}",
+            opened.contains("CANARYMODEL"),
+            settings.contains("CANARYMODEL")
+        );
+        assert_eq!(opening.model, NOT_SHOWN);
+    });
+    wait_for_exit(&mut child);
 }
 
 #[test]

@@ -302,7 +302,7 @@ async fn an_edit_announces_the_set_then_answers_and_logs_no_notes_or_secrets() {
 async fn an_edits_typed_key_is_redacted_from_the_log_when_reload_fails() {
     let env = Env::new("endpoint-edit-reload-redact");
     let store = MemoryStore::default();
-    let key = "sk-ant-CANARYKEYEDITRELOAD0002";
+    let key = "sk-ant-CANARYKEY-EDIT-RELOAD-0002";
     let host = EditHost::new(
         vec![
             edited_work(),

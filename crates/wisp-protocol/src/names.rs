@@ -16,6 +16,7 @@ pub const MODEL_PLACEHOLDER: &str = "MODEL";
 
 pub const THIS_MODEL: &str = "this model";
 
+pub const KEY_SHAPED_MODEL: &str = "this looks like a key, not a model ID, so it can't be used";
 pub const NOT_A_MODEL_ID: &str = "(not a model ID, not shown)";
 
 pub const MODEL_IDS_RULE: &str = "a list of model IDs";
@@ -236,15 +237,14 @@ pub fn model_withheld(id: &str) -> bool {
 }
 
 pub fn setting_looks_like_key(kind: Kind, value: &SettingValue) -> bool {
-    match (kind, value) {
-        (Kind::ModelId, SettingValue::Text(id)) => model_looks_like_key(id),
-        (Kind::ModelIds, SettingValue::List(ids)) => ids.iter().any(|id| model_looks_like_key(id)),
-        _ => false,
-    }
+    value
+        .model_values(kind)
+        .iter()
+        .any(|id| model_looks_like_key(id))
 }
 
 pub fn model_hidden(id: &str) -> bool {
-    shown_model(id) != id
+    model_withheld(id) || shown_model(id) != id
 }
 
 pub fn model_words(id: &str) -> &str {
@@ -259,42 +259,56 @@ pub fn model_or_placeholder(id: &str) -> &str {
     }
 }
 
-fn replace_any_case(text: &str, model: &str, shown: &str) -> String {
-    let lowered = text.to_ascii_lowercase();
-    let needle = model.to_ascii_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    for (at, found) in lowered.match_indices(needle.as_str()) {
-        out.push_str(text.get(from..at).unwrap_or_default());
-        out.push_str(shown);
-        from = at + found.len();
-    }
-    out.push_str(text.get(from..).unwrap_or_default());
-    out
-}
-
 pub fn hide_models<'a>(text: &str, models: impl IntoIterator<Item = &'a str>) -> String {
-    let mut out = text.to_owned();
-    for model in models {
-        if !model.is_empty() && model_hidden(model) {
-            out = replace_any_case(&out, model, shown_model(model));
-        }
+    let lowered = text.to_ascii_lowercase();
+    let mut matches = Vec::new();
+    for model in models
+        .into_iter()
+        .filter(|id| !id.is_empty() && model_hidden(id))
+    {
+        let needle = model.to_ascii_lowercase();
+        let shown = shown_model(model);
+        matches.extend(
+            lowered
+                .match_indices(&needle)
+                .map(|(start, found)| (start, start + found.len(), shown)),
+        );
     }
+    matches.sort_unstable_by_key(|&(start, end, shown)| (start, std::cmp::Reverse(end), shown));
+    let mut matches = matches.into_iter().peekable();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    while let Some((start, mut end, mut shown)) = matches.next() {
+        while let Some((_, through, word)) = matches.next_if(|&(next, _, _)| next < end) {
+            end = end.max(through);
+            if word == NOT_SHOWN {
+                shown = word;
+            }
+        }
+        out.push_str(text.get(copied..start).unwrap_or_default());
+        out.push_str(shown);
+        copied = end;
+    }
+    out.push_str(text.get(copied..).unwrap_or_default());
     out
 }
 
 pub fn hide_quoted_models(text: &str) -> String {
-    text.split('"')
-        .enumerate()
-        .map(|(at, part)| {
-            if at % 2 == 1 {
-                model_or_placeholder(part)
-            } else {
-                part
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\"")
+    let (prefix, path) = text
+        .strip_prefix("--set ")
+        .map_or(("", text), |path| ("--set ", path));
+    if let Some((left, quoted)) = path.split_once('"')
+        && let Some((model, right)) = quoted.split_once('"')
+        && model_hidden(model)
+    {
+        let masked = format!("{left}\"{MODEL_PLACEHOLDER}\"{right}");
+        if crate::settings::site_path(&masked)
+            .is_some_and(|path| path.place.model() == Some(MODEL_PLACEHOLDER))
+        {
+            return format!("{prefix}{masked}");
+        }
+    }
+    text.to_owned()
 }
 
 pub fn shown_text(text: &str) -> &str {
@@ -306,11 +320,12 @@ pub fn shown_text(text: &str) -> &str {
 }
 
 pub fn shown_model(id: &str) -> &str {
-    let shown = shown_text(id);
-    if shown == id && !id.is_empty() && check_model_id(id).is_err() {
+    if model_withheld(id) {
+        NOT_SHOWN
+    } else if !id.is_empty() && check_model_id(id).is_err() {
         NOT_A_MODEL_ID
     } else {
-        shown
+        id
     }
 }
 
@@ -436,10 +451,32 @@ mod tests {
             assert!(model_withheld(key), "{key}");
         }
         assert!(model_withheld(NOT_SHOWN));
+        assert_eq!(shown_model(NOT_SHOWN), NOT_SHOWN);
+        assert!(model_hidden(NOT_SHOWN));
+        assert_eq!(model_words(NOT_SHOWN), THIS_MODEL);
         for odd in ["a b", "claude\u{1b}[2J", "caf\u{e9}"] {
             assert_eq!(shown_model(odd), NOT_A_MODEL_ID, "{odd:?}");
             assert_eq!(model_words(odd), THIS_MODEL, "{odd:?}");
         }
+    }
+
+    #[test]
+    fn a_hidden_model_with_a_known_hidden_prefix_is_masked_in_full() {
+        let prefix = "sk-ant-api03-CANARYMODEL0000";
+        let longer = format!("{prefix}/CANARYTAIL1234");
+        for known in [[prefix, longer.as_str()], [longer.as_str(), prefix]] {
+            assert_eq!(
+                hide_models(&format!("{longer} or {prefix}"), known),
+                format!("{NOT_SHOWN} or {NOT_SHOWN}")
+            );
+        }
+        assert_eq!(
+            hide_models(
+                "TEAMCANARY2026-alpha-OTHERCANARY2026",
+                ["TEAMCANARY2026-alpha", "alpha-OTHERCANARY2026"]
+            ),
+            NOT_SHOWN
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@
 )]
 
 mod app_names;
+mod log_models;
 #[path = "../../../../tests/support/purity.rs"]
 mod purity;
 mod setting_names;

@@ -389,7 +389,7 @@ pub fn cache_percent(read: u64, prompt: u64) -> Option<u8> {
 
 pub fn unknown_window(model: &str) -> String {
     let shown = crate::shown_model(model);
-    if shown != model {
+    if crate::model_hidden(model) {
         return format!("Window unknown for the model {shown}, so automatic compaction is off.");
     }
     format!(

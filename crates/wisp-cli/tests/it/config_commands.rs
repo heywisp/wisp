@@ -1228,6 +1228,14 @@ fn a_key_given_as_the_model_is_never_printed() {
             );
         }
     }
+    let place = format!("models.\"{KEY_AS_MODEL}\".context_window=100000");
+    let run = home.run_with(&["--set", &place, "--output", "jsonl"], &env, "hi\n");
+    never_names_the_key(&run);
+    assert_eq!(code(&run), 2, "{}", both(&run));
+    assert_eq!(
+        err(&run),
+        "wisp: --set: this looks like a key, not a model ID, so it can't be used\n"
+    );
     assert!(server.models().is_empty());
     assert_eq!(home.read(CONFIG).matches("model").count(), 0);
 }
@@ -1265,6 +1273,50 @@ fn refused(server: &Server, home: &Home, run: &Output) {
         "{stdout}"
     );
     assert!(home.exists(support::home::SESSIONS));
+    never_names_the_key(run);
+    let logs = home.logs();
+    assert!(!logs.to_ascii_lowercase().contains("canary"), "{logs}");
+}
+
+#[test]
+fn a_root_preset_whose_model_looks_like_a_key_is_refused_not_replaced() {
+    use wisp_core::models::list::{SavedList, key};
+    use wisp_core::provider::credential::Credential;
+
+    for with_list in [true, false] {
+        let server = serve();
+        let home = Home::configured("keyed-root-preset");
+        let url = format!("http://127.0.0.1:{}", server.port);
+        home.write(CONFIG, &format!(
+            "[endpoints.gw]\nauth = 'bearer'\nkey_env = 'GW_TOKEN'\nurl = '{url}'\n[agents.presets.keyed]\ndescription = 'K'\nmodel = '{KEY_AS_MODEL}'\n"
+        ));
+        if with_list {
+            let list = SavedList {
+                attempted: jiff::Timestamp::now().as_second(),
+                failed: false,
+                list: serde_json::from_value(serde_json::json!([
+                    {"id": KEY_AS_MODEL, "shown": true, "levels": ["high"], "default_level": "high", "adaptive": true, "images": false, "search": false},
+                    {"id": "claude-sonnet-4-5-20250929", "shown": true, "levels": [], "images": false, "search": false}
+                ])).unwrap(),
+                default_model: None,
+                web_search_models: Vec::new(),
+            };
+            let key = key(&url, &Credential::AuthToken("gw-token".into()), "gw").unwrap();
+            list.save(&home.dir(".local/share/wisp/models"), &key)
+                .unwrap();
+        }
+        let run = home.run_with(
+            &["--output", "jsonl", "--set", "preset=keyed"],
+            &[("GW_TOKEN", "gw-token")],
+            "hi\n",
+        );
+        assert!(
+            server.models().is_empty(),
+            "with_list: {with_list}, {}",
+            both(&run)
+        );
+        refused(&server, &home, &run);
+    }
 }
 
 #[test]

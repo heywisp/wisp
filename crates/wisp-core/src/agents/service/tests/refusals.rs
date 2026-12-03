@@ -36,12 +36,14 @@ pub(super) async fn refused(run: &mut Run, spawn: SpawnRequest) -> String {
 
 #[tokio::test(start_paused = true)]
 async fn every_refusal_rule_costs_nothing_and_is_an_event_and_a_record() {
+    const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
     let mut run = start(
         "refusals",
         Setup {
-            presets: presets(
-                "[agents.presets.reviewer]\ndescription = \"Reviews\"\n\n[agents.presets.coder]\ndescription = \"Codes\"\n\n[agents.presets.old]\ndescription = \"Old\"\nreport = \"plan\"\n",
-            ),
+            endpoints: vec![FakeEndpoint { billing: Some(wisp_protocol::Billing::AnthropicPlan), ..endpoint(ENV) }],
+            presets: presets(&format!(
+                "[agents.presets.reviewer]\ndescription = \"Reviews\"\n\n[agents.presets.coder]\ndescription = \"Codes\"\n\n[agents.presets.old]\ndescription = \"Old\"\nreport = \"plan\"\n\n[agents.presets.keyed]\ndescription = 'K'\nendpoint = 'missing'\nmodel = '{KEY}'\n",
+            )),
             limits: Limits {
                 max_agents: Some(2),
                 ..Limits::default()
@@ -58,7 +60,7 @@ async fn every_refusal_rule_costs_nothing_and_is_an_event_and_a_record() {
                 preset: Some("ghost".into()),
                 ..spawn_request("a", "x")
             },
-            "there is no preset \"ghost\"; presets: coder, reviewer",
+            "there is no preset \"ghost\"; presets: coder, keyed, reviewer",
         ),
         (
             SpawnRequest {
@@ -138,6 +140,20 @@ async fn every_refusal_rule_costs_nothing_and_is_an_event_and_a_record() {
             spawn_request("unloggable", "x"),
             "couldn't start /unloggable: its session log couldn't be opened",
         ),
+        (
+            SpawnRequest {
+                model: Some(KEY.into()),
+                ..spawn_request("a", "x")
+            },
+            "model (looks like a key, not shown) isn't in the capability table",
+        ),
+        (
+            SpawnRequest {
+                preset: Some("keyed".into()),
+                ..spawn_request("a", "x")
+            },
+            "model (looks like a key, not shown) isn't in the capability table",
+        ),
     ];
     for (spawn, want) in rules {
         let reason = refused(&mut run, spawn).await;
@@ -161,12 +177,13 @@ async fn every_refusal_rule_costs_nothing_and_is_an_event_and_a_record() {
         "{reason}"
     );
     let run = run.quit().await;
-    let records = run
-        .records("/")
+    let root = run.records("/");
+    assert!(!serde_json::to_string(&root).unwrap().contains("CANARY"));
+    let records = root
         .into_iter()
         .filter(|e| matches!(e, LogEvent::AgentRefused { .. }))
         .count();
-    assert_eq!(records, 17);
+    assert_eq!(records, 19);
     for child in ["/a", "/other", "/Bad", "/main", "/unloggable"] {
         assert!(run.requests(child).is_empty(), "{child}");
     }

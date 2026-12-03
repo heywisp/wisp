@@ -21,7 +21,29 @@ pub enum Place {
     Plugin(String),
 }
 
+macro_rules! place_model {
+    ($place:expr) => {
+        match $place {
+            Place::Model(model) | Place::EndpointModel { model, .. } => Some(model),
+            Place::Global
+            | Place::Endpoint(_)
+            | Place::Agent(_)
+            | Place::PluginHook { .. }
+            | Place::PluginSlot { .. }
+            | Place::Plugin(_) => None,
+        }
+    };
+}
+
 impl Place {
+    pub fn model(&self) -> Option<&str> {
+        place_model!(self).map(String::as_str)
+    }
+
+    pub fn model_mut(&mut self) -> Option<&mut String> {
+        place_model!(self)
+    }
+
     pub fn site(&self) -> Site {
         match self {
             Self::Global => Site::Global,

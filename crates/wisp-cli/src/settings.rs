@@ -627,7 +627,7 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
         Ok(warnings) => warnings,
         Err(e) => return usage_fail(format!("{named}: {e}")),
     };
-    if let (Some(model), SettingValue::Tokens(window)) = (model_of(&path), &parsed)
+    if let (Some(model), SettingValue::Tokens(window)) = (path.place.model(), &parsed)
         && let Err(e) =
             wisp_core::context::check_limit(model_words(model), *window, DEFAULT_MAX_TOKENS)
         && spec.name == names::CONTEXT_WINDOW

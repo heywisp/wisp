@@ -453,19 +453,33 @@ fn a_sign_ins_key_keeps_its_saved_file_name_and_an_api_keys_comes_from_its_accou
 
 #[test]
 fn a_bad_id_in_a_saved_file_is_dropped() {
+    const KEY_MODEL: &str = "sk-ant-api03-CANARYMODEL0000";
     let dir = tempfile::tempdir().unwrap();
     let mut saved = SavedList {
         attempted: 1,
         failed: false,
         list: sample(),
-        default_model: None,
-        web_search_models: vec!["gemini-3.5-flash-lite".into(), "not a slug".into()],
+        default_model: Some(KEY_MODEL.into()),
+        web_search_models: vec![
+            "gemini-3.5-flash-lite".into(),
+            "not a slug".into(),
+            KEY_MODEL.into(),
+        ],
     };
     saved.list.0[0].id = "not a slug".into();
+    saved.list.0.push(ListedModel {
+        id: KEY_MODEL.into(),
+        ..saved.list.0[1].clone()
+    });
     saved.save(dir.path(), KEY).unwrap();
     let loaded = SavedList::load(dir.path(), KEY).unwrap();
     assert_eq!(loaded.list.ids(), ["gpt-new"]);
+    assert_eq!(loaded.default_model, None);
     assert_eq!(loaded.web_search_models, vec!["gemini-3.5-flash-lite"]);
+    let ids = json!({"data": [{"id": KEY_MODEL}, {"id": "gpt-new"}]});
+    assert_eq!(ids_only(ids.to_string().as_bytes()).unwrap(), ["gpt-new"]);
+    let chatgpt = wire(&[entry(KEY_MODEL, 0, 272_000), entry("gpt-new", 1, 272_000)]);
+    assert_eq!(ModelList::parse(&chatgpt).unwrap().ids(), ["gpt-new"]);
 }
 
 #[test]

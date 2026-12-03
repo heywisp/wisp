@@ -3,7 +3,7 @@ use std::fmt;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::Percent;
+use super::{Kind, Percent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokensOrPercent {
@@ -184,7 +184,25 @@ pub enum SettingValue {
     Other { kind: String, text: String },
 }
 
+macro_rules! model_values {
+    ($kind:expr, $value:expr, $single:path, $many:ident) => {
+        match ($kind, $value) {
+            (Kind::ModelId, SettingValue::Text(model)) => $single(model),
+            (Kind::ModelIds, SettingValue::List(models)) => models.$many(),
+            _ => Default::default(),
+        }
+    };
+}
+
 impl SettingValue {
+    pub fn model_values(&self, kind: Kind) -> &[String] {
+        model_values!(kind, self, std::slice::from_ref, as_slice)
+    }
+
+    pub fn model_values_mut(&mut self, kind: Kind) -> &mut [String] {
+        model_values!(kind, self, std::slice::from_mut, as_mut_slice)
+    }
+
     pub fn kind_name(&self) -> &str {
         match self {
             Self::Bool(_) => "bool",

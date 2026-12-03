@@ -1789,6 +1789,16 @@ fn a_key_as_the_model_offers_no_place_under_it_and_locks_its_rows() {
     )];
     let mut given = snapshot(settings, saved, ok());
     given.context.model = KEY.to_owned();
+    let mut old_host = Screen::opening(RequestId(1), "context_window");
+    assert!(old_host.answered(&given, &Display::default()));
+    let (entries, _) = old_host.entries();
+    assert!(
+        entries.iter().any(|entry| matches!(entry,
+        Entry::Heading(title) if title.contains(wisp_protocol::NOT_SHOWN))),
+        "{entries:?}"
+    );
+    assert!(!format!("{entries:?}").contains("CANARY"));
+    let given = wisp_protocol::settings::scrubbed(&given);
     let mut screen = Screen::opening(RequestId(1), "context_window");
     assert!(screen.answered(&given, &Display::default()));
     let row = screen.selected().unwrap().clone();
