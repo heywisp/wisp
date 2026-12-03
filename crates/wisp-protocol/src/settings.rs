@@ -7,6 +7,7 @@ mod listed;
 pub mod names;
 mod path;
 mod registry;
+mod scrub;
 mod value;
 mod wire;
 
@@ -41,6 +42,7 @@ pub use registry::{
     agents_group_keys, all, color_word, declare, find, is_tool_name, joined, listed, named, one_of,
     preload_names, provider_plugin, quoted_or, resolve_preload, row_name, word_of,
 };
+pub use scrub::{scrubbed, scrubbed_settings};
 pub use value::{
     ClientVersion, MICROS_PER_USD, SettingValue, TokensOrPercent, parse_bool, parse_tokens,
     parse_usd, thousands, usd_shown, usd_text,
@@ -54,8 +56,10 @@ pub use wire::{
     Withdrawal, site_path, sorted_changes,
 };
 
+const SHIPPED_ORIGIN_PREFIX: &str = "models.toml ";
+
 pub fn shipped_origin(model: &str) -> String {
-    format!("models.toml {model}")
+    format!("{SHIPPED_ORIGIN_PREFIX}{model}")
 }
 
 pub fn effort_refusal(

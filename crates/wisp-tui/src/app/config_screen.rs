@@ -25,7 +25,6 @@ mod detail;
 mod edit;
 mod entries;
 mod rows;
-mod scrub;
 
 pub use detail::{
     CHECK_KEYS, CHECK_LABEL, CHOICE_KEYS, CHOOSE_KEY, EDIT_KEY, FIXED_CHECK_KEYS, Keys,
@@ -643,11 +642,11 @@ impl Screen {
             return false;
         }
         self.asked = None;
-        let snapshot = scrub::scrubbed(snapshot);
+        let snapshot = wisp_protocol::settings::scrubbed(snapshot);
         if self.snapshot.is_none() {
             self.often.clone_from(&snapshot.often);
         }
-        let mut main = rows::scrubbed_rows(&snapshot, display);
+        let mut main = rows::rows(&snapshot, display);
         main.retain(|row| !entries::removed_plugin_of(&snapshot, row.spec));
         let found = items(&snapshot, display);
         self.display = display.clone();
@@ -795,8 +794,7 @@ impl Screen {
         let mut found = sites(row, snapshot);
         match self.opened() {
             None => {}
-            Some(Spot::Model(_)) => found
-                .retain(|s| matches!(s.path.place, Place::Model(_) | Place::EndpointModel { .. })),
+            Some(Spot::Model(_)) => found.retain(|s| s.path.place.model().is_some()),
             Some(_) => found.clear(),
         }
         found

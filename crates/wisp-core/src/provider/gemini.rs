@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use wisp_protocol::plan_usage::{PlanUsage, PlanUsageError, UsageScope, UsageSource};
-use wisp_protocol::{Billing, CacheTtl, ContentBlock, ErrorKind, VariableName, valid_model_id};
+use wisp_protocol::{Billing, CacheTtl, ContentBlock, ErrorKind, VariableName};
 
 use super::anthropic::{status_outcome, unexpected, unreachable};
 use super::classify::{self, Carries, error_object};
@@ -36,7 +36,7 @@ use crate::endpoints::{
     UrlSource, clean,
 };
 use crate::models::ModelTable;
-use crate::models::list::{self, ListCell, ListMeta, ModelList, SavedList, Unusable};
+use crate::models::list::{self, ListCell, ListMeta, ModelList, SavedList, Unusable, listable};
 
 pub const ID_PREFIX: &str = "gemini-";
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -158,7 +158,7 @@ pub fn model_capabilities(model: &str) -> Option<&'static ModelCapabilities> {
 }
 
 fn is_gemini_model(id: &str, entry: &antigravity::AvailableModelEntry) -> bool {
-    if !valid_model_id(id) {
+    if !listable(id) {
         return false;
     }
     let allowed_provider = match entry.api_provider.as_deref() {
@@ -180,8 +180,7 @@ fn listed_gemini_id(
     let allowed = match entry {
         Some(entry) => is_gemini_model(id, entry),
         None => {
-            valid_model_id(id)
-                && crate::endpoints::goes::model_provider(id) == Some(ProviderKind::Gemini)
+            listable(id) && crate::endpoints::goes::model_provider(id) == Some(ProviderKind::Gemini)
         }
     };
     allowed.then(|| id.to_owned())
@@ -2750,10 +2749,15 @@ pub(crate) mod tests {
             "defaultAgentModelId": "models/gemini-4-carbon-high",
             "webSearchModelIds": [
                 "models/gemini-3.5-flash-lite",
+                "gemini-CANARYMODEL0000",
                 "claude-opus-5-5",
                 "bad id"
             ],
             "models": {
+                "gemini-CANARYMODEL0000": {
+                    "displayName": "Canary",
+                    "apiProvider": "API_PROVIDER_GOOGLE_GEMINI"
+                },
                 "gemini-3.1-flash-image": {
                     "displayName": "Gemini 3.1 Flash Image",
                     "apiProvider": "API_PROVIDER_GOOGLE_GEMINI"

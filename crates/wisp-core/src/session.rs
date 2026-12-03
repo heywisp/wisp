@@ -413,6 +413,11 @@ enum Kept {
     Invalid(String),
 }
 
+fn kept(mut record: LogRecord) -> Kept {
+    redaction::withhold(&mut record.event);
+    Kept::Record(Box::new(record))
+}
+
 fn read_line(line: &[u8]) -> Result<LineRead, String> {
     let text = std::str::from_utf8(line).map_err(|e| e.to_string())?;
     if let Ok(record) = serde_json::from_str::<LogRecord>(text)
@@ -420,11 +425,7 @@ fn read_line(line: &[u8]) -> Result<LineRead, String> {
     {
         let seq = Some(record.seq);
         let is_newer = newer(u64::from(record.schema_version));
-        let kept = if is_newer {
-            Kept::Skip
-        } else {
-            Kept::Record(Box::new(record))
-        };
+        let kept = if is_newer { Kept::Skip } else { kept(record) };
         return Ok(LineRead {
             seq,
             newer: is_newer,
@@ -441,7 +442,7 @@ fn read_line(line: &[u8]) -> Result<LineRead, String> {
             Ok(record) if matches!(record.event, LogEvent::Unknown) => {
                 Kept::Invalid("a record type given as a number".to_owned())
             }
-            Ok(record) => Kept::Record(Box::new(record)),
+            Ok(record) => kept(record),
             Err(e) => Kept::Invalid(e.to_string()),
         }
     };
@@ -1706,19 +1707,19 @@ fn joined(runs: &mut Vec<std::ops::Range<usize>>, run: std::ops::Range<usize>) {
     }
 }
 
-fn spliced(
+fn spliced<'a>(
     bytes: &[u8],
-    runs: &[std::ops::Range<usize>],
+    runs: impl IntoIterator<Item = (std::ops::Range<usize>, &'a str)>,
     boundary: usize,
     covered: usize,
 ) -> Option<Vec<u8>> {
     let mut out: Option<Vec<u8>> = None;
     let mut copied = 0;
-    for run in runs.iter().take_while(|run| run.start < boundary) {
+    for (run, replacement) in runs.into_iter().take_while(|(run, _)| run.start < boundary) {
         let out = out.get_or_insert_with(|| Vec::with_capacity(boundary));
         out.extend_from_slice(&bytes[copied..run.start]);
         if run.end > covered {
-            out.extend_from_slice(REDACTED.as_bytes());
+            out.extend_from_slice(replacement.as_bytes());
         }
         copied = run.end.min(boundary);
     }
@@ -2109,7 +2110,12 @@ impl Redactions {
             0
         };
         (
-            spliced(bytes, &runs, boundary, covered),
+            spliced(
+                bytes,
+                runs.into_iter().map(|run| (run, REDACTED)),
+                boundary,
+                covered,
+            ),
             boundary,
             next_covered,
         )

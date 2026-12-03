@@ -772,6 +772,20 @@ fn a_fallback_list_is_read_and_checked_like_the_presets_own_choice() {
     assert!(checked.off().is_empty(), "{:?}", checked.off());
     let preset = checked.find("review").unwrap();
     assert_eq!(preset.fallback.len(), 4);
+    let keyed = presets(&format!(
+        "[agents.presets.keyed]\ndescription = 'K'\nmodel = '{key}'\nfallback = [{{endpoint = 'env', model = '{key}'}}]\n",
+        key = "sk-ant-api03-CANARYMODEL0000"
+    ));
+    let keyed = keyed
+        .usable()
+        .into_iter()
+        .find(|p| p.name == "keyed")
+        .unwrap();
+    assert_eq!(keyed.model.as_deref(), Some(wisp_protocol::NOT_SHOWN));
+    assert_eq!(
+        keyed.fallback[0].model.as_deref(),
+        Some(wisp_protocol::NOT_SHOWN)
+    );
     let unavailable = presets("[agents.presets.review]\ndescription = 'Reviews'\nendpoint = 'gpt'\nfallback = [{endpoint = 'env'}]\n").checked(Some(&view()), &catalog_names(), &PresetPlace::default());
     assert!(unavailable.warnings(true, None).is_empty());
     assert_eq!(

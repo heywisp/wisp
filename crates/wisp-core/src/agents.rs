@@ -842,7 +842,7 @@ fn choice_key(
         MODEL => {
             let given = text(MODEL, value)?;
             check_model_id(given).map_err(|_| PresetProblem::BadModel)?;
-            *model = Some(given.to_owned());
+            *model = Some(wisp_protocol::shown_text(given).to_owned());
         }
         EFFORT => {
             *effort = Some(

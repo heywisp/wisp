@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
-use wisp_protocol::{Effort, valid_model_id};
+use wisp_protocol::Effort;
 
-use super::{ListedModel, ModelList, Unusable, max_output, window};
+use super::{ListedModel, ModelList, Unusable, listable, max_output, window};
 use crate::models::ModelTable;
 use crate::provider::anthropic::capabilities;
 
@@ -65,7 +65,7 @@ pub fn parse(bytes: &[u8]) -> Result<ModelList, Unusable> {
     let entries: Vec<Entry> = page
         .data
         .into_iter()
-        .filter(|entry| valid_model_id(&entry.id) && entry.capabilities.is_some())
+        .filter(|entry| listable(&entry.id) && entry.capabilities.is_some())
         .collect();
     let table = ModelTable::shared();
     let rank = |line: &str| {

@@ -408,7 +408,7 @@ async fn late_secrets_are_scrubbed_from_backpressured_compaction_and_terminal_er
     use crate::plugin::{KernelHost, PluginConfig, Registry};
     use crate::session::{REDACTED, register_secrets};
 
-    let canary = "CANARYOpaqueLateTerminalCompaction";
+    let canary = "CANARY-opaque-late-terminal-compaction";
     let mut steps = three_answers();
     steps.extend([too_long(TOO_LONG), answer(WRITTEN, 1_200)]);
     let provider = scripted(steps);

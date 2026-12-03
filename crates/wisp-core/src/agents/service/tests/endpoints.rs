@@ -343,6 +343,26 @@ async fn sent_once_on(run: &Run, key: &str) {
     panic!("{key} sent nothing: {:?}", run.providers.timeline());
 }
 
+#[test]
+fn a_withheld_model_is_refused_at_start_on_a_complete_list() {
+    let provider = scripted([]);
+    table(&provider, Table::Gemini);
+    let list = crate::models::list::ModelList::from_gemini_ids(
+        [("gemini-4-carbon-high".into(), None, None)],
+        None,
+    )
+    .unwrap();
+    provider.knobs(|k| k.list = Some(Arc::new(list)));
+    for model in ["sk-ant-api03-CANARYMODEL0000", wisp_protocol::NOT_SHOWN] {
+        assert_eq!(
+            crate::agents::endpoints::check_model(provider.as_ref(), "gem", model)
+                .unwrap_err()
+                .to_string(),
+            "model (looks like a key, not shown) isn't one account gem serves"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_model_is_checked_against_the_childs_endpoint() {
     let small = FakeEndpoint {

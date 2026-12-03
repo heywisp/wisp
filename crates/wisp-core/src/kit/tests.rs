@@ -192,6 +192,8 @@ fn a_spec_without_a_logged_session_keeps_its_choices() {
     variant.choices.model = "gemini-4-carbon-medium".into();
     variant.choices.effort = Effort::Max;
     assert_eq!(variant.session().effort, Effort::Medium);
+    variant.choices.model = "sk-ant-api03-CANARYMODEL0000".into();
+    assert_eq!(variant.session().model, wisp_protocol::NOT_SHOWN);
 }
 
 #[test]

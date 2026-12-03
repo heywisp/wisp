@@ -241,16 +241,21 @@ fn token_spans(text: &str) -> impl Iterator<Item = TokenSpan<'_>> {
     })
 }
 
+pub(crate) fn matching_tokens(
+    text: &str,
+    matches: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    token_spans(text)
+        .filter_map(move |span| Some(span.matching_start(&matches)?..span.start + span.token.len()))
+}
+
 pub(crate) fn redacting_tokens(text: &str, redacts: impl Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
-    for span in token_spans(text) {
-        let Some(start) = span.matching_start(&redacts) else {
-            continue;
-        };
-        out.push_str(text.get(copied..start).unwrap_or_default());
+    for span in matching_tokens(text, redacts) {
+        out.push_str(text.get(copied..span.start).unwrap_or_default());
         out.push_str(REDACTED);
-        copied = span.start + span.token.len();
+        copied = span.end;
     }
     out.push_str(text.get(copied..).unwrap_or_default());
     out

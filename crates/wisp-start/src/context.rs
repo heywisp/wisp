@@ -110,9 +110,7 @@ pub fn unknown_places(loaded: &Loaded, endpoints: &[&str], model: &str) -> Vec<S
             {
                 Some("account")
             }
-            Place::Model(m) | Place::EndpointModel { model: m, .. } if !known_model(m) => {
-                Some("model")
-            }
+            _ if path.place.model().is_some_and(|m| !known_model(m)) => Some("model"),
             _ => None,
         };
         if let Some(what) = missing {
@@ -314,6 +312,7 @@ pub fn search_forms(
     ready: &[Connection],
 ) -> chrome::SearchForms {
     let mut ids: Vec<&String> = models.iter().chain(&loaded.named).collect();
+    ids.retain(|id| !wisp_protocol::model_withheld(id));
     ids.sort();
     ids.dedup();
     let mut pairs = Vec::new();
@@ -349,6 +348,7 @@ pub fn account_facts(
         .iter()
         .flat_map(|account| models.iter().map(move |m| (account, m)));
     pairs
+        .filter(|(_, model)| !wisp_protocol::model_withheld(model))
         .map(|((account, kind), model)| chrome::AccountFacts {
             account: account.clone(),
             model: model.clone(),

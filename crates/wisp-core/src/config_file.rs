@@ -651,18 +651,6 @@ pub enum EditRefused {
     NotAModelId,
 }
 
-fn place_model(place: &Place) -> Option<&str> {
-    match place {
-        Place::Model(model) | Place::EndpointModel { model, .. } => Some(model),
-        Place::Global
-        | Place::Endpoint(_)
-        | Place::Agent(_)
-        | Place::PluginHook { .. }
-        | Place::PluginSlot { .. }
-        | Place::Plugin(_) => None,
-    }
-}
-
 fn model_table(place: &Place) -> Vec<&str> {
     match place {
         Place::Model(model) => vec!["models", model],
@@ -952,7 +940,7 @@ impl ConfigText {
             return Some(EditRefused::KeyShapedModel);
         }
         let place = &edit.path().place;
-        let model = place_model(place)?;
+        let model = place.model()?;
         if check_model_id(model).is_err() {
             return Some(EditRefused::NotAModelId);
         }

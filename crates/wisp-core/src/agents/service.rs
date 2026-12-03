@@ -1202,7 +1202,10 @@ impl AgentsService {
             if named && catalog.is_some_and(|catalog| catalog.needs_refetch(&target.name, &model)) {
                 return Ok(Admission::Refresh(ExactAccount::serving(target), model));
             }
-            if adopted && explicit.is_some() && target.row(&model).is_none() {
+            if adopted
+                && explicit.is_some_and(|m| !wisp_protocol::model_withheld(m))
+                && target.row(&model).is_none()
+            {
                 explicit = None;
                 continue;
             }

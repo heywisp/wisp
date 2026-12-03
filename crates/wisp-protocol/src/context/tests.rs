@@ -187,10 +187,12 @@ fn the_unknown_window_message_names_the_key() {
 
 #[test]
 fn the_unknown_window_message_never_names_a_key_given_as_the_model() {
-    assert_eq!(
-        unknown_window("sk-ant-api03-CANARYMODEL0000"),
-        "Window unknown for the model (looks like a key, not shown), so automatic compaction is off."
-    );
+    for model in ["sk-ant-api03-CANARYMODEL0000", crate::NOT_SHOWN] {
+        assert_eq!(
+            unknown_window(model),
+            "Window unknown for the model (looks like a key, not shown), so automatic compaction is off."
+        );
+    }
     assert_eq!(
         unknown_window("claude-x\u{1b}[2J"),
         "Window unknown for the model (not a model ID, not shown), so automatic compaction is off."

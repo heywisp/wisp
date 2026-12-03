@@ -668,10 +668,6 @@ fn row(
 }
 
 pub fn rows(snapshot: &SettingsSnapshot, display: &Display) -> Vec<Row> {
-    scrubbed_rows(&super::scrub::scrubbed(snapshot), display)
-}
-
-pub(super) fn scrubbed_rows(snapshot: &SettingsSnapshot, display: &Display) -> Vec<Row> {
     placed()
         .filter_map(|(section, spec)| {
             let resolved = snapshot

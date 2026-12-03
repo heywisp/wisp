@@ -261,9 +261,11 @@ async fn a_switch_to_a_model_the_account_does_not_list_warns_once_and_still_swit
         "claude-zzz-9-9"
     );
     let key = "sk-ant-api03-CANARYMODEL0000";
-    let hidden = warnings(&switch_to(&mut rig, key).await);
-    assert_eq!(hidden.len(), 1, "{hidden:?}");
-    assert!(!hidden[0].contains("CANARY"), "{hidden:?}");
+    let refused = switch_to(&mut rig, key).await;
+    assert!(refused.iter().any(|event| matches!(event,
+        AgentEvent::Rejected { reason, .. } if reason == wisp_protocol::KEY_SHAPED_MODEL)));
+    assert!(warnings(&refused).is_empty());
+    assert!(!format!("{refused:?}").contains("CANARY"));
     let both = switch_on(&mut rig, Some("b"), "claude-xxx-9-9").await;
     assert_eq!(
         warnings(&both),

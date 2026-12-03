@@ -5,16 +5,19 @@ use serde_json::Value;
 use wisp_plugin_api::manifest::{is_id, is_name};
 use wisp_protocol::log::LogEvent;
 use wisp_protocol::plan_usage::{UsageScope, UsageWindow};
+use wisp_protocol::settings::{LoggedChange, LoggedTarget, SettingTarget};
 use wisp_protocol::{
-    AgentEvent, CompactionFailure, ErrorKind, HookChange, HookOutcome, RejectKind, ToolOutcome,
-    ToolView, TurnOutcome, WithdrawnBy,
+    AgentEvent, CompactionFailure, ErrorKind, HookChange, HookOutcome, NOT_SHOWN, RejectKind,
+    ToolOutcome, ToolView, TurnOutcome, WithdrawnBy, model_looks_like_key, model_withheld,
 };
 
-use super::{RedactionKind, Redactions, scrub_json_strings};
+use super::{
+    REDACTED, RedactionKind, Redactions, matched, redacted_text, scrub_json_strings, spliced,
+};
 use crate::plugin::hooks::BLOCKED_BY;
 use crate::plugin::hooks::strategy::STRATEGY_REFUSED;
 use crate::secrets::scan::{
-    os_detection_home, scrub_checklist_spans, scrub_field, scrub_todo_fields,
+    matching_tokens, os_detection_home, scrub_checklist_spans, scrub_field, scrub_todo_fields,
 };
 use crate::tool::{scrub_held_in_place, scrub_held_values_in_place};
 
@@ -24,11 +27,21 @@ struct Scrub<'a> {
     hook_audited: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Mask {
+    Models,
+    Texts,
+    Both,
+}
+
 trait Content {
     fn redact(&mut self, redactions: &Scrub<'_>);
+    fn withhold(&mut self, mask: Mask);
 }
 
 impl Content for String {
+    fn withhold(&mut self, _mask: Mask) {}
+
     fn redact(&mut self, redactions: &Scrub<'_>) {
         if !redactions.held.is_empty() {
             *self = redactions.held.scrub(self);
@@ -37,6 +50,8 @@ impl Content for String {
 }
 
 impl Content for Value {
+    fn withhold(&mut self, _mask: Mask) {}
+
     fn redact(&mut self, redactions: &Scrub<'_>) {
         if !redactions.held.is_empty() {
             redactions.held.scrub_value(self);
@@ -50,6 +65,12 @@ impl<T: Content> Content for Option<T> {
             value.redact(redactions);
         }
     }
+
+    fn withhold(&mut self, mask: Mask) {
+        if let Some(value) = self {
+            value.withhold(mask);
+        }
+    }
 }
 
 impl<T: Content> Content for Vec<T> {
@@ -58,11 +79,21 @@ impl<T: Content> Content for Vec<T> {
             value.redact(redactions);
         }
     }
+
+    fn withhold(&mut self, mask: Mask) {
+        for value in self {
+            value.withhold(mask);
+        }
+    }
 }
 
 impl<T: Content> Content for Box<T> {
     fn redact(&mut self, redactions: &Scrub<'_>) {
         self.as_mut().redact(redactions);
+    }
+
+    fn withhold(&mut self, mask: Mask) {
+        self.as_mut().withhold(mask);
     }
 }
 
@@ -72,16 +103,130 @@ impl<T: Content> Content for BTreeMap<String, T> {
             value.redact(redactions);
         }
     }
+
+    fn withhold(&mut self, mask: Mask) {
+        for value in self.values_mut() {
+            value.withhold(mask);
+        }
+    }
+}
+
+trait Model {
+    fn mask(&mut self);
+}
+
+impl Model for String {
+    fn mask(&mut self) {
+        if model_looks_like_key(self) {
+            NOT_SHOWN.clone_into(self);
+        }
+    }
+}
+
+impl Model for Option<String> {
+    fn mask(&mut self) {
+        if let Some(model) = self {
+            model.mask();
+        }
+    }
+}
+
+impl<T: Model> Model for Vec<T> {
+    fn mask(&mut self) {
+        for model in self {
+            model.mask();
+        }
+    }
+}
+
+impl Redactions {
+    fn withhold_model_tokens(&self, text: &str) -> Option<String> {
+        let mut runs: Vec<_> = matching_tokens(text, model_looks_like_key)
+            .map(|run| (run, NOT_SHOWN))
+            .collect();
+        if runs.is_empty() {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let entries = self.values(RedactionKind::LogOnly);
+        if !entries.is_empty() {
+            runs.extend(
+                matched(&entries, bytes, 0, false, 0)
+                    .0
+                    .into_iter()
+                    .map(|run| (run, REDACTED)),
+            );
+        }
+        runs.sort_unstable_by_key(|(run, _)| run.start);
+        let mut runs = runs.into_iter().peekable();
+        let merged = std::iter::from_fn(|| {
+            let (mut range, mut replacement) = runs.next()?;
+            while let Some((overlap, word)) = runs.next_if(|(next, _)| next.start < range.end) {
+                range.end = range.end.max(overlap.end);
+                if word == REDACTED {
+                    replacement = word;
+                }
+            }
+            Some((range, replacement))
+        });
+        Some(redacted_text(text, spliced(bytes, merged, bytes.len(), 0)))
+    }
+}
+
+trait Text {
+    fn unkey(&mut self, held: &Redactions);
+}
+
+impl Text for String {
+    fn unkey(&mut self, held: &Redactions) {
+        *self = held
+            .withhold_model_tokens(self)
+            .unwrap_or_else(|| held.scrub(self));
+    }
+}
+
+impl<T: Text> Text for Option<T> {
+    fn unkey(&mut self, held: &Redactions) {
+        if let Some(text) = self {
+            text.unkey(held);
+        }
+    }
+}
+
+struct Diagnostic<'a, T>(&'a mut T);
+
+impl<T: Text> Diagnostic<'_, T> {
+    fn redact(&mut self, redactions: &Scrub<'_>) {
+        self.0.unkey(redactions.held);
+    }
 }
 
 macro_rules! content {
-    ($ty:ty, $redactions:ident, {$($pattern:pat => [$($field:ident),*] $($extra:block)?),* $(,)?}) => {
+    ($ty:ty, $redactions:ident, {$($pattern:pat => [$($field:ident),*]
+        $(models [$($model:ident),*])? $(texts [$($text:ident),*])? $($extra:block)?),* $(,)?}) => {
         impl Content for $ty {
             fn redact(&mut self, $redactions: &Scrub<'_>) {
                 match self {
                     $($pattern => {
+                        $($(let _ = &$model;)*)?
+                        $($(let mut $text = Diagnostic($text);)*)?
                         $($field.redact($redactions);)*
                         $($extra)?
+                    }),*
+                }
+            }
+
+            #[allow(unused_variables, reason = "the arm's pattern also binds what only redact reads")]
+            fn withhold(&mut self, mask: Mask) {
+                match self {
+                    $($pattern => {
+                        $(if matches!(mask, Mask::Models | Mask::Both) {
+                            $(Model::mask($model);)*
+                        })?
+                        $(if matches!(mask, Mask::Texts | Mask::Both) {
+                            $(Text::unkey($text, &Redactions::default());)*
+                        })?
+                        $($field.withhold(mask);)*
                     }),*
                 }
             }
@@ -219,6 +364,31 @@ pub(crate) fn log_hook_audit(event: &mut LogEvent) -> Option<HookAudit<'_>> {
 }
 
 impl HookAudit<'_> {
+    fn scrub_log(self, home: Option<&Path>, held: &Redactions) -> bool {
+        let Self::Formatted(text) = self else {
+            return self.scrub(home, held);
+        };
+        let Some(combined) = held.withhold_model_tokens(text) else {
+            scrub_hook_failure(text, home, held);
+            return true;
+        };
+        let held_only = held.scrub(text);
+        scrub_hook_failure(text, home, held);
+        if *text == held_only
+            && crate::tool::display_text_is_safe_with_held(&combined, home, held)
+            && !held.has_match(&combined, RedactionKind::LogOnly)
+        {
+            *text = combined;
+        } else if *text != REDACTED
+            && !formatted_reason(text).is_some_and(|(heading, reason)| {
+                reason == REDACTED && combined.starts_with(heading)
+            })
+        {
+            REDACTED.clone_into(text);
+        }
+        true
+    }
+
     pub(crate) fn scrub(self, home: Option<&Path>, held: &Redactions) -> bool {
         let scrub = |text: &str| scrub_field(text, home, held);
         match self {
@@ -311,7 +481,12 @@ pub(crate) fn log_needs_home(event: &mut LogEvent) -> bool {
         || log_hook_audit(event).is_some()
 }
 
+pub(super) fn withhold(event: &mut LogEvent) {
+    event.withhold(Mask::Both);
+}
+
 pub(super) fn scrub(redactions: &Redactions, mut event: LogEvent, home: Option<&Path>) -> LogEvent {
+    event.withhold(Mask::Models);
     let has_checklist = has_checklist_todos(&event) || has_checklist_spans(&event);
     let tool_call = has_tool_call(&event);
     let audit = log_hook_audit(&mut event);
@@ -319,13 +494,15 @@ pub(super) fn scrub(redactions: &Redactions, mut event: LogEvent, home: Option<&
         .then(os_detection_home)
         .flatten();
     let home = home.or(fallback.as_deref());
-    let hook_audited = audit.is_some_and(|audit| audit.scrub(home, redactions));
+    let hook_audited = audit.is_some_and(|audit| audit.scrub_log(home, redactions));
     if !redactions.is_empty() || has_checklist || tool_call {
         event.redact(&Scrub {
             held: redactions,
             home,
             hook_audited,
         });
+    } else if !hook_audited {
+        event.withhold(Mask::Texts);
     }
     event
 }
@@ -402,12 +579,12 @@ content!(LogEvent, redactions, {
         instructions_sha256: _, instructions_source: _, instructions_extra: _, preset: _,
         context_note_enabled: _, debug_cache: _, refusal_fallback: _, parent, headless: _, plugins,
         sections: _,
-    } => [model, system_prompt, endpoint, endpoint_name, tools, whole, output_dir, parent, plugins],
+    } => [model, system_prompt, endpoint, endpoint_name, tools, whole, output_dir, parent, plugins] models [model],
     Self::TurnStarted {
-        turn: _, origin: _, lead: _, ends: _, text: _, model: _, effort: _, effort_marker: _,
+        turn: _, origin: _, lead: _, ends: _, text: _, model, effort: _, effort_marker: _,
         tool_message: _, images: _, endpoint_name: _, input_id: _, inputs: _, cache_ttl: _, cache_ttl_setting: _, debug_cache: _,
         refusal_fallback: _, binding_controls: _, retry_of: _, kept_tools_sha256: _,
-    } => [],
+    } => [] models [model],
     Self::InputAccepted { turn: _, id: _, mode: _, text, images: _, replaces: _, held: _, from: _, checklist_spans } => [] {
         if !checklist_spans.is_empty() {
             scrub_checklist_spans(text, checklist_spans, redactions.home, redactions.held);
@@ -423,15 +600,15 @@ content!(LogEvent, redactions, {
     Self::Retrying {
         turn: _, attempt: _, delay_ms: _, reason, step: _, kind: _, detail, usage: _, partial_output,
         model, cost_usd: _, list_usd: _, lower_bound: _, resend: _, busy: _,
-    } => [reason, detail, partial_output, model],
+    } => [reason, detail, partial_output, model] models [model] texts [reason],
     Self::StepEnded {
         turn: _, step: _, usage: _, cost_usd: _, list_usd: _, model, lower_bound: _, prompt_tokens: _,
         response_id: _, window: _, compact_at: _, used: _, first_pass: _, accepted: _, view_len: _,
         started_at: _, ttl: _, prefix: _, betas, queued_ms: _, thread: _, thread_error,
-    } => [model, betas, thread_error],
+    } => [model, betas, thread_error] models [model],
     Self::RebuildMarked { turn: _, reason } => [reason],
     Self::AttachmentsWithdrawn { turn: _, step: _, items } => [items],
-    Self::Fallback { turn: _, from, to } => [from, to],
+    Self::Fallback { turn: _, from, to } => [from, to] models [from, to],
     Self::CacheMiss {
         turn: _, previous_prompt_tokens: _, cache_read_input_tokens: _, cache_creation_input_tokens: _,
         diagnostics, cause,
@@ -440,31 +617,31 @@ content!(LogEvent, redactions, {
     Self::CacheRefresh {
         turn: _, outcome: _, detail, started_at: _, count: _, usage: _, cost_usd: _, list_usd: _, model,
         lower_bound: _,
-    } => [detail, model],
+    } => [detail, model] models [model] texts [detail],
     Self::ModelAsked {
         call_id: _, plugin: _, turn: _, detail, usage: _, cost_usd: _, list_usd: _, plan_usd: _, model,
         lower_bound: _,
-    } => [detail, model],
-    Self::SessionNamed { name, detail, usage: _, cost_usd: _, list_usd: _, model, lower_bound: _ } => [name, detail, model],
+    } => [detail, model] models [model] texts [detail],
+    Self::SessionNamed { name, detail, usage: _, cost_usd: _, list_usd: _, model, lower_bound: _ } => [name, detail, model] models [model] texts [detail],
     Self::VoiceCall {
         call: _, outcome, seconds: _, lines, unknown: _, endpoint_name, usage: _, cost_usd: _,
         list_usd: _, model, lower_bound: _,
-    } => [outcome, lines, endpoint_name, model],
+    } => [outcome, lines, endpoint_name, model] models [model],
     Self::UnknownProviderEvent { turn: _, provider: _, event } => [event],
     Self::InputTransformations { turn: _, provider: _, transformations } => [transformations],
-    Self::Rejected { turn: _, reason, id: _, kind: _ } => [] {
+    Self::Rejected { turn: _, reason, id: _, kind: _ } => [] texts [reason] {
         if !redactions.hook_audited { reason.redact(redactions); }
     },
     Self::WakeHeld { turn: _, sources: _, reason: _ } => [],
     Self::SecretSeen { name: _, length: _, starts_with: _, ends_with: _ } => [],
-    Self::AgentRefused { turn: _, by: _, action: _, reason } => [reason],
+    Self::AgentRefused { turn: _, by: _, action: _, reason } => [reason] texts [reason],
     Self::AgentSpawned {
         turn: _, agent: _, session_id: _, depth: _, model, effort: _, cwd: _, config, endpoint, provider,
-    } => [model, config, endpoint, provider],
+    } => [model, config, endpoint, provider] models [model],
     Self::AgentEnded { turn: _, agent: _, spent_usd: _, plan_usd: _, billing: _ } => [],
     Self::AgentRenamed { turn: _, agent: _, to: _ } => [],
     Self::AgentReported { turn: _, agent: _, outcome: _, report, duration_ms: _ } => [report],
-    Self::MessageCommitted { turn: _, message: _, model: _, stop_reason: _ } => [],
+    Self::MessageCommitted { turn: _, message: _, model, stop_reason: _ } => [] models [model],
     Self::TurnEnded { turn: _, outcome, stats, partial_output } => [outcome, partial_output, stats],
     Self::ToolCallRequested { turn: _, step: _, block: _, call_id: _, tool, input, display, refused } => [] { call(tool, input, display, *refused, redactions); },
     Self::ToolCallStarted { turn: _, call_id: _, cwd, movable: _, file: _ } => [cwd],
@@ -493,13 +670,13 @@ content!(LogEvent, redactions, {
     Self::SettingsChanged {
         model, effort: _, cache: _, endpoint_name, endpoint, credential_source: _, account_bound, tools,
         provider, tools_sha256: _, changes, withdrawn: _,
-    } => [model, endpoint_name, provider, endpoint, account_bound, tools, changes],
-    Self::PerMessageEffort { model, state: _, endpoint_name } => [model, endpoint_name],
-    Self::BindingControls { model, state: _, endpoint_name } => [model, endpoint_name],
+    } => [model, endpoint_name, provider, endpoint, account_bound, tools, changes] models [model, account_bound, changes],
+    Self::PerMessageEffort { model, state: _, endpoint_name } => [model, endpoint_name] models [model],
+    Self::BindingControls { model, state: _, endpoint_name } => [model, endpoint_name] models [model],
     Self::NativeWebSearch { endpoint_name, state: _ } => [endpoint_name],
-    Self::NativeCompaction { model, state: _, endpoint_name } => [model, endpoint_name],
-    Self::InlineTools { model, state: _, endpoint_name } => [model, endpoint_name],
-    Self::DeferredTools { model, state: _, endpoint_name } => [model, endpoint_name],
+    Self::NativeCompaction { model, state: _, endpoint_name } => [model, endpoint_name] models [model],
+    Self::InlineTools { model, state: _, endpoint_name } => [model, endpoint_name] models [model],
+    Self::DeferredTools { model, state: _, endpoint_name } => [model, endpoint_name] models [model],
     Self::PluginsChanged { turn: _, added, updated, removed, kept, notes } => [added, updated, removed, kept, notes],
     Self::ToolsChanged { turn: _, via: _, added, removed, copy } => [added, removed, copy],
     Self::ContextCompacted {
@@ -507,15 +684,15 @@ content!(LogEvent, redactions, {
         covers: _, from: _, head: _, summary, block: _, usage: _, cost_usd: _, list_usd: _, model,
         lower_bound: _, duration_ms: _, switch: _, placement: _, cut: _, additions: _, sections: _,
         instructions_by, strategy, instruction, requested_by,
-    } => [focus, summary, model, instructions_by, strategy, instruction, requested_by],
+    } => [focus, summary, model, instructions_by, strategy, instruction, requested_by] models [model],
     Self::CompactionPrepared {
         plan_usd: _, turn: _, epoch: _, covers: _, block: _, usage: _, cost_usd: _, list_usd: _, model,
         lower_bound: _, duration_ms: _,
-    } => [model],
+    } => [model] models [model],
     Self::CompactionFailed {
         plan_usd: _, turn: _, trigger: _, engine: _, kind, message, usage: _, cost_usd: _, list_usd: _,
         model, lower_bound: _, switch: _, strategy, instruction, requested_by,
-    } => [model, strategy, instruction, requested_by, kind] {
+    } => [model, strategy, instruction, requested_by, kind] models [model] texts [message] {
         if !redactions.hook_audited { message.redact(redactions); }
     },
     Self::TailClosed { through: _, calls: _, reason: _ } => [],
@@ -524,8 +701,8 @@ content!(LogEvent, redactions, {
     Self::SearchHistoryRendered { endpoint_name } => [endpoint_name],
     Self::SearchHistoryUnreadable { endpoint_name } => [endpoint_name],
     Self::SystemMarkerDropped { endpoint_name } => [endpoint_name],
-    Self::AttachmentsAsNotes { endpoint_name, model } => [endpoint_name, model],
-    Self::WebSearchNotRun { turn: _, endpoint_name, model } => [endpoint_name, model],
+    Self::AttachmentsAsNotes { endpoint_name, model } => [endpoint_name, model] models [model],
+    Self::WebSearchNotRun { turn: _, endpoint_name, model } => [endpoint_name, model] models [model],
     Self::SearchStarted { turn: _, step: _, attempt: _, call_id: _, query, action: _ } => [query],
     Self::SearchEnded { turn: _, step: _, attempt: _, call_id: _, outcome } => [outcome],
     Self::Citations { turn: _, step: _, attempt: _, index: _, sources } => [sources],
@@ -554,7 +731,7 @@ content!(LogEvent, redactions, {
     Self::EndpointEdited { turn: _, name, changed: _, store: _, check } => [name, check],
     Self::EndpointRemoved { turn: _, name, kept_item: _, default_cleared: _ } => [name],
     Self::EndpointsChanged { turn: _, endpoints } => [endpoints],
-    Self::WindowLowered { endpoint, model, tokens: _ } => [endpoint, model],
+    Self::WindowLowered { endpoint, model, tokens: _ } => [endpoint, model] models [model],
     Self::TodosUpdated { turn: _, call_id: _, items } => [items],
     Self::Rewound { to: _, point: _, reason: _, messages: _, blocks: _, dropped: _, cache: _ } => [],
     Self::HookRan { hook: _, point: _, turn: _, step: _, call_id: _, outcome, ms: _ } => [outcome],
@@ -586,14 +763,14 @@ content!(wisp_protocol::SpawnChoices, redactions, {
 });
 
 content!(wisp_protocol::agents::Choice, redactions, {
-    Self { endpoint, model, effort: _ } => [endpoint, model],
+    Self { endpoint, model, effort: _ } => [endpoint, model] models [model],
 });
 
 content!(wisp_protocol::agents::Preset, redactions, {
     Self {
         name, description, model, effort: _, cache_ttl: _, tools_off, preload, spawn: _,
         instructions: _, endpoint, fallback, worker: _,
-    } => [name, description, model, tools_off, preload, endpoint, fallback],
+    } => [name, description, model, tools_off, preload, endpoint, fallback] models [model],
 });
 
 content!(wisp_protocol::ToolDisplay, redactions, {
@@ -616,7 +793,7 @@ content!(wisp_protocol::ErrorDetail, redactions, {
     Self {
         limit_reached, model_limit, stream, malformed_call, phase: _, source: _, status: _, error_type, request_id, model,
         retry: _, possibly_billed: _,
-    } => [stream, malformed_call, error_type, request_id, model] {
+    } => [stream, malformed_call, error_type, request_id, model] models [model, limit_reached, model_limit] {
         omit_redacted_window(limit_reached, redactions);
         omit_redacted_window(model_limit, redactions);
     },
@@ -635,17 +812,32 @@ content!(wisp_protocol::StreamDiagnostics, redactions, {
     } => [last_event_keys],
 });
 
+fn window_names(window: &UsageWindow) -> [&str; 3] {
+    let scope = match &window.scope {
+        UsageScope::All => "",
+        UsageScope::Model(name) | UsageScope::ModelFamily(name) => name,
+    };
+    [&window.key, &window.label, scope]
+}
+
 fn omit_redacted_window(window: &mut Option<Box<UsageWindow>>, redactions: &Scrub<'_>) {
-    let affected = |text: &str| redactions.held.has_match(text, RedactionKind::LogOnly);
     if window.as_deref().is_some_and(|w| {
-        affected(&w.key)
-            || affected(&w.label)
-            || match &w.scope {
-                UsageScope::All => false,
-                UsageScope::Model(name) | UsageScope::ModelFamily(name) => affected(name),
-            }
+        window_names(w)
+            .into_iter()
+            .any(|text| redactions.held.has_match(text, RedactionKind::LogOnly))
     }) {
         *window = None;
+    }
+}
+
+impl Model for Option<Box<UsageWindow>> {
+    fn mask(&mut self) {
+        if self
+            .as_deref()
+            .is_some_and(|w| window_names(w).into_iter().any(model_withheld))
+        {
+            *self = None;
+        }
     }
 }
 
@@ -681,6 +873,28 @@ content!(wisp_protocol::settings::LoggedChange, redactions, {
     Self { target: _, value, layer: _, when: _, saved, unset: _, by: _ } => [value, saved],
 });
 
+impl Model for LoggedChange {
+    fn mask(&mut self) {
+        let target = match &mut self.target {
+            LoggedTarget::Known(target) => target,
+            LoggedTarget::Unknown { text, .. } => {
+                text.unkey(&Redactions::default());
+                return;
+            }
+        };
+        if let SettingTarget::Path(path) = target
+            && let Some(model) = path.place.model_mut()
+        {
+            model.mask();
+        }
+        if let Some(value) = &mut self.value {
+            for model in value.model_values_mut(target.spec().kind) {
+                model.mask();
+            }
+        }
+    }
+}
+
 content!(wisp_protocol::SourceInfo, redactions, {
     Self { scope: _, name, display_path, bytes: _, sha256: _, imported_by, external: _ } => [name, display_path, imported_by],
 });
@@ -706,18 +920,18 @@ content!(wisp_protocol::CitedSource, redactions, {
 });
 
 content!(wisp_protocol::endpoint::CheckResult, redactions, {
-    Self { outcome: _, reason } => [reason],
+    Self { outcome: _, reason } => [reason] texts [reason],
 });
 
 content!(wisp_protocol::settings::EndpointSummary, redactions, {
     Self {
         name, provider, credential: _, official: _, host, unavailable, priced: _, default: _,
         keys_file: _, expired: _, key_var, mark: _, models, complete: _, default_model, voice_model,
-    } => [name, provider, host, unavailable, key_var, models, default_model, voice_model],
+    } => [name, provider, host, unavailable, key_var, models, default_model, voice_model] models [default_model, voice_model],
 });
 
 content!(wisp_protocol::settings::AccountModel, redactions, {
-    Self { id, listed: _ } => [id],
+    Self { id, listed: _ } => [id] models [id],
 });
 
 content!(wisp_protocol::settings::KeyVariable, redactions, {
@@ -752,11 +966,11 @@ content!(wisp_protocol::ToolOutcome, redactions, {
     Self::InvalidInput { message } | Self::Failed { message, before_start: _ } => [message],
 });
 content!(wisp_protocol::TurnOutcome, redactions, {
-    Self::Completed { stop_reason: _, model, usage: _, cost: _, committed: _, steps: _, tool_calls: _ } => [model],
+    Self::Completed { stop_reason: _, model, usage: _, cost: _, committed: _, steps: _, tool_calls: _ } => [model] models [model],
     Self::Cancelled { usage: _, cost: _, committed_steps: _ } => [],
     Self::Error {
         kind: _, message, usage: _, cost: _, committed_steps: _, detail, attempts: _, gave_up: _, offer,
-    } => [detail, offer] {
+    } => [detail, offer] texts [message] {
         if !redactions.hook_audited { message.redact(redactions); }
     },
 });
@@ -819,5 +1033,5 @@ content!(wisp_protocol::settings::Saved, redactions, {
 
 content!(wisp_protocol::voice::CallOutcome, redactions, {
     Self::Completed { end: _ } => [],
-    Self::Failed { kind: _, message } => [message],
+    Self::Failed { kind: _, message } => [message] texts [message],
 });

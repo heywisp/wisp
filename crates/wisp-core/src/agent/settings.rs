@@ -117,6 +117,9 @@ impl SettingsState {
 }
 
 pub fn check_model_id(id: &str) -> Result<(), String> {
+    if wisp_protocol::model_withheld(id) {
+        return Err(wisp_protocol::KEY_SHAPED_MODEL.to_owned());
+    }
     wisp_protocol::check_model_id(id).map_err(|problem| problem.to_string())
 }
 
