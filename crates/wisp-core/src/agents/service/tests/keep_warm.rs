@@ -1,5 +1,7 @@
 use super::*;
-use crate::agent::testing::{flag, restamp, set_logged_cache_ttl};
+use wisp_protocol::settings::{SettingChange, SettingValue};
+
+use crate::agent::testing::{flag, restamp, set_logged_cache_ttl, writable_settings_host};
 use crate::provider::anthropic::{prefix_bytes, wire_print};
 
 const IDLE: Duration = Duration::from_secs(56 * 60);
@@ -321,28 +323,34 @@ async fn a_marked_main_session_runs_at_1h_under_a_5m_setting() {
     back.run.quit().await;
 }
 
-async fn set_main_ttl(run: &mut Run, ttl: CacheTtl) {
-    use wisp_protocol::settings::{SettingChange, SettingValue};
-
-    let request = run.request();
+async fn set_main_ttl(run: &mut Run, ttl: CacheTtl) -> AgentEvent {
     let change =
         SettingChange::named("cache_ttl", SettingValue::Text(ttl.as_str().into())).unwrap();
+    change_main_ttl(run, change, false).await
+}
+
+async fn change_main_ttl(run: &mut Run, change: SettingChange, save: bool) -> AgentEvent {
+    let request = run.request();
     run.send(ClientCommand::ChangeSettings {
         request,
         changes: vec![change],
-        save: false,
+        save,
     })
     .await;
     run.until(
         "the cache_ttl change",
         |e| matches!(e, AgentEvent::SettingsChanged { answers: Some(r), .. } if *r == request),
     )
-    .await;
+    .await
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_cache_ttl_set_under_keep_warm_is_what_an_unmarked_resume_runs_at() {
     use CacheTtl::{FiveMinutes, OneHour};
+    use wisp_protocol::CacheEffect;
+    use wisp_protocol::settings::{
+        HELD_BY_KEEP_WARM, Layer, Overridden, OverrideScope, SettingTarget, site_path,
+    };
 
     for (setting, next, apply, expected) in [
         (OneHour, FiveMinutes, true, FiveMinutes),
@@ -364,7 +372,20 @@ async fn a_cache_ttl_set_under_keep_warm_is_what_an_unmarked_resume_runs_at() {
         run.say("hello").await;
         run.root_ended().await;
         assert_eq!(main_ttl(&run), OneHour);
-        set_main_ttl(&mut run, next).await;
+        let AgentEvent::SettingsChanged { cache, changes, .. } = set_main_ttl(&mut run, next).await
+        else {
+            panic!("not a settings change");
+        };
+        assert_eq!(cache, CacheEffect::Kept);
+        assert_eq!(changes[0].cache, Some(CacheEffect::Kept));
+        let note: &[_] = if next == FiveMinutes {
+            &[HELD_BY_KEEP_WARM]
+        } else {
+            &[]
+        };
+        assert_eq!(changes[0].warnings, note);
+        let (_, _, now) = run.describe().await;
+        assert_eq!((now.cache_ttl, now.next), (OneHour, None));
         if apply {
             run.say("again").await;
             run.root_ended().await;
@@ -381,6 +402,41 @@ async fn a_cache_ttl_set_under_keep_warm_is_what_an_unmarked_resume_runs_at() {
         );
         back.run.quit().await;
     }
+
+    let setup = Setup {
+        keep_warm_main: true,
+        root_ttl: Some(OneHour),
+        flags: vec![flag("cache_ttl", "1h")],
+        ..marked()
+    };
+    let mut root = rooted("warm-main-beaten-save", setup, Vec::new()).await;
+    root.agent = root.agent.with_settings_host(writable_settings_host());
+    let mut run = serve(root);
+    let change = SettingChange {
+        target: SettingTarget::Path(site_path("cache_ttl").unwrap()),
+        value: Some(SettingValue::Text("5m".into())),
+    };
+    let AgentEvent::SettingsChanged { changes, .. } = change_main_ttl(&mut run, change, true).await
+    else {
+        panic!("not a settings change");
+    };
+    assert!(changes[0].saved.is_some());
+    assert_eq!(
+        changes[0].overridden,
+        Some(Overridden {
+            by: Layer::Flag,
+            scope: OverrideScope::ThisSession
+        })
+    );
+    assert!(
+        !changes[0]
+            .warnings
+            .iter()
+            .any(|warning| warning == HELD_BY_KEEP_WARM),
+        "beaten save warnings: {:?}",
+        changes[0].warnings
+    );
+    run.quit().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -437,29 +493,73 @@ async fn a_retry_after_a_resume_without_keep_warm_runs_at_the_setting() {
 
 #[tokio::test(start_paused = true)]
 async fn a_cache_ttl_flag_keeps_the_cache_unless_it_changes_the_sent_ttl() {
+    use CacheTtl::{FiveMinutes, OneHour};
+
     let clock = ticking(8).clock;
     let kept = "From your next message: cache TTL 1h (cache kept).";
     let lifted = "From your next message: cache TTL 1h.";
-    for (name, first_marked, resumed_marked, ending, expected) in [
-        ("warm-flag-held", true, true, kept, None),
-        ("warm-flag-last", true, false, kept, None),
-        ("warm-flag-lift", false, false, lifted, Some("resume")),
+    let held = "From your next message: cache TTL 5m (1h while keep-warm is on).";
+    for (name, setting, first_marked, resumed_marked, warm, cold, expected) in [
+        (
+            "warm-flag-held",
+            FiveMinutes,
+            true,
+            true,
+            kept,
+            lifted,
+            None,
+        ),
+        (
+            "warm-flag-last",
+            FiveMinutes,
+            true,
+            false,
+            kept,
+            lifted,
+            None,
+        ),
+        (
+            "warm-flag-lift",
+            FiveMinutes,
+            false,
+            false,
+            lifted,
+            lifted,
+            Some("resume"),
+        ),
         (
             "warm-flag-hold-lift",
+            FiveMinutes,
             false,
             true,
             lifted,
+            lifted,
             Some("cache_ttl_change"),
+        ),
+        ("warm-flag-held-five", OneHour, true, true, held, held, None),
+        (
+            "warm-flag-held-first-resume",
+            OneHour,
+            false,
+            true,
+            held,
+            held,
+            None,
         ),
     ] {
         let setup = |keep_warm_main, flags| Setup {
             keep_warm_main,
             flags,
-            root_ttl: Some(CacheTtl::FiveMinutes),
+            root_ttl: Some(setting),
             clock: clock.clone(),
             ..marked()
         };
-        let flags = |value| vec![flag("cache_ttl", value)];
+        let flags = |ttl: CacheTtl| vec![flag("cache_ttl", ttl.as_str())];
+        let other = if setting == FiveMinutes {
+            OneHour
+        } else {
+            FiveMinutes
+        };
         let mut run = start(
             name,
             setup(first_marked, Vec::new()),
@@ -469,21 +569,25 @@ async fn a_cache_ttl_flag_keeps_the_cache_unless_it_changes_the_sent_ttl() {
         run.say("hello").await;
         run.root_ended().await;
         let old = run.quit().await;
-        let back = super::resume::resume(old, setup(resumed_marked, flags("1h")), Vec::new()).await;
+        let back =
+            super::resume::resume(old, setup(resumed_marked, flags(other)), Vec::new()).await;
         let notice = back.notice.as_deref().unwrap();
-        assert!(notice.ends_with(ending), "{name}: {notice}");
+        assert!(notice.ends_with(warm), "{name}: {notice}");
         let old = back.run.quit().await;
-        let back = super::resume::resume(old, setup(resumed_marked, flags("5m")), Vec::new()).await;
+        let back =
+            super::resume::resume(old, setup(resumed_marked, flags(setting)), Vec::new()).await;
         let notice = back.notice.as_deref().unwrap();
         assert!(!notice.contains("cache TTL"), "{name}: {notice}");
         let old = back.run.quit().await;
         tokio::time::sleep(Duration::from_secs(61 * 60)).await;
         let mut back = super::resume::resume(
             old,
-            setup(resumed_marked, flags("1h")),
+            setup(resumed_marked, flags(other)),
             vec![("/", vec![done("back")])],
         )
         .await;
+        let notice = back.notice.as_deref().unwrap();
+        assert!(notice.ends_with(cold), "{name}: {notice}");
         back.run.say("after an hour").await;
         back.run.root_ended().await;
         if let Some(expected) = expected {

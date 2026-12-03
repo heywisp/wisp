@@ -470,7 +470,7 @@ async fn a_hosted_child_replays_its_idle_input_while_its_turn_is_in_flight() {
     run.until("the child's reply in flight", |event| {
         matches!(inner(event, "/worker"), Some(AgentEvent::TextDelta { text, .. }) if text == "placeholder child reply")
     }).await;
-    let (view, state) = run.describe().await;
+    let (view, state, _) = run.describe().await;
     assert!(
         view.input_ids.iter().any(|id| id == "direct-child"),
         "the main description must reserve input ids passed to a child"

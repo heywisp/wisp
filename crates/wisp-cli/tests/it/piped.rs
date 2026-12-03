@@ -703,6 +703,36 @@ fn run_logged(home: &Home, port: u16, args: &[&str], line: &str) -> Output {
 }
 
 #[test]
+fn the_low_point_warning_prices_the_head_at_the_lifetime_the_chat_runs_at() {
+    let server = replying_server();
+    let home = Home::new("compact-point-ttl");
+    for (resume, keep_warm, amount) in [
+        (false, "keep_warm=false", "~$0.075"),
+        (false, "keep_warm=true", "~$0.12"),
+        (true, "keep_warm=true", "~$0.12"),
+        (true, "keep_warm=false", "~$0.075"),
+    ] {
+        let mut args = vec![
+            "--cache-ttl",
+            "5m",
+            "--compact-at",
+            "10000",
+            "--no-auto-compact",
+            "--set",
+            keep_warm,
+        ];
+        if resume {
+            args.push("--resume");
+        }
+        let stderr = err(&run_logged(&home, server.port, &args, "hello"));
+        assert!(
+            stderr.contains(&format!("{amount} to write the head again")),
+            "resume={resume}, {keep_warm}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn resume_flags_for_the_instructions_reach_the_resumed_request() {
     const CANARY: &str = "piped-resume-canary";
     let server = replying_server();

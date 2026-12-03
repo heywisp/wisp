@@ -886,6 +886,14 @@ pub async fn build(
         start,
     };
     let session = spec.session();
+    let mut tree = tree_setup(
+        setup,
+        &sources,
+        &session.model,
+        spec.instructions(),
+        presets,
+        inputs.restarted,
+    );
     if spec.logged().is_none() {
         wisp_core::agents::endpoints::check_model(
             provider.as_ref(),
@@ -935,7 +943,7 @@ pub async fn build(
                 context::Run {
                     max_tokens: agent::DEFAULT_MAX_TOKENS,
                     auto_compact: resolved.auto_compact,
-                    cache_ttl: session.cache_ttl,
+                    cache_ttl: tree.start_cache_ttl(provider.keeps_warm(), session.cache_ttl),
                 },
                 &ready,
             ))
@@ -1072,14 +1080,6 @@ pub async fn build(
         lanes,
         mcp,
     };
-    let mut tree = tree_setup(
-        setup,
-        &sources,
-        &session.model,
-        spec.instructions(),
-        presets,
-        inputs.restarted,
-    );
     warnings.extend(
         tree.presets
             .warnings(spawns, own_preset.as_deref())
@@ -1268,7 +1268,7 @@ pub fn start(built: Built) -> Started {
         }),
     });
     let home = agent.secret_check_home();
-    opening.cache_ttl = agent.startup_cache_ttl(opening.cache_ttl);
+    opening.cache_ttl = agent.cache_ttl_in_use();
     opening.write_multipliers = models::write_multipliers(opening.cache_ttl);
     let (commands, events, task) = wisp_core::agents::start_root(kit, tree, agent);
     let (commands, events, lane) = match voice {

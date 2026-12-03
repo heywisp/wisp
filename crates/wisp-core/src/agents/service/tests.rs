@@ -1202,10 +1202,12 @@ impl Run {
         self.commands.as_ref().unwrap().send(command).await.unwrap();
     }
 
-    async fn describe(&mut self) -> (SessionView, Vec<AgentEvent>) {
+    async fn describe(&mut self) -> (SessionView, Vec<AgentEvent>, wisp_protocol::Now) {
         let request = self.request();
         self.send(ClientCommand::DescribeSession { request }).await;
-        let AgentEvent::SessionSnapshot { view, state, .. } = self
+        let AgentEvent::SessionSnapshot {
+            view, state, now, ..
+        } = self
             .until("the session description", |event| {
                 matches!(event,
             AgentEvent::SessionSnapshot { answers, .. } if *answers == request)
@@ -1214,7 +1216,7 @@ impl Run {
         else {
             panic!("not a description")
         };
-        (view, state)
+        (view, state, now)
     }
 
     async fn spawn(&mut self, spawn: SpawnRequest) -> RequestId {

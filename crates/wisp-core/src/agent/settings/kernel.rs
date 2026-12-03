@@ -257,11 +257,7 @@ impl Agent {
             .into_iter()
             .map(|(name, value)| {
                 let effect = match name {
-                    names::CACHE_TTL
-                        if text(Some(&value)) == Some(self.session.cache_ttl.as_str()) =>
-                    {
-                        CacheEffect::Kept
-                    }
+                    names::CACHE_TTL if self.next_cache_ttl_moves().is_none() => CacheEffect::Kept,
                     _ => LaterOptions::reason(name)
                         .map_or(CacheEffect::Kept, |reason| CacheEffect::Rebuilt { reason }),
                 };

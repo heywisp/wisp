@@ -1,4 +1,6 @@
-use wisp_protocol::settings::{CACHE_KEPT, CACHE_KEPT_EFFORT, SettingValue, names};
+use wisp_protocol::settings::{
+    CACHE_KEPT, CACHE_KEPT_EFFORT, HELD_BY_KEEP_WARM, MAY_REBUILD, SettingValue, names,
+};
 use wisp_protocol::{CacheEffect, Effort, InstructionsSource};
 
 use super::super::Agent;
@@ -18,6 +20,7 @@ const LABELS: [(&str, &str); 5] = [
 pub(super) enum Class {
     Kept,
     KeptIfPassedOn,
+    Held,
     MayRebuild,
     Rebuilt,
 }
@@ -35,7 +38,8 @@ impl Class {
         match self {
             Self::Kept => CACHE_KEPT,
             Self::KeptIfPassedOn => CACHE_KEPT_EFFORT,
-            Self::MayRebuild => "may rebuild the cache",
+            Self::Held => HELD_BY_KEEP_WARM,
+            Self::MayRebuild => MAY_REBUILD,
             Self::Rebuilt => "cache rebuilt",
         }
     }
@@ -75,7 +79,7 @@ impl FlagNotes {
             .iter()
             .filter(|f| f.class != Class::Rebuilt)
             .map(|f| {
-                if classed {
+                if classed || f.class == Class::Held {
                     format!("{} ({})", f.setting, f.class.words())
                 } else {
                     f.setting.clone()
@@ -189,9 +193,12 @@ impl Agent {
             .cache_ttl
             .zip(plain.cache_ttl)
             .is_some_and(|(flag, plain)| {
-                let next = self.startup_cache_ttl(flag);
-                next != self.startup_cache_ttl(plain) && Some(next) != last_ttl
+                let next = self.held_cache_ttl(flag);
+                next != self.held_cache_ttl(plain) && Some(next) != last_ttl
             });
+        let ttl_held = flags
+            .cache_ttl
+            .is_some_and(|flag| self.held_cache_ttl(flag) != flag);
         let values = flags.beyond(&plain).values();
         for (name, label) in LABELS {
             if let Some((_, value)) = values.iter().find(|(option, _)| *option == name) {
@@ -203,6 +210,8 @@ impl Agent {
                         && (name != names::CACHE_TTL || ttl_moves)
                     {
                         Class::MayRebuild
+                    } else if name == names::CACHE_TTL && ttl_held {
+                        Class::Held
                     } else {
                         Class::Kept
                     },

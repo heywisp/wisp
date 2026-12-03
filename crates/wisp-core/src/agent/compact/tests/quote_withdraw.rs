@@ -501,46 +501,62 @@ async fn a_withdrawal_preserves_a_pending_saved_path_without_promoting_it_to_ses
 
 #[tokio::test]
 async fn a_withdrawal_preserves_a_pending_ttl_that_matches_the_keep_warm_hold() {
-    let store = MemoryStore::default();
-    let provider = hanging();
-    provider.knobs(|k| k.keeps_warm = Some(true));
-    let mut agent = other_without_native(&store, &provider).with_clock(Arc::new(StillClock));
-    agent.session.cache_ttl = CacheTtl::FiveMinutes;
-    let (mut agent, _) = crate::agents::attach_test_tree(agent, true);
-    assert!(agent.agents.marked());
-    agent.hold_warm_ttl();
-    assert_eq!(agent.session.cache_ttl, CacheTtl::OneHour);
-    assert_eq!(agent.cache_ttl_setting(), CacheTtl::FiveMinutes);
-    let mut live = Live::start(agent);
-    compacted_with_a_turn(&mut live).await;
-    change(&mut live, 3, Some("other"), None).await;
-    ask(
-        &mut live,
-        4,
-        vec![SettingChange::named("cache_ttl", SettingValue::Text("1h".into())).unwrap()],
-    )
-    .await;
-    start_switch(&mut live, "u3", "third").await;
-    let withdrawn = cancel_switch(&mut live).await;
-    live.close().await;
+    use CacheTtl::{FiveMinutes, OneHour};
 
-    let AgentEvent::SettingsChanged { cache, changes, .. } = withdrawn else {
-        panic!("{withdrawn:?}");
-    };
-    assert_eq!(cache, CacheEffect::Kept);
-    let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
-    assert!(!resumed.agents.marked());
-    let mut live = Live::start(resumed);
-    assert!(completed(&live.turn("u4", "fourth").await));
-    live.close().await;
-    extends(&provider, 2, 4);
-    assert_eq!(provider.body(4)["cache_control"]["ttl"], "1h");
-    let ttl = changes
-        .iter()
-        .find(|c| c.target.spec().name == "cache_ttl")
-        .unwrap();
-    assert_eq!(ttl.value, text("1h"));
-    assert_eq!(ttl.cache, Some(CacheEffect::Kept));
+    for (setting, next) in [(FiveMinutes, OneHour), (OneHour, FiveMinutes)] {
+        let store = MemoryStore::default();
+        let provider = hanging();
+        provider.knobs(|k| k.keeps_warm = Some(true));
+        let mut agent = other_without_native(&store, &provider).with_clock(Arc::new(StillClock));
+        agent.session.cache_ttl = setting;
+        let (mut agent, _) = crate::agents::attach_test_tree(agent, true);
+        assert!(agent.agents.marked());
+        agent.hold_warm_ttl();
+        assert_eq!(agent.session.cache_ttl, CacheTtl::OneHour);
+        assert_eq!(agent.cache_ttl_setting(), setting);
+        let mut live = Live::start(agent);
+        compacted_with_a_turn(&mut live).await;
+        change(&mut live, 3, Some("other"), None).await;
+        ask(
+            &mut live,
+            4,
+            vec![
+                SettingChange::named("cache_ttl", SettingValue::Text(next.as_str().into()))
+                    .unwrap(),
+            ],
+        )
+        .await;
+        start_switch(&mut live, "u3", "third").await;
+        let withdrawn = cancel_switch(&mut live).await;
+        live.close().await;
+
+        let AgentEvent::SettingsChanged { cache, changes, .. } = withdrawn else {
+            panic!("{withdrawn:?}");
+        };
+        assert_eq!(cache, CacheEffect::Kept);
+        assert!(matches!(
+            logged_withdrawal(&store),
+            LogEvent::SettingsChanged {
+                cache: CacheEffect::Kept,
+                ..
+            }
+        ));
+        if next == OneHour {
+            let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
+            assert!(!resumed.agents.marked());
+            let mut live = Live::start(resumed);
+            assert!(completed(&live.turn("u4", "fourth").await));
+            live.close().await;
+            extends(&provider, 2, 4);
+            assert_eq!(provider.body(4)["cache_control"]["ttl"], "1h");
+        }
+        let ttl = changes
+            .iter()
+            .find(|c| c.target.spec().name == "cache_ttl")
+            .unwrap();
+        assert_eq!(ttl.value, text(next.as_str()));
+        assert_eq!(ttl.cache, Some(CacheEffect::Kept));
+    }
 }
 
 #[tokio::test]

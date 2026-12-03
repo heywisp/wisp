@@ -32,7 +32,7 @@ pub(crate) mod news;
 pub mod report;
 mod service;
 pub(crate) use service::{
-    OnAccount, ROOT_COMMANDS, ROOT_EVENTS, marks_main, still_working, warm_ttl,
+    OnAccount, ROOT_COMMANDS, ROOT_EVENTS, still_working, warm_mark, warm_ttl,
 };
 #[cfg(test)]
 pub(crate) use service::{attach_test_tree, test_root_next};

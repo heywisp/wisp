@@ -1331,22 +1331,31 @@ async fn a_rebuilding_resume_quotes_the_held_ttl_even_with_a_pending_five_minute
     let mut kit = switching(&server, &env, &store);
     kit.start_layers = StartLayers::default();
     kit.start_layers.flags.push(flag("cache_ttl", "5m"));
-    let (log, recovered, logged, rebuilt) = reopen(&store, &server);
-    let mut spec = spec_resumed(log, &recovered, logged.as_ref().unwrap(), rebuilt);
-    spec.choices.model = CAPABLE.into();
-    let mut tree = crate::test_support::rooted::tree();
-    tree.keep_warm_main = true;
-    let agent = kit.build_main(spec, &tree).await.unwrap().agent;
-    assert_eq!(agent.next_cache_ttl(), Some(CacheTtl::FiveMinutes));
-    let rates = crate::pricing::model_info(CAPABLE).unwrap();
-    let tokens = agent.fill_estimate();
-    let hour = rates.rewrite_usd(tokens, CacheTtl::OneHour);
-    let five = rates.rewrite_usd(tokens, CacheTtl::FiveMinutes);
-    assert_ne!(hour, five);
-    assert_eq!(agent.cache_rebuild().unwrap().usd, Some(hour));
-    assert_eq!(agent.resume_quote(), Some(hour));
-    let attached = agent.with_agents(crate::agents::AgentsHandle::none(), None);
-    assert_eq!(attached.resume_quote(), Some(five));
+    for (marked, ttl, next) in [
+        (true, CacheTtl::OneHour, None),
+        (false, CacheTtl::FiveMinutes, Some(CacheTtl::FiveMinutes)),
+    ] {
+        let (log, recovered, logged, rebuilt) = reopen(&store, &server);
+        let mut spec = spec_resumed(log, &recovered, logged.as_ref().unwrap(), rebuilt);
+        spec.choices.model = CAPABLE.into();
+        let mut tree = crate::test_support::rooted::tree();
+        tree.keep_warm_main = marked;
+        let agent = kit.build_main(spec, &tree).await.unwrap().agent;
+        assert_eq!(agent.next_cache_ttl(), Some(CacheTtl::FiveMinutes));
+        let rates = crate::pricing::model_info(CAPABLE).unwrap();
+        let tokens = agent.fill_estimate();
+        let quote = Some(rates.rewrite_usd(tokens, ttl));
+        assert_ne!(
+            rates.rewrite_usd(tokens, CacheTtl::OneHour),
+            rates.rewrite_usd(tokens, CacheTtl::FiveMinutes)
+        );
+        assert_eq!(agent.cache_rebuild().unwrap().usd, quote);
+        assert_eq!(agent.resume_quote(), quote);
+        assert_eq!(agent.next_turn().and_then(|n| n.cache_ttl), next);
+        let (attached, _tree) = crate::agents::attach_test_tree(agent, marked);
+        assert_eq!(attached.resume_quote(), quote);
+        assert_eq!(attached.next_turn().and_then(|n| n.cache_ttl), next);
+    }
 }
 
 #[tokio::test]

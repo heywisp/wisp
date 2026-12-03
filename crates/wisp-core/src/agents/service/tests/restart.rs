@@ -1405,7 +1405,7 @@ async fn a_mail_retry_offer_waits_while_wisp_restarts() {
     .await;
     restart(&mut run, RestartState::Ready).await;
 
-    let (view, _) = run.describe().await;
+    let (view, _, _) = run.describe().await;
     assert!(view.events.iter().any(|e| matches!(
         e,
         AgentEvent::TurnEnded {
