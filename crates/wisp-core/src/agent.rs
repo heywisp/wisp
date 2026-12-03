@@ -6754,7 +6754,7 @@ impl Agent {
             self.repeats.hit();
             return;
         };
-        let usd = self.miss_usd(&message.model, missed);
+        let usd = self.miss_usd(&message.model, missed, usage);
         let repeated = self.repeats.missed(&cause, usd);
         let miss = AgentEvent::CacheMiss {
             previous_prompt_tokens,
@@ -6827,9 +6827,10 @@ impl Agent {
         )
     }
 
-    fn miss_usd(&self, model: &str, missed: u64) -> Option<f64> {
+    fn miss_usd(&self, model: &str, missed: u64, usage: &Usage) -> Option<f64> {
         let info = self.priced_rates(self.endpoint, model)?;
-        let (read, rewrite) = pricing::prefix_quote(&info, missed, self.session.cache_ttl);
+        let hour = usage.cache_creation_1h_input_tokens.unwrap_or(0);
+        let (read, rewrite) = pricing::prefix_quote(&info, missed, hour, self.session.cache_ttl);
         Some(rewrite - read)
     }
 }

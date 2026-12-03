@@ -237,11 +237,34 @@ async fn cut_off_stream_is_an_error() {
 
 #[tokio::test]
 async fn detects_cache_break() {
+    let mixed = |words, tokens, hour, read| {
+        let usage = Usage {
+            cache_creation_input_tokens: tokens,
+            cache_creation_5m_input_tokens: Some(tokens - hour),
+            cache_creation_1h_input_tokens: Some(hour),
+            cache_read_input_tokens: read,
+            ..Usage::default()
+        };
+        Step::from(restamp(
+            reply(words, 0, read, StopReason::EndTurn),
+            |u, _| {
+                *u = usage;
+            },
+        ))
+    };
     let provider = Fake::new(vec![
         Step::from(reply("one", 2000, 0, StopReason::EndTurn)),
-        Step::from(reply("two", 2100, 0, StopReason::EndTurn)),
+        mixed("two", 2100, 800, 0),
+        mixed("three", 2300, 2200, 100),
     ]);
-    let mut agent = Agent::new(provider, default_session());
+    let ttl = CacheTtl::FiveMinutes;
+    let mut agent = Agent::new(
+        provider,
+        SessionConfig {
+            cache_ttl: ttl,
+            ..default_session()
+        },
+    );
     let (_, events) = turn(&mut agent, "a").await;
     assert!(
         !events
@@ -257,6 +280,24 @@ async fn detects_cache_break() {
             ..
         }
     )));
+    let (_, events) = turn(&mut agent, "c").await;
+    let info = pricing::model_info(DEFAULT_MODEL).unwrap();
+    let (read, five) = pricing::prefix_quote(info, 2_000, 0, ttl);
+    let (_, hour) = pricing::prefix_quote(info, 2_000, 0, CacheTtl::OneHour);
+    let (_, tail) = pricing::prefix_quote(info, 1_200, 0, ttl);
+    let (_, fixed) = pricing::prefix_quote(info, 800, 0, CacheTtl::OneHour);
+    assert!(hour > five);
+    let repeated = pick!(events, AgentEvent::CacheMissRepeated { count: 2, usd, .. } => usd.map(pricing::micros));
+    let expected = pricing::micros((fixed + tail - read) + (hour - read));
+    assert_eq!(repeated, [Some(expected)]);
+    let unsplit = Usage {
+        cache_creation_input_tokens: 2_100,
+        ..Usage::default()
+    };
+    assert_eq!(
+        agent.miss_usd(DEFAULT_MODEL, 2_000, &unsplit),
+        Some(five - read)
+    );
 }
 
 fn has_cache_miss(events: &[AgentEvent]) -> bool {

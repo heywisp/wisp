@@ -145,7 +145,7 @@ pub fn large_message(tokens: u64, priced: Option<(&str, &ModelInfo)>) -> Diagnos
     let count = thousands(tokens);
     let message = match priced {
         Some((model, info)) => {
-            let (read, write) = pricing::prefix_quote(info, tokens, CacheTtl::OneHour);
+            let (read, write) = pricing::prefix_quote(info, tokens, 0, CacheTtl::OneHour);
             format!(
                 "instructions are large: about {count} tokens, {} per request to read and {} per cache write ({})",
                 wisp_protocol::marked_amount(&wisp_protocol::format_usd(read), true, false),

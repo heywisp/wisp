@@ -3,7 +3,7 @@ use jiff::tz::TimeZone;
 use wisp_protocol::log::{LogRecord, ToolContext, ToolsCopy, TurnLead};
 
 use super::*;
-use crate::agent::testing::assert_clipped_citation;
+use crate::agent::testing::{assert_clipped_citation, restamp};
 use crate::clock::ShiftedClock;
 use crate::session::{rebuild_checked, sha256_hex};
 use crate::test_guard::RED_PIXEL as RED;
@@ -122,10 +122,8 @@ async fn a_resumed_rewrite_does_not_count_the_live_hour_prefix_as_a_write() {
         output_tokens: 40,
         ..Usage::default()
     };
-    let mut script = vec![Ok(started(Some("msg_cached"), DEFAULT_MODEL, measured))];
-    script.extend(text(0, "Done."));
-    script.extend(ended(StopReason::EndTurn, measured, vec![]));
-    let provider = scripted(vec![Step::from(script)]);
+    let step = restamp(answer("Done.", 3_000).script, |u, _| *u = measured);
+    let provider = scripted(vec![Step::from(step)]);
     provider.knobs(|k| k.fixed_cache_tokens = true);
     let build = |session, clock| Agent::new(provider.clone(), session).with_clock(clock);
     let mut live = Live::start(build(session.clone(), clock).with_log(
@@ -136,7 +134,26 @@ async fn a_resumed_rewrite_does_not_count_the_live_hour_prefix_as_a_write() {
     live.close().await;
     let records = store.read("s1").unwrap();
     let rates = crate::pricing::model_info(&session.model).unwrap();
-    let fixed = api_fixed_cache_tokens(&provider.sent()[0].request()).unwrap();
+    let mut prefix = provider.sent()[0].clone();
+    let fixed = api_fixed_cache_tokens(&prefix.request()).unwrap();
+    let quote = |agent: &Agent, fixed: u64, read: u64, ttl| {
+        let writes = agent.fill_estimate() - read;
+        let hour = match ttl {
+            CacheTtl::OneHour => writes,
+            CacheTtl::FiveMinutes => fixed.saturating_sub(read).min(writes),
+        };
+        crate::pricing::estimate_usd(
+            rates,
+            &Usage {
+                cache_creation_input_tokens: writes,
+                cache_creation_5m_input_tokens: Some(writes - hour),
+                cache_creation_1h_input_tokens: Some(hour),
+                cache_read_input_tokens: read,
+                ..Usage::default()
+            },
+            ttl,
+        )
+    };
     let minimum = crate::models::ModelTable::shared()
         .find(&session.model)
         .unwrap()
@@ -148,9 +165,9 @@ async fn a_resumed_rewrite_does_not_count_the_live_hour_prefix_as_a_write() {
     let changed = "prompt or tools changed";
     let instructions = "the project instructions";
     for (age, held, read, why) in [
+        (120, false, 0, expired),
         (6, false, fixed, expired),
         (1, true, fixed, lifted),
-        (120, false, 0, expired),
         (6, false, 0, changed),
         (6, false, 0, instructions),
     ] {
@@ -183,8 +200,14 @@ async fn a_resumed_rewrite_does_not_count_the_live_hour_prefix_as_a_write() {
         let notice = agent.resume_notice_text().unwrap().to_owned();
         assert!(notice.contains(why), "{notice}");
         let writes = agent.fill_estimate() - read;
-        let cost = rates.rewrite_usd(writes, read, ttl);
-        assert_eq!(agent.resume_quote(), Some(cost), "{notice}");
+        prefix.session.system.clone_from(&agent.session.system);
+        prefix
+            .session
+            .instructions
+            .clone_from(&agent.session.instructions);
+        let current_fixed = api_fixed_cache_tokens(&prefix.request()).unwrap();
+        let cost = quote(&agent, current_fixed, read, ttl);
+        assert_eq!(agent.resume_quote(), Some(cost), "age {age}m: {notice}");
         assert!(
             notice.contains(&format!(" (~{})", wisp_protocol::format_usd(cost))),
             "{notice}"
@@ -204,7 +227,7 @@ async fn a_resumed_rewrite_does_not_count_the_live_hour_prefix_as_a_write() {
             assert!(reopened.resume_notice_text().unwrap().contains(expired));
             assert_eq!(
                 reopened.resume_quote(),
-                Some(rates.rewrite_usd(reopened.fill_estimate(), 0, ttl))
+                Some(quote(&reopened, current_fixed, 0, ttl))
             );
         }
         if [changed, instructions].contains(&why) {
@@ -270,7 +293,7 @@ async fn a_resumed_rewrite_does_not_count_the_live_hour_prefix_as_a_write() {
         let writes = agent.fill_estimate() - reads;
         assert_eq!(
             agent.resume_quote(),
-            Some(rates.rewrite_usd(writes, reads, CacheTtl::FiveMinutes)),
+            Some(quote(&agent, fixed, reads, CacheTtl::FiveMinutes)),
             "{what}"
         );
         let notice = agent.resume_notice_text().unwrap();
