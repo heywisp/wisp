@@ -430,6 +430,7 @@ impl Sources {
             | EndpointError::OpenAi(_)
             | EndpointError::Gemini(_)
             | EndpointError::File(_)
+            | EndpointError::KeyShapedModel
             | EndpointError::UnknownEndpoint { .. }
             | EndpointError::NoEndpointChosen { .. } => false,
         }
