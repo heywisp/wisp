@@ -335,6 +335,21 @@ fn an_open_box_returns_at_once_and_says_when_the_secret_will_be_typed() {
     assert!(closed.result.as_deref().is_some_and(|text| {
         text.contains("into process 7 and closes its input and a later message")
     }));
+    let (plugin, _) = plugin(SecretPosted::Open);
+    let input = input().to_string();
+    let letter = |end| block_on(plugin.box_letter(NAME, &input, end));
+    assert_eq!(
+        letter(BoxEnd::Entered).as_deref(),
+        Some(
+            "The user entered the secret \"deploy token\" and Wisp typed it into process 4 and closed its input. You were not shown it; check the process to see whether it was accepted."
+        )
+    );
+    for refusal in [None, Some(SecretRefusal::ShowsInput)] {
+        assert_eq!(
+            letter(BoxEnd::NotTyped(refusal)),
+            Some(jobs::secret_not_typed(4, refusal))
+        );
+    }
     for run in [enter, closed] {
         assert!(run.facts.is_empty());
         assert_eq!(

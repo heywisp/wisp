@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use tokio::sync::oneshot;
-use wisp_plugin_api::questions::{OpenBox, SecretOpen};
+use wisp_plugin_api::questions::{OpenBox, SecretOpen, SecretPosted};
 use wisp_protocol::log::{LogEvent, LogRecord, no_images, rebuild_history};
 use wisp_protocol::{
     AgentPath, Answer, AttachRequestEnd, ContentBlock, Ends, Fact, KEY_MAX, MailId, MailKind,
@@ -801,8 +801,15 @@ async fn a_second_box_is_busy_withdraw_closes_the_first_without_a_letter_and_a_f
     let (shown, mut seen) = mpsc::channel(16);
     let (reply, mut waiting) = oneshot::channel();
     let questions = form();
+    let tool = crate::tool::testkit::ask_user();
+    let opener = (&tool, &Value::Null);
     h.agent
-        .open_request("f", AskRequest::Questions { questions, reply }, &shown)
+        .open_request(
+            "f",
+            opener,
+            AskRequest::Questions { questions, reply },
+            &shown,
+        )
         .await;
     let opened: Vec<AgentEvent> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
     assert!(
@@ -824,11 +831,100 @@ async fn a_second_box_is_busy_withdraw_closes_the_first_without_a_letter_and_a_f
         show: Ends::default(),
         reply,
     };
-    h.agent.open_request("g", request, &shown).await;
+    h.agent.open_request("g", opener, request, &shown).await;
     assert_eq!(server.await.unwrap(), SecretReply::Busy);
     h.agent.stop_requests(&shown).await;
     assert_eq!(waiting.await.ok(), None::<AskReply>);
     h.idle(vec![ClientCommand::StopProcess { id: 1 }]).await;
+}
+
+#[tokio::test]
+async fn a_secret_box_closes_without_mail_when_its_retained_owner_or_tool_is_off() {
+    if !have_bash() {
+        return;
+    }
+    for off in ["plugin", "tool"] {
+        let mut h = asking(
+            &format!("secret-{off}-off"),
+            vec![
+                background_pipe(PIPE),
+                asked("b", 0),
+                done("ok"),
+                done("later"),
+            ],
+        );
+        let events = h.run(vec![steer("go")], 1).await;
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::SecretRequested { call_id, .. } if call_id == "b")), "{events:#?}");
+        h.run(vec![steer("later")], 1).await;
+        assert_eq!(h.agent.boxed_process(), Some(1), "{off}");
+        if off == "plugin" {
+            h.agent.hooks.switches.off.insert("secret".to_owned());
+        } else {
+            h.agent.toolbox.set_enabled("ask_secret", false);
+        }
+        assert!(h.agent.runnable_tool("ask_secret").is_some(), "{off}");
+
+        let (shown, mut seen) = mpsc::channel(16);
+        h.agent
+            .close_box(SecretRequestEnd::Stopped, None, &shown)
+            .await;
+        let events: Vec<_> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
+        closed(&events, SecretRequestEnd::Stopped);
+        assert_eq!(h.agent.inbox.waiting_mail_len(), 0, "{off}");
+        for turn in [2, 1] {
+            let events = rewind_secret(&mut h, turn).await;
+            assert!(no_box_closed(&events), "{off}, turn {turn}: {events:#?}");
+            let mut back = reopened("box-resume-no-letter", Vec::new(), &records(&h.store));
+            let (shown, _seen) = mpsc::channel(128);
+            back.agent.start_log(&shown).await;
+            assert!(
+                box_letters(&records(&back.store), "b").is_empty(),
+                "{off}, turn {turn}"
+            );
+        }
+        stop_box_process(&mut h).await;
+    }
+}
+
+#[tokio::test]
+async fn a_process_gone_when_a_secret_box_opens_sends_its_letter_at_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut h = asking("secret-immediate-end", Vec::new());
+    let (shown, mut seen) = mpsc::channel(16);
+    h.agent.window_opened(&shown).await;
+    let tool = h
+        .agent
+        .runnable_tool("ask_secret")
+        .ok_or("missing ask_secret tool")?
+        .clone();
+    let input = json!({"process": 7, "name": "login", "reason": "to sign in"});
+    let wisp_plugin_secret::Call::Ask(ask) = wisp_plugin_secret::parse(&input)? else {
+        return Err("expected a secret ask".into());
+    };
+    let (reply, posted) = oneshot::channel();
+    h.agent
+        .open_request(
+            "b",
+            (&tool, &input),
+            AskRequest::PostSecret { ask, reply },
+            &shown,
+        )
+        .await;
+    assert_eq!(posted.await?, SecretPosted::Open);
+    let events: Vec<_> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
+    let opened = position(&events, |e| {
+        matches!(e, AgentEvent::SecretRequested { id: Some(7), .. })
+    });
+    assert!(
+        opened < closed(&events, SecretRequestEnd::ProcessEnded),
+        "{events:#?}"
+    );
+    let said = logged(&h);
+    assert!(
+        said.contains("Process 7 ended before the user entered the secret, so nothing was typed."),
+        "{said}"
+    );
+    Ok(())
 }
 
 #[tokio::test]

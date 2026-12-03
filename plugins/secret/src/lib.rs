@@ -8,7 +8,7 @@ use wisp_plugin_api::host::{CallContext, Host, SecretAsk};
 use wisp_plugin_api::prompt::{At, Prior, Rendered};
 use wisp_plugin_api::questions::{Prompt, SecretPosted, Withdrawn};
 use wisp_plugin_api::tools::{
-    BuildContext, ClientTool, Effect, Prepared, Purpose, Tags, Timeouts, ToolDef, ToolKind,
+    BoxEnd, BuildContext, ClientTool, Effect, Prepared, Purpose, Tags, Timeouts, ToolDef, ToolKind,
     ToolMeta,
 };
 use wisp_plugin_api::types::{Action, Display, Failure, Outcome, OutputKind, ToolRun, Verbs};
@@ -356,6 +356,32 @@ impl Plugin for AskSecret {
         Box::pin(std::future::ready(
             (tool == keep::NAME).then_some(keep::LIMIT_MS),
         ))
+    }
+
+    fn box_letter<'a>(
+        &'a self,
+        tool: &'a str,
+        input: &'a str,
+        end: BoxEnd,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if tool != NAME {
+                return None;
+            }
+            let Call::Ask(ask) = parse_text(input).ok()? else {
+                return None;
+            };
+            let id = ask.process;
+            Some(match end {
+                BoxEnd::Entered => jobs::secret_entered(&ask.name, id, ask.end_input),
+                BoxEnd::NotTyped(refusal) => jobs::secret_not_typed(id, refusal),
+                BoxEnd::ProcessEnded(_) => jobs::secret_process_ended(id),
+                BoxEnd::Stopped => jobs::secret_closed(&ask.name),
+                BoxEnd::Expired => jobs::secret_expired(id),
+                BoxEnd::WindowGone => jobs::secret_window_gone(id),
+                BoxEnd::Typed | BoxEnd::AttachedOnly | BoxEnd::Declined => return None,
+            })
+        })
     }
 
     fn run<'a>(

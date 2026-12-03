@@ -305,6 +305,27 @@ fn time_limits_and_moving_follow_the_input() {
         block_on(shell.interrupted_result(BASH, &json!({"command": "ls"}).to_string())),
         None
     );
+    let attach = json!({"id": 2, "ask_user_to_attach": "login"}).to_string();
+    for (typed, expected) in [
+        (
+            false,
+            "Process 2 ended while the user was asked to type into it.",
+        ),
+        (
+            true,
+            "Process 2 ended while the user was asked to type into it. They typed into it first.",
+        ),
+    ] {
+        let end = BoxEnd::ProcessEnded(typed);
+        assert_eq!(
+            block_on(shell.box_letter(PROCESS, &attach, end)).as_deref(),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        block_on(shell.box_letter(PROCESS, r#"{"id":2}"#, BoxEnd::Expired)),
+        None
+    );
 }
 
 struct TempDir(std::path::PathBuf);

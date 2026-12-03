@@ -38,7 +38,7 @@ use crate::host::{CallContext, Host};
 use crate::prompt::{At, Prior, Rendered};
 use crate::slots::{Content, SlotView};
 use crate::strategy::{StrategyInfo, View};
-use crate::tools::{BuildContext, DoctorRow, Prepared, ToolDef};
+use crate::tools::{BoxEnd, BuildContext, DoctorRow, Prepared, ToolDef};
 use crate::tree::TreeEvent;
 use crate::types::{Display, ToolRun};
 
@@ -82,6 +82,14 @@ pub trait Plugin: Send + Sync {
         &'a self,
         _tool: &'a str,
         _input: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn box_letter<'a>(
+        &'a self,
+        _tool: &'a str,
+        _input: &'a str,
+        _end: BoxEnd,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
     }

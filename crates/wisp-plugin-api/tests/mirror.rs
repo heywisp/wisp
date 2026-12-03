@@ -41,7 +41,7 @@ use wisp_plugin_api::questions::{self, Questions};
 use wisp_plugin_api::secret_check::{self, SecretCheck};
 use wisp_plugin_api::slots::{self, Content, SlotView};
 use wisp_plugin_api::strategy::{self, StrategyInfo, View};
-use wisp_plugin_api::tools::{self, BuildContext, DoctorRow, Prepared, ToolDef};
+use wisp_plugin_api::tools::{self, BoxEnd, BuildContext, DoctorRow, Prepared, ToolDef};
 use wisp_plugin_api::tree::{
     self, AgentNode, AgentStates, AgentTree, Identity, ShownState, TreeEvent,
 };
@@ -1495,6 +1495,22 @@ fn mirrors() -> Vec<Mirror> {
         cases!(
             Variant,
             "tools",
+            "box-end",
+            tools::BoxEnd {
+                Entered,
+                NotTyped,
+                Typed,
+                AttachedOnly,
+                Declined,
+                ProcessEnded,
+                Stopped,
+                Expired,
+                WindowGone
+            }
+        ),
+        cases!(
+            Variant,
+            "tools",
             "doctor-cell",
             tools::DoctorCell { Text, Bytes }
         ),
@@ -2887,6 +2903,7 @@ probe!(plugin_methods, impl Plugin {
     fn time_limit_ms<'a>(&'a self, _tool: &'a str, _input: &'a str) -> BoxFuture<'a, Option<u64>> { ready(None) }
     fn movable<'a>(&'a self, _tool: &'a str, _input: &'a str) -> BoxFuture<'a, bool> { ready(false) }
     fn interrupted_result<'a>(&'a self, _tool: &'a str, _input: &'a str) -> BoxFuture<'a, Option<String>> { ready(None) }
+    fn box_letter<'a>(&'a self, _tool: &'a str, _input: &'a str, _end: BoxEnd) -> BoxFuture<'a, Option<String>> { ready(None) }
     fn run<'a>(&'a self, _call: Box<dyn Prepared>, _ctx: &'a dyn CallContext) -> BoxFuture<'a, ToolRun> {
         ready(ToolRun::new(Outcome::Cancelled))
     }
@@ -3855,6 +3872,7 @@ fn a_plugin_that_writes_nothing_gets_the_documented_defaults() {
     assert_eq!(now(plugin.time_limit_ms("t", "{}")), None);
     assert!(!now(plugin.movable("t", "{}")));
     assert_eq!(now(plugin.interrupted_result("t", "{}")), None);
+    assert_eq!(now(plugin.box_letter("t", "{}", BoxEnd::Expired)), None);
     assert_eq!(
         now(plugin.run(Box::new(Probe), &Probe)),
         ToolRun::failed_to_start(NO_TOOLS).with_result(NO_TOOLS)
@@ -3960,9 +3978,22 @@ fn world_0_4_0_replaces_media_and_tools_and_retains_other_items() {
         token_count(include_str!("../../../wit/v0.1.0/host.wit")),
     );
     let tools_body = |wit: &'static str| wit.split_once("\n  enum effect ").unwrap().1;
+    let draft = include_str!("../../../wit/v0.4.0/tools.wit");
+    assert!(draft.contains("use wisp:plugin/secrets@0.3.0.{secret-refusal};"));
+    assert!(draft.contains("not-typed(option<secret-refusal>)"));
+    assert!(draft.contains("process-ended(bool)"));
+    let box_letter =
+        "  box-letter: async func(tool: string, input: string, end: box-end) -> option<string>;";
+    let draft_tools = tools_body(draft);
+    assert!(draft_tools.lines().any(|line| line == box_letter));
     assert_eq!(
-        tools_body(include_str!("../../../wit/v0.4.0/tools.wit")),
-        tools_body(include_str!("../../../wit/v0.3.0/tools.wit")),
+        draft_tools
+            .lines()
+            .filter(|line| *line != box_letter)
+            .collect::<Vec<_>>(),
+        tools_body(include_str!("../../../wit/v0.3.0/tools.wit"))
+            .lines()
+            .collect::<Vec<_>>(),
     );
     let newer = new.shapes();
     let type_key = |name: &str| ("types".to_owned(), name.to_owned());

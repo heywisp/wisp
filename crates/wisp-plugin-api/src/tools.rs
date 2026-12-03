@@ -1,6 +1,20 @@
 use std::any::Any;
 
+use crate::host::SecretRefusal;
 use crate::types::Display;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxEnd {
+    Entered,
+    NotTyped(Option<SecretRefusal>),
+    Typed,
+    AttachedOnly,
+    Declined,
+    ProcessEnded(bool),
+    Stopped,
+    Expired,
+    WindowGone,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
