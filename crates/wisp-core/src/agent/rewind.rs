@@ -375,14 +375,15 @@ impl Agent {
         (warm, base.prompt_tokens)
     }
 
-    fn quote(&self, mark: &PointMark) -> RewindQuote {
+    fn quote(&self, mark: &PointMark, hour: u64) -> RewindQuote {
         let (warm, prefix_tokens) = self.warmth(mark);
         let (endpoint, model) = self.next_endpoint_model();
         let prices = self.priced_rates(endpoint, &model);
         let (read_micros, rewrite_micros) = match prices {
             Some(info) => {
+                let hour = if mark.baseline.is_some() { hour } else { 0 };
                 let (read, rewrite) =
-                    pricing::prefix_quote(&info, prefix_tokens, self.session.cache_ttl);
+                    pricing::prefix_quote(&info, prefix_tokens, hour, self.session.cache_ttl);
                 (Some(pricing::micros(read)), Some(pricing::micros(rewrite)))
             }
             None => (None, None),
@@ -419,14 +420,14 @@ impl Agent {
         })
     }
 
-    fn point_info(&self, index: usize) -> Option<PointInfo> {
+    fn point_info(&self, index: usize, hour: u64) -> Option<PointInfo> {
         let mark = self.rewind.marks.get(index)?;
         Some(PointInfo {
             point: RewindPoint::Turn { turn: mark.turn },
             label: mark.label.clone(),
             at: mark.at.clone(),
             inputs_preview: mark.inputs.iter().map(|i| first_line(&i.text)).collect(),
-            quote: self.quote(mark),
+            quote: self.quote(mark, hour),
             compaction: self.compaction_note(index),
             processes: self.processes.running_from(mark.numbered_from),
         })
@@ -437,8 +438,9 @@ impl Agent {
         request: RequestId,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        let hour = self.quote_fixed_tokens(self.next_endpoint(), self.session.cache_ttl);
         let points = (0..self.open_marks())
-            .filter_map(|i| self.point_info(i))
+            .filter_map(|i| self.point_info(i, hour))
             .collect();
         let event = AgentEvent::RewindPoints {
             answers: request,
@@ -606,7 +608,8 @@ impl Agent {
             return;
         }
         self.pause_keep_warm(events).await;
-        let quote = self.quote(&mark);
+        let hour = self.quote_fixed_tokens(self.next_endpoint(), self.session.cache_ttl);
+        let quote = self.quote(&mark, hour);
         let mut returned = self.returned(&mark);
         returned.extend(self.withdraw_all(events).await);
         self.discard_background(DiscardReason::ViewChanged, None, events)

@@ -831,15 +831,35 @@ async fn a_resumed_rewind_never_resends_a_held_message() {
 async fn live_and_resumed_quotes_agree_before_any_rewind() {
     let store = MemoryStore::default();
     let provider = answers_n(&["One.", "Two.", "Three."]);
-    let mut live = Live::start(still(provider, &store));
+    provider.knobs(|k| k.fixed_cache_tokens = true);
+    let ttl = wisp_protocol::CacheTtl::FiveMinutes;
+    let mut agent = still(provider.clone(), &store);
+    agent.session.cache_ttl = ttl;
+    let mut live = Live::start(agent);
     three_turns(&mut live).await;
     let live_points = live.points(5).await;
     live.close().await;
     let records = records(&store);
-    let mut back = Live::start(resumed(answers_n(&[]), &records));
+    let restored = answers_n(&[]);
+    restored.knobs(|k| k.fixed_cache_tokens = true);
+    let mut back = Live::start(resumed(restored, &records));
     let back_points = back.points(6).await;
     back.close().await;
     assert_eq!(points_view(&back_points), points_view(&live_points));
+    let fixed =
+        crate::provider::anthropic::api_fixed_cache_tokens(&provider.sent()[0].request()).unwrap();
+    let quote = live_points
+        .iter()
+        .map(|p| &p.quote)
+        .find(|q| q.prefix_tokens > fixed)
+        .unwrap();
+    let info = crate::pricing::model_info(DEFAULT_MODEL).unwrap();
+    let (_, hour) = crate::pricing::prefix_quote(info, fixed, 0, wisp_protocol::CacheTtl::OneHour);
+    let (_, tail) = crate::pricing::prefix_quote(info, quote.prefix_tokens - fixed, 0, ttl);
+    assert_eq!(
+        quote.rewrite_micros,
+        Some(crate::pricing::micros(hour + tail))
+    );
 }
 
 #[tokio::test]
@@ -1016,10 +1036,9 @@ async fn a_cold_rewind_drops_the_baseline_live_and_on_resume() {
 }
 
 async fn three_closed() -> Agent {
-    let mut live = Live::start(still(
-        answers_n(&["One.", "Two.", "Three."]),
-        &MemoryStore::default(),
-    ));
+    let provider = answers_n(&["One.", "Two.", "Three."]);
+    provider.knobs(|k| k.fixed_cache_tokens = true);
+    let mut live = Live::start(still(provider, &MemoryStore::default()));
     three_turns(&mut live).await;
     live.close().await.0
 }
@@ -1061,6 +1080,28 @@ async fn a_point_after_a_byte_change_has_no_baseline() {
         .rebuilt(crate::agent::epoch::MarkReason::ToolsChange);
     agent.mark_point(opening(4));
     assert!(agent.rewind.marks[3].baseline.is_none());
+    let ttl = wisp_protocol::CacheTtl::FiveMinutes;
+    agent.session.cache_ttl = ttl;
+    let hour = agent.quote_fixed_tokens(agent.next_endpoint(), ttl);
+    assert!(hour > 0);
+    crate::agent::append_user(
+        &mut agent.history,
+        vec![ContentBlock::Text {
+            text: "fourth".into(),
+        }],
+    );
+    let (tx, mut rx) = mpsc::channel(1);
+    agent.rewind_points(RequestId(1), &tx).await;
+    let AgentEvent::RewindPoints { points, .. } = rx.try_recv().unwrap() else {
+        panic!("expected rewind points");
+    };
+    let point = points.last().unwrap();
+    assert_eq!(point.point, RewindPoint::Turn { turn: 4 });
+    let tokens = point.quote.prefix_tokens;
+    let rates = crate::pricing::model_info(DEFAULT_MODEL).unwrap();
+    let tail = crate::pricing::micros(rates.rewrite_usd(tokens, 0, 0, ttl));
+    assert_eq!(point.quote.rewrite_micros, Some(tail));
+    assert!(tokens > 0);
 }
 
 #[tokio::test]

@@ -1627,7 +1627,17 @@ impl Agent {
         let pair = self.next_pair();
         let ttl = self.next_cache_ttl_in_use();
         let info = self.priced_rates(pair.endpoint, &pair.model)?;
-        Some(info.rewrite_usd(tokens, resident, ttl))
+        let fixed = self.quote_fixed_tokens(pair.endpoint, ttl);
+        Some(info.rewrite_usd(tokens, resident, fixed.saturating_sub(resident), ttl))
+    }
+
+    pub(super) fn quote_fixed_tokens(&self, endpoint: usize, ttl: CacheTtl) -> u64 {
+        if ttl == CacheTtl::OneHour {
+            return 0;
+        }
+        let provider = self.provider_at(endpoint);
+        self.with_resume_request(|request| provider.fixed_cache_tokens(request))
+            .unwrap_or(0)
     }
 
     fn resume_notice(

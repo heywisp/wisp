@@ -774,9 +774,12 @@ async fn a_flag_rebuild_is_priced_at_the_next_cache_ttl() {
     };
     let agent = resume_at(&bench, later, Arc::new(fixed_clock()));
     let tokens = agent.fill_estimate();
+    let fixed = agent
+        .quote_fixed_tokens(agent.next_endpoint(), CacheTtl::FiveMinutes)
+        .min(tokens);
     let price = |ttl: CacheTtl| {
         let (five, hour) = match ttl {
-            CacheTtl::FiveMinutes => (Some(tokens), Some(0)),
+            CacheTtl::FiveMinutes => (Some(tokens - fixed), Some(fixed)),
             CacheTtl::OneHour => (Some(0), Some(tokens)),
         };
         let usage = Usage {

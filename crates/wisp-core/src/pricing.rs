@@ -40,11 +40,17 @@ impl ModelInfo {
         }
     }
 
-    pub fn rewrite_usd(&self, tokens: u64, resident: u64, ttl: CacheTtl) -> f64 {
+    pub fn rewrite_usd(&self, tokens: u64, resident: u64, hour: u64, ttl: CacheTtl) -> f64 {
+        let hour = match ttl {
+            CacheTtl::OneHour => tokens,
+            CacheTtl::FiveMinutes => hour.min(tokens),
+        };
         estimate_usd(
             self,
             &Usage {
                 cache_creation_input_tokens: tokens,
+                cache_creation_5m_input_tokens: Some(tokens - hour),
+                cache_creation_1h_input_tokens: Some(hour),
                 cache_read_input_tokens: resident,
                 ..Usage::default()
             },
@@ -295,18 +301,14 @@ pub fn whole_micros(micros: f64) -> u64 {
     micros.round() as u64
 }
 
-pub fn prefix_quote(info: &ModelInfo, prefix_tokens: u64, ttl: CacheTtl) -> (f64, f64) {
+pub fn prefix_quote(info: &ModelInfo, prefix_tokens: u64, hour: u64, ttl: CacheTtl) -> (f64, f64) {
     let read = Usage {
         cache_read_input_tokens: prefix_tokens,
         ..Usage::default()
     };
-    let rewrite = Usage {
-        cache_creation_input_tokens: prefix_tokens,
-        ..Usage::default()
-    };
     (
         estimate_usd(info, &read, ttl),
-        estimate_usd(info, &rewrite, ttl),
+        info.rewrite_usd(prefix_tokens, 0, hour, ttl),
     )
 }
 
@@ -319,8 +321,8 @@ mod tests {
         let info = model_info("gpt-6.1-sol").unwrap();
         for ttl in [CacheTtl::FiveMinutes, CacheTtl::OneHour] {
             assert_eq!(info.write_multiplier(ttl), 1.0);
-            assert_eq!(info.rewrite_usd(1000, 0, ttl), 0.002);
-            assert_eq!(prefix_quote(info, 1000, ttl).1, 0.002);
+            assert_eq!(info.rewrite_usd(1000, 0, 0, ttl), 0.002);
+            assert_eq!(prefix_quote(info, 1000, 0, ttl).1, 0.002);
         }
         assert_eq!(
             model_info("claude-opus-5-5")
@@ -333,11 +335,20 @@ mod tests {
     #[test]
     fn prefix_quote_prices_a_read_and_a_rewrite_at_the_ttl() {
         let info = model_info("claude-opus-5-5").unwrap();
-        let (read, rewrite) = prefix_quote(info, 1_000_000, CacheTtl::OneHour);
+        let (read, rewrite) = prefix_quote(info, 1_000_000, 0, CacheTtl::OneHour);
         close(read, info.rates.cache_read_per_mtok);
         close(rewrite, info.rates.input_per_mtok * 2.0);
-        let (_, short) = prefix_quote(info, 1_000_000, CacheTtl::FiveMinutes);
+        let (_, short) = prefix_quote(info, 1_000_000, 0, CacheTtl::FiveMinutes);
         close(short, info.rates.input_per_mtok * 1.25);
+        let (mixed_read, mixed) = prefix_quote(info, 1_000_000, 400_000, CacheTtl::FiveMinutes);
+        assert_eq!(mixed_read, read);
+        close(mixed, 0.6 * short + 0.4 * rewrite);
+        let (_, capped) = prefix_quote(info, 1_000_000, 1_100_000, CacheTtl::FiveMinutes);
+        assert_eq!(capped, rewrite);
+        assert_eq!(
+            prefix_quote(info, 1_000_000, 400_000, CacheTtl::OneHour),
+            (read, rewrite)
+        );
     }
 
     #[test]
@@ -646,7 +657,7 @@ mod tests {
     fn haiku_5_5_cache_reads_alone_can_cross_the_threshold() {
         let info = model_info("claude-haiku-5-5").unwrap();
         close(
-            info.rewrite_usd(1, 100_000, CacheTtl::OneHour),
+            info.rewrite_usd(1, 100_000, 0, CacheTtl::OneHour),
             (0.50 * 2.0 + 100_000.0 * 0.05) / 1_000_000.0,
         );
         let usage = haiku_usage(1, 100_000, 0, 0);

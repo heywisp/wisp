@@ -135,7 +135,7 @@ than shown.
 
 ## Repeated cache misses
 
-The repeat notice's figure (`CacheMissRepeated.usd`, `docs/context.md`, "Cache misses") is the run's extra cost over full hits: for each miss in the run, the tokens it should have read (the previous request's first-pass prompt less what it read) priced as a cache write minus a cache read at the served model's rates and the session's tail TTL (`pricing::prefix_quote`), summed. It is absent on an endpoint with `pricing = "none"`, for a model with no price, or once any miss in the run had none.
+The repeat notice's figure (`CacheMissRepeated.usd`, `docs/context.md`, "Cache misses") is the run's extra cost over full hits, summed at the served model's rates. For each miss, Wisp prices the tokens it should have read (the previous request's first-pass prompt less what it read) as writes, then subtracts the cost of reading those same tokens (`pricing::prefix_quote`). Reported 1h writes are priced at 1h up to the missed token count; the rest use the session's tail TTL. Without 1h detail, all writes use the tail TTL. The figure is absent on an endpoint with `pricing = "none"`, for a model with no price, or once any miss in the run had none.
 
 ## Keep-warm refreshes
 

@@ -1121,8 +1121,8 @@ post-cut events or change the stored conversation.
   for `--no-auto-compact`. When the resume rebuilds the cache, one sentence
   names every cause, the flags that rebuild (a model or endpoint switch,
   effort on a pair without per-message markers, the project instructions)
-  and a tools or prompt change, with one price for the next turn's model and
-  cache TTL:
+  and a tools or prompt change, with one price using the next turn's model
+  and effective tail TTL:
   "Your flags change the model to claude-sonnet-5-5 and the project
   instructions: the cache is rebuilt (~$0.41) and the model's earlier
   reasoning is dropped." When an image the session sent is no longer
@@ -1140,12 +1140,13 @@ post-cut events or change the stored conversation.
   or "The cache lifetime changed", the latter when a live entry can't be read
   at the next request's longer TTL. A `--cache-ttl 5m` flag shown while
   `keep_warm` holds this chat at 1h adds `(1h while keep-warm is on)` whether
-  the cache is warm or cold. The rewrite estimate uses the effective next TTL,
-  including any `keep_warm` hold. Its token count leaves out the 1h system,
-  tools and instructions entry when none of them changed since the last request
-  and that request or a keep-warm refresh was less than an hour ago, up to that
-  request's cache reads and 1h cache writes (or all cache writes if the request
-  did not report a TTL split); its cost adds what reading those tokens costs.
+  the cache is warm or cold. The rewrite estimate prices fixed-prefix writes
+  at 1h and the rest at the effective next tail TTL, including any `keep_warm`
+  hold. Its write token count leaves out the 1h system, tools and instructions
+  entry when none of them changed since the last request and that request or
+  a keep-warm refresh was less than an hour ago, up to that request's cache
+  reads and 1h cache writes (or all cache writes if the request did not report
+  a TTL split); its cost adds what reading those tokens costs.
   A model is named only through the
   shared display rule, so a key-shaped
   `--model` is never echoed. A child agent never takes the root's flags: on a

@@ -1326,8 +1326,9 @@ async fn a_resume_reads_the_copy_a_rebuilding_resume_wrote() {
 async fn a_rebuilding_resume_quotes_the_held_ttl_even_with_a_pending_five_minute_flag() {
     use wisp_protocol::CacheTtl;
 
+    let replies = vec![says("msg_01", 40_000, "One.")];
     let (env, server, store, _) =
-        rebased_session(CAPABLE, three(), |_| "Older base.".to_owned(), true).await;
+        rebased_session(CAPABLE, replies, |_| "Older base.".to_owned(), true).await;
     let mut kit = switching(&server, &env, &store);
     kit.start_layers = StartLayers::default();
     kit.start_layers.flags.push(flag("cache_ttl", "5m"));
@@ -1344,10 +1345,12 @@ async fn a_rebuilding_resume_quotes_the_held_ttl_even_with_a_pending_five_minute
         assert_eq!(agent.next_cache_ttl(), Some(CacheTtl::FiveMinutes));
         let rates = crate::pricing::model_info(CAPABLE).unwrap();
         let tokens = agent.fill_estimate();
-        let quote = Some(rates.rewrite_usd(tokens, 0, ttl));
+        let hour = agent.quote_fixed_tokens(agent.next_endpoint(), CacheTtl::FiveMinutes);
+        let quote = Some(rates.rewrite_usd(tokens, 0, hour, ttl));
         assert_ne!(
-            rates.rewrite_usd(tokens, 0, CacheTtl::OneHour),
-            rates.rewrite_usd(tokens, 0, CacheTtl::FiveMinutes)
+            rates.rewrite_usd(tokens, 0, hour, CacheTtl::OneHour),
+            rates.rewrite_usd(tokens, 0, hour, CacheTtl::FiveMinutes),
+            "fixed prefix: {hour} of {tokens} tokens"
         );
         assert_eq!(agent.cache_rebuild().unwrap().usd, quote);
         assert_eq!(agent.resume_quote(), quote);

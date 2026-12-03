@@ -131,9 +131,12 @@ runs, and run otherwise.
   `prefix_changed`; then a point is `warm` until the latest request that
   sent its prefix unchanged plus that request's cache lifetime, and
   `may_have_expired` after.
-- **The quote** is `prefix_tokens` (the baseline's prompt tokens) priced
-  at the next turn's model as a cache read (`read_micros`) and as a write
-  at the session's cache lifetime (`rewrite_micros`), both absent when the
+- **The quote** prices `prefix_tokens` at the next turn's model as a cache
+  read (`read_micros`) and as a write (`rewrite_micros`). With a baseline,
+  it uses the baseline's prompt tokens: fixed-prefix writes use 1h up to
+  that count, and the rest use the session's tail TTL. Without a baseline,
+  it counts only conversation blocks, including any compacted head, and
+  prices all writes at the tail TTL. Both amounts are absent when the
   endpoint or model has no prices.
 - **After the rewind,** a warm point's baseline becomes the cache check's
   last request; any other point expects a rebuild (the `rewound` record's
