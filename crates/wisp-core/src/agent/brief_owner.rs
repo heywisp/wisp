@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use wisp_protocol::log::{LogEvent, LoggedInput};
 use wisp_protocol::{InputId, TextSpan};
 
-use super::{Agent, BriefOwners, Input};
+use super::{Agent, BriefOwners, Input, LogWrite};
 use crate::secrets::scan::scrub_checklist_spans;
 use crate::session::{Redactions, SessionLog};
 
@@ -31,10 +31,11 @@ impl SharedLog {
         sync: bool,
         generation: Option<u64>,
         home: Option<&std::path::Path>,
-    ) -> Result<(bool, Option<String>), ()> {
+    ) -> Result<LogWrite, ()> {
         if !log.is_on() {
-            return Ok((false, None));
+            return Ok(LogWrite::default());
         }
+        let seq = log.next_seq();
         let mut failure = match generation {
             Some(generation) => log.record_if_generation_current(generation, event, home)?,
             None => log.record_with_home(event, home),
@@ -42,7 +43,12 @@ impl SharedLog {
         if failure.is_none() && sync {
             failure = log.sync();
         }
-        Ok((failure.is_none(), failure))
+        let persisted = failure.is_none();
+        Ok(LogWrite {
+            persisted,
+            failure,
+            seq: persisted.then_some(seq),
+        })
     }
 }
 
@@ -167,15 +173,15 @@ impl BriefOwner {
                         turn: entry.active_turn,
                         inputs: vec![input.clone()],
                     };
-                    let Ok((persisted, failure)) =
+                    let Ok(write) =
                         SharedLog::write(writer, event, !*closed, Some(generation), resolved_home)
                     else {
                         continue;
                     };
-                    if !persisted {
+                    if !write.persisted {
                         entry.input = input;
                         entry.revision_unlogged = true;
-                        return Projection::Suppress(failure.map(|_| {
+                        return Projection::Suppress(write.failure.map(|_| {
                             "session log write failed; logging is off for this session".to_owned()
                         }));
                     }

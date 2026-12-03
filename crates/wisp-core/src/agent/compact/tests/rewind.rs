@@ -6,6 +6,7 @@ use wisp_protocol::{
 
 use super::*;
 use crate::agent::LastRequest;
+use crate::agent::testing::BriefFailStore;
 use crate::agent::tool_tests::rewind;
 use crate::clock::StillClock;
 use crate::test_guard::{BLUE_PIXEL as PIXEL, records};
@@ -29,12 +30,17 @@ fn still(provider: Arc<Fake>, store: &MemoryStore) -> Agent {
 }
 
 pub(super) fn resumed(provider: Arc<Fake>, records: &[LogRecord]) -> Agent {
-    let (_, log) = continued(records);
-    Agent::new(provider, default_session())
+    resumed_with_store(provider, records).0
+}
+
+fn resumed_with_store(provider: Arc<Fake>, records: &[LogRecord]) -> (Agent, MemoryStore) {
+    let (store, log) = continued(records);
+    let agent = Agent::new(provider, default_session())
         .with_clock(Arc::new(StillClock))
         .with_log(log, log_context())
         .resume(records, 0)
-        .unwrap()
+        .unwrap();
+    (agent, store)
 }
 
 impl Live {
@@ -374,9 +380,24 @@ async fn resumed_matches_live(rewinds: &[u64], words: &[&str]) {
         let id = format!("u{}", n + 1);
         assert!(completed(&live.turn(&id, text).await));
     }
+    let before = records(&store);
+    let (twin, twin_store) = resumed_with_store(answers_n(&[]), &before);
+    let mut twin = Live::start(twin);
+    let mut expected = Vec::new();
     for (n, turn) in rewinds.iter().enumerate() {
-        let done = live.rewind(10 + n as u64, *turn).await;
-        assert!(matches!(done, AgentEvent::Rewound { .. }), "{done:?}");
+        let opening = before.iter().find(|row| {
+            matches!(row.event, LogEvent::TurnStarted { turn: started, .. } if started == *turn)
+        }).unwrap();
+        expected.push(opening.seq - 1);
+        for agent in [&mut live, &mut twin] {
+            let done = agent.rewind(10 + n as u64, *turn).await;
+            assert!(matches!(done, AgentEvent::Rewound { .. }), "{done:?}");
+        }
+    }
+    twin.close().await;
+    for (which, store) in [("live", &store), ("reopened", &twin_store)] {
+        let cuts = pick!(log_events(store), LogEvent::Rewound { to, .. } => to);
+        assert_eq!(cuts, expected, "{which} undo cuts");
     }
     let records = records(&store);
     assert!(completed(&live.turn("u9", "after").await));
@@ -386,8 +407,9 @@ async fn resumed_matches_live(rewinds: &[u64], words: &[&str]) {
     let mut back = Live::start(resumed(again.clone(), &records));
     assert!(completed(&back.turn("u9", "after").await));
     let (resumed_agent, _) = back.close().await;
-    let last = provider.sent().len() - 1;
-    assert_eq!(again.body(0), provider.body(last));
+    let sent = provider.sent();
+    let last = sent.last().unwrap();
+    assert_eq!(again.sent()[0].text(), last.text());
     assert_eq!(resumed_agent.history(), agent.history());
 }
 
@@ -1075,6 +1097,24 @@ async fn restoring_a_point_restores_its_epoch_its_accepted_end_and_its_baseline(
         again.baseline.as_ref().map(|b| (b.turn, b.prompt_tokens)),
         mark.baseline.as_ref().map(|b| (b.turn, b.prompt_tokens))
     );
+}
+
+#[tokio::test]
+async fn an_assistant_record_whose_sync_fails_does_not_anchor_the_epoch() {
+    let store = MemoryStore::default();
+    let assistant = |event: &LogEvent| matches!(event, LogEvent::MessageCommitted { message, .. } if message.role == Role::Assistant);
+    let log = BriefFailStore::new(store.clone(), "sync").targeting(assistant);
+    let agent = Agent::new(answers_n(&["One."]), default_session())
+        .with_log(SessionLog::new(Box::new(log), "s1"), log_context());
+    let mut live = Live::start(agent);
+    assert!(completed(&live.turn("u1", "first").await));
+    let (agent, seen) = live.close().await;
+    assert!(log_events(&store).iter().any(assistant));
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, AgentEvent::LogDisabled { .. }))
+    );
+    assert_eq!(agent.epoch.entries().last().unwrap().seq, None);
 }
 
 fn last_epoch(store: &MemoryStore) -> u64 {

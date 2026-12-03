@@ -795,7 +795,7 @@ async fn opening_brief_revision_crash_cancel_and_late_system_commit() {
 }
 
 async fn late_system_commits_the_revised_mixed_opening() {
-    use crate::agent::testing::{checklist_mail, prime_brief};
+    use crate::agent::testing::{assert_clipped_citation, checklist_mail, prime_brief};
     use crate::agent::{Pending, TurnTrack, collect_pending_briefs};
     use wisp_protocol::{Effort, EffortMarker, Role};
 
@@ -891,6 +891,9 @@ async fn late_system_commits_the_revised_mixed_opening() {
     let rebuilt = rebuild_checked(&built.store, &rows, None).unwrap().unwrap();
     assert_eq!(rebuilt.messages, *agent.history());
     assert_eq!(agent.compaction.said_texts(), [typed, typed_steer]);
+    let committed = rows.iter().find(|r| {
+        matches!(&r.event, LogEvent::InputCommitted { inputs, .. } if inputs.iter().any(|input| input.text == typed_steer))
+    }).unwrap();
     assert!(agent.compaction.opening_texts().is_empty());
     crate::session::reset_held_for_test();
     for (index, label) in order.into_iter().filter(|(_, label)| *label != "steer") {
@@ -949,6 +952,9 @@ async fn late_system_commits_the_revised_mixed_opening() {
             assert_eq!(waiting.text.contains(canary), label == "start");
         } else {
             let said = again.agent.compaction.said_texts();
+            if label == "assistant" {
+                assert_clipped_citation([agent, &again.agent], typed_steer, committed.seq);
+            }
             assert!(again.agent.compaction.opening_texts().is_empty());
             assert_eq!(
                 said,

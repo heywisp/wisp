@@ -955,8 +955,7 @@ impl Agent {
             call_id: call_id.to_owned(),
             questions,
         };
-        let seq = self.logged_seq();
-        self.log_event(events, &event, Some(turn)).await;
+        let seq = self.log_event(events, &event, Some(turn)).await;
         self.sync_log(events).await;
         self.note_event(&event, seq);
         super::emit(events, event).await;
