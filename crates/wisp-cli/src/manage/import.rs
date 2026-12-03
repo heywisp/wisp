@@ -146,19 +146,10 @@ fn check(
         auth: found.auth,
         key: None,
     };
-    eprint!(
-        "Checking it with one count_tokens request (free on Anthropic's side; a gateway may count it)\u{2026} "
-    );
-    let outcome = probe(&probe_endpoint(&draft, key, path, shown), ctx);
+    let outcome = probe(&probe_endpoint(&draft, key, path, shown), ctx, false);
     let reason = match &outcome {
-        Ok(o) => {
-            eprintln!("{o}");
-            o.to_string()
-        }
-        Err(e) => {
-            eprintln!("not checked: {e}");
-            format!("not checked: {e}")
-        }
+        Ok(o) => o.to_string(),
+        Err(e) => format!("not checked: {e}"),
     };
     match outcome {
         Ok(CheckOutcome::Ok) => return Asked::Answer(Verdict::Save(None)),

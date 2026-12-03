@@ -32,8 +32,8 @@ use super::{
     ModelCapabilities, PrefixBytes, Provider, ProviderError, ProviderEvent, Request, WirePrint,
 };
 use crate::endpoints::{
-    Answer, CheckOutcome, EndpointName, PricingMode, ProviderKind, ResolvedEndpoint, Unreachable,
-    UrlSource, clean,
+    Answer, CheckOutcome, CheckRequest, EndpointName, PricingMode, ProviderKind, ResolvedEndpoint,
+    Unreachable, UrlSource, clean,
 };
 use crate::models::ModelTable;
 use crate::models::list::{self, ListCell, ListMeta, ModelList, SavedList, Unusable, listable};
@@ -555,6 +555,14 @@ impl GeminiProvider {
         Ok(resolved)
     }
 
+    pub(crate) fn check_request(&self) -> CheckRequest<'static> {
+        if self.user_agent.is_some() {
+            CheckRequest::AntigravityModels
+        } else {
+            CheckRequest::GeminiModels
+        }
+    }
+
     pub async fn probe(&self, timeout: Duration) -> CheckOutcome {
         tokio::time::timeout(timeout, self.probe_inner(timeout))
             .await
@@ -562,7 +570,8 @@ impl GeminiProvider {
     }
 
     async fn probe_inner(&self, timeout: Duration) -> CheckOutcome {
-        if let Some(user_agent) = self.user_agent.as_deref() {
+        if self.check_request() == CheckRequest::AntigravityModels {
+            let user_agent = self.user_agent.as_deref().unwrap_or_default();
             let Ok(token) = self.credential.access_token().await else {
                 return CheckOutcome::KeyRefused;
             };

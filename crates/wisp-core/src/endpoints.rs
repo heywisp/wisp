@@ -327,6 +327,21 @@ impl ProviderKind {
         }
     }
 
+    pub fn check_request<'a>(
+        self,
+        endpoint: &ResolvedEndpoint,
+        model: &'a str,
+    ) -> Result<Option<CheckRequest<'a>>, EndpointError> {
+        Ok(match self {
+            Self::Anthropic => {
+                let model = anthropic_check_model(endpoint, model)?;
+                AnthropicProvider::from_endpoint(endpoint)?.check_request(model)
+            }
+            Self::OpenAi => OpenAiProvider::from_endpoint(endpoint)?.check_request(),
+            Self::Gemini => Some(GeminiProvider::from_endpoint(endpoint)?.check_request()),
+        })
+    }
+
     pub async fn probe(
         self,
         endpoint: &ResolvedEndpoint,
@@ -336,7 +351,7 @@ impl ProviderKind {
     ) -> Result<CheckOutcome, EndpointError> {
         match self {
             Self::Anthropic => {
-                ensure_sendable_model(model)?;
+                let model = anthropic_check_model(endpoint, model)?;
                 let provider = AnthropicProvider::from_endpoint(endpoint)?;
                 Ok(provider
                     .with_client_version(models)
@@ -399,6 +414,14 @@ impl ProviderKind {
 }
 
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckRequest<'a> {
+    CountTokens(&'a str),
+    OpenAiModels,
+    GeminiModels,
+    AntigravityModels,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckOutcome {
@@ -507,6 +530,20 @@ pub enum EndpointError {
     },
     #[error("no account is set up yet")]
     NoneSetUp,
+}
+
+fn anthropic_check_model<'a>(
+    endpoint: &ResolvedEndpoint,
+    model: &'a str,
+) -> Result<&'a str, EndpointError> {
+    ensure_sendable_model(model)?;
+    if endpoint.official()
+        && goes::model_provider(model).is_some_and(|p| p != ProviderKind::Anthropic)
+    {
+        Ok(ProviderKind::Anthropic.default_model())
+    } else {
+        Ok(model)
+    }
 }
 
 pub(crate) fn ensure_sendable_model(model: &str) -> Result<(), EndpointError> {

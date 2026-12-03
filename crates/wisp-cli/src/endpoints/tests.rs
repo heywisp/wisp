@@ -1241,6 +1241,7 @@ async fn the_round_asks_each_listed_account_at_the_start_and_every_quarter_hour_
 
 #[test]
 fn check_summary_derives_request_and_cost_by_provider_and_credential_without_slips() {
+    use super::{CheckRequest, checking_line};
     use wisp_core::endpoints::{
         EndpointName, PricingMode, ProviderKind, ResolvedEndpoint, UrlSource,
     };
@@ -1257,14 +1258,12 @@ fn check_summary_derives_request_and_cost_by_provider_and_credential_without_sli
         url_source,
         pricing: PricingMode::List,
     };
-    let probe = |name: &str, provider, credential| {
-        let ep = make_ep(
-            name,
-            provider,
-            credential,
-            "https://example.invalid",
-            UrlSource::Official,
-        );
+    let probe = |name: &str, provider: ProviderKind, credential: Credential| {
+        let base = match credential.subscription() {
+            Some(kind) => kind.base_url(),
+            None => provider.default_url(),
+        };
+        let ep = make_ep(name, provider, credential, base, UrlSource::Official);
         (name.to_owned(), super::Target::Probe(Box::new(ep)))
     };
     let sub = |kind| Credential::Subscription {
@@ -1281,13 +1280,18 @@ fn check_summary_derives_request_and_cost_by_provider_and_credential_without_sli
         },
     );
 
-    assert_eq!(
-        super::check_summary(std::slice::from_ref(&skip), "claude-opus-5-5"),
-        (
-            "count_tokens with claude-opus-5-5".to_owned(),
-            "free on Anthropic's side; a gateway may count it".to_owned()
-        )
+    let invalid = make_ep(
+        "bad",
+        ProviderKind::OpenAi,
+        sub(SubscriptionKind::ChatGpt),
+        "https://example.invalid",
+        UrlSource::Official,
     );
+    let bad = ("bad".into(), super::Target::Probe(Box::new(invalid)));
+    let none = ("none".to_owned(), "none".to_owned());
+    for target in [skip, bad] {
+        assert_eq!(super::check_summary(&[target], "claude-opus-5-5"), none);
+    }
     assert_eq!(
         super::check_summary(
             &[probe(
@@ -1350,14 +1354,6 @@ fn check_summary_derives_request_and_cost_by_provider_and_credential_without_sli
     );
     let anthropic_default = ProviderKind::Anthropic.default_model();
     assert_eq!(
-        super::anthropic_probe_model(&official_claude, "gemini-4-carbon"),
-        anthropic_default
-    );
-    assert_eq!(
-        super::anthropic_probe_model(&custom_claude, "gemini-4-carbon"),
-        "gemini-4-carbon"
-    );
-    assert_eq!(
         super::check_summary(
             &[(
                 "claude-api".to_owned(),
@@ -1386,6 +1382,40 @@ fn check_summary_derives_request_and_cost_by_provider_and_credential_without_sli
             "free on Anthropic's side; a gateway may count it".to_owned()
         )
     );
+
+    let key = "sk-ant-api03-CANARYMODEL0000";
+    let withheld = probe("claude", ProviderKind::Anthropic, api());
+    assert_eq!(
+        super::check_summary(std::slice::from_ref(&withheld), key),
+        none
+    );
+    assert_eq!(
+        super::check_summary(&[withheld, probe("oapi", ProviderKind::OpenAi, api())], key),
+        (
+            "models list".to_owned(),
+            "free on OpenAI's side; a gateway may count it".to_owned()
+        )
+    );
+    for (request, words) in [
+        (
+            CheckRequest::CountTokens(anthropic_default),
+            "Checking it with one count_tokens request (free on Anthropic's side; a gateway may count it)… ",
+        ),
+        (
+            CheckRequest::OpenAiModels,
+            "Checking it with one models list request (free on OpenAI's side; a gateway may count it)… ",
+        ),
+        (
+            CheckRequest::GeminiModels,
+            "Checking it with one models list request (free on Google's side; a gateway may count it)… ",
+        ),
+        (
+            CheckRequest::AntigravityModels,
+            "Checking it with one fetchAvailableModels request (included in your subscription)… ",
+        ),
+    ] {
+        assert_eq!(checking_line(request), words);
+    }
 
     let mixed = vec![
         probe("oapi", ProviderKind::OpenAi, api()),

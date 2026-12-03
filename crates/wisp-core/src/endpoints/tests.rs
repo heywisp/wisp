@@ -1226,6 +1226,78 @@ fn plain_http_is_flagged_unless_loopback() {
     );
 }
 
+#[tokio::test]
+async fn check_request_names_what_each_account_check_sends() {
+    use CheckRequest::*;
+    use ProviderKind::*;
+    use SubscriptionKind::{Anthropic as Claude, Antigravity, ChatGpt};
+
+    let at = |provider, credential, url: &str| ResolvedEndpoint {
+        client_version: None,
+        name: name("gw"),
+        provider,
+        credential,
+        base_url: url.into(),
+        source: Source::Environment,
+        key_env: None,
+        url_source: UrlSource::Official,
+        pricing: PricingMode::List,
+    };
+    let api = || Credential::ApiKey("CANARYPROBEKEY".into());
+    let sub = |kind| Credential::Subscription {
+        kind,
+        secret: "CANARYPROBETOKEN".into(),
+        profile: None,
+    };
+    let model = "claude-sonnet-4-5-20250929";
+    let bad_url = "http://127.0.0.1:9";
+    let official = at(Anthropic, api(), Anthropic.default_url());
+    let custom = at(Anthropic, api(), bad_url);
+    let claude = at(Anthropic, sub(Claude), Claude.base_url());
+    let openai = at(OpenAi, api(), OpenAi.default_url());
+    let chatgpt = at(OpenAi, sub(ChatGpt), ChatGpt.base_url());
+    let gemini = at(Gemini, api(), Gemini.default_url());
+    let ag = at(Gemini, sub(Antigravity), Antigravity.base_url());
+    let default = Anthropic.default_model();
+    let gemini_model = "gemini-4-carbon";
+    for (ep, id, expected) in [
+        (&official, model, Some(CountTokens(model))),
+        (&official, gemini_model, Some(CountTokens(default))),
+        (&custom, gemini_model, Some(CountTokens(gemini_model))),
+        (&claude, model, None),
+        (&openai, model, Some(OpenAiModels)),
+        (&chatgpt, model, None),
+        (&gemini, model, Some(GeminiModels)),
+        (&ag, model, Some(AntigravityModels)),
+    ] {
+        assert_eq!(ep.provider.check_request(ep, id).unwrap(), expected);
+    }
+    const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
+    for (ep, id) in [
+        (&official, KEY),
+        (&claude, KEY),
+        (&official, "gemini-CANARYMODEL0000"),
+    ] {
+        assert!(matches!(
+            Anthropic.check_request(ep, id),
+            Err(EndpointError::KeyShapedModel)
+        ));
+    }
+    let probe =
+        async |ep: &ResolvedEndpoint| ep.provider.probe(ep, model, Duration::ZERO, None).await;
+    assert_eq!(probe(&claude).await.unwrap(), CheckOutcome::NotOffered);
+    let openai = OpenAiProvider::from_endpoint(&chatgpt).unwrap();
+    assert_eq!(openai.probe(Duration::ZERO).await, CheckOutcome::NotOffered);
+    let claude_err = EndpointError::Anthropic(ConfigError::SubscriptionOrigin);
+    let chatgpt_err = EndpointError::OpenAi(openai::ConfigError::Subscription);
+    for (account, error) in [(claude, claude_err), (chatgpt, chatgpt_err)] {
+        let ep = at(account.provider, account.credential, bad_url);
+        let named = ep.provider.check_request(&ep, model).unwrap_err();
+        assert_eq!(named.to_string(), error.to_string());
+        assert_eq!(probe(&ep).await.unwrap_err().to_string(), error.to_string());
+    }
+}
+
 #[test]
 fn every_secret_wisp_read_is_redacted_even_for_unavailable_endpoints() {
     let config = config(

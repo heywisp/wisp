@@ -1376,10 +1376,11 @@ fn a_saved_key_as_the_model_is_never_printed_and_real_ids_still_are() {
     let refusal = "not checked: the model ID looks like a key, so it wasn't sent";
     assert!(out(&check).contains(&format!("  gw                 {refusal}\n")));
     assert!(
-        out(&check).contains(&format!("count_tokens with {HIDDEN}")),
+        out(&check).contains("  request            none\n"),
         "{}",
         both(&check)
     );
+    assert!(out(&check).contains("  cost               none\n"));
     let add = home.run_with(
         &[
             "account",
@@ -1396,6 +1397,7 @@ fn a_saved_key_as_the_model_is_never_printed_and_real_ids_still_are() {
     assert_eq!(server.requests_received(), before, "add sent a request");
     assert_eq!(code(&add), 1, "{}", both(&add));
     assert!(err(&add).contains(refusal));
+    assert!(!err(&add).contains("Checking it with"));
     let fresh = home.run_with(&["--output", "jsonl"], &env, "hi\n");
     refused(&server, &home, &fresh);
     let replaced = home.run(&["config", "set", "model", SONNET]);

@@ -979,17 +979,31 @@ fn probe_endpoint(draft: &Draft, key: &str, path: &Path, shown: PathShown) -> Re
     }
 }
 
-fn probe(endpoint: &ResolvedEndpoint, ctx: &Context<'_>) -> Result<CheckOutcome, String> {
+fn probe(
+    endpoint: &ResolvedEndpoint,
+    ctx: &Context<'_>,
+    signing_in: bool,
+) -> Result<CheckOutcome, String> {
     let runtime = wisp_core::runtime::build(&mut tokio::runtime::Builder::new_current_thread())
         .map_err(|e| format!("could not start the check: {e}"))?;
-    runtime
-        .block_on(endpoint.provider.probe(
-            endpoint,
-            ctx.model,
-            CHECK_TIMEOUT,
-            ctx.models.as_deref(),
-        ))
-        .map_err(|e| e.to_string())
+    let provider = endpoint.provider;
+    let request = provider.check_request(endpoint, ctx.model).ok().flatten();
+    if let Some(request) = request {
+        if signing_in {
+            eprint!("Checking the key\u{2026} ");
+        } else {
+            eprint!("{}", endpoints::checking_line(request));
+        }
+    }
+    let check = provider.probe(endpoint, ctx.model, CHECK_TIMEOUT, ctx.models.as_deref());
+    let outcome = runtime.block_on(check).map_err(|e| e.to_string());
+    if request.is_some() {
+        match &outcome {
+            Ok(o) => eprintln!("{o}"),
+            Err(_) => eprintln!(),
+        }
+    }
+    outcome
 }
 
 enum Checked {
@@ -1353,18 +1367,8 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
         if args.no_check || draft.auth.subscription().is_some() {
             break;
         }
-        if flow.signing_in {
-            eprint!("Checking the key\u{2026} ");
-        } else {
-            eprint!(
-                "Checking it with one count_tokens request (free on Anthropic's side; a gateway may count it)\u{2026} "
-            );
-        }
-        let outcome = probe(&probe_endpoint(&draft, &key, &path, shown), ctx);
-        match &outcome {
-            Ok(o) => eprintln!("{o}"),
-            Err(_) => eprintln!(),
-        }
+        let endpoint = probe_endpoint(&draft, &key, &path, shown);
+        let outcome = probe(&endpoint, ctx, flow.signing_in);
         match after_check(outcome, prompter, draft.url.is_none()) {
             Asked::Answer(Checked::Save(saved_note)) => {
                 note = saved_note;

@@ -35,7 +35,7 @@ use super::{
     TokenCount, WirePrint, append_str, by_definition, declare, on_wire, pair_features,
 };
 use crate::agent::LogContext;
-use crate::endpoints::{Answer, CheckOutcome, Unreachable};
+use crate::endpoints::{Answer, CheckOutcome, CheckRequest, Unreachable};
 use crate::endpoints::{
     EndpointName, PricingMode, ProviderKind, ResolvedEndpoint, UrlSource, clean, redaction_items,
 };
@@ -795,10 +795,14 @@ impl AnthropicProvider {
         self.base_headers("application/json")
     }
 
+    pub(crate) fn check_request<'a>(&self, model: &'a str) -> Option<CheckRequest<'a>> {
+        (!self.profile.subscription()).then_some(CheckRequest::CountTokens(model))
+    }
+
     pub async fn count_tokens_probe(&self, model: &str, timeout: Duration) -> CheckOutcome {
-        if self.profile.subscription() {
+        let Some(CheckRequest::CountTokens(model)) = self.check_request(model) else {
             return CheckOutcome::NotOffered;
-        }
+        };
         let body = serde_json::json!({
             "model": model,
             "messages": [{"role": "user", "content": "ping"}],
