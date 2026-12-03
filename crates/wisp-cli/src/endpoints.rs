@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use wisp_core::endpoints::{
-    Availability, ConfigFile, EndpointBook, EndpointName, GIVEN_CONFIG, KeyFrom, PathShown,
-    PricingMode, ProviderKind, ResolvedEndpoint, StartReason, UrlSource, marks::Mark,
+    Availability, CheckRequest, ConfigFile, EndpointBook, EndpointName, GIVEN_CONFIG, KeyFrom,
+    PathShown, PricingMode, ResolvedEndpoint, StartReason, UrlSource, marks::Mark,
 };
 use wisp_core::provider::credential::{Credential, GIVEN_CREDENTIALS, Source};
 use wisp_core::secrets::{
@@ -572,57 +572,49 @@ pub(crate) fn check_targets(
     )
 }
 
-pub(crate) fn anthropic_probe_model<'a>(endpoint: &ResolvedEndpoint, model: &'a str) -> &'a str {
-    if endpoint.official()
-        && wisp_core::endpoints::goes::model_provider(model)
-            .is_some_and(|p| p != ProviderKind::Anthropic)
-    {
-        ProviderKind::Anthropic.default_model()
-    } else {
-        model
+const GATEWAY_NOTE: &str = "a gateway may count it";
+
+fn check_words(request: CheckRequest<'_>) -> (&'static str, &'static str, bool) {
+    match request {
+        CheckRequest::CountTokens(_) => ("count_tokens", "free on Anthropic's side", true),
+        CheckRequest::OpenAiModels => ("models list", "free on OpenAI's side", true),
+        CheckRequest::GeminiModels => ("models list", "free on Google's side", true),
+        CheckRequest::AntigravityModels => (
+            "fetchAvailableModels",
+            "included in your subscription",
+            false,
+        ),
     }
 }
 
+pub(crate) fn checking_line(request: CheckRequest<'_>) -> String {
+    let (name, cost, gateway_note) = check_words(request);
+    let (separator, note) = if gateway_note {
+        ("; ", GATEWAY_NOTE)
+    } else {
+        ("", "")
+    };
+    format!("Checking it with one {name} request ({cost}{separator}{note})\u{2026} ")
+}
+
 pub(crate) fn check_summary(targets: &[(String, Target)], model: &str) -> (String, String) {
-    const GATEWAY_NOTE: &str = "a gateway may count it";
     let mut requests: Vec<String> = Vec::new();
     let mut costs: Vec<&'static str> = Vec::new();
     let mut gateway_note = false;
-    let mut saw_local_sub = false;
     for (_, target) in targets {
         let endpoint = match target {
             Target::Probe(ep) | Target::Twin(_, ep) => ep.as_ref(),
             Target::Skip { .. } => continue,
         };
-        let subscription = matches!(endpoint.credential, Credential::Subscription { .. });
-        let (req, cost) = match (endpoint.provider, subscription) {
-            (ProviderKind::Anthropic, true) | (ProviderKind::OpenAi, true) => {
-                saw_local_sub = true;
-                continue;
-            }
-            (ProviderKind::Anthropic, false) => {
-                gateway_note = true;
-                let probe_model = anthropic_probe_model(endpoint, model);
-                (
-                    format!(
-                        "count_tokens with {}",
-                        wisp_protocol::shown_model(probe_model)
-                    ),
-                    "free on Anthropic's side",
-                )
-            }
-            (ProviderKind::OpenAi, false) => {
-                gateway_note = true;
-                ("models list".to_owned(), "free on OpenAI's side")
-            }
-            (ProviderKind::Gemini, true) => (
-                "fetchAvailableModels".to_owned(),
-                "included in your subscription",
-            ),
-            (ProviderKind::Gemini, false) => {
-                gateway_note = true;
-                ("models list".to_owned(), "free on Google's side")
-            }
+        let Ok(Some(request)) = endpoint.provider.check_request(endpoint, model) else {
+            continue;
+        };
+        let (name, cost, note) = check_words(request);
+        gateway_note |= note;
+        let req = if let CheckRequest::CountTokens(model) = request {
+            format!("{name} with {}", wisp_protocol::shown_model(model))
+        } else {
+            name.to_owned()
         };
         if !requests.contains(&req) {
             requests.push(req);
@@ -632,13 +624,7 @@ pub(crate) fn check_summary(targets: &[(String, Target)], model: &str) -> (Strin
         }
     }
     if requests.is_empty() {
-        if saw_local_sub {
-            return ("none".to_owned(), "none".to_owned());
-        }
-        return (
-            format!("count_tokens with {}", wisp_protocol::shown_model(model)),
-            format!("free on Anthropic's side; {GATEWAY_NOTE}"),
-        );
+        return ("none".to_owned(), "none".to_owned());
     }
     if gateway_note {
         costs.push(GATEWAY_NOTE);
@@ -667,14 +653,9 @@ pub(crate) async fn check(
                 continue;
             }
         };
-        let probe_model = if endpoint.provider == ProviderKind::Anthropic {
-            anthropic_probe_model(&endpoint, model)
-        } else {
-            model
-        };
         let line = match endpoint
             .provider
-            .probe(&endpoint, probe_model, timeout, models)
+            .probe(&endpoint, model, timeout, models)
             .await
         {
             Ok(outcome) => {

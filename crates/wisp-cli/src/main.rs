@@ -302,7 +302,7 @@ enum Command {
     Doctor {
         #[arg(
             long,
-            help = "Also make one count_tokens request per available account (free on Anthropic's side; a gateway may count it)"
+            help = "Also check each available account, naming the request each check sends and its cost"
         )]
         check: bool,
         #[arg(

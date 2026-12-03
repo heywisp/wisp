@@ -30,7 +30,9 @@ use super::{
     Delta, ModelCapabilities, NotSent, PrefixBytes, Provider, ProviderError, ProviderEvent,
     Request, SearchSignal,
 };
-use crate::endpoints::{Answer, CheckOutcome, ProviderKind, ResolvedEndpoint, Unreachable};
+use crate::endpoints::{
+    Answer, CheckOutcome, CheckRequest, ProviderKind, ResolvedEndpoint, Unreachable,
+};
 use crate::models::list::{self, ListCell, ModelList, SavedList, Unusable};
 use crate::tool::Entry;
 
@@ -438,8 +440,12 @@ impl OpenAiProvider {
         list::ids_only(&bytes).map_err(|unusable| unusable.error(ProviderKind::OpenAi))
     }
 
+    pub(crate) fn check_request(&self) -> Option<CheckRequest<'static>> {
+        (!self.subscription).then_some(CheckRequest::OpenAiModels)
+    }
+
     pub async fn probe(&self, timeout: Duration) -> CheckOutcome {
-        if self.subscription {
+        if self.check_request().is_none() {
             return CheckOutcome::NotOffered;
         }
         let Some(url) = self.api_url("models") else {
