@@ -1236,11 +1236,11 @@ fn a_key_given_as_the_model_is_never_printed() {
 fn a_saved_key_as_the_model_is_never_printed_and_real_ids_still_are() {
     let server = serve();
     let home = Home::configured("saved-key-as-model");
+    let url = format!("http://127.0.0.1:{}", server.port);
     home.write(
         CONFIG,
         &format!(
-            "model = \"{KEY_AS_MODEL}\"\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"GW_TOKEN\"\nurl = \"http://127.0.0.1:{}\"\n",
-            server.port
+            "model = \"{KEY_AS_MODEL}\"\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"GW_TOKEN\"\nurl = \"{url}\"\n",
         ),
     );
     let env = [("GW_TOKEN", "gw-token")];
@@ -1282,13 +1282,34 @@ fn a_saved_key_as_the_model_is_never_printed_and_real_ids_still_are() {
         "{}",
         both(&doctor)
     );
+    let before = server.requests_received();
     let check = home.run_with(&["doctor", "--check", "gw"], &env, "");
+    assert_eq!(server.requests_received(), before, "doctor sent a request");
+    assert_eq!(code(&check), 1, "{}", both(&check));
+    let refusal = "not checked: the model ID looks like a key, so it wasn't sent";
+    assert!(out(&check).contains(&format!("  gw                 {refusal}\n")));
     assert!(
         out(&check).contains(&format!("count_tokens with {HIDDEN}")),
         "{}",
         both(&check)
     );
-    for run in [&window, &doctor, &check] {
+    let add = home.run_with(
+        &[
+            "account",
+            "add",
+            "blocked",
+            "--key-stdin",
+            "--url",
+            &url,
+            "--auth=api_key",
+        ],
+        &[],
+        &format!("{CANARY_KEY}\n"),
+    );
+    assert_eq!(server.requests_received(), before, "add sent a request");
+    assert_eq!(code(&add), 1, "{}", both(&add));
+    assert!(err(&add).contains(refusal));
+    for run in [&window, &doctor, &check, &add] {
         never_names_the_key(run);
     }
     let replaced = home.run(&["config", "set", "model", "claude-sonnet-4-5-20250929"]);

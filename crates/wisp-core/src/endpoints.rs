@@ -336,6 +336,9 @@ impl ProviderKind {
     ) -> Result<CheckOutcome, EndpointError> {
         match self {
             Self::Anthropic => {
+                if wisp_protocol::model_looks_like_key(model) {
+                    return Err(EndpointError::KeyShapedModel);
+                }
                 let provider = AnthropicProvider::from_endpoint(endpoint)?;
                 Ok(provider
                     .with_client_version(models)
@@ -473,6 +476,8 @@ impl fmt::Display for ProviderKind {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EndpointError {
+    #[error("the model ID looks like a key, so it wasn't sent")]
+    KeyShapedModel,
     #[error(transparent)]
     Anthropic(#[from] anthropic::ConfigError),
     #[error(transparent)]

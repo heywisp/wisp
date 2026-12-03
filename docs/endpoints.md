@@ -636,11 +636,11 @@ wisp account remove work            # asks first (Remove or Keep); --yes for scr
     refused, since the command line lands in your shell history and is visible
     to other programs.
   - The key is checked locally (printable ASCII, no spaces, at most 4096
-    characters), then with the provider's check, as in `wisp doctor --check`:
-    Anthropic token counting or an OpenAI or Gemini API model-list request. Subscription
+    characters), then with the provider's check, subject to the local refusals
+    described under [`wisp doctor --check`](#wisp-doctor---check). Subscription
     modes skip the remote check. A refused key (401) asks again, or stops a
-    script with nothing saved; a 403 or an unavailable check saves with a note; any
-    other failure offers to try again or save anyway, and stops a script
+    script with nothing saved; a 403 or a check that isn't offered saves with a
+    note; any other failure offers to try again or save anyway, and stops a script
     (`--no-check` skips the request).
   - A plain `http://` URL to a host other than this machine asks before going
     on, since the key would be sent unencrypted.
@@ -703,7 +703,7 @@ wisp account remove work            # asks first (Remove or Keep); --yes for scr
   - A bearer token whose URL variable is set only in the other source gets a
     warning before any check, since it would be checked against the
     provider's own URL: a terminal asks; a script skips it unless `--no-url`.
-  - Each key gets the local check and the `count_tokens` check (unless
+  - Each key gets the local check and the same provider check as `add` (unless
     `--no-check`); a failure skips that one. A terminal confirms each import.
   - When there was no default, the first import becomes it. Then, for the
     default env file holding only imported variables, a terminal offers to
@@ -1822,9 +1822,13 @@ Without `--check`, doctor makes no network request.
 ### `wisp doctor --check`
 
 `wisp doctor --check` checks available endpoints, or only the ones named
-(`wisp doctor --check direct manifest`). Anthropic API-key and ordinary bearer
-endpoints receive a `count_tokens` call with the `--model` value (or the shipped
-Claude default model on Anthropic's own URL when `--model` belongs to another
+(`wisp doctor --check direct manifest`). If the model ID to be checked looks like
+a key, Anthropic checks fail without sending a request, including for Claude
+subscriptions.
+
+Anthropic API-key and ordinary bearer endpoints otherwise receive a
+`count_tokens` call with the selected model ID (or the shipped Claude default
+model on Anthropic's own URL when the selected model belongs to another
 provider) and message `ping`, sending the auth header, `anthropic-version`,
 `content-type` and `accept: application/json`. Token counting is free on
 Anthropic's side; a gateway may count it. OpenAI API endpoints receive
@@ -1834,8 +1838,8 @@ return a JSON `models` array. Antigravity subscription endpoints receive
 `POST /v1internal:fetchAvailableModels` with `{}` and must return a JSON
 `models` object. This checks the connection without an inference request.
 
-Claude and ChatGPT subscription modes report the check as not offered without sending a
-provider request. The existing result wording mentions `count_tokens` and
+Claude and ChatGPT subscription modes normally report the check as not offered
+without sending a provider request. The result mentions `count_tokens` and
 404 even for this local skip; it is inconclusive, not an authentication
 failure or an observed HTTP status. Use `wisp status NAME` for the sign-in's
 state and limits and a deliberate model request to test live access. Checks
@@ -1856,9 +1860,10 @@ since it could hold a secret:
 
 An unavailable endpoint reads `not checked: <reason>`, and a hidden duplicate
 keys-file endpoint reads `same as <twin>`; neither fails the run. A 404 is inconclusive and
-doesn't fail the run either. Doctor exits non-zero when a checked endpoint
-answers anything else that isn't `ok` (401, 403, another status, unreachable), or when an endpoint named on the command line is
-unknown or unavailable. Naming a hidden keys-file endpoint (or `env`) checks its twin
+doesn't fail the run either. Doctor exits non-zero when an Anthropic check
+refuses its model ID, when a checked endpoint answers anything else that isn't
+`ok` (401, 403, another status, unreachable), or when an endpoint named on the
+command line is unknown or unavailable. Naming a hidden keys-file endpoint (or `env`) checks its twin
 (`same as manifest: ok`). With a broken config or env file, the check is
 skipped (`skipped: the config or ~/.config/wisp/.env has errors`) and doctor exits
 non-zero.
