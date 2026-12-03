@@ -11,7 +11,7 @@ use wisp_protocol::{
 };
 
 use super::inbox::{Input, Letter};
-use super::{Agent, Durability, emit};
+use super::{Agent, Durability, LogWrite, emit};
 use crate::agents::news::{MailNews, TreeNews};
 use crate::agents::state::Change;
 use crate::secrets::scan::{scrub_letter, suppress_checklist_brief};
@@ -308,7 +308,7 @@ impl Agent {
             self.publish_spend(events).await;
         }
         let handle = self.brief_owner();
-        let (persisted, failure) = {
+        let write = {
             let mut owner = handle.lock();
             if !input.revision_unlogged {
                 owner.read(input);
@@ -319,7 +319,7 @@ impl Agent {
                     scrub_input_brief_at(input, home, &held);
                     let row = input.logged();
                     let result = if owner.ended {
-                        Ok((false, None))
+                        Ok(LogWrite::default())
                     } else {
                         agent.record_logged_at(
                             writer.as_deref_mut(),
@@ -332,16 +332,16 @@ impl Agent {
                         )
                     };
                     let Ok(result) = result else { continue };
-                    input.revision_unlogged = !result.0;
+                    input.revision_unlogged = !result.persisted;
                     owner.update(row, None, input.revision_unlogged);
                     break result;
                 }
             })
         };
-        if let Some(reason) = failure {
+        if let Some(reason) = write.failure {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
-        persisted || input.checklist_spans.is_empty()
+        write.persisted || input.checklist_spans.is_empty()
     }
 
     async fn publish_letter_event(

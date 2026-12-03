@@ -1271,11 +1271,7 @@ impl Agent {
             instruction: leading.texts.instruction.clone(),
             requested_by: leading.requested_by,
         };
-        self.log(events, record).await;
-        self.evict_media();
-        self.compaction.since_seq = self.logged_seq().unwrap_or(0);
-        self.refresh_strategy(crate::agent::hooks::Mode::Turn, None, events)
-            .await;
+        self.finish_head_install(record, events).await;
         (after, summary)
     }
 }

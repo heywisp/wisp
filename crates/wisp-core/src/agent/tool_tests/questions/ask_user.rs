@@ -4,6 +4,7 @@ use wisp_protocol::{AgentPath, Ends, MailId, MailKind, RequestId, TurnOrigin, Wi
 
 use super::*;
 use crate::agent::mail::Mail;
+use crate::agent::testing::assert_clipped_citation;
 use crate::agent::tests::question;
 use crate::agent::view::Leaving;
 use crate::call::user::{AskReply, AskRequest, SecretReply};
@@ -1067,6 +1068,10 @@ async fn rewind_to_the_answers_turn_reopens_accepts_a_second_rewind_and_agrees_o
     let agent = live.finish().await;
     let recs = records(&store);
     let (_, _, resumed_reopen) = resumed_agent(&env, &recs, vec![]);
+    let closed = recs.iter().rev().find(|r| {
+        matches!(&r.event, LogEvent::QuestionClosed { call_id, how: QuestionEnd::Answered { .. }, .. } if call_id == "q1")
+    }).unwrap();
+    assert_clipped_citation([&agent, &resumed_reopen], "Change the plan", closed.seq);
     for said in [
         agent.compaction.said_texts(),
         resumed_reopen.compaction.said_texts(),

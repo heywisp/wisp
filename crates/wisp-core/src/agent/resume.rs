@@ -22,7 +22,7 @@ use wisp_protocol::{
 };
 use wisp_protocol::{InstructionsSummary, format_usd, marked_amount};
 
-use super::compact::{Head, Ledger};
+use super::compact::{Head, Ledger, first_seq_after_head};
 use super::inbox::TurnEnd;
 use super::question::PostedState;
 use super::repair::ReturnedInput;
@@ -635,7 +635,8 @@ impl Agent {
         let compacted = logged.last_compaction.and_then(|index| records.get(index));
         if let (Some(head), Some(record)) = (rebuilt.head, compacted) {
             self.compaction.head = Head::from_logged(head, &record.event, head_turns(&kept));
-            self.compaction.resumed_since(record.seq.saturating_add(1));
+            self.compaction
+                .resumed_since(first_seq_after_head(Some(record.seq)));
         }
         self.restore_found(
             records

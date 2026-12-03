@@ -3,6 +3,7 @@ use jiff::tz::TimeZone;
 use wisp_protocol::log::{LogRecord, ToolContext, ToolsCopy, TurnLead};
 
 use super::*;
+use crate::agent::testing::assert_clipped_citation;
 use crate::clock::ShiftedClock;
 use crate::session::{rebuild_checked, sha256_hex};
 use crate::test_guard::RED_PIXEL as RED;
@@ -53,13 +54,22 @@ fn resumed(provider: Arc<Fake>, records: &[LogRecord], clock: Arc<ShiftedClock>)
 }
 
 async fn two_turns(clock: &Arc<ShiftedClock>, extra: Vec<Step>) -> (Live, Arc<Fake>, MemoryStore) {
+    two_turns_with(clock, extra, |agent| agent, "second").await
+}
+
+async fn two_turns_with(
+    clock: &Arc<ShiftedClock>,
+    extra: Vec<Step>,
+    build: impl FnOnce(Agent) -> Agent,
+    second: &str,
+) -> (Live, Arc<Fake>, MemoryStore) {
     let store = MemoryStore::default();
     let mut steps = vec![answer("Hello.", 1_000), answer("Again.", 1_200)];
     steps.extend(extra);
     let provider = scripted(steps);
-    let mut live = Live::start(agent_on(provider.clone(), &store, clock.clone()));
+    let mut live = Live::start(build(agent_on(provider.clone(), &store, clock.clone())));
     assert!(completed(&live.turn("u1", "first").await));
-    assert!(completed(&live.turn("u2", "second").await));
+    assert!(completed(&live.turn("u2", second).await));
     (live, provider, store)
 }
 
@@ -167,32 +177,103 @@ async fn the_resumed_log_continues_with_session_resumed_and_rebuilds_the_same_hi
 
 #[tokio::test]
 async fn a_compaction_after_resume_matches_the_live_one() {
+    compaction_after_resume(CompactionEngine::Native).await;
+    compaction_after_resume(CompactionEngine::Wisp).await;
+}
+
+async fn compaction_after_resume(engine: CompactionEngine) {
     let clock = shifted();
-    let after = vec![compaction(SUMMARY), answer("Third.", 900)];
-    let (mut live, sent_live, store) = two_turns(&clock, after).await;
+    let build = |agent: Agent| match engine {
+        CompactionEngine::Native => agent,
+        CompactionEngine::Wisp => {
+            agent.with_model_settings(models(&format!("{WISP}verbatim_user_tokens = 10\n")))
+        }
+    };
+    let steps = || {
+        vec![
+            done(engine == CompactionEngine::Native),
+            answer("Third.", 900),
+        ]
+    };
+    let second = match engine {
+        CompactionEngine::Native => "second",
+        CompactionEngine::Wisp => {
+            "This message is long enough for the strategy to clip before it builds the head."
+        }
+    };
+    let (mut live, sent_live, store) = two_turns_with(&clock, steps(), build, second).await;
     let records = store.read("s1").unwrap();
     past_ttl(&clock, &records);
-    let done = live.compact(1, Some("the greeting")).await;
-    assert!(matches!(
-        done,
-        AgentEvent::Compacted { .. } | AgentEvent::CompactionFailed { .. }
-    ));
+    let compacted = live.compact(1, Some("the greeting")).await;
+    assert!(
+        matches!(compacted, AgentEvent::Compacted { .. }),
+        "{compacted:?}"
+    );
     assert!(completed(&live.turn("u3", "third").await));
-    live.close().await;
+    let (live, _) = live.close().await;
 
-    let sent_resumed = scripted(vec![compaction(SUMMARY), answer("Third.", 900)]);
-    let mut again = Live::start(resumed(sent_resumed.clone(), &records, clock.clone()));
-    let done = again.compact(1, Some("the greeting")).await;
-    assert!(matches!(
-        done,
-        AgentEvent::Compacted { .. } | AgentEvent::CompactionFailed { .. }
-    ));
+    let sent_resumed = scripted(steps());
+    let mut again = Live::start(build(resumed(
+        sent_resumed.clone(),
+        &records,
+        clock.clone(),
+    )));
+    let compacted = again.compact(1, Some("the greeting")).await;
+    assert!(
+        matches!(compacted, AgentEvent::Compacted { .. }),
+        "{compacted:?}"
+    );
     assert!(completed(&again.turn("u3", "third").await));
-    again.close().await;
+    let (again, _) = again.close().await;
     assert_eq!(sent_resumed.sent().len(), 2);
-    assert_eq!(sent_resumed.body(0), sent_live.body(2));
-    assert_eq!(sent_resumed.beta(0), sent_live.beta(2));
-    assert_eq!(sent_resumed.body(1), sent_live.body(3));
+    if engine == CompactionEngine::Wisp {
+        assert_cut_message_record(
+            &records,
+            [&live, &again],
+            second,
+            [(&sent_live, 3), (&sent_resumed, 1)],
+        );
+    }
+    let live = sent_live.sent();
+    let reopened = sent_resumed.sent();
+    assert_eq!(reopened[0].text(), live[2].text());
+    assert_eq!(reopened[0].beta(), live[2].beta());
+    assert_eq!(reopened[1].text(), live[3].text());
+}
+
+fn assert_cut_message_record(
+    records: &[LogRecord],
+    agents: [&Agent; 2],
+    text: &str,
+    requests: [(&Fake, usize); 2],
+) {
+    let start = records
+        .iter()
+        .position(|r| matches!(r.event, LogEvent::TurnStarted { turn: 2, .. }))
+        .unwrap();
+    let mut prelude = records[..start]
+        .iter()
+        .rev()
+        .take_while(|r| !matches!(r.event, LogEvent::TurnEnded { turn: 1, .. }));
+    assert!(prelude.any(|r| matches!(r.event, LogEvent::HookRan { .. })));
+    let seq = records[start].seq;
+    assert_clipped_citation(agents, text, seq);
+    let cited = requests.map(|(provider, n)| {
+        let body = provider.body(n).to_string();
+        let (_, cut) = body
+            .split_once(" [cut here; the whole message is record ")
+            .unwrap();
+        cut.split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    });
+    assert_eq!(
+        cited,
+        [seq, seq],
+        "turn 2 next-request citations (live, reopened); TurnStarted is {seq}"
+    );
 }
 
 #[tokio::test]

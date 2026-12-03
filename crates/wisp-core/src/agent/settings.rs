@@ -1104,9 +1104,9 @@ impl Agent {
     pub(super) fn record_resume_flags(
         &mut self,
         writer: Option<&mut SessionLog>,
-    ) -> (bool, Option<String>) {
+    ) -> super::LogWrite {
         if self.settings.kernel.resume_flags.is_empty() {
-            return (true, None);
+            return super::LogWrite::unlogged();
         }
         let layers = self.layers();
         let current = self.current_at(&Place::Global);
@@ -1129,7 +1129,7 @@ impl Agent {
             })
             .collect();
         let result = if changes.is_empty() {
-            (true, None)
+            super::LogWrite::unlogged()
         } else {
             let record = self.settings_record(
                 &self.session_pair(),
@@ -1140,7 +1140,7 @@ impl Agent {
             );
             self.record_logged_sync(writer, record, Durability::Sync)
         };
-        if result.0 {
+        if result.persisted {
             self.settings.kernel.resume_flags.clear();
         }
         result

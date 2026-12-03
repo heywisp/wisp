@@ -32,6 +32,24 @@ use crate::session::{MemoryStore, REDACTED, SessionStore};
 use crate::test_guard::{self, pick, search_use, within};
 use crate::tool::ToolSpec;
 
+pub(crate) fn assert_clipped_citation(agents: [&Agent; 2], text: &str, seq: u64) {
+    let clipped = agents.map(|agent| {
+        let view = agent.history_view();
+        let said = view
+            .said
+            .iter()
+            .find(|said| said.text.contains(text))
+            .unwrap();
+        assert_eq!(said.seq, Some(seq), "{text}");
+        wisp_plugin_compaction::verbatim(std::slice::from_ref(said), 1)
+    });
+    assert_eq!(clipped[0], clipped[1], "{text}");
+    assert!(
+        clipped[0][0].ends_with(&format!("record {seq} in the session log]")),
+        "{clipped:?}"
+    );
+}
+
 pub(crate) fn set_logged_cache_ttl(store: &MemoryStore, session: &str, ttl: CacheTtl) {
     store.edit(session, |records| {
         for record in records {

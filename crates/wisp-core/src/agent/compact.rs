@@ -26,7 +26,8 @@ use super::retry::{self, AfterFailure};
 use super::search::{holds_thinking_from, open_calls};
 use super::sections::{HeadTexts, Room};
 use super::{
-    Agent, Failure, Pending, Streamed, TurnTrack, add_usage, check_layout, emit, translate,
+    Agent, Durability, Failure, Pending, Streamed, TurnTrack, add_usage, check_layout, emit,
+    translate,
 };
 use crate::clock::millis;
 use crate::context::{Appended, SUMMARY_TOKENS_ESTIMATE, blocks_tokens, fork_request, text_tokens};
@@ -287,6 +288,10 @@ pub(super) struct CompactionState {
     strategy_unestimated: Option<(String, u64)>,
     strategy_instruction: Option<(String, u64)>,
     strategy_converted: Option<(String, u64, Vec<String>)>,
+}
+
+pub(super) fn first_seq_after_head(head_seq: Option<u64>) -> u64 {
+    head_seq.map_or(0, |seq| seq.saturating_add(1))
 }
 
 impl CompactionState {
@@ -870,6 +875,12 @@ impl Agent {
                 call_id: None,
             })
             .collect();
+    }
+
+    pub(super) fn opening_logged_at(&mut self, seq: u64) {
+        for said in &mut self.compaction.opening {
+            said.seq = Some(seq);
+        }
     }
 
     pub(super) fn note_inputs(&mut self, turn: u64, texts: Vec<String>, seq: Option<u64>) {
@@ -1874,12 +1885,16 @@ impl Agent {
             instruction: install.texts.instruction.clone(),
             requested_by: install.origin.requested_by,
         };
-        self.log(events, record).await;
+        self.finish_head_install(record, events).await;
+        after
+    }
+
+    async fn finish_head_install(&mut self, record: LogEvent, events: &mpsc::Sender<AgentEvent>) {
+        let write = Box::pin(self.log_unboxed(events, record, Durability::Flush)).await;
         self.evict_media();
-        self.compaction.since_seq = self.logged_seq().unwrap_or(0);
+        self.compaction.since_seq = first_seq_after_head(write.seq);
         self.refresh_strategy(super::hooks::Mode::Turn, None, events)
             .await;
-        after
     }
 
     async fn convert(

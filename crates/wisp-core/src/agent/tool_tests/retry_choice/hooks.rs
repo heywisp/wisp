@@ -109,7 +109,7 @@ async fn rewind_and_resume_replay_the_lead_without_calling_the_hook() {
         .map(|r| r.seq)
         .collect();
     assert_eq!(runs.len(), 2);
-    assert!(runs[0] < to && to < runs[1], "{runs:?} {to}");
+    assert!(runs[0] < runs[1] && runs[1] <= to, "{runs:?} {to}");
     rig.run(vec![ClientCommand::send("tui-3", "more")], 1).await;
     assert_eq!(calls.count("x"), 3);
     let bodies = rig.a.texts();

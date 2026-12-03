@@ -418,6 +418,22 @@ enum Durability {
     Sync,
 }
 
+#[derive(Default)]
+struct LogWrite {
+    persisted: bool,
+    failure: Option<String>,
+    seq: Option<u64>,
+}
+
+impl LogWrite {
+    fn unlogged() -> Self {
+        Self {
+            persisted: true,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Pending {
     user: Option<Vec<ContentBlock>>,
@@ -2091,7 +2107,7 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         event: LogEvent,
         durability: Durability,
-    ) -> bool {
+    ) -> LogWrite {
         self.publish_spend(events).await;
         self.record_logged(events, event, durability).await
     }
@@ -2105,13 +2121,13 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         event: LogEvent,
         durability: Durability,
-    ) -> bool {
+    ) -> LogWrite {
         let terminal = matches!(event, LogEvent::SessionEnded { .. });
         let compacted = self.after_compact(&event);
         let write = |agent: &mut Self, writer: Option<&mut SessionLog>| {
             agent.record_logged_sync(writer, event, durability)
         };
-        let (persisted, failure) = if terminal {
+        let mut result = if terminal {
             let owner = self.brief_owner.clone();
             let mut owner = owner.lock();
             let result = self.with_log_writer(write);
@@ -2124,10 +2140,10 @@ impl Agent {
         if let Some((compacted, hook_failure)) = compacted {
             self.defer_point(AFTER_COMPACT, compacted, hook_failure);
         }
-        if let Some(reason) = failure {
+        if let Some(reason) = result.failure.take() {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
-        persisted
+        result
     }
 
     fn with_log_writer<T>(
@@ -2144,9 +2160,9 @@ impl Agent {
         writer: Option<&mut SessionLog>,
         event: LogEvent,
         durability: Durability,
-    ) -> (bool, Option<String>) {
+    ) -> LogWrite {
         self.record_logged_at(writer, event, durability, None)
-            .unwrap_or((false, None))
+            .unwrap_or_default()
     }
 
     fn record_logged_at(
@@ -2155,10 +2171,10 @@ impl Agent {
         mut event: LogEvent,
         durability: Durability,
         generation: Option<u64>,
-    ) -> Result<(bool, Option<String>), ()> {
+    ) -> Result<LogWrite, ()> {
         self.naming.see(&event);
         let Some(log) = writer else {
-            return Ok((true, None));
+            return Ok(LogWrite::unlogged());
         };
         let home = (log.is_on() && crate::session::log_needs_home(&mut event))
             .then(|| self.secret_check_home())
@@ -2178,14 +2194,14 @@ impl Agent {
         build: impl FnOnce(&mut Self) -> LogEvent,
     ) -> bool {
         self.publish_spend(events).await;
-        let (persisted, failure) = self.with_log_writer(|agent, writer| {
+        let result = self.with_log_writer(|agent, writer| {
             let event = build(agent);
             agent.record_logged_sync(writer, event, Durability::Flush)
         });
-        if let Some(reason) = failure {
+        if let Some(reason) = result.failure {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
-        persisted
+        result.persisted
     }
 
     pub(super) async fn record_event_fresh(
@@ -2195,10 +2211,9 @@ impl Agent {
         mut build: impl FnMut(&mut Self) -> (AgentEvent, Option<u64>),
     ) -> bool {
         self.publish_spend(events).await;
-        let ((persisted, failure), event, seq) = self.with_log_writer(|agent, mut writer| {
+        let (result, event) = self.with_log_writer(|agent, mut writer| {
             loop {
                 let (event, generation) = build(agent);
-                let seq = writer.as_deref().map(SessionLog::next_seq);
                 let result = match log_record(&event, turn) {
                     Some(record) => agent.record_logged_at(
                         writer.as_deref_mut(),
@@ -2206,18 +2221,18 @@ impl Agent {
                         Durability::Flush,
                         generation,
                     ),
-                    None => Ok((true, None)),
+                    None => Ok(LogWrite::unlogged()),
                 };
                 if let Ok(result) = result {
-                    break (result, event, seq);
+                    break (result, event);
                 }
             }
         });
-        if let Some(reason) = failure {
+        if let Some(reason) = result.failure {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
-        self.note_event(&event, seq);
-        persisted
+        self.note_event(&event, result.seq);
+        result.persisted
     }
 
     async fn sync_log(&mut self, events: &mpsc::Sender<AgentEvent>) -> bool {
@@ -2244,10 +2259,11 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         event: &AgentEvent,
         turn: Option<u64>,
-    ) {
-        if let Some(record) = log_record(event, turn) {
-            self.log(events, record).await;
-        }
+    ) -> Option<u64> {
+        let record = log_record(event, turn)?;
+        Box::pin(self.log_unboxed(events, record, Durability::Flush))
+            .await
+            .seq
     }
 
     fn emit(
@@ -2293,8 +2309,7 @@ impl Agent {
         event: &AgentEvent,
         turn: Option<u64>,
     ) {
-        let seq = self.logged_seq();
-        self.log_event(events, event, turn).await;
+        let seq = self.log_event(events, event, turn).await;
         self.note_event(event, seq);
     }
 
@@ -2835,9 +2850,8 @@ impl Agent {
         let resume_flags = if retry.is_none() && self.track().settings_applied {
             self.with_log_writer(|agent, writer| agent.record_resume_flags(writer))
         } else {
-            (true, None)
+            LogWrite::unlogged()
         };
-        let seq = self.logged_seq();
         self.drain_deferred(commands, events).await;
         let replay = retry.as_ref().map(|r| r.replay(self.epoch_number()));
         let opening = if opens {
@@ -2889,12 +2903,12 @@ impl Agent {
             lead: lead.leading(),
             origin,
             retry_of: retry.as_ref().map(|r| r.of),
-            seq,
+            seq: None,
             at: now_rfc3339(),
             failed_tail,
             arrival: Some(arrival),
         });
-        self.note_opening(turn, said, seq);
+        self.note_opening(turn, said, None);
         for name in sections::CHANGE_SECTIONS {
             if retry.is_none()
                 && let Some(delta) = lead.text(name).map(str::to_owned)
@@ -2905,7 +2919,7 @@ impl Agent {
         }
         self.settings.turn_binding = self.settings.binding_controls;
         self.publish_spend(events).await;
-        let ((turn_logged, log_failure), mut opening_briefs) = {
+        let (write, mut opening_briefs) = {
             let owner = self.brief_owner.clone();
             let mut owner = inputs
                 .iter()
@@ -2921,7 +2935,7 @@ impl Agent {
             self.with_log_writer(|agent, mut writer| {
                 let mut durability = Durability::Flush;
                 let result = loop {
-                    if !resume_flags.0 {
+                    if !resume_flags.persisted {
                         break resume_flags;
                     }
                     let generation = agent.scrub_brief_inputs(&mut inputs);
@@ -2977,7 +2991,7 @@ impl Agent {
                         }
                         continue;
                     }
-                    let Ok((persisted, failure)) = agent.record_logged_at(
+                    let Ok(revision) = agent.record_logged_at(
                         writer.as_deref_mut(),
                         LogEvent::InputRevised {
                             turn: None,
@@ -2988,8 +3002,8 @@ impl Agent {
                     ) else {
                         continue;
                     };
-                    if !persisted {
-                        break (false, failure);
+                    if !revision.persisted {
+                        break revision;
                     }
                     for input in &mut inputs {
                         input.revision_unlogged = false;
@@ -3010,12 +3024,12 @@ impl Agent {
                 if let Some(owner) = owner.as_mut() {
                     for input in &inputs {
                         if input.is_mail() {
-                            owner.update(input.logged(), Some(turn), !result.0);
+                            owner.update(input.logged(), Some(turn), !result.persisted);
                             agent.sync_track_brief(
                                 &input.id,
                                 &input.text,
                                 &input.checklist_spans,
-                                !result.0,
+                                !result.persisted,
                             );
                         }
                     }
@@ -3023,7 +3037,12 @@ impl Agent {
                 (result, opening_briefs)
             })
         };
-        if let Some(reason) = log_failure {
+        if let Some(seq) = write.seq {
+            self.point_logged_at(turn, seq);
+            self.opening_logged_at(seq);
+        }
+        let turn_logged = write.persisted;
+        if let Some(reason) = write.failure {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
         self.track().opening_briefs = opening_briefs
@@ -4739,10 +4758,10 @@ impl Agent {
             let logged_stop = paused.then(|| stop_reason.clone());
             let window_ran_out = stop_reason == StopReason::ContextWindowExceeded;
             let cut_reply = window_ran_out.then(|| reply.clone());
-            let seq = self.logged_seq();
-            self.epoch.logged_at(seq);
-            self.commit_record(reply, Some(model.clone()), logged_stop, events)
+            let seq = self
+                .commit_record(reply, Some(model.clone()), logged_stop, events)
                 .await;
+            self.epoch.logged_at(seq);
             if let Some(cut_reply) = cut_reply {
                 self.note_cut_off(Some(&cut_reply), events).await;
             }
@@ -5125,12 +5144,11 @@ impl Agent {
             }
         };
         let turn = self.running_turn();
-        let (failure, mut event, seq) = self.with_log_writer(|agent, mut writer| {
+        let (result, mut event) = self.with_log_writer(|agent, mut writer| {
             loop {
                 let (held, generation) = crate::session::held_with_generation();
                 let mut candidate = event.clone();
                 scrub(&mut candidate, &held, generation);
-                let seq = writer.as_deref().map(SessionLog::next_seq);
                 let result = match log_record(&candidate, turn) {
                     Some(record) => agent.record_logged_at(
                         writer.as_deref_mut(),
@@ -5138,20 +5156,20 @@ impl Agent {
                         Durability::Flush,
                         Some(generation),
                     ),
-                    None => Ok((true, None)),
+                    None => Ok(LogWrite::unlogged()),
                 };
-                if let Ok((_, failure)) = result {
-                    break (failure, candidate, seq);
+                if let Ok(result) = result {
+                    break (result, candidate);
                 }
             }
         });
-        if let Some(reason) = failure {
+        if let Some(reason) = result.failure {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
         let permit = events.reserve().await.ok();
         let held = crate::session::read_held();
         scrub(&mut event, &held, crate::session::held_generation());
-        self.note_event(&event, seq);
+        self.note_event(&event, result.seq);
         if let Some(permit) = permit {
             permit.send(event);
         }
@@ -5221,12 +5239,11 @@ impl Agent {
             .filter(|i| !mail.iter().any(|m| m.id == i.id))
             .map(|i| i.text.clone())
             .collect();
-        let seq = self.logged_seq();
-        self.note_inputs(turn, said, seq);
         if retry_note {
             inputs.push(retry::call_note_input(turn, step));
         }
         if inputs.is_empty() {
+            self.note_inputs(turn, said, None);
             return;
         }
         let briefs: Vec<_> = inputs
@@ -5240,7 +5257,9 @@ impl Agent {
         } else {
             Durability::Sync
         };
-        if Box::pin(self.log_unboxed(events, record, durability)).await {
+        let result = Box::pin(self.log_unboxed(events, record, durability)).await;
+        self.note_inputs(turn, said, result.seq);
+        if result.persisted {
             self.brief_owner.materialized(briefs);
         }
     }
@@ -5279,7 +5298,7 @@ impl Agent {
         model: Option<String>,
         stop_reason: Option<StopReason>,
         events: &mpsc::Sender<AgentEvent>,
-    ) {
+    ) -> Option<u64> {
         let turn = self.running_turn().unwrap_or(self.turns);
         let record = LogEvent::MessageCommitted {
             turn,
@@ -5287,15 +5306,16 @@ impl Agent {
             model,
             stop_reason,
         };
-        let appended = Box::pin(self.log_unboxed(events, record, Durability::Flush)).await;
+        let result = Box::pin(self.log_unboxed(events, record, Durability::Flush)).await;
         let synced = self.sync_log(events).await;
-        if appended
+        if result.persisted
             && synced
             && let Some(track) = self.track.as_mut()
         {
             self.brief_owner
                 .materialized(std::mem::take(&mut track.opening_briefs));
         }
+        result.seq.filter(|_| synced)
     }
 
     #[allow(
@@ -5861,7 +5881,7 @@ impl Agent {
             if self.log.is_some() {
                 self.publish_spend(events).await;
             }
-            let ((persisted, failure), changed) = {
+            let (write, changed) = {
                 let mut owner = owner.lock();
                 self.with_log_writer(|agent, mut writer| {
                     let mut changed = false;
@@ -5871,7 +5891,7 @@ impl Agent {
                         let inputs = pending.unlogged_revisions();
                         let turn = Some(agent.track().index);
                         let result = if inputs.is_empty() {
-                            Ok((true, None))
+                            Ok(LogWrite::unlogged())
                         } else {
                             agent.record_logged_at(
                                 writer.as_deref_mut(),
@@ -5885,9 +5905,9 @@ impl Agent {
                         };
                         let Ok(result) = result else { continue };
                         for input in inputs {
-                            owner.update(input, turn, !result.0);
+                            owner.update(input, turn, !result.persisted);
                         }
-                        if result.0 {
+                        if result.persisted {
                             pending.mark_revisions_logged();
                         }
                         break (result, changed);
@@ -5897,10 +5917,10 @@ impl Agent {
             if changed {
                 *messages = self.request_messages(pending);
             }
-            if let Some(reason) = failure {
+            if let Some(reason) = write.failure {
                 emit(events, AgentEvent::LogDisabled { reason }).await;
             }
-            if !persisted {
+            if !write.persisted {
                 if pending.holds_checklist() {
                     return Err(ProviderError::new(
                         ErrorKind::Other,

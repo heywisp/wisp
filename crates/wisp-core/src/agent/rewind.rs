@@ -19,7 +19,7 @@ use wisp_protocol::{
     TodoItem, TurnOrigin, Warmth, WithdrawnBy, WorkspaceChange, not_a_point, rewound_away,
 };
 
-use super::compact::{Head, Ledger};
+use super::compact::{Head, Ledger, first_seq_after_head};
 use super::epoch::{Entry, EpochAt, PrefixKey};
 use super::inbox::Input;
 use super::question::{Posted, PostedFold, PostedState};
@@ -235,6 +235,17 @@ impl Agent {
             arrival: opening.arrival,
         };
         self.rewind.marks.push(mark);
+    }
+
+    pub(super) fn point_logged_at(&mut self, turn: u64, seq: u64) {
+        if let Some(mark) = self
+            .rewind
+            .marks
+            .last_mut()
+            .filter(|mark| mark.turn == turn)
+        {
+            mark.seq = Some(seq);
+        }
     }
 
     pub(super) fn mark_opening(&mut self, turn: u64) {
@@ -876,10 +887,7 @@ impl Agent {
             blocks: point.blocks,
             head,
             head_epoch: point.epoch,
-            since_seq: point
-                .head
-                .and_then(|i| records.get(i))
-                .map_or(0, |r| r.seq.saturating_add(1)),
+            since_seq: first_seq_after_head(point.head.and_then(|i| records.get(i)).map(|r| r.seq)),
             sections,
             cwd: before.cwd,
             heard: before.heard,

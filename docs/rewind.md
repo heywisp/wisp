@@ -146,7 +146,10 @@ runs, and run otherwise.
 ## The log
 
 A rewind appends one `rewound` record (`docs/session-log.md`); records are
-never removed or edited. The rebuild masks the records the rewind left and
+never removed or edited. The last kept record (`to`) is the one immediately
+before the point's `turn_started`, whether the session was reopened or not.
+It keeps the pre-turn rows, such as a revision to held mail.
+The rebuild masks the records the rewind left and
 checks the kept history against the record's `messages` and `blocks`.
 Masking needs record numbers, so only the record-based rebuild
 (`rebuild_checked`, used by `--resume`) honours rewinds; the event-only
