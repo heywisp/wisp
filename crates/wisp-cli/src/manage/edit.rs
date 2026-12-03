@@ -721,7 +721,7 @@ impl Job<'_> {
                 );
                 match &outcome {
                     Ok(o) => eprintln!("{o}"),
-                    Err(e) => eprintln!("not checked: {e}"),
+                    Err(_) => eprintln!(),
                 }
                 match after_check(outcome, self.prompter, draft.url.is_none()) {
                     Asked::Answer(Checked::Save(saved)) => {

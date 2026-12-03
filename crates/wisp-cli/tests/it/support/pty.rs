@@ -345,10 +345,27 @@ impl Pty {
     }
 
     pub(crate) fn finish(mut self) -> (ExitStatus, String) {
+        let output = self.wait_output();
+        std::thread::sleep(Duration::from_millis(50));
+        output
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_with_terminal(mut self) -> (ExitStatus, String, String) {
+        let (status, out) = self.wait_output();
+        let reader = self.reader.take().unwrap();
+        assert!(
+            wait_until(EXIT_WAIT, || reader.is_finished()),
+            "terminal did not close"
+        );
+        reader.join().unwrap();
+        (status, out, self.dump())
+    }
+
+    fn wait_output(&mut self) -> (ExitStatus, String) {
         let exited = wait_until(EXIT_WAIT, || self.child.try_wait().unwrap().is_some());
         assert!(exited, "wisp did not exit: {}", self.shown());
         let status = self.child.wait().unwrap();
-        std::thread::sleep(Duration::from_millis(50));
         let mut out = vec![];
         if let Some(mut stdout) = self.child.stdout.take() {
             stdout.read_to_end(&mut out).unwrap();

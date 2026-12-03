@@ -54,6 +54,7 @@ pub enum AddQuestion {
     Forbidden,
     NotOffered,
     CheckFailed,
+    NotChecked,
     KeychainFile,
     PlainHttp,
 }
@@ -90,6 +91,7 @@ impl AddQuestion {
             Self::KeyRefused => (&[A::EnterKeyAgain, A::SaveAnyway, A::Cancel], 0),
             Self::CheckFailed if gateway => (&[A::EnterUrlAgain, A::SaveAnyway, A::Cancel], 0),
             Self::CheckFailed => (&[A::TryAgain, A::SaveAnyway, A::Cancel], 0),
+            Self::NotChecked => (&[A::SaveAnyway, A::Cancel], 1),
             Self::Forbidden | Self::NotOffered => (&[A::Yes, A::No], 0),
             Self::KeychainFile | Self::PlainHttp => (&[A::Yes, A::No], 1),
         }
@@ -110,6 +112,10 @@ pub fn checked_ok(set: GlyphSet) -> String {
 
 pub fn check_failed(reason: &str) -> String {
     format!("The check failed: {reason}.")
+}
+
+pub fn not_checked(reason: &str) -> String {
+    format!("{NOT_CHECKED}: {reason}.")
 }
 
 pub fn keychain_question(which: &str, file: &str, many: bool) -> String {

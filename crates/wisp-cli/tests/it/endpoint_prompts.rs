@@ -42,8 +42,10 @@ fn launch_with(home: &Path, args: &[&str], extra: &[(&str, PathBuf)]) -> Pty {
 
 fn launch_in(home: &Path, args: &[&str], extra: &[(&str, PathBuf)], full_screen: bool) -> Pty {
     let mut command = Pty::command(home);
+    if full_screen {
+        command.args(["--model", MODEL]);
+    }
     command
-        .args(["--model", MODEL])
         .args(args)
         .envs(extra.iter().map(|(k, v)| (*k, v.as_os_str())));
     let stdout = if full_screen {
@@ -71,19 +73,12 @@ impl Pty {
     }
 }
 
-#[test]
-fn an_interactive_add_never_shows_the_key() {
-    if !usable() {
-        return;
-    }
-    let server = serve();
-    let home = Home::new("interactive");
-    let mut session = launch(&home.0, &["endpoint", "add"]);
+fn add_gw(session: &mut Pty, port: u16) {
     session.wait_for("Where does it connect?");
     session.wait_for(KEYS);
     session.send(b"2\r");
     session.wait_for("Base URL: ");
-    session.send(format!("http://127.0.0.1:{}\r", server.port).as_bytes());
+    session.send(format!("http://127.0.0.1:{port}\r").as_bytes());
     session.wait_for("How does it take the key?");
     session.wait_for_count(KEYS, 2);
     session.send(b"2\r");
@@ -91,6 +86,17 @@ fn an_interactive_add_never_shows_the_key() {
     session.send(KEY.as_bytes());
     session.send(b"\r");
     session.wait_for("\u{2026}a1b2  25 characters");
+}
+
+#[test]
+fn an_interactive_add_never_shows_the_key() {
+    if !usable() {
+        return;
+    }
+    let server = serve();
+    let home = Home::new("interactive");
+    let mut session = launch(&home.0, &["--model", MODEL, "endpoint", "add"]);
+    add_gw(&mut session, server.port);
     session.wait_for("Name for this account [127]: ");
     session.send(b"gw\r");
     let screen = session.screen();
@@ -120,6 +126,47 @@ fn an_interactive_add_never_shows_the_key() {
             .contains("[endpoints.gw]\nauth = \"bearer\"\nkey_store = \"file\"\n")
     );
     assert!(home.read(CREDENTIALS).contains(KEY));
+}
+
+#[test]
+fn an_interactive_add_that_cannot_check_saves_only_when_asked() {
+    if !usable() {
+        return;
+    }
+    let server = serve();
+    let home = Home::configured("not-checked");
+    let config = format!("model = \"{KEY}\"\n");
+    home.write(CONFIG, &config);
+    let args = ["endpoint", "add"];
+    let cancel = "› 2  Cancel";
+    let mut session = launch(&home.0, &args);
+    add_gw(&mut session, server.port);
+    session.wait_for("Not checked: the model ID looks like a key, so it wasn't sent.");
+    let shown = session.wait_shown(cancel);
+    assert!(shown.contains("1  Save anyway"), "{shown}");
+    assert!(!shown.contains("Try again"), "{shown}");
+    assert!(!shown.contains("Enter the URL again"), "{shown}");
+    session.send(b"\r");
+    let (status, out, cancelled) = session.finish_with_terminal();
+    assert_eq!(status.code(), Some(1), "{status}\n{cancelled}\n{out}");
+    assert!(cancelled.contains("Nothing was saved."), "{cancelled}");
+    assert!(out.is_empty(), "{out}");
+    assert_eq!(home.read(CONFIG), config);
+    assert!(!home.exists(CREDENTIALS));
+    let mut session = launch(&home.0, &args);
+    add_gw(&mut session, server.port);
+    session.wait_shown(cancel);
+    session.send(b"1\r");
+    session.wait_for("Name for this account [127]: ");
+    session.send(b"gw\r");
+    let (status, out, saved) = session.finish_with_terminal();
+    assert!(status.success(), "{status}\n{saved}\n{out}");
+    assert!(out.starts_with("Saved \"gw\"."), "{out}");
+    assert!(home.read(CONFIG).contains("[endpoints.gw]"));
+    assert!(server.heads().is_empty());
+    for part in [cancelled, saved, out] {
+        assert!(!part.contains("CANARY"));
+    }
 }
 
 #[test]

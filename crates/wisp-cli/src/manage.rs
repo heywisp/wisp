@@ -22,8 +22,8 @@ use wisp_protocol::{IN_KEYCHAIN, VAR_NAME_CHARS};
 use wisp_render::chrome::account::AccountKind;
 use wisp_render::chrome::endpoint_card::{
     AddAnswer, AddQuestion, FORBIDDEN_NOTE, KEY_REFUSED, NOT_HTTP, NOT_OFFERED_NOTE, PASTE_AGAIN,
-    THIS_URL, check_failed, forbidden_ask, keychain_question, not_offered_ask, plain_http,
-    plain_http_risk, remove_question,
+    THIS_URL, check_failed, forbidden_ask, keychain_question, not_checked, not_offered_ask,
+    plain_http, plain_http_risk, remove_question,
 };
 use wisp_render::transcript::copy::{REMOVE_KEEP, YES_NO};
 use wisp_tui::term::print::Stream;
@@ -1009,6 +1009,13 @@ fn after_check(
     prompter: Option<&Prompter>,
     official: bool,
 ) -> Asked<Checked> {
+    if let (Err(e), Some(prompter)) = (&outcome, prompter) {
+        let chosen = choose_add(prompter, &not_checked(e), AddQuestion::NotChecked, false);
+        return chosen.and_then(|answer| match answer {
+            AddAnswer::SaveAnyway => Asked::Answer(Checked::Save(None)),
+            _ => Asked::Declined,
+        });
+    }
     let reason = match &outcome {
         Ok(CheckOutcome::Ok) => return Asked::Answer(Checked::Save(None)),
         Ok(CheckOutcome::KeyRefused) => {
@@ -1356,7 +1363,7 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
         let outcome = probe(&probe_endpoint(&draft, &key, &path, shown), ctx);
         match &outcome {
             Ok(o) => eprintln!("{o}"),
-            Err(e) => eprintln!("not checked: {e}"),
+            Err(_) => eprintln!(),
         }
         match after_check(outcome, prompter, draft.url.is_none()) {
             Asked::Answer(Checked::Save(saved_note)) => {
