@@ -60,7 +60,7 @@ const SESSION_SETTINGS: &str =
     "an agent's settings change only for this session, and only its account, model and effort";
 const SESSION_ACCOUNTS: &str = "accounts are the session's; send it to main";
 const SESSION_ONLY: &str = "this is the session's; send it to main";
-const NO_USER: &str = "an agent never asks the user";
+const NEVER_ASKS_USER: &str = "an agent never asks the user";
 
 fn route_refusal(command: &ClientCommand) -> Option<&'static str> {
     match command {
@@ -113,7 +113,7 @@ fn route_refusal(command: &ClientCommand) -> Option<&'static str> {
         ClientCommand::Answer { .. }
         | ClientCommand::ScreenReport { .. }
         | ClientCommand::DeclineAttach { .. }
-        | ClientCommand::AnswerSecret { .. } => Some(NO_USER),
+        | ClientCommand::AnswerSecret { .. } => Some(NEVER_ASKS_USER),
     }
 }
 

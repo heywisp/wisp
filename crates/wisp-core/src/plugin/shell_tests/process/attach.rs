@@ -1,6 +1,7 @@
 use serde_json::json;
 use tokio::sync::mpsc;
 use wisp_protocol::ToolOutcome;
+use wisp_tool_text::NO_USER;
 use wisp_tool_text::question::SECRET_CAPABILITY;
 
 use super::*;
@@ -10,8 +11,8 @@ use crate::tool::{AskRequest, UserChannel};
 use wisp_plugin_api::questions::{AttachPosted, OpenBox, SecretOpen, Withdrawn};
 use wisp_plugin_shell::not_a_terminal;
 use wisp_tool_text::jobs::{
-    attach_asked, attach_nothing_open, attach_unavailable, attach_user_typing, attach_withdrawn,
-    box_busy,
+    attach_asked, attach_nothing_open, attach_unavailable, attach_unavailable_child,
+    attach_user_typing, attach_withdrawn, box_busy,
 };
 
 const PROMPT: &str = "stty -echo; printf 'Password: '; read -r x; stty echo; echo got-$x; sleep 30";
@@ -167,21 +168,34 @@ async fn each_answer_to_posting_a_step_in_request_has_its_own_result() {
         process: 2,
     });
     let cases = [
-        (AttachPosted::Open, attach_asked(1), true),
+        (AttachPosted::Open, attach_asked(1), true, None),
         (
             AttachPosted::Busy(Some(OpenBox::Attach(2))),
             box_busy(Some(&OpenBox::Attach(2))),
             false,
+            None,
         ),
         (
             AttachPosted::Busy(Some(secret.clone())),
             box_busy(Some(&secret)),
             false,
+            None,
         ),
-        (AttachPosted::Busy(None), box_busy(None), false),
-        (AttachPosted::Unavailable, attach_unavailable(), false),
+        (AttachPosted::Busy(None), box_busy(None), false, None),
+        (AttachPosted::Unavailable, attach_unavailable(), false, None),
+        (
+            AttachPosted::Unavailable,
+            attach_unavailable_child(1),
+            false,
+            Some(NO_USER),
+        ),
     ];
-    for (reply, want, completed) in cases {
+    for (reply, want, completed, capability) in cases {
+        {
+            let mut snapshot = rig.shell.host.snapshot();
+            snapshot.facts.capabilities = capability.into_iter().map(str::to_owned).collect();
+            rig.shell.host.publish(snapshot);
+        }
         let responder = answering(&mut rig, reply);
         let done = rig
             .process(json!({"id": 1, "ask_user_to_attach": "sudo password for apt"}))

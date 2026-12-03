@@ -39,6 +39,10 @@ pub const DYNAMIC_TOOLS_WORLD: &str = "0.4.0";
 
 pub const USAGE_CHANGED: &str = "usage-changed";
 
+pub const DATA_BLOCK: &str = "data-block";
+pub const NO_USER: &str = "no-user";
+const KERNEL_CAPABILITIES: [&str; 2] = [DATA_BLOCK, NO_USER];
+
 pub const BUNDLED_IDS: [&str; 26] = [
     "anthropic",
     "gemini",
@@ -1315,6 +1319,16 @@ impl Manifest {
             {
                 return Err(format!(
                     "tool `{}` asks for the native tool `{family}`, which must be 1 to 64 characters of A-Z, a-z, 0-9, _ and -",
+                    tool.name
+                ));
+            }
+            if let Some(capability) = tool
+                .provides
+                .iter()
+                .find(|capability| KERNEL_CAPABILITIES.contains(&capability.as_str()))
+            {
+                return Err(format!(
+                    "tool `{}` provides `{capability}`, which is reserved for the kernel",
                     tool.name
                 ));
             }
