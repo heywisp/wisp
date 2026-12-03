@@ -815,6 +815,31 @@ fn forced_layer(
         .collect()
 }
 
+fn selected_account<'a>(
+    sources: &'a endpoints::Sources,
+    book: Option<&'a EndpointBook>,
+    accepts: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    if let Some(book) = book {
+        return Some(book.start.as_str());
+    }
+    sources
+        .choice
+        .as_deref()
+        .filter(|name| accepts(name))
+        .or_else(|| {
+            sources
+                .config
+                .as_ref()
+                .ok()?
+                .as_ref()?
+                .default
+                .as_ref()
+                .map(EndpointName::as_str)
+                .filter(|name| accepts(name))
+        })
+}
+
 fn config_facts(args: &Args, setup: &Setup, keychain: &keychain::Keychain) -> ConfigFacts {
     let flags = endpoints::Flags {
         env_file: None,
@@ -837,15 +862,8 @@ fn config_facts(args: &Args, setup: &Setup, keychain: &keychain::Keychain) -> Co
         .as_ref()
         .map(|book| endpoints::start_words(book, config, home.as_deref()));
     let known = configured(config);
-    let endpoint = match &book {
-        Some(book) => Some(book.start.to_string()),
-        None => setup
-            .endpoint
-            .as_deref()
-            .or(sources.variable.as_ref().map(|c| c.name.as_str()))
-            .map(|name| shown_choice(name, &known))
-            .or_else(|| config.and_then(|c| c.default.as_ref().map(ToString::to_string))),
-    };
+    let endpoint =
+        selected_account(&sources, book.as_ref(), |_| true).map(|name| shown_choice(name, &known));
     let flags = shown_flags(&setup.flags, &known);
     let variables = keychain::keychain(&sources.inputs).ok();
     let present = |name: &str| {
@@ -1032,11 +1050,22 @@ fn doctor(
         return ExitCode::FAILURE;
     }
     let book = sources.book().ok();
-    let start_endpoint = setup
-        .endpoint
-        .as_deref()
-        .or_else(|| book.as_ref().map(|b| b.start.as_str()));
-    let resolved = Run::resolve(setup, &sources, start_endpoint);
+    let kinds = match &book {
+        Some(book) => search_endpoints(&book.entries),
+        None => sources
+            .entries()
+            .map_or_else(|_| Vec::new(), |entries| search_endpoints(&entries)),
+    };
+    let endpoint = selected_account(&sources, book.as_ref(), |name| {
+        kinds.iter().any(|(account, _)| account == name)
+    });
+    let resolved = Run::resolve(setup, &sources, endpoint);
+    let ready = doctor_connections(book.as_ref());
+    let search_kinds = if book.is_some() {
+        kinds.as_slice()
+    } else {
+        &[]
+    };
     let variables = keychain::keychain(&sources.inputs);
     let report = endpoints::doctor(
         &sources,
@@ -1071,8 +1100,17 @@ fn doctor(
         })
         .and_then(|()| store_doctor(&mut out, home.as_deref()))
         .and_then(|()| instructions_doctor(&mut out, &resolved, &sources, &loaded))
-        .and_then(|()| context_doctor(&mut out, &resolved, &sources, &loaded))
-        .and_then(|()| search_doctor(&mut out, &resolved, &sources))
+        .and_then(|()| {
+            context_doctor(
+                &mut out,
+                &resolved,
+                endpoint.unwrap_or(wisp_protocol::CLAUDE_API),
+                &loaded,
+                &ready,
+                &kinds,
+            )
+        })
+        .and_then(|()| search_doctor(&mut out, &resolved, &loaded, search_kinds, &ready))
         .and_then(|()| agents_doctor(&mut out, &resolved, &sources))
         .and_then(|()| {
             out.write_all(report.text.as_bytes())?;
@@ -1096,7 +1134,8 @@ fn doctor(
         _ => None,
     };
     if let Some(targets) = targets {
-        let check_model = Run::resolve(setup, &sources, None).model;
+        let saved = sources.config.as_ref().ok().and_then(Option::as_ref);
+        let check_model = settings::resolved_model(&setup.flags, saved.map(|c| &c.settings));
         let checked = wisp_core::runtime::build(&mut tokio::runtime::Builder::new_current_thread())
             .map(|runtime| {
                 runtime.block_on(endpoints::check(
@@ -1259,24 +1298,23 @@ fn doctor_text(rows: Option<Vec<wisp_protocol::DoctorRow>>, failure: Option<&str
 fn context_doctor(
     out: &mut impl std::io::Write,
     resolved: &Run,
-    sources: &endpoints::Sources,
+    endpoint: &str,
     loaded: &context::Loaded,
+    ready: &[agent::Connection],
+    kinds: &[(String, ProviderKind)],
 ) -> std::io::Result<()> {
-    let book = sources.book().ok();
-    let endpoint = book.as_ref().map_or_else(
-        || wisp_protocol::CLAUDE_API.to_owned(),
-        |b| b.start.as_str().to_owned(),
-    );
     let rows = context::doctor_rows(
         loaded,
-        &endpoint,
+        endpoint,
         &resolved.model,
         context::Run {
             max_tokens: agent::DEFAULT_MAX_TOKENS,
             auto_compact: resolved.auto_compact,
             cache_ttl: resolved.cache_ttl,
+            chat_ttl: None,
         },
-        &doctor_connections(book.as_ref()),
+        ready,
+        kinds,
     );
     out.write_all(context::doctor_text(&rows).as_bytes())?;
     out.flush()
@@ -1285,14 +1323,12 @@ fn context_doctor(
 fn search_doctor(
     out: &mut impl std::io::Write,
     resolved: &Run,
-    sources: &endpoints::Sources,
+    loaded: &context::Loaded,
+    kinds: &[(String, ProviderKind)],
+    ready: &[agent::Connection],
 ) -> std::io::Result<()> {
-    let loaded = context::load(sources.config_path.as_deref()).with_flags(&resolved.flags);
-    let book = sources.book().ok();
-    let listed = book.as_ref().map_or_else(Vec::new, search_endpoints);
     let requested = tools::web_search_on(resolved.tools.as_deref());
-    let ready = doctor_connections(book.as_ref());
-    let rows = context::search_rows(&loaded, &listed, &resolved.model, requested, &ready);
+    let rows = context::search_rows(loaded, kinds, &resolved.model, requested, ready);
     out.write_all(context::search_text(&rows).as_bytes())?;
     out.flush()
 }

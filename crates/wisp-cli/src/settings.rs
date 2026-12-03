@@ -682,7 +682,7 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
     if says_when {
         println!("{APPLIES_NEXT}");
     }
-    for note in compaction_notes(&path, &file).into_iter().flatten() {
+    for note in compaction_notes(&path, &file, cx).into_iter().flatten() {
         eprintln!("wisp: {note}");
     }
     if let Some(note) = removed_plugin_note(spec, before.as_ref()) {
@@ -808,7 +808,7 @@ fn saved_ttl(saved: &SavedSettings) -> CacheTtl {
         .unwrap_or(CacheTtl::OneHour)
 }
 
-fn compaction_notes(path: &SitePath, file: &Path) -> Option<Vec<String>> {
+fn compaction_notes(path: &SitePath, file: &Path, cx: &Command<'_>) -> Option<Vec<String>> {
     if !path.spec().settles_on_save() {
         return None;
     }
@@ -817,9 +817,11 @@ fn compaction_notes(path: &SitePath, file: &Path) -> Option<Vec<String>> {
     let settings = loaded.settings;
     let saved = &loaded.saved;
     let default_endpoint = || {
-        saved
-            .global(names::ENDPOINT)
-            .map_or_else(|| ENV.to_owned(), SettingValue::text)
+        cx.endpoint.clone().unwrap_or_else(|| {
+            saved
+                .global(names::ENDPOINT)
+                .map_or_else(|| ENV.to_owned(), SettingValue::text)
+        })
     };
     let default_model = || resolved_model(&[], Some(saved));
     let (endpoint, model) = match &path.place {
@@ -841,6 +843,14 @@ fn compaction_notes(path: &SitePath, file: &Path) -> Option<Vec<String>> {
         resolved.compact_at,
     )?;
     let tokens = point.tokens;
+    let layers = Layers {
+        saved: Some(saved),
+        ..Layers::default()
+    };
+    let current = Current {
+        endpoint: Some(endpoint.clone()),
+        model: model.clone(),
+    };
     let mut notes = Vec::new();
     let shown_model = model_words(&model);
     if point_saved && let Some(at) = configured {
@@ -867,23 +877,25 @@ fn compaction_notes(path: &SitePath, file: &Path) -> Option<Vec<String>> {
                 group(tokens)
             ));
         }
-        let prices = settings.price(&endpoint, &model, ProviderKind::IMPLICIT);
+        let kind = cx
+            .wires
+            .get(&endpoint)
+            .copied()
+            .unwrap_or(ProviderKind::IMPLICIT);
+        let prices = settings.price(&endpoint, &model, kind);
         notes.extend(low_point_warning(
             at,
             tokens,
             (shown_model, prices.as_ref()),
-            saved_ttl(saved),
+            wisp_core::agents::start_cache_ttl(
+                &layers,
+                &current,
+                kind.keeps_warm(),
+                saved_ttl(saved),
+            ),
         ));
     }
     if settings.native_compaction(&endpoint, &model) {
-        let layers = Layers {
-            saved: Some(saved),
-            ..Layers::default()
-        };
-        let current = Current {
-            endpoint: Some(endpoint),
-            model: model.clone(),
-        };
         let band = wisp_core::settings::background_band(&layers, &current);
         notes.extend(background_point_warning(shown_model, tokens, band));
     }

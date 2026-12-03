@@ -8,7 +8,6 @@ use wisp_protocol::{
 use super::change::is_kernel;
 use crate::agent::Agent;
 use crate::agent::retry::RetryPolicy;
-use crate::agents::warm_ttl;
 use crate::context::ModelSettings;
 use crate::endpoints::PricingMode;
 use crate::instructions::{large_warning, total_bytes};
@@ -150,7 +149,7 @@ impl Agent {
     }
 
     pub(in crate::agent) fn apply_cache_ttl(&mut self, setting: CacheTtl) {
-        let ttl = warm_ttl(self.agents.marked(), setting);
+        let ttl = self.held_cache_ttl(setting);
         let longer = self.cache_ttl_lengthens(ttl);
         match (longer, self.epoch.expected()) {
             (true, None) => self.epoch.expect(CACHE_TTL_CHANGE),

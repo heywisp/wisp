@@ -162,6 +162,18 @@ pub fn keep_warm_main(layers: &Layers<'_>, current: &Current) -> bool {
     })
 }
 
+pub fn start_cache_ttl(
+    layers: &Layers<'_>,
+    current: &Current,
+    keeps_warm: bool,
+    setting: CacheTtl,
+) -> CacheTtl {
+    warm_ttl(
+        warm_mark(keep_warm_main(layers, current), keeps_warm),
+        setting,
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresetProblem {
     NotATable,

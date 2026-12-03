@@ -439,6 +439,30 @@ fn flags_and_set_give_one_value_each() {
 }
 
 #[test]
+fn a_saved_low_point_is_priced_at_the_account_wisp_starts_on() {
+    let home = Home::configured("compact-start-account");
+    home.write(
+        CONFIG,
+        "default = \"other\"\nkeep_warm = true\ncache_ttl = \"5m\"\n[endpoints.other]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_env = \"OTHER_KEY\"\nurl = \"http://127.0.0.1:9\"\n",
+    );
+    let result = home.run_with(
+        &["config", "set", "compact_at", "10000"],
+        &[
+            ("ANTHROPIC_API_KEY", CANARY_KEY),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+            ("OTHER_KEY", "openai-CANARY"),
+        ],
+        "",
+    );
+    assert!(result.status.success(), "{}", both(&result));
+    assert!(
+        err(&result).contains("~$0.12 to write the head again"),
+        "{}",
+        both(&result)
+    );
+}
+
+#[test]
 fn a_point_is_saved_for_every_model_or_one_and_one_past_the_reserve_is_noted() {
     let home = Home::configured("compact");
     let bare = home.run(&["config", "set", "compact_at", "95%"]);
@@ -1364,10 +1388,14 @@ fn values_saved_under_a_key_as_the_model_never_print_it() {
     home.write(
         CONFIG,
         &format!(
-            "model = \"{KEY_AS_MODEL}\"\n[models.\"{KEY_AS_MODEL}\"]\ncontext_window = 300000\ncompact_at = \"60%\"\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"GW_TOKEN\"\n[endpoints.gw.models.\"{KEY_AS_MODEL}\"]\ncompact_at = \"50%\"\n"
+            "model = \"{KEY_AS_MODEL}\"\n[models.\"{KEY_AS_MODEL}\"]\ncontext_window = 300000\ncompact_at = \"60%\"\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"GW_TOKEN\"\n[endpoints.gw.models.\"{KEY_AS_MODEL}\"]\ncompact_at = \"50%\"\n[endpoints.unshadowed]\nauth = \"bearer\"\nkey_env = \"UNSHADOWED_KEY\"\nurl = \"http://127.0.0.1:9\"\n"
         ),
     );
-    let env = [("GW_TOKEN", "gw-token")];
+    let env = [
+        ("GW_TOKEN", "gw-token"),
+        ("UNSHADOWED_KEY", "unshadowed-CANARY"),
+        ("WISP_ENDPOINT", "gw"),
+    ];
     let run = |args: &[&str]| {
         let output = home.run_with(args, &env, "");
         never_names_the_key(&output);
@@ -1409,10 +1437,13 @@ fn values_saved_under_a_key_as_the_model_never_print_it() {
         both(&doctor)
     );
     let path = format!("models.\"{KEY_AS_MODEL}\".compact_at");
-    let set = run(&["config", "set", &path, "99%"]);
+    let shadowed = run(&["config", "set", &path, "98%"]);
+    assert!(shadowed.status.success(), "{}", both(&shadowed));
+    assert_eq!(err(&shadowed), "", "{}", both(&shadowed));
+    let set = run(&["--account", "unshadowed", "config", "set", &path, "99%"]);
     assert!(set.status.success(), "{}", both(&set));
     assert!(
-        out(&set).starts_with("Saved models.\"MODEL\".compact_at = 99% (was 60%).\n"),
+        out(&set).starts_with("Saved models.\"MODEL\".compact_at = 99% (was 98%).\n"),
         "{}",
         both(&set)
     );
@@ -1439,6 +1470,27 @@ fn values_saved_under_a_key_as_the_model_never_print_it() {
         "{}",
         both(&again)
     );
+    home.write(
+        CONFIG,
+        &format!(
+            "model = \"{KEY_AS_MODEL}\"\ncompact_at = 10000\nkeep_warm = true\ncache_ttl = \"5m\"\n[endpoints.gpt]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_env = \"GPT_KEY\"\nurl = \"http://127.0.0.1:9\"\n[endpoints.gpt.models.\"{KEY_AS_MODEL}\"]\ncontext_window = 200000\nprice_input = 4\nprice_output = 16\nprice_cache_read = 0.4\nnative_compaction = true\n"
+        ),
+    );
+    let priced = run(&["--account", "gpt", "doctor"]);
+    let diagnostic = out(&priced);
+    assert!(
+        diagnostic.contains("compact_at 10000 is below 40,000"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("~$0.06 to write the head again, at this model's prices."),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("and this model compacts at 10,000"),
+        "{diagnostic}"
+    );
+
     let small = Home::configured("saved-under-key-small");
     small.write(
         CONFIG,

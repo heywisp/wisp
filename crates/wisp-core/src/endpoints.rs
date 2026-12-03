@@ -189,6 +189,10 @@ impl ProviderKind {
     pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Gemini];
     pub const IMPLICIT: Self = Self::Anthropic;
 
+    pub fn keeps_warm(self) -> bool {
+        self == Self::Anthropic
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }

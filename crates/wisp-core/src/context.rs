@@ -236,6 +236,7 @@ pub fn low_point_warning(
         },
         prices,
     );
+    let model = wisp_protocol::model_words(model);
     Some(format!(
         "{lead}, {} a turn to compact and {} to write the head again, at {model}'s prices.",
         wisp_protocol::marked_amount(&format_usd(usd(cost.estimate_micros)), true, false),
@@ -256,6 +257,7 @@ pub fn background_point_warning(
 ) -> Option<String> {
     let threshold = background_threshold(background_tokens?);
     (point < threshold).then(|| {
+        let model = wisp_protocol::model_words(model);
         format!(
             "background compaction rarely runs below about {}, and {model} compacts at {}; compaction will usually wait at the point.",
             group(threshold),
@@ -823,7 +825,7 @@ impl ModelSettings {
         endpoint: &str,
         model: &str,
         reply: &dyn Fn(&str, &str) -> u32,
-        head_ttl: CacheTtl,
+        head: &dyn Fn(&str, &str) -> (CacheTtl, ProviderKind),
         background: &dyn Fn(&str, &str) -> Option<u64>,
         listed: &dyn Fn(&str, &str) -> Option<ListedRow>,
     ) -> Vec<String> {
@@ -889,7 +891,9 @@ impl ModelSettings {
                 ) else {
                     return Vec::new();
                 };
-                let prices = self.price(own(endpoint, start), model, ProviderKind::IMPLICIT);
+                let account = own(endpoint, start);
+                let (head_ttl, kind) = head(account, model);
+                let prices = self.price(account, model, kind);
                 low_point_warning(at, point, (model, prices.as_ref()), head_ttl)
                     .into_iter()
                     .chain(background_point_warning(

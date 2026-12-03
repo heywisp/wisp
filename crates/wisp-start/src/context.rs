@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use wisp_core::agent::{Connection, DEFAULT_MAX_TOKENS, listed_row};
+use wisp_core::agents::start_cache_ttl;
 use wisp_core::context::{ModelSettings, compact_at, group, listed_only_warning};
 
 use crate::models::rates_of;
@@ -42,6 +43,7 @@ pub struct Run {
     pub max_tokens: u32,
     pub auto_compact: bool,
     pub cache_ttl: CacheTtl,
+    pub chat_ttl: Option<CacheTtl>,
 }
 
 pub fn load(path: Option<&Path>) -> Loaded {
@@ -166,19 +168,42 @@ fn reply_limit(
         .reply_limit(endpoint, model, documented, max_tokens)
 }
 
+fn layers(loaded: &Loaded) -> Layers<'_> {
+    Layers {
+        session: Vec::new(),
+        flags: loaded.flags.clone(),
+        env: Vec::new(),
+        saved: Some(&loaded.saved),
+        shipped: None,
+    }
+}
+
 pub fn point_warnings(
     loaded: &Loaded,
     endpoint: &str,
     model: &str,
     run: Run,
     ready: &[Connection],
+    kinds: &[(String, ProviderKind)],
 ) -> Vec<String> {
-    let layers = Layers {
-        session: Vec::new(),
-        flags: loaded.flags.clone(),
-        env: Vec::new(),
-        saved: Some(&loaded.saved),
-        shipped: None,
+    let layers = layers(loaded);
+    let head = |account: &str, model: &str| {
+        let kind = kinds
+            .iter()
+            .find(|(name, _)| name == account)
+            .map_or(ProviderKind::IMPLICIT, |(_, kind)| *kind);
+        let ttl = if account == endpoint
+            && let Some(ttl) = run.chat_ttl
+        {
+            ttl
+        } else {
+            let current = Current {
+                endpoint: Some(account.to_owned()),
+                model: model.to_owned(),
+            };
+            start_cache_ttl(&layers, &current, kind.keeps_warm(), run.cache_ttl)
+        };
+        (ttl, kind)
     };
     let band = |endpoint: &str, model: &str| {
         let current = Current {
@@ -194,7 +219,7 @@ pub fn point_warnings(
         |endpoint: &str, model: &str| reply_limit(loaded, ready, endpoint, model, run.max_tokens);
     loaded
         .settings
-        .low_points(endpoint, model, &reply, run.cache_ttl, &band, &listed)
+        .low_points(endpoint, model, &reply, &head, &band, &listed)
 }
 
 pub fn doctor_rows(
@@ -203,6 +228,7 @@ pub fn doctor_rows(
     model: &str,
     run: Run,
     ready: &[Connection],
+    kinds: &[(String, ProviderKind)],
 ) -> Vec<(&'static str, String)> {
     let max_tokens = reply_limit(loaded, ready, endpoint, model, run.max_tokens);
     let listed = listed_row(ready, endpoint, model);
@@ -233,7 +259,7 @@ pub fn doctor_rows(
     }
     rows.extend(loaded.refused.iter().map(|e| ("error", e.clone())));
     rows.extend(loaded.warnings.iter().map(|w| ("warning", w.clone())));
-    let low = point_warnings(loaded, endpoint, model, run, ready);
+    let low = point_warnings(loaded, endpoint, model, run, ready, kinds);
     rows.extend(low.into_iter().map(|w| ("warning", w)));
     rows
 }

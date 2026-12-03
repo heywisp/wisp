@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -11,7 +11,7 @@ use wisp_core::agents::{CheckedPresets, TreeSetup};
 use wisp_core::endpoints::EndpointName;
 use wisp_core::endpoints::catalog::LiveCatalog;
 use wisp_core::endpoints::host::EndpointHost;
-use wisp_core::endpoints::{EndpointBook, StartReason};
+use wisp_core::endpoints::{Availability, EndpointBook, ProviderKind, StartReason};
 use wisp_core::kit::{self, BuildTools, Kit};
 use wisp_core::plugin::{KernelHost, Prestarted, Problem, Tools};
 use wisp_core::session::{JsonlStore, beside};
@@ -522,7 +522,7 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
             resume::Settled::Ask(question) => {
                 let step = logged.last_step.as_ref();
                 let on_accounts =
-                    context::account_facts(&models.settings, &search_endpoints(&book));
+                    context::account_facts(&models.settings, &search_endpoints(&book.entries));
                 return Err(Stop::Ask(Box::new(Asking {
                     question,
                     book,
@@ -936,28 +936,19 @@ pub async fn build(
         context::start_warnings(&models, book.start.as_str(), &session.model, &ready)
             .into_iter()
             .chain(context::unknown_places(&models, &known, &session.model))
-            .chain(context::point_warnings(
-                &models,
-                book.start.as_str(),
-                &session.model,
-                context::Run {
-                    max_tokens: agent::DEFAULT_MAX_TOKENS,
-                    auto_compact: resolved.auto_compact,
-                    cache_ttl: tree.start_cache_ttl(provider.keeps_warm(), session.cache_ttl),
-                },
-                &ready,
-            ))
             .map(|w| format!("wisp: {w}")),
     );
+    let points_at = warnings.len();
     let ids: Vec<String> = facts.models.iter().map(|m| m.id.clone()).collect();
-    facts.on_accounts = context::account_facts(&models.settings, &search_endpoints(&book));
+    let kinds = search_endpoints(&book.entries);
+    facts.on_accounts = context::account_facts(&models.settings, &kinds);
     let search_plugin = wisp_core::resume::search_plugin_id(&started.catalog);
     let logged = spec.logged();
     let web_search = toolbox.web_search()
         && !logged.is_some_and(|logged| logged.search_switched_off(search_plugin));
     facts.search = context::search_forms(
         &models,
-        &search_endpoints(&book),
+        &kinds,
         &ids,
         web_search,
         toolbox.is_empty(),
@@ -1013,7 +1004,7 @@ pub async fn build(
         Some(catalog) => catalog.with_start(book.start.to_string(), &provider),
         None => LiveCatalog::new(kit::Connected {
             provider,
-            ready,
+            ready: ready.clone(),
             unavailable,
             active: book.start.to_string(),
             env_account: wisp_core::endpoints::env_account(&book.entries).map(ToString::to_string),
@@ -1049,7 +1040,7 @@ pub async fn build(
             root_id: inputs.session_id.map(str::to_owned),
         }),
         log_context,
-        models: models.settings,
+        models: models.settings.clone(),
         options: resolved.options,
         retry_budget: resolved.retry_budget,
         count_tokens: resolved.count_tokens,
@@ -1096,6 +1087,24 @@ pub async fn build(
             .chain(moved_warning.iter().map(|(line, _)| line.clone()));
         with_warnings(format!("wisp: {e}"), unshown)
     })?;
+    warnings.splice(
+        points_at..points_at,
+        context::point_warnings(
+            &models,
+            book.start.as_str(),
+            &session.model,
+            context::Run {
+                max_tokens: agent::DEFAULT_MAX_TOKENS,
+                auto_compact: resolved.auto_compact,
+                cache_ttl: resolved.cache_ttl,
+                chat_ttl: Some(built.agent.next_cache_ttl_in_use()),
+            },
+            &ready,
+            &kinds,
+        )
+        .into_iter()
+        .map(|w| format!("wisp: {w}")),
+    );
     if inputs.session_id.is_some()
         && let kit::LogOutcome::Failed(e) = &built.log
     {
@@ -1323,9 +1332,10 @@ pub fn unlocked_warning(reason: &str) -> String {
     format!("wisp: {}", wisp_core::resume::unlocked_warning(reason))
 }
 
-pub fn search_endpoints(book: &EndpointBook) -> Vec<(String, wisp_core::endpoints::ProviderKind)> {
-    use wisp_core::endpoints::Availability;
-    wisp_core::endpoints::listed(&book.entries)
+pub fn search_endpoints(
+    entries: &BTreeMap<EndpointName, Availability>,
+) -> Vec<(String, ProviderKind)> {
+    wisp_core::endpoints::listed(entries)
         .filter_map(|(name, entry)| {
             let wire = match entry {
                 Availability::Ready(endpoint) => endpoint.provider,
