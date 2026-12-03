@@ -8,7 +8,7 @@ use wisp_protocol::plan_usage::{PlanUsage, PlanUsageError};
 use wisp_protocol::{Billing, CacheTtl, ContentBlock, ErrorKind};
 
 use super::Generation;
-use crate::endpoints::ProviderKind;
+use crate::endpoints::{ProviderKind, ensure_sendable_model};
 use crate::provider::{
     ModelCapabilities, PrefixBytes, Provider, ProviderError, ProviderEvent, Request, SearchSignal,
     ServerCalls, TokenCount, WirePrint,
@@ -57,6 +57,14 @@ impl Provider for Guarded {
         &self,
         request: &Request<'_>,
     ) -> BoxStream<'static, Result<ProviderEvent, ProviderError>> {
+        if let Err(refused) = ensure_sendable_model(&request.session.model) {
+            return Box::pin(futures::stream::once(async move {
+                Err(ProviderError::new(
+                    ErrorKind::InvalidRequest,
+                    refused.to_string(),
+                ))
+            }));
+        }
         let admission = match self.generation.admit() {
             Ok(admission) => admission,
             Err(error) => {
@@ -75,6 +83,11 @@ impl Provider for Guarded {
     }
 
     fn count_tokens(&self, request: &Request<'_>) -> BoxFuture<'static, TokenCount> {
+        if let Err(refused) = ensure_sendable_model(&request.session.model) {
+            return Box::pin(std::future::ready(TokenCount::Failed {
+                reason: refused.to_string(),
+            }));
+        }
         let admission = match self.generation.admit() {
             Ok(admission) => admission,
             Err(error) => {
@@ -204,6 +217,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use futures::FutureExt;
+    use wisp_protocol::{FailureSource, NOT_SHOWN};
+
+    use crate::endpoints::EndpointError;
+
     struct Fake(Arc<AtomicUsize>);
 
     impl Provider for Fake {
@@ -289,6 +307,51 @@ mod tests {
             Some(list)
         );
         assert_eq!(Guarded::wrap(Fake::new([])).model_list(), None);
+    }
+
+    #[test]
+    fn a_key_shaped_model_never_reaches_the_adapter() {
+        const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = Guarded::wrap(Arc::new(Fake(calls.clone())));
+        let old = provider.clone();
+        let generation = provider.generation().unwrap();
+        let mut session = crate::agent::default_session();
+        session.model = "claude-opus-5-5".into();
+        drop(provider.stream(&request(&session)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(provider.count_tokens(&request(&session)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        let reason = EndpointError::KeyShapedModel.to_string();
+        let refused = |mut stream: BoxStream<'static, Result<ProviderEvent, ProviderError>>| {
+            let error = stream.next().now_or_never().unwrap().unwrap().unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+            assert_eq!(error.detail.source, FailureSource::Local);
+            assert_eq!(error.message, reason);
+            assert_eq!(stream.next().now_or_never(), Some(None));
+        };
+        for model in [KEY, NOT_SHOWN] {
+            session.model = model.into();
+            let stream = provider.stream(&request(&session));
+            let count = provider.count_tokens(&request(&session));
+            assert!(
+                generation.change().is_ok(),
+                "adapter calls: {}",
+                calls.load(Ordering::SeqCst)
+            );
+            refused(stream);
+            assert_eq!(
+                count.now_or_never(),
+                Some(TokenCount::Failed {
+                    reason: reason.clone()
+                })
+            );
+        }
+        generation.change().unwrap().retire();
+        session.model = KEY.into();
+        refused(old.stream(&request(&session)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

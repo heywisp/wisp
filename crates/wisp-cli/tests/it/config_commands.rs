@@ -1232,6 +1232,41 @@ fn a_key_given_as_the_model_is_never_printed() {
     assert_eq!(home.read(CONFIG).matches("model").count(), 0);
 }
 
+fn refused(server: &Server, home: &Home, run: &Output) {
+    assert!(
+        !server.models().iter().any(|model| model == KEY_AS_MODEL),
+        "fake server received the CANARY model"
+    );
+    let stdout = out(run);
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let one = |kind| {
+        let mut events = events.iter().filter(|e| e["type"] == kind);
+        let event = events
+            .next()
+            .unwrap_or_else(|| panic!("{kind}: {}", both(run)));
+        assert!(events.next().is_none(), "{kind}: {stdout}");
+        event
+    };
+    let outcome = &one("turn_ended")["outcome"];
+    assert_eq!(outcome["status"], "error", "{stdout}");
+    assert_eq!(outcome["kind"], "invalid_request", "{stdout}");
+    assert_eq!(
+        outcome["message"],
+        wisp_core::endpoints::EndpointError::KeyShapedModel.to_string()
+    );
+    let withdrawn = one("input_withdrawn");
+    assert_eq!(withdrawn["by"], "turn_failed", "{stdout}");
+    assert_eq!(withdrawn["ids"], one("input_delivered")["ids"], "{stdout}");
+    assert!(
+        !events.iter().any(|e| e["type"] == "input_committed"),
+        "{stdout}"
+    );
+    assert!(home.exists(support::home::SESSIONS));
+}
+
 #[test]
 fn a_saved_key_as_the_model_is_never_printed_and_real_ids_still_are() {
     let server = serve();
@@ -1309,16 +1344,25 @@ fn a_saved_key_as_the_model_is_never_printed_and_real_ids_still_are() {
     assert_eq!(server.requests_received(), before, "add sent a request");
     assert_eq!(code(&add), 1, "{}", both(&add));
     assert!(err(&add).contains(refusal));
+    let fresh = home.run_with(&["--output", "jsonl"], &env, "hi\n");
+    refused(&server, &home, &fresh);
+    let replaced = home.run(&["config", "set", "model", SONNET]);
+    assert!(
+        out(&replaced).starts_with(&format!("Saved model = {SONNET} (was {HIDDEN}).\n")),
+        "{}",
+        both(&replaced)
+    );
+    let resumed = home.run_with(&["--resume", "--output", "jsonl"], &env, "hi\n");
+    refused(&server, &home, &resumed);
     for run in [&window, &doctor, &check, &add] {
         never_names_the_key(run);
     }
-    let replaced = home.run(&["config", "set", "model", "claude-sonnet-4-5-20250929"]);
-    assert!(
-        out(&replaced).starts_with(&format!(
-            "Saved model = claude-sonnet-4-5-20250929 (was {HIDDEN}).\n"
-        )),
+    let real = home.run_with(&["--output", "jsonl"], &env, "hi\n");
+    assert_eq!(
+        server.models().last().map(String::as_str),
+        Some(SONNET),
         "{}",
-        both(&replaced)
+        both(&real)
     );
     for run in [&explain, &list, &listed, &shadowed, &replaced] {
         assert!(run.status.success(), "{}", both(run));
