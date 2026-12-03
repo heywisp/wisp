@@ -704,6 +704,12 @@ impl LaterOptions {
         true
     }
 
+    fn set_logged(&mut self, change: &LoggedChange) {
+        if let Some(SettingTarget::Name(name)) = change.target.known() {
+            self.set(name.as_str(), change.value.as_ref());
+        }
+    }
+
     pub(crate) fn or(self, base: Self) -> Self {
         Self {
             cache_ttl: self.cache_ttl.or(base.cache_ttl),
@@ -1477,14 +1483,11 @@ impl Fold {
                     self.out.current.auto_compact = before.auto_compact.or_else(|| {
                         changes
                             .iter()
-                            .find_map(|change| match change.target.known() {
-                                Some(SettingTarget::Name(name))
-                                    if name.as_str() == names::CONTEXT_AUTO_COMPACT
-                                        && !change.unset =>
-                                {
-                                    on(change.value.as_ref()).map(|pending| !pending)
-                                }
-                                _ => None,
+                            .filter(|change| !change.unset)
+                            .find_map(|change| {
+                                let mut pending = LaterOptions::default();
+                                pending.set_logged(change);
+                                pending.auto_compact.map(|on| !on)
                             })
                     });
                     self.options.time = self.options.time.or(before.pending.time);
@@ -1518,9 +1521,7 @@ impl Fold {
                 });
                 self.keep_committed_tools();
                 for change in changes {
-                    if let Some(SettingTarget::Name(name)) = change.target.known() {
-                        self.options.set(name.as_str(), change.value.as_ref());
-                    }
+                    self.options.set_logged(change);
                     self.session_value(change);
                 }
                 if let (Some(name), Some(origin)) = (endpoint_name, endpoint) {

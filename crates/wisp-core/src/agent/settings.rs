@@ -18,7 +18,7 @@ use crate::provider::{
     Feature, FeatureUse, Features, Provider, Request, UNRENDERED, pair_features,
 };
 use crate::settings::host::StartLayers;
-use crate::settings::{Given, Layer, resolve_one};
+use crate::settings::{Current, Given, Layer, Layers, resolve_one};
 
 mod change;
 mod kernel;
@@ -1050,26 +1050,7 @@ impl Agent {
             .map(|(name, value, cache)| (name, value, cache, Some(Layer::Session)))
             .chain(options)
             .filter_map(|(name, value, cache, layer)| {
-                let spec = wisp_protocol::settings::find(name)?;
-                let layer = layer.unwrap_or_else(|| {
-                    resolve_one(spec, &layers, &current)
-                        .winner()
-                        .filter(|found| found.value == value)
-                        .map_or(Layer::Default, |found| found.layer)
-                });
-                let change = AppliedChange {
-                    target: SettingTarget::Name(wisp_protocol::settings::SettingName::of(spec)),
-                    value: Some(value),
-                    layer: layer.wire(),
-                    when: When::NextTurn,
-                    cache: Some(cache),
-                    consequence: None,
-                    saved: None,
-                    overridden: None,
-                    warnings: Vec::new(),
-                };
-                let logged = LoggedChange::of(&change, None);
-                Some((change, logged))
+                Self::restated_change(name, value, Some(cache), layer, &layers, &current)
             })
             .unzip();
         let cache = self.pending_cache(&target);
@@ -1087,6 +1068,36 @@ impl Agent {
             events,
         )
         .await;
+    }
+
+    fn restated_change(
+        name: &str,
+        value: SettingValue,
+        cache: Option<CacheEffect>,
+        layer: Option<Layer>,
+        layers: &Layers<'_>,
+        current: &Current,
+    ) -> Option<(AppliedChange, LoggedChange)> {
+        let spec = wisp_protocol::settings::find(name)?;
+        let layer = layer.unwrap_or_else(|| {
+            resolve_one(spec, layers, current)
+                .winner()
+                .filter(|found| found.value == value)
+                .map_or(Layer::Default, |found| found.layer)
+        });
+        let change = AppliedChange {
+            target: SettingTarget::Name(wisp_protocol::settings::SettingName::of(spec)),
+            value: Some(value),
+            layer: layer.wire(),
+            when: When::NextTurn,
+            cache,
+            consequence: None,
+            saved: None,
+            overridden: None,
+            warnings: Vec::new(),
+        };
+        let logged = LoggedChange::of(&change, None);
+        Some((change, logged))
     }
 
     #[allow(

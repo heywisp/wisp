@@ -246,6 +246,18 @@ impl Agent {
         }
     }
 
+    pub(super) fn next_option_value(&self, name: &str) -> Option<SettingValue> {
+        self.settings
+            .kernel
+            .later
+            .options
+            .clone()
+            .or(self.setting_options())
+            .values()
+            .into_iter()
+            .find_map(|(option, value)| (option == name).then_some(value))
+    }
+
     pub(super) fn pending_option_values(&self) -> Vec<(&'static str, SettingValue, CacheEffect)> {
         self.settings
             .kernel

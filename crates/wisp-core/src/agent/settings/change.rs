@@ -1114,6 +1114,21 @@ impl Agent {
                 by,
                 ..LoggedChange::of(&change, resolved)
             });
+            if change.saved.is_some()
+                && change.when == When::NextTurn
+                && let SettingTarget::Path(path) = &change.target
+                && let Some(value) = self.next_option_value(path.spec().name)
+                && let Some((_, restated)) = Self::restated_change(
+                    path.spec().name,
+                    value,
+                    change.cache.clone(),
+                    None,
+                    &self.layers(),
+                    &self.current_at(&Place::Global),
+                )
+            {
+                logged.push(restated);
+            }
             applied.push(change);
         }
         let cache = self.pending_cache(&target);

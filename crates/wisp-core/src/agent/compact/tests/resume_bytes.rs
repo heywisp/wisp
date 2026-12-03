@@ -1,5 +1,8 @@
 use wisp_protocol::log::{FeatureState, LEAD_SENT, LogRecord, LoggedBlock, StoredSource, TurnLead};
-use wisp_protocol::settings::{Applies, CACHE_KEPT, Kind, Percent, SettingSpec, SettingsSnapshot};
+use wisp_protocol::settings::{
+    Applies, CACHE_KEPT, Kind, Layer, Percent, Place, SettingSpec, SettingTarget, SettingsSnapshot,
+    site_path,
+};
 use wisp_protocol::{BlobRef, CacheTtl, Effort, ImageData, MessageTime};
 
 use super::attachments::named_call;
@@ -8,7 +11,9 @@ use super::marker::{change, image_refused};
 use super::*;
 use crate::agent::settings::KERNEL_NAMES;
 use crate::agent::testing::{Prints, flag};
-use crate::clock::StillClock;
+use crate::agent::tool_tests::settings_queue::Host;
+use crate::clock::{StillClock, TickingClock};
+use crate::resume::{LaterOptions, LoggedSession};
 use crate::session::{Line, reread};
 use crate::test_guard::{self, RED_PIXEL as PIXEL, ScratchDir, records};
 use crate::tool::{Toolbox, snap, testkit};
@@ -140,15 +145,26 @@ fn resumed_with(
     endpoints: Endpoints,
     build: impl FnOnce(Agent) -> Agent,
 ) -> Result<Agent, String> {
+    resumed_copy(provider, from, records, endpoints, build).map(|(_, agent)| agent)
+}
+
+fn resumed_copy(
+    provider: Arc<Fake>,
+    from: &MemoryStore,
+    records: &[LogRecord],
+    endpoints: Endpoints,
+    build: impl FnOnce(Agent) -> Agent,
+) -> Result<(MemoryStore, Agent), String> {
     let store = copy_all(from, records);
     let seq = u64::try_from(records.len()).unwrap();
     let agent = Agent::new(provider.clone(), default_session()).with_clock(Arc::new(StillClock));
     build(connected(agent, provider, endpoints))
         .with_log(
-            SessionLog::continuing(Box::new(store), "s1", seq),
+            SessionLog::continuing(Box::new(store.clone()), "s1", seq),
             log_context(),
         )
         .resume(records, 0)
+        .map(|agent| (store, agent))
 }
 
 #[tokio::test]
@@ -211,15 +227,24 @@ async fn third_turn_after_resume(
     records: &[LogRecord],
     endpoints: Endpoints,
 ) {
-    let mut live = live;
-    assert!(completed(&live.turn("u3", "third").await));
-    live.close().await;
     let sent_resumed = scripted(vec![answer("Three.", 1_200)]);
     let agent = resumed_agent(sent_resumed.clone(), store, records, endpoints).unwrap();
-    let mut again = Live::start(agent);
+    run_third_turn_pair(live, sent_live, agent, &sent_resumed).await;
+}
+
+async fn run_third_turn_pair(
+    mut live: Live,
+    sent_live: &Fake,
+    resumed: Agent,
+    sent_resumed: &Fake,
+) -> (LaterOptions, LaterOptions) {
+    assert!(completed(&live.turn("u3", "third").await));
+    let applied_live = live.close().await.0.now_options();
+    let mut again = Live::start(resumed);
     assert!(completed(&again.turn("u3", "third").await));
-    again.close().await;
-    assert_sends_live_last(&sent_resumed, sent_live, "the third turn");
+    let applied_resumed = again.close().await.0.now_options();
+    assert_sends_live_last(sent_resumed, sent_live, "the third turn");
+    (applied_live, applied_resumed)
 }
 
 fn assert_sends_live_last(resumed: &Fake, live: &Fake, at: &str) {
@@ -390,6 +415,51 @@ async fn set_option(live: &mut Live, name: &str, value: SettingValue) {
         )
     })
     .await;
+}
+
+fn with_saving(agent: Agent) -> Agent {
+    let host = Host::new(false);
+    host.open();
+    agent.with_settings_host(host)
+}
+
+async fn save_paths(live: &mut Live, edits: Vec<(&str, Option<SettingValue>)>) {
+    let count = edits.len();
+    live.send(ClientCommand::ChangeSettings {
+        request: RequestId(9),
+        changes: edits
+            .into_iter()
+            .map(|(name, value)| SettingChange {
+                target: SettingTarget::Path(site_path(name).unwrap()),
+                value,
+            })
+            .collect(),
+        save: true,
+    })
+    .await;
+    let AgentEvent::SettingsChanged { changes, .. } = live
+        .until(|e| {
+            matches!(
+                e,
+                AgentEvent::SettingsChanged {
+                    answers: Some(RequestId(9)),
+                    ..
+                } | AgentEvent::Rejected {
+                    request: Some(RequestId(9)),
+                    ..
+                }
+            )
+        })
+        .await
+    else {
+        panic!("path save was rejected");
+    };
+    assert_eq!(changes.len(), count);
+    assert!(
+        changes
+            .iter()
+            .all(|c| matches!(c.target, SettingTarget::Path(_)))
+    );
 }
 
 #[tokio::test]
@@ -1427,6 +1497,11 @@ fn flagged_agent(
 
 #[tokio::test]
 async fn session_values_are_restored_and_a_flag_given_on_resume_wins() {
+    Box::pin(check_restored_session_and_flags()).await;
+    Box::pin(check_session_winner_after_resume_flag()).await;
+}
+
+async fn check_restored_session_and_flags() {
     let store = MemoryStore::default();
     let provider = three_answers();
     let mut live = Live::start(live_agent(provider.clone(), &store, Endpoints::One));
@@ -1544,6 +1619,68 @@ async fn session_values_are_restored_and_a_flag_given_on_resume_wins() {
     }
 }
 
+async fn check_session_winner_after_resume_flag() {
+    let store = MemoryStore::default();
+    let provider = three_answers();
+    let clock = TickingClock::new();
+    let agent = live_agent(provider.clone(), &store, Endpoints::One).with_clock(clock.clone());
+    let mut live = Live::start(agent);
+    let utc = SettingValue::Text("utc".into());
+    set_option(&mut live, "time", utc.clone()).await;
+    set_option(
+        &mut live,
+        "retry.budget_usd",
+        SettingValue::Usd { micros: 2_000_000 },
+    )
+    .await;
+    assert!(completed(&live.turn("u1", "first").await));
+    let session = live.close().await.0.settings.session;
+
+    let reopen = |store: &MemoryStore, flags| {
+        resumed_copy(
+            provider.clone(),
+            store,
+            &records(store),
+            Endpoints::One,
+            |agent| {
+                with_saving(agent.with_clock(clock.clone()).with_start_layers(
+                    crate::settings::host::StartLayers {
+                        flags,
+                        ..Default::default()
+                    },
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let (flagged_store, flagged) = reopen(&store, vec![flag("time", "off")]);
+    let mut live = Live::start(flagged);
+    save_paths(&mut live, vec![("time", Some(utc))]).await;
+    live.close().await;
+
+    let (plain_store, plain) = reopen(&flagged_store, Vec::new());
+    assert_eq!(plain.settings.session, session);
+    assert_eq!(plain.next_message_time(), Some(MessageTime::Off));
+    let mut live = Live::start(plain);
+    save_paths(
+        &mut live,
+        vec![("time", Some(SettingValue::Text("off".into())))],
+    )
+    .await;
+    let (_, restored) = reopen(&plain_store, Vec::new());
+    assert_eq!(restored.settings.session, session);
+    assert_eq!(restored.session.message_time, MessageTime::Utc);
+    assert_eq!(restored.next_message_time(), None);
+
+    assert!(completed(&live.turn("u2", "second").await));
+    assert_eq!(live.close().await.0.session.message_time, MessageTime::Utc);
+    let mut again = Live::start(restored);
+    assert!(completed(&again.turn("u2", "second").await));
+    assert_eq!(again.close().await.0.session.message_time, MessageTime::Utc);
+    assert!(last_stamp_is_utc(provider.body(1)));
+    assert!(last_stamp_is_utc(provider.body(2)));
+}
+
 #[tokio::test]
 async fn a_cache_ttl_set_back_before_the_next_turn_leaves_nothing_next() {
     let store = MemoryStore::default();
@@ -1553,6 +1690,32 @@ async fn a_cache_ttl_set_back_before_the_next_turn_leaves_nothing_next() {
     set_option(&mut live, "cache_ttl", SettingValue::Text("1h".into())).await;
     let (agent, _) = live.close().await;
     assert_eq!(agent.next_cache_ttl(), None);
+}
+
+#[tokio::test]
+async fn unsetting_a_saved_path_back_to_default_clears_its_pending_value() {
+    let store = MemoryStore::default();
+    let mut live = Live::start(with_saving(live_agent(
+        three_answers(),
+        &store,
+        Endpoints::One,
+    )));
+    assert!(completed(&live.turn("u1", "first").await));
+    save_paths(
+        &mut live,
+        vec![("time", Some(SettingValue::Text("off".into())))],
+    )
+    .await;
+    assert_eq!(
+        LoggedSession::read(&records(&store)).unwrap().later.time,
+        Some(MessageTime::Off)
+    );
+    save_paths(&mut live, vec![("time", None)]).await;
+    let (agent, _) = live.close().await;
+    assert_eq!(agent.next_message_time(), None);
+    let resumed = flagged_agent(&store, &records(&store), Vec::new());
+    assert_eq!(resumed.session.message_time, MessageTime::Local);
+    assert_eq!(resumed.next_message_time(), None);
 }
 
 #[tokio::test]
@@ -1578,24 +1741,144 @@ async fn each_next_turn_flag_given_on_resume_is_named_in_order() {
     assert!(notice.ends_with(&named), "{notice}");
 }
 
+fn last_stamp_is_utc(mut body: Value) -> bool {
+    stamp_blocks(&mut body)
+        .last()
+        .and_then(|block| block["text"].as_str())
+        .is_some_and(|line| line.ends_with(" UTC+00:00\n"))
+}
+
+#[tokio::test]
+async fn saved_path_time_survives_an_ordinary_turn_and_resume() {
+    let store = MemoryStore::default();
+    let provider = scripted(vec![answer("One.", 1_000), answer("Two.", 1_100)]);
+    let clock = TickingClock::new();
+    let agent =
+        with_saving(live_agent(provider.clone(), &store, Endpoints::One)).with_clock(clock.clone());
+    let mut live = Live::start(agent);
+    let value = SettingValue::Text("utc".into());
+    save_paths(&mut live, vec![("time", Some(value.clone()))]).await;
+    assert!(completed(&live.turn("u1", "first").await));
+    let (agent, _) = live.close().await;
+    let live_time = (agent.session.message_time, agent.next_message_time());
+    assert_eq!(live_time, (MessageTime::Utc, None));
+    assert!(last_stamp_is_utc(provider.body(0)));
+
+    let records = records(&store);
+    let target = SettingTarget::Path(site_path("time").unwrap());
+    assert!(records.iter().any(|r| matches!(
+        &r.event,
+        LogEvent::SettingsChanged { changes, .. } if matches!(changes.as_slice(), [path, restated]
+            if path.layer == Layer::Config && path.target.known() == Some(&target)
+                && path.value.as_ref() == Some(&value)
+                && restated.layer == Layer::Config && restated.value == path.value
+                && matches!(restated.target.known(), Some(SettingTarget::Name(name))
+                    if name.as_str() == "time"))
+    )));
+    let folded = LoggedSession::read(&records).unwrap();
+    let folded_time = (folded.current.message_time, folded.later.time);
+    let agent = resumed_with(
+        provider.clone(),
+        &store,
+        &records,
+        Endpoints::One,
+        |mut agent| {
+            agent.session.message_time = MessageTime::Utc;
+            agent
+                .with_clock(clock)
+                .with_start_layers(super::background::saved(vec![(
+                    Place::Global,
+                    "time",
+                    value,
+                )]))
+        },
+    )
+    .unwrap();
+    let resumed_time = (agent.session.message_time, agent.next_message_time());
+    let mut live = Live::start(agent);
+    assert!(completed(&live.turn("u2", "after resume").await));
+    live.close().await;
+    assert_eq!(
+        (
+            folded_time,
+            resumed_time,
+            last_stamp_is_utc(provider.body(1))
+        ),
+        (live_time, live_time, true),
+        "folded and resumed time (current, pending), and whether the next stamp is UTC"
+    );
+}
+
 #[tokio::test]
 async fn a_time_or_context_line_change_after_the_last_turn_is_restored() {
+    Box::pin(check_time_or_context_pending(false)).await;
+    Box::pin(check_time_or_context_pending(true)).await;
+}
+
+async fn check_time_or_context_pending(by_path: bool) {
     let store = MemoryStore::default();
     let provider = three_answers();
-    let mut live = Live::start(live_agent(provider.clone(), &store, Endpoints::One));
+    let agent = with_saving(live_agent(provider.clone(), &store, Endpoints::One));
+    let mut live = Live::start(agent);
     assert!(completed(&live.turn("u1", "first").await));
     assert!(completed(&live.turn("u2", "second").await));
-    set_option(&mut live, "time", SettingValue::Text("utc".into())).await;
-    set_option(&mut live, "context.context_note", SettingValue::Bool(false)).await;
+    let time = SettingValue::Text("utc".into());
+    let off = SettingValue::Bool(false);
+    if by_path {
+        save_paths(
+            &mut live,
+            vec![
+                ("time", Some(time.clone())),
+                ("context.context_note", Some(off.clone())),
+                ("context.auto_compact", Some(off.clone())),
+            ],
+        )
+        .await;
+    } else {
+        set_option(&mut live, "time", time.clone()).await;
+        set_option(&mut live, "context.context_note", off.clone()).await;
+    }
     let records = records(&store);
-    let agent = resumed_agent(scripted(Vec::new()), &store, &records, Endpoints::One).unwrap();
+    if by_path {
+        assert_eq!(
+            LoggedSession::read(&records).unwrap().later.auto_compact,
+            Some(false)
+        );
+    }
+    let sent_resumed = scripted(vec![answer("Three.", 1_200)]);
+    let agent = resumed_with(
+        sent_resumed.clone(),
+        &store,
+        &records,
+        Endpoints::One,
+        |mut agent| {
+            if by_path {
+                agent.session.message_time = MessageTime::Utc;
+                agent.session.context_note = false;
+                agent = agent
+                    .with_auto_compact(false)
+                    .with_start_layers(super::background::saved(vec![
+                        (Place::Global, "time", time),
+                        (Place::Global, "context.context_note", off.clone()),
+                        (Place::Global, "context.auto_compact", off),
+                    ]));
+            }
+            agent
+        },
+    )
+    .unwrap();
     assert_eq!(agent.session.message_time, MessageTime::Local);
     assert!(agent.session.context_note);
     assert_eq!(agent.next_message_time(), Some(MessageTime::Utc));
     assert_eq!(agent.next_context_note(), Some(false));
-    let notice = agent.resume_notice_text().unwrap();
-    assert!(!notice.contains("restored"), "{notice}");
-    third_turn_after_resume(live, &provider, &store, &records, Endpoints::One).await;
+    assert_eq!(agent.auto_compact(), !by_path);
+    assert!(!agent.resume_notice_text().unwrap().contains("restored"));
+    let (applied_live, applied_resumed) =
+        run_third_turn_pair(live, &provider, agent, &sent_resumed).await;
+    assert_eq!(applied_live.auto_compact, Some(!by_path));
+    assert_eq!(applied_resumed.time, Some(MessageTime::Utc));
+    assert_eq!(applied_resumed.context_note, Some(false));
+    assert_eq!(applied_resumed.auto_compact, Some(!by_path));
 }
 
 fn gave_up() -> Step {
@@ -2939,7 +3222,6 @@ async fn lines_after_resume(layers: crate::settings::host::StartLayers) -> Vec<S
 
 #[tokio::test]
 async fn a_resume_keeps_its_logged_time_and_note_when_the_saved_ones_changed_since() {
-    use wisp_protocol::settings::Place;
     let saved = super::background::saved(vec![
         (Place::Global, "time", SettingValue::Text("off".into())),
         (
