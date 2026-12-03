@@ -640,8 +640,9 @@ wisp account remove work            # asks first (Remove or Keep); --yes for scr
     described under [`wisp doctor --check`](#wisp-doctor---check). Subscription
     modes skip the remote check. A refused key (401) asks again, or stops a
     script with nothing saved; a 403 or a check that isn't offered saves with a
-    note; any other failure offers to try again or save anyway, and stops a script
-    (`--no-check` skips the request).
+    note; any other failure offers to try again or save anyway, except a check that
+    couldn't be sent, which offers to save anyway or cancel, with cancel chosen;
+    either stops a script (`--no-check` skips the request).
   - A plain `http://` URL to a host other than this machine asks before going
     on, since the key would be sent unencrypted.
   - `--key-var NAME` (and `--url-var NAME`) read the key (and URL) once, from
@@ -925,8 +926,9 @@ its history, the transcript or the clipboard. Keys typed before the card
 opened go to its first field. The card checks the name and the key before it
 sends them; the save then runs the same free check, and each outcome asks the
 same question as `wisp account add` in the card (`That key was refused.`,
-`Save anyway?`, `Enter the URL again`). When the keychain doesn't take the
-key, the card asks once per run `The keychain didn't answer. Keep this key in
+`Save anyway?`, `Enter the URL again`), except when the check couldn't be
+sent. When the keychain doesn't take the key, the card asks once per run
+`The keychain didn't answer. Keep this key in
 ~/.config/wisp/credentials.json instead?`; a keychain write that wasn't
 confirmed only shows its reason, without the keychain account, and for the
 rest of the run the card never offers `credentials.json`, since the key may

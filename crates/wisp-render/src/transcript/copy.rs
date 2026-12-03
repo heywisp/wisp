@@ -42,6 +42,7 @@ pub fn shutting_down(detail: Option<&str>, glyphs: &Glyphs) -> String {
     }
 }
 
+pub const REQUEST_NOT_SENT: &str = "Wisp didn't send the request.";
 pub const NOTHING_KEPT: &str = "Nothing from this turn was kept.";
 pub const NOT_KEPT: &str = "not kept in history";
 pub const CACHE_MISS: &str = "cache miss";
@@ -1032,6 +1033,10 @@ pub fn error_headline(
     kind: ErrorKind,
     detail: Option<&ErrorDetail>,
 ) -> (String, Option<&'static str>) {
+    if kind == ErrorKind::InvalidRequest && detail.is_some_and(|d| d.source == FailureSource::Local)
+    {
+        return (REQUEST_NOT_SENT.to_owned(), None);
+    }
     if kind == ErrorKind::InvalidRequest
         && let Some(detail) = detail
         && let Some(model) = &detail.model

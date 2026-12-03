@@ -323,6 +323,15 @@ fn a_refused_request_names_the_model_and_a_404_says_it_was_not_found() {
         };
         copy::error_headline("Anthropic", ErrorKind::InvalidRequest, Some(&detail))
     };
+    let local = ErrorDetail::new(
+        FailurePhase::Connect,
+        FailureSource::Local,
+        RetryClass::Never,
+    );
+    assert_eq!(
+        copy::error_headline("Anthropic", ErrorKind::InvalidRequest, Some(&local)),
+        ("Wisp didn't send the request.".to_owned(), None)
+    );
     let rejected = |model: &str| (format!("Anthropic rejected the request for {model}."), None);
     assert_eq!(
         headline(404, Some("not_found_error"), "nova-7"),
