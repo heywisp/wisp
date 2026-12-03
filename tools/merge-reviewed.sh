@@ -25,24 +25,8 @@ MAIN_WORKFLOWS=$(git ls-tree -r --name-only origin/main -- .github/workflows/) |
 HEAD_WORKFLOWS=$(git ls-tree -r --name-only "$SHA" -- .github/workflows/) || exit 6
 WORKFLOWS=$(printf '%s\n' "$MAIN_WORKFLOWS" "$HEAD_WORKFLOWS" | sed '/^$/d' | sort -u)
 [ -n "$WORKFLOWS" ] || { echo 'NOT MERGING: no required workflows'; exit 6; }
-DONE=; DEADLINE=$((SECONDS + 1800)); REPORT=
-while [ "$SECONDS" -lt "$DEADLINE" ]; do
-  github_get 'read head workflow runs' "$P/actions/runs?head_sha=$SHA&event=pull_request&per_page=100" || exit 9
-  REPORT=$(printf '%s' "$GH_BODY" | python3 -c 'import json,sys
-try:
- runs=json.load(sys.stdin)["workflow_runs"]
- for path in sys.argv[2].splitlines():
-  matches=[r for r in runs if (r.get("path") or "").split("@",1)[0]==path and r.get("head_sha")==sys.argv[1] and r.get("event")=="pull_request"]
-  r=max(matches,key=lambda r:(r.get("created_at",""),r["id"])) if matches else {}
-  print(path,r.get("id",0),r.get("status") or "missing",r.get("conclusion") or "unfinished",sep="\t")
-except (ValueError,TypeError,KeyError): sys.exit(1)' "$SHA" "$WORKFLOWS") || { echo 'NOT MERGING: unreadable workflow runs'; exit 6; }
-  if ! printf '%s\n' "$REPORT" | awk -F '\t' '$3!="completed"{exit 1}'; then
-    WAIT=$((DEADLINE - SECONDS)); [ "$WAIT" -gt 0 ] || break; [ "$WAIT" -le 30 ] || WAIT=30; sleep "$WAIT"; continue
-  fi
-  DONE=1; break
-done
-printf '%s\n' "$REPORT" | while IFS=$'\t' read -r PATHNAME RUN STATUS CONCLUSION; do echo "workflow $PATHNAME: run $RUN $STATUS $CONCLUSION"; done
-[ -n "$DONE" ] && printf '%s\n' "$REPORT" | awk -F '\t' '$3!="completed" || $4!="success"{exit 1}' || { echo 'NOT MERGING: no finished passing pull_request run for every required workflow within 30 minutes'; exit 6; }
+. "$TOOLS/merge-ci.sh" || exit 1
+wait_for_merge_ci "$SHA" "$WORKFLOWS" || exit $?
 if ! github_get 'read main branch rules' "$P/rules/branches/main" 2>/dev/null || ! printf '%s' "$GH_BODY" | python3 -c 'import json,sys
 rules=json.load(sys.stdin)
 sys.exit(not (isinstance(rules,list) and any(isinstance(r,dict) and r.get("type")=="required_signatures" for r in rules)))' 2>/dev/null; then
@@ -50,8 +34,11 @@ sys.exit(not (isinstance(rules,list) and any(isinstance(r,dict) and r.get("type"
 fi
 PIPE=$(printf '%s\n' "$REPORT" | awk -F '\t' '$1==".github/workflows/ci.yml"{print $2}')
 if [[ $PIPE =~ ^[1-9][0-9]*$ ]]; then
-  github_get 'read CI run attempt' "$P/actions/runs/$PIPE" || exit 9
-  ATTEMPT=$(printf '%s' "$GH_BODY" | field run_attempt)
+  ATTEMPT=$CI_RETRIED_ATTEMPT
+  if [ -z "$ATTEMPT" ]; then
+    github_get 'read CI run attempt' "$P/actions/runs/$PIPE" || exit 9
+    ATTEMPT=$(printf '%s' "$GH_BODY" | field run_attempt)
+  fi
   [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo 'NOT MERGING: unreadable CI run attempt'; exit 6; }
 fi
 if [ "$SOAK" -gt 1 ]; then
