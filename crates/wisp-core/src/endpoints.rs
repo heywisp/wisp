@@ -336,9 +336,7 @@ impl ProviderKind {
     ) -> Result<CheckOutcome, EndpointError> {
         match self {
             Self::Anthropic => {
-                if wisp_protocol::model_looks_like_key(model) {
-                    return Err(EndpointError::KeyShapedModel);
-                }
+                ensure_sendable_model(model)?;
                 let provider = AnthropicProvider::from_endpoint(endpoint)?;
                 Ok(provider
                     .with_client_version(models)
@@ -509,6 +507,13 @@ pub enum EndpointError {
     },
     #[error("no account is set up yet")]
     NoneSetUp,
+}
+
+pub(crate) fn ensure_sendable_model(model: &str) -> Result<(), EndpointError> {
+    if wisp_protocol::model_withheld(model) {
+        return Err(EndpointError::KeyShapedModel);
+    }
+    Ok(())
 }
 
 pub fn unavailable(name: &EndpointName, default: bool) -> String {

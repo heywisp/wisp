@@ -231,6 +231,10 @@ pub fn model_looks_like_key(id: &str) -> bool {
     id.split(|c: char| !c.is_ascii_alphanumeric()).any(key_run)
 }
 
+pub fn model_withheld(id: &str) -> bool {
+    id == NOT_SHOWN || model_looks_like_key(id)
+}
+
 pub fn setting_looks_like_key(kind: Kind, value: &SettingValue) -> bool {
     match (kind, value) {
         (Kind::ModelId, SettingValue::Text(id)) => model_looks_like_key(id),
@@ -413,6 +417,7 @@ mod tests {
             assert_eq!(shown_model(real), real, "{real}");
             assert_eq!(model_words(real), real, "{real}");
             assert_eq!(model_or_placeholder(real), real, "{real}");
+            assert!(!model_withheld(real), "{real}");
         }
         for key in [
             "sk-ant-api03-CANARYMODEL0000",
@@ -428,7 +433,9 @@ mod tests {
             assert_eq!(model_or_placeholder(key), MODEL_PLACEHOLDER, "{key}");
             assert!(model_looks_like_key(key), "{key}");
             assert_eq!(shown_model(key), NOT_SHOWN, "{key}");
+            assert!(model_withheld(key), "{key}");
         }
+        assert!(model_withheld(NOT_SHOWN));
         for odd in ["a b", "claude\u{1b}[2J", "caf\u{e9}"] {
             assert_eq!(shown_model(odd), NOT_A_MODEL_ID, "{odd:?}");
             assert_eq!(model_words(odd), THIS_MODEL, "{odd:?}");

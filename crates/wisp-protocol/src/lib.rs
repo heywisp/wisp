@@ -86,8 +86,8 @@ pub use names::{
     account_name, account_name_error, account_name_problem, account_name_reserved,
     account_name_taken, bad_account_name, check_model_id, default_api_account_name, endpoint_char,
     endpoint_name_rule, hide_models, hide_quoted_models, keys_file_name, model_hidden,
-    model_id_char, model_looks_like_key, model_or_placeholder, model_words, setting_looks_like_key,
-    shown_model, shown_text, valid_endpoint_name, valid_model_id,
+    model_id_char, model_looks_like_key, model_or_placeholder, model_withheld, model_words,
+    setting_looks_like_key, shown_model, shown_text, valid_endpoint_name, valid_model_id,
 };
 
 pub use opening::{Continued, Opening, StartSaid};
