@@ -1240,6 +1240,8 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
     let mut agent = asker(provider, &env, true);
     let (shown, _kept) = mpsc::channel(64);
     agent.window_left(&shown, Leaving::Closed).await;
+    let tool = crate::tool::testkit::ask_user();
+    let opener = (&tool, &Value::Null);
     let (reply, secret) = oneshot::channel();
     let request = AskRequest::Secret {
         destination: wisp_protocol::SecretDestination {
@@ -1252,7 +1254,7 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
         show: Ends::default(),
         reply,
     };
-    agent.open_request("s", request, &shown).await;
+    agent.open_request("s", opener, request, &shown).await;
     assert_eq!(secret.await.unwrap(), SecretReply::Unavailable);
     let (reply, posted) = oneshot::channel();
     let ask = SecretAsk {
@@ -1264,7 +1266,7 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
         show_end: 0,
     };
     agent
-        .open_request("p", AskRequest::PostSecret { ask, reply }, &shown)
+        .open_request("p", opener, AskRequest::PostSecret { ask, reply }, &shown)
         .await;
     assert_eq!(posted.await.unwrap(), SecretPosted::Unavailable);
     let (reply, attach) = oneshot::channel();
@@ -1273,7 +1275,7 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
         reason: "a login".into(),
         reply,
     };
-    agent.open_request("a", request, &shown).await;
+    agent.open_request("a", opener, request, &shown).await;
     assert_eq!(attach.await.unwrap(), AskReply::Unavailable);
     let (reply, posted_attach) = oneshot::channel();
     let request = AskRequest::PostAttach {
@@ -1281,14 +1283,14 @@ async fn a_prompt_asked_with_no_screen_is_refused_at_once() {
         reason: "a login".into(),
         reply,
     };
-    agent.open_request("pa", request, &shown).await;
+    agent.open_request("pa", opener, request, &shown).await;
     assert_eq!(posted_attach.await.unwrap(), AttachPosted::Unavailable);
     let (reply, blocking) = oneshot::channel();
     let request = AskRequest::Questions {
         questions: Vec::new(),
         reply,
     };
-    agent.open_request("b", request, &shown).await;
+    agent.open_request("b", opener, request, &shown).await;
     assert_eq!(blocking.await.unwrap(), AskReply::Unavailable);
     assert!(!agent.request_open());
 

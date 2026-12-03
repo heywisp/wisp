@@ -6504,7 +6504,7 @@ impl Agent {
                                         AskRequest::Report { .. } | AskRequest::Withdraw { .. }
                                     )) =>
                         {
-                            self.open_request(call_id, request, events).await;
+                            self.open_request(call_id, (&tool, input), request, events).await;
                         }
                         Some(request) => request.unavailable(),
                         None => asking = false,

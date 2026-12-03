@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::Value;
 use wisp_plugin_api::hooks::{Event, Reply};
 use wisp_plugin_api::host::{CallContext, Captured, Host};
-use wisp_plugin_api::tools::{BuildContext, DoctorCell, DoctorRow, Prepared, ToolDef};
+use wisp_plugin_api::tools::{BoxEnd, BuildContext, DoctorCell, DoctorRow, Prepared, ToolDef};
 use wisp_plugin_api::types::{Display, ToolRun};
 use wisp_plugin_api::{BoxFuture, Bundled, Plugin};
 use wisp_tool_text::question::SECRET_CAPABILITY;
@@ -235,6 +235,20 @@ impl Plugin for Shell {
                 return None;
             }
             process::interrupted_result(&json(input).ok()?)
+        })
+    }
+
+    fn box_letter<'a>(
+        &'a self,
+        tool: &'a str,
+        input: &'a str,
+        end: BoxEnd,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if tool != PROCESS {
+                return None;
+            }
+            process::box_letter(&json(input).ok()?, end)
         })
     }
 

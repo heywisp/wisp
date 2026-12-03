@@ -6,14 +6,14 @@ pub mod view;
 use serde_json::{Value, json};
 use wisp_plugin_api::host::Host;
 use wisp_plugin_api::tools::{
-    ClientTool, Effect, Purpose, Tags, Timeouts, ToolDef, ToolKind, ToolMeta,
+    BoxEnd, ClientTool, Effect, Purpose, Tags, Timeouts, ToolDef, ToolKind, ToolMeta,
 };
 use wisp_plugin_api::types::{
     Action, Display, Key, OutputKind, ProcessView, ReadKind, SignalKind, View,
 };
 
-use wisp_tool_text::jobs::attach_interrupted;
-use wisp_tool_text::prompts::{withdraw_description, withdraw_display};
+use wisp_tool_text::jobs::{self, attach_interrupted};
+use wisp_tool_text::prompts::{request_to_type, withdraw_description, withdraw_display};
 use wisp_tool_text::question::{SECRET_TOOL, WITHDRAW_FIELD};
 
 use crate::PROCESS;
@@ -109,7 +109,7 @@ pub(crate) fn schema(secret: bool) -> Value {
             WITHDRAW_FIELD: {
                 "type": "boolean",
                 "description": withdraw_description(
-                    "your request that the user type into that process",
+                    &format!("your {}", request_to_type("that process")),
                     &input::WITHDRAW_WITH
                 )
             }
@@ -330,4 +330,20 @@ pub(crate) fn interrupted_result(input: &Value) -> Option<String> {
     call.attach.as_ref()?;
     let id = call.id?;
     Some(attach_interrupted(id))
+}
+
+pub(crate) fn box_letter(input: &Value, end: BoxEnd) -> Option<String> {
+    let call = input::parse(input).ok()?;
+    call.attach?;
+    let id = call.id?;
+    Some(match end {
+        BoxEnd::Typed => jobs::attach_typed(id),
+        BoxEnd::AttachedOnly => jobs::attach_looked(id),
+        BoxEnd::Declined => jobs::attach_declined(id),
+        BoxEnd::ProcessEnded(typed) => jobs::attach_process_ended(id, typed),
+        BoxEnd::Stopped => jobs::attach_closed(id),
+        BoxEnd::Expired => jobs::attach_expired(id),
+        BoxEnd::WindowGone => jobs::attach_window_gone(id),
+        BoxEnd::Entered | BoxEnd::NotTyped(_) => return None,
+    })
 }

@@ -27,6 +27,11 @@ interface types {
 interface tools {
   use wisp:plugin/call@0.1.0.{call-context};
   use types.{display, tool-run};
+  use wisp:plugin/secrets@0.3.0.{secret-refusal};
+  variant box-end {
+    entered, not-typed(option<secret-refusal>), typed, attached-only, declined,
+    process-ended(bool), stopped, expired, window-gone,
+  }
   enum effect { read-only, idempotent-keyed, local-txn, non-idempotent }
   enum purpose { run, show }
   flags tags { reversible, irreversible, external-message, reads-untrusted, network }
@@ -60,5 +65,6 @@ interface tools {
   time-limit-ms: async func(tool: string, input: string) -> option<u64>;
   movable: async func(tool: string, input: string) -> bool;
   interrupted-result: async func(tool: string, input: string) -> option<string>;
+  box-letter: async func(tool: string, input: string, end: box-end) -> option<string>;
   run: async func(call: prepared, ctx: borrow<call-context>) -> tool-run;
 }

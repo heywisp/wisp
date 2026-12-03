@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wisp_contain::{Contained, contain};
 use wisp_plugin_api::Plugin;
-use wisp_plugin_api::tools::Prepared as PluginPrepared;
+use wisp_plugin_api::tools::{BoxEnd, Prepared as PluginPrepared};
 use wisp_protocol::{
     ContentBlock, DiffView, Fact, FileSlice, Mime, OutputKind, PluginRecord, ToolAction,
     ToolDisplay, ToolOutcome, ToolView, Typed, Verbs, WorkspaceChange,
@@ -246,8 +246,6 @@ impl PluginTool {
     }
 }
 
-type Ask<T> = for<'a> fn(&'a (dyn Plugin + 'static), &'a str, &'a str) -> BoxFuture<'a, T>;
-
 #[derive(Clone)]
 pub struct ToolEntry(Arc<PluginTool>);
 
@@ -292,7 +290,12 @@ impl ToolEntry {
         &self.0
     }
 
-    async fn ask_unboxed<T>(&self, input: &Value, ask: Ask<T>) -> std::thread::Result<T> {
+    async fn ask_unboxed<T>(
+        &self,
+        input: &Value,
+        ask: impl for<'a> FnOnce(&'a (dyn Plugin + 'static), &'a str, &'a str) -> BoxFuture<'a, T>
+        + Send,
+    ) -> std::thread::Result<T> {
         let tool = &self.0;
         let text = PluginTool::text(input);
         Caller::current()
@@ -358,6 +361,19 @@ impl ToolEntry {
         Box::pin(
             self.ask_unboxed(input, <dyn Plugin>::interrupted_result)
                 .map(|asked| asked.ok().flatten()),
+        )
+    }
+
+    pub fn box_letter<'a>(
+        &'a self,
+        input: &'a Value,
+        end: BoxEnd,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(
+            self.ask_unboxed(input, move |plugin, tool, input| {
+                plugin.box_letter(tool, input, end)
+            })
+            .map(|asked| asked.ok().flatten()),
         )
     }
 

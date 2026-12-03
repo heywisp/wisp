@@ -2,17 +2,17 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use wisp_plugin_api::host::{
-    Fill as ApiFill, FillPart as ApiFillPart, PartTokens as ApiPartTokens,
+    Fill as ApiFill, FillPart as ApiFillPart, PartTokens as ApiPartTokens, SecretRefusal,
     TokenCount as ApiTokenCount,
 };
 use wisp_plugin_api::pricing::Usage as ApiUsage;
-use wisp_plugin_api::tools::{Effect, Purpose, Tags, ToolMeta as ApiMeta};
+use wisp_plugin_api::tools::{BoxEnd, Effect, Purpose, Tags, ToolMeta as ApiMeta};
 use wisp_plugin_api::tree;
 use wisp_plugin_api::types as api;
 use wisp_protocol::{
-    Answer, BackgroundReason, ExitStatus, Fact, FileSlice, Mime, OutputKind, Question,
-    QuestionOption, SignalKind, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome,
-    ToolPurpose, ToolView, Typed, Usage, Verbs, WorkspaceChange,
+    Answer, AttachRequestEnd, BackgroundReason, ExitStatus, Fact, FileSlice, Mime, OutputKind,
+    Question, QuestionOption, SecretRequestEnd, SignalKind, TodoItem, TodoStatus, ToolAction,
+    ToolDisplay, ToolOutcome, ToolPurpose, ToolView, Typed, Usage, Verbs, WorkspaceChange,
 };
 
 use crate::agents::news::{StopNews, TreeNews};
@@ -432,6 +432,31 @@ pub fn meta(meta: ApiMeta) -> ToolMeta {
         writing: meta.writing,
         purpose: purpose(meta.purpose),
     }
+}
+
+pub fn secret_box_end(how: SecretRequestEnd, refusal: Option<SecretRefusal>) -> Option<BoxEnd> {
+    Some(match how {
+        SecretRequestEnd::Entered => BoxEnd::Entered,
+        SecretRequestEnd::NotTyped => BoxEnd::NotTyped(refusal),
+        SecretRequestEnd::ProcessEnded => BoxEnd::ProcessEnded(false),
+        SecretRequestEnd::Stopped => BoxEnd::Stopped,
+        SecretRequestEnd::Expired => BoxEnd::Expired,
+        SecretRequestEnd::WindowGone => BoxEnd::WindowGone,
+        SecretRequestEnd::Interrupted | SecretRequestEnd::Withdrawn => return None,
+    })
+}
+
+pub fn attach_box_end(how: AttachRequestEnd, typed: bool) -> Option<BoxEnd> {
+    Some(match how {
+        AttachRequestEnd::Typed => BoxEnd::Typed,
+        AttachRequestEnd::AttachedOnly => BoxEnd::AttachedOnly,
+        AttachRequestEnd::Declined => BoxEnd::Declined,
+        AttachRequestEnd::ProcessEnded => BoxEnd::ProcessEnded(typed),
+        AttachRequestEnd::Stopped => BoxEnd::Stopped,
+        AttachRequestEnd::Expired => BoxEnd::Expired,
+        AttachRequestEnd::WindowGone => BoxEnd::WindowGone,
+        AttachRequestEnd::Interrupted | AttachRequestEnd::Withdrawn => return None,
+    })
 }
 
 pub fn question(question: api::Question) -> Question {
