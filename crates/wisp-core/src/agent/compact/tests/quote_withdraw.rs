@@ -1,14 +1,15 @@
+use std::convert::identity;
+
 use wisp_protocol::settings::{
     AppliedChange, Consequence, Layer, SettingChange, SettingTarget, SettingValue, SwitchTarget,
     Withdrawal, site_path,
 };
-use wisp_protocol::{CacheTtl, Effort, SessionConfig};
+use wisp_protocol::{CacheTtl, Effort, MessageTime, SessionConfig};
 
 use crate::agent::testing::flag;
 use crate::agent::tool_tests::settings_queue::Host;
 use crate::clock::StillClock;
 use crate::resume::LoggedSession;
-use crate::settings::Given;
 use crate::settings::host::StartLayers;
 use crate::test_guard::records;
 
@@ -272,24 +273,36 @@ async fn a_withdrawal_keeps_a_pending_effort_the_old_model_takes_and_reports_its
     assert_rebuilds(&store, &agent);
 }
 
+fn pending_auto_compact(agent: &Agent) -> Option<bool> {
+    let next = agent.next_auto_compact();
+    (next != agent.auto_compact()).then_some(next)
+}
+
 #[tokio::test]
 async fn a_withdrawal_carries_every_pending_request_option() {
     let store = MemoryStore::default();
     let provider = hanging();
     let agent = other_without_native(&store, &provider).with_clock(Arc::new(StillClock));
     let options = agent.request_options();
-    let message_time = agent.session.message_time.as_str();
+    let set = |name: &str, value: SettingValue| SettingChange::named(name, value).unwrap();
     let mut live = Live::start(agent);
+    ask(
+        &mut live,
+        1,
+        vec![set("context.auto_compact", SettingValue::Bool(false))],
+    )
+    .await;
     compacted_with_a_turn(&mut live).await;
     change(&mut live, 3, Some("other"), None).await;
-    let set = |name: &str, value: SettingValue| SettingChange::named(name, value).unwrap();
     ask(
         &mut live,
         4,
         vec![
             set("cache_ttl", SettingValue::Text("5m".into())),
             set("debug_cache", SettingValue::Bool(!options.debug_cache)),
-            set("time", SettingValue::Text(message_time.into())),
+            set("time", SettingValue::Text("off".into())),
+            set("context.context_note", SettingValue::Bool(false)),
+            set("context.auto_compact", SettingValue::Bool(true)),
             set(
                 "refusal_fallback",
                 SettingValue::Bool(!options.refusal_fallback),
@@ -328,6 +341,9 @@ async fn a_withdrawal_carries_every_pending_request_option() {
             "refusal_fallback",
             Some(SettingValue::Bool(!options.refusal_fallback)),
         ),
+        ("time", text("off")),
+        ("context.context_note", Some(SettingValue::Bool(false))),
+        ("context.auto_compact", Some(SettingValue::Bool(true))),
     ];
     assert_eq!(named(changes), expected);
     assert_eq!(changes[4].cache, Some(CacheEffect::Kept));
@@ -348,10 +364,58 @@ async fn a_withdrawal_carries_every_pending_request_option() {
         .collect();
     assert_eq!(logged, expected);
     assert_rebuilds(&store, &agent);
-    let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
+    let option_state = |agent: &Agent| {
+        (
+            (
+                agent.session.message_time,
+                agent.session.context_note,
+                Some(agent.auto_compact()),
+            ),
+            (
+                agent.next_message_time(),
+                agent.next_context_note(),
+                pending_auto_compact(agent),
+            ),
+        )
+    };
+    let live_options = option_state(&agent);
+    assert_eq!(
+        live_options,
+        (
+            (MessageTime::Local, true, Some(false)),
+            (Some(MessageTime::Off), Some(false), Some(true))
+        ),
+        "live current and pending (time, context note, auto compact)"
+    );
+    let folded_options = |folded: &LoggedSession| {
+        (
+            (
+                folded.current.message_time,
+                folded.current.context_note,
+                folded.current.auto_compact,
+            ),
+            (
+                folded.later.time,
+                folded.later.context_note,
+                folded.later.auto_compact,
+            ),
+        )
+    };
+    let folded = folded_options(&LoggedSession::read(&records(&store)).unwrap());
+    let (_, resumed) = resume_withdrawal(&store, &provider, identity);
+    assert_eq!(
+        (folded, option_state(&resumed)),
+        (live_options, live_options),
+        "folded and resumed current and pending (time, context note, auto compact)"
+    );
     let mut live = Live::start(resumed);
     assert!(completed(&live.turn("u4", "fourth").await));
-    live.close().await;
+    let (agent, _) = live.close().await;
+    assert_eq!(
+        option_state(&agent),
+        ((MessageTime::Off, false, Some(true)), (None, None, None)),
+        "the next ordinary turn applied the pending options"
+    );
     let before = provider.body(2);
     let after = provider.body(4);
     extends(&provider, 2, 4);
@@ -366,28 +430,33 @@ async fn a_withdrawal_carries_every_pending_request_option() {
             ..
         } = &mut record.event
         {
-            changes.retain(|c| c.target.known().unwrap().spec().name != "refusal_fallback");
+            changes.retain(|c| {
+                matches!(
+                    c.target.known().unwrap().spec().name,
+                    "model" | "endpoint" | "cache_ttl" | "debug_cache"
+                )
+            });
         }
     }
     let legacy = LoggedSession::read(&legacy).unwrap();
     assert_eq!(legacy.later.cache_ttl, Some(CacheTtl::FiveMinutes));
     assert_eq!(legacy.later.debug_cache, Some(!options.debug_cache));
     assert_eq!(legacy.later.refusal_fallback, None);
+    assert_eq!(
+        folded_options(&legacy),
+        live_options,
+        "cache-only withdrawal"
+    );
 }
 
 fn resume_withdrawal(
     store: &MemoryStore,
     provider: &Arc<Fake>,
-    flags: Vec<Given>,
+    configure: impl FnOnce(Agent) -> Agent,
 ) -> (MemoryStore, Agent) {
     let records = records(store);
     let (store, log) = continued(&records);
-    let agent = other_without_native(&store, provider)
-        .with_clock(Arc::new(StillClock))
-        .with_start_layers(StartLayers {
-            flags,
-            ..Default::default()
-        })
+    let agent = configure(other_without_native(&store, provider).with_clock(Arc::new(StillClock)))
         .with_log(log, log_context())
         .resume(&records, 0)
         .unwrap();
@@ -433,8 +502,12 @@ async fn check_withdrawn_time(layer: Layer) {
     compacted_with_a_turn(&mut live).await;
     live.close().await;
 
-    let flags = from_flag.then(|| flag("time", "off")).into_iter().collect();
-    let (store, agent) = resume_withdrawal(&store, &provider, flags);
+    let (store, agent) = resume_withdrawal(&store, &provider, |agent| {
+        agent.with_start_layers(StartLayers {
+            flags: from_flag.then(|| flag("time", "off")).into_iter().collect(),
+            ..Default::default()
+        })
+    });
     let host = Host::new(false);
     host.open();
     let mut live = Live::start(agent.with_settings_host(host));
@@ -442,10 +515,16 @@ async fn check_withdrawn_time(layer: Layer) {
     if layer == Layer::Config {
         live.send(ClientCommand::ChangeSettings {
             request: RequestId(4),
-            changes: vec![SettingChange {
-                target: SettingTarget::Path(site_path("time").unwrap()),
-                value: text("off"),
-            }],
+            changes: [
+                ("time", text("off")),
+                ("context.auto_compact", Some(SettingValue::Bool(false))),
+            ]
+            .into_iter()
+            .map(|(path, value)| SettingChange {
+                target: SettingTarget::Path(site_path(path).unwrap()),
+                value,
+            })
+            .collect(),
             save: true,
         })
         .await;
@@ -456,22 +535,36 @@ async fn check_withdrawn_time(layer: Layer) {
     }
     start_switch(&mut live, "u3", "third").await;
     cancel_switch(&mut live).await;
-    live.close().await;
+    let (cancelled, _) = live.close().await;
     assert_withdrawn_time(&store, layer, from_flag.then_some("utc"));
 
-    let store = if from_flag {
-        let (store, agent) = resume_withdrawal(&store, &provider, Vec::new());
+    let resumed = if from_flag {
+        let (store, agent) = resume_withdrawal(&store, &provider, identity);
         let mut live = Live::start(agent);
         change(&mut live, 5, Some("other"), None).await;
         start_switch(&mut live, "u4", "fourth").await;
         cancel_switch(&mut live).await;
         live.close().await;
         assert_withdrawn_time(&store, Layer::Default, Some("utc"));
-        store
+        resume_withdrawal(&store, &provider, identity).1
     } else {
-        store
+        let auto_compact =
+            |agent: &Agent| (Some(agent.auto_compact()), pending_auto_compact(agent));
+        let live_options = auto_compact(&cancelled);
+        assert_eq!(live_options, (Some(true), Some(false)));
+        let folded = LoggedSession::read(&records(&store)).unwrap();
+        let (_, resumed) =
+            resume_withdrawal(&store, &provider, |agent| agent.with_auto_compact(false));
+        assert_eq!(
+            (
+                (folded.current.auto_compact, folded.later.auto_compact),
+                auto_compact(&resumed)
+            ),
+            (live_options, live_options),
+            "first saved auto-compact edit, folded and resumed (current, pending)"
+        );
+        resumed
     };
-    let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
     let mut live = Live::start(resumed);
     assert!(completed(&live.turn("u5", "after cancellation").await));
     live.close().await;
@@ -542,7 +635,7 @@ async fn a_withdrawal_preserves_a_pending_ttl_that_matches_the_keep_warm_hold() 
             }
         ));
         if next == OneHour {
-            let (_, resumed) = resume_withdrawal(&store, &provider, Vec::new());
+            let (_, resumed) = resume_withdrawal(&store, &provider, identity);
             assert!(!resumed.agents.marked());
             let mut live = Live::start(resumed);
             assert!(completed(&live.turn("u4", "fourth").await));

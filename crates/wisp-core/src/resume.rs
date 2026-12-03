@@ -7,7 +7,7 @@ use wisp_protocol::log::{
 };
 use wisp_protocol::settings::{
     Applies, Layer, LoggedChange, PLUGIN_ENABLED, PLUGIN_INSTALLED, Place, SettingTarget,
-    SettingValue, names,
+    SettingValue, Withdrawal, names,
 };
 use wisp_protocol::{
     ACCOUNT_FLAG, AccountSpend, CacheEffect, CacheTtl, CompactionTrigger, DeliveryMode, Effort,
@@ -652,6 +652,7 @@ struct Fold {
     change: Option<PendingPair>,
     compaction_account: Option<PendingPair>,
     options: LaterOptions,
+    before_turn_options: Option<BeforeTurnOptions>,
     logged_tools: ToolsHash,
     turn_tools: ToolsHash,
     head_through: Option<u64>,
@@ -669,6 +670,13 @@ struct Fold {
     posted: PostedFold,
     process_box: ProcessBoxFold,
     letters: Letters,
+}
+
+struct BeforeTurnOptions {
+    message_time: MessageTime,
+    context_note: bool,
+    auto_compact: Option<bool>,
+    pending: LaterOptions,
 }
 
 struct CompactionSpend {
@@ -855,6 +863,7 @@ impl Fold {
             change: None,
             compaction_account: None,
             options: LaterOptions::default(),
+            before_turn_options: None,
             logged_tools: ToolsHash::Started(tools_sha256.clone()),
             turn_tools: ToolsHash::Started(tools_sha256),
             head_through: None,
@@ -1004,11 +1013,19 @@ impl Fold {
                             .clone()
                             .filter(|_| current.endpoint_name == endpoint)
                     });
+                self.before_turn_options = None;
                 if retry_of.is_none() && !unbound {
-                    let options = std::mem::take(&mut self.options);
-                    message_time = options.time.unwrap_or(message_time);
-                    context_note = options.context_note.unwrap_or(context_note);
-                    auto_compact = options.auto_compact.or(auto_compact);
+                    let pending = std::mem::take(&mut self.options);
+                    let before = BeforeTurnOptions {
+                        message_time,
+                        context_note,
+                        auto_compact,
+                        pending,
+                    };
+                    message_time = before.pending.time.unwrap_or(message_time);
+                    context_note = before.pending.context_note.unwrap_or(context_note);
+                    auto_compact = before.pending.auto_compact.or(auto_compact);
+                    self.before_turn_options = Some(before);
                     self.change = None;
                 }
                 let next_model = if unbound {
@@ -1449,8 +1466,33 @@ impl Fold {
                 tools,
                 tools_sha256,
                 changes,
+                withdrawn,
                 ..
             } => {
+                if matches!(withdrawn, Some(Withdrawal::SwitchCompactionCancelled))
+                    && let Some(before) = self.before_turn_options.take()
+                {
+                    self.out.current.message_time = before.message_time;
+                    self.out.current.context_note = before.context_note;
+                    self.out.current.auto_compact = before.auto_compact.or_else(|| {
+                        changes
+                            .iter()
+                            .find_map(|change| match change.target.known() {
+                                Some(SettingTarget::Name(name))
+                                    if name.as_str() == names::CONTEXT_AUTO_COMPACT
+                                        && !change.unset =>
+                                {
+                                    on(change.value.as_ref()).map(|pending| !pending)
+                                }
+                                _ => None,
+                            })
+                    });
+                    self.options.time = self.options.time.or(before.pending.time);
+                    self.options.context_note =
+                        self.options.context_note.or(before.pending.context_note);
+                    self.options.auto_compact =
+                        self.options.auto_compact.or(before.pending.auto_compact);
+                }
                 let prev_endpoint = self
                     .change
                     .as_ref()
@@ -1516,6 +1558,7 @@ impl Fold {
                 self.undelivered.clear();
                 self.turn_in_run = false;
                 self.compaction_account = None;
+                self.before_turn_options = None;
                 self.out.ended_inputs.clone_from(returned);
                 if system_prompt.is_some() {
                     self.out.copy = LoggedCopy {
