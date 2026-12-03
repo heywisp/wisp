@@ -1000,7 +1000,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn keeps_warm(&self) -> bool {
-        true
+        self.kind().keeps_warm()
     }
 
     fn busy_waits_5xx(&self) -> bool {

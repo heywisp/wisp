@@ -5,6 +5,7 @@ const ON: Run = Run {
     max_tokens: 64_000,
     auto_compact: true,
     cache_ttl: CacheTtl::OneHour,
+    chat_ttl: None,
 };
 
 #[test]
@@ -12,7 +13,7 @@ fn the_shipped_window_needs_no_config() {
     let loaded = load_text(None);
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     assert!(start_warnings(&loaded, "env", "claude-opus-5-5", &[]).is_empty());
-    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[]);
+    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[], &[]);
     assert_eq!(rows[1], ("window", "1M (shipped)".to_owned()));
     assert_eq!(
         rows[2].1,
@@ -22,7 +23,7 @@ fn the_shipped_window_needs_no_config() {
         auto_compact: false,
         ..ON
     };
-    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", off, &[]);
+    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", off, &[], &[]);
     assert_eq!(
         rows[2].1,
         "would compact at 850,000 (window \u{2212} reserve); reserve 150,000; automatic compaction is off"
@@ -30,7 +31,7 @@ fn the_shipped_window_needs_no_config() {
     let capped = load_text(Some(
         "[models.\"claude-opus-5-5\"]\ncontext_window = 272000\ncompact_at = 400000\n",
     ));
-    let rows = doctor_rows(&capped, "env", "claude-opus-5-5", ON, &[]);
+    let rows = doctor_rows(&capped, "env", "claude-opus-5-5", ON, &[], &[]);
     assert_eq!(
         rows[2].1,
         "compacts at 208,000 (config 400,000, capped at window − reserve); reserve 64,000"
@@ -38,7 +39,7 @@ fn the_shipped_window_needs_no_config() {
     let capped_reply = load_text(Some(
         "[models.\"claude-opus-5-5\"]\ncontext_window = 112000\nmax_output = 32000\ncompact_at = 70000\n",
     ));
-    let rows = doctor_rows(&capped_reply, "env", "claude-opus-5-5", ON, &[]);
+    let rows = doctor_rows(&capped_reply, "env", "claude-opus-5-5", ON, &[], &[]);
     assert_eq!(rows[2].1, "compacts at 70,000 (config); reserve 40,000");
     assert!(
         !rows
@@ -52,7 +53,7 @@ fn the_flag_point_shows_in_doctor_and_warns_below_the_floor() {
     let flags = crate::settings::flag_layer(Vec::new(), &["compact_at=10000".to_owned()]).unwrap();
     let loaded =
         load_text(Some("[models.\"claude-opus-5-5\"]\ncompact_at = 600000\n")).with_flags(&flags);
-    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[]);
+    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[], &[]);
     assert_eq!(rows[2].1, "compacts at 10,000 (flag); reserve 150,000");
     let warnings: Vec<&String> = rows
         .iter()
@@ -75,12 +76,77 @@ fn the_flag_point_shows_in_doctor_and_warns_below_the_floor() {
             ..ON
         },
         &[],
+        &[],
     );
     assert!(
         five[0].contains("and ~$0.075 to write the head again"),
         "{five:?}"
     );
     assert!(start_warnings(&loaded, "env", "claude-opus-5-5", &[]).is_empty());
+
+    let two_accounts = load_text(Some(concat!(
+        "keep_warm = false\n",
+        "[endpoints.other]\nauth = \"api_key\"\nkey_env = \"OTHER_KEY\"\n",
+        "[endpoints.other.models.\"claude-opus-5-5\"]\ncompact_at = 11000\n",
+    )))
+    .with_flags(&flags);
+    let live = point_warnings(
+        &two_accounts,
+        "env",
+        "claude-opus-5-5",
+        Run {
+            auto_compact: false,
+            cache_ttl: CacheTtl::FiveMinutes,
+            chat_ttl: Some(CacheTtl::OneHour),
+            ..ON
+        },
+        &[],
+        &[("other".to_owned(), Anthropic)],
+    );
+    assert!(
+        matches!(live.as_slice(), [start, other] if start.contains("~$0.12 to write") && other.contains("~$0.075 to write")),
+        "{live:?}"
+    );
+}
+
+#[test]
+fn doctor_prices_a_low_point_at_its_own_account_even_without_a_key() {
+    use wisp_core::endpoints::{EndpointBook, Keychain, Variables};
+    use wisp_core::secrets::NoSecrets;
+
+    let text = concat!(
+        "keep_warm = true\ncache_ttl = \"5m\"\ncompact_at = 10000\n",
+        "[endpoints.claude]\nauth = \"api_key\"\nkey_env = \"CLAUDE_KEY\"\nurl = \"http://127.0.0.1:9\"\n",
+        "[endpoints.gpt]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_env = \"NO_KEY\"\n",
+        "[endpoints.gpt.models.custom-model]\ncontext_window = 200000\ncompact_at = 10000\n",
+        "price_input = 4\nprice_output = 16\nprice_cache_read = 0.4\n",
+    );
+    let config = ConfigFile::parse(Path::new(CONFIG_FILE), PathShown::Default, text).unwrap();
+    let env = |name: &str| (name == "CLAUDE_KEY").then(|| "claude-CANARY".to_owned());
+    let keychain = Keychain::Absent(Variables::new(&env, None, false));
+    let book = EndpointBook::resolve(Some(&config), &NoSecrets, &keychain, None).unwrap();
+    let rows = doctor_rows(
+        &load_text(Some(text)),
+        book.start.as_str(),
+        "claude-opus-5-5",
+        Run {
+            cache_ttl: CacheTtl::FiveMinutes,
+            ..ON
+        },
+        &[],
+        &crate::start::search_endpoints(&book.entries),
+    );
+    let warnings: Vec<_> = rows
+        .iter()
+        .filter(|(key, value)| *key == "warning" && value.starts_with("compact_at"))
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert!(
+        matches!(warnings.as_slice(), [gpt, claude]
+        if gpt.ends_with("~$0.06 to write the head again, at custom-model's prices.")
+        && claude.ends_with("~$0.12 to write the head again, at claude-opus-5-5's prices.")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -108,7 +174,7 @@ fn a_limit_above_the_documented_window_warns_at_start_and_in_doctor() {
         ),
         "{warnings:?}"
     );
-    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[]);
+    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[], &[]);
     assert_eq!(rows[1].1, "2M (config; documented 1M)");
     assert!(rows.iter().any(|(key, _)| *key == "warning"), "{rows:?}");
     let text = doctor_text(&rows);
@@ -119,7 +185,7 @@ fn a_limit_above_the_documented_window_warns_at_start_and_in_doctor() {
 fn a_model_with_no_shipped_row_takes_any_limit_quietly() {
     let loaded = load_text(Some("[models.\"my-model\"]\ncontext_window = 120000\n"));
     assert!(start_warnings(&loaded, "env", "my-model", &[]).is_empty());
-    let rows = doctor_rows(&loaded, "env", "my-model", ON, &[]);
+    let rows = doctor_rows(&loaded, "env", "my-model", ON, &[], &[]);
     assert_eq!(rows[1].1, "120k (config)");
 }
 
@@ -136,7 +202,7 @@ fn a_limit_below_the_floor_is_refused_at_its_row() {
     );
     let accepted = load_text(Some("[models.\"my-model\"]\ncontext_window = 104000\n"));
     assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
-    let rows = doctor_rows(&accepted, "env", "my-model", ON, &[]);
+    let rows = doctor_rows(&accepted, "env", "my-model", ON, &[], &[]);
     assert!(rows[2].1.starts_with("compacts at 40,000"), "{rows:?}");
 }
 
@@ -145,13 +211,13 @@ fn the_endpoint_table_beats_the_model_table() {
     let text = "[models.\"claude-opus-5-5\"]\ncontext_window = 400000\n\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"K\"\n\n[endpoints.gw.models.\"claude-opus-5-5\"]\ncontext_window = 300000\ncompact_at = \"60%\"\n";
     let loaded = load_text(Some(text));
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
-    let rows = doctor_rows(&loaded, "gw", "claude-opus-5-5", ON, &[]);
+    let rows = doctor_rows(&loaded, "gw", "claude-opus-5-5", ON, &[], &[]);
     assert_eq!(rows[1].1, "300k (account; documented 1M)");
     assert!(
         rows[2].1.starts_with("compacts at 180,000 (account)"),
         "{rows:?}"
     );
-    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[]);
+    let rows = doctor_rows(&loaded, "env", "claude-opus-5-5", ON, &[], &[]);
     assert_eq!(rows[1].1, "400k (config; documented 1M)");
 }
 
@@ -341,7 +407,7 @@ fn a_left_out_search_shows_no_form() {
 
 fn background_lines(text: &str, run: Run) -> Vec<String> {
     let loaded = load_text(Some(text));
-    point_warnings(&loaded, "env", "claude-opus-5-5", run, &[])
+    point_warnings(&loaded, "env", "claude-opus-5-5", run, &[], &[])
         .into_iter()
         .filter(|w| w.starts_with("background compaction"))
         .collect()
@@ -388,7 +454,7 @@ fn flagged_background_lines(text: &str, sets: &[&str]) -> Vec<String> {
     let sets: Vec<String> = sets.iter().map(|s| (*s).to_owned()).collect();
     let flags = crate::settings::flag_layer(Vec::new(), &sets).unwrap();
     let loaded = load_text(Some(text)).with_flags(&flags);
-    point_warnings(&loaded, "env", "claude-opus-5-5", ON, &[])
+    point_warnings(&loaded, "env", "claude-opus-5-5", ON, &[], &[])
         .into_iter()
         .filter(|w| w.starts_with("background compaction"))
         .collect()

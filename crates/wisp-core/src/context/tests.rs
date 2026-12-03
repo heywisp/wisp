@@ -595,14 +595,17 @@ fn a_point_below_the_floor_warns_with_the_price_of_a_compaction_each_turn() {
     );
 }
 
+const HEAD: fn(&str, &str) -> (CacheTtl, ProviderKind) =
+    |_, _| (CacheTtl::OneHour, ProviderKind::IMPLICIT);
+const REPLY: fn(&str, &str) -> u32 = |_, _| 64_000;
+
 #[test]
 fn a_low_point_from_the_flag_or_a_table_is_named_with_its_price() {
     let text = "[models.\"claude-opus-5-5\"]\ncompact_at = 30000\n\n[models.\"my-model\"]\ncompact_at = \"2%\"\n\n[endpoints.gw.models.\"claude-sonnet-5-5\"]\ncompact_at = 20000\n";
     let config = ConfigModels::parse(text).unwrap();
     let shipped = crate::models::ModelTable::shipped().unwrap();
     let models = ModelSettings::new(shipped, config);
-    let ttl = CacheTtl::OneHour;
-    let warnings = models.low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &none, &none);
+    let warnings = models.low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &none, &none);
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
         warnings[0].starts_with("compact_at 30000 is below 40,000:")
@@ -618,7 +621,7 @@ fn a_low_point_from_the_flag_or_a_table_is_named_with_its_price() {
         "{warnings:?}"
     );
     let flagged = models.with_flags(&[place_flag("compact_at", "10000")]);
-    let warnings = flagged.low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &none, &none);
+    let warnings = flagged.low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &none, &none);
     assert_eq!(warnings.len(), 3, "{warnings:?}");
     assert_eq!(
         warnings[0],
@@ -628,8 +631,7 @@ fn a_low_point_from_the_flag_or_a_table_is_named_with_its_price() {
         crate::models::ModelTable::shipped().unwrap(),
         ConfigModels::parse("compact_at = 10000\n").unwrap(),
     );
-    let warnings =
-        everywhere.low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &none, &none);
+    let warnings = everywhere.low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &none, &none);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].starts_with("compact_at 10000 is below 40,000:"),
@@ -638,7 +640,7 @@ fn a_low_point_from_the_flag_or_a_table_is_named_with_its_price() {
     let quiet = ModelSettings::shipped_only().with_flags(&[place_flag("compact_at", "40000")]);
     assert!(
         quiet
-            .low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &none, &none)
+            .low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &none, &none)
             .is_empty()
     );
 }
@@ -878,13 +880,12 @@ fn a_subscriptions_list_row_gives_the_window_search_and_points_of_its_own_accoun
     let off = ListedRow::of(Some(&silent), wire, Billing::ChatGptPlan, "gpt-6.1-sol").unwrap();
     assert!(search(Some(&off)).versions.is_empty());
     let lookup = |account: &str, model: &str| (account == "chatgpt").then(|| row(model)).flatten();
-    let ttl = CacheTtl::OneHour;
     assert!(
         config
-            .low_points("env", sol_id, &|_, _| 64_000, ttl, &none, &none)
+            .low_points("env", sol_id, &REPLY, &HEAD, &none, &none)
             .is_empty()
     );
-    let warned = config.low_points("env", sol_id, &|_, _| 64_000, ttl, &none, &lookup);
+    let warned = config.low_points("env", sol_id, &REPLY, &HEAD, &none, &lookup);
     assert!(
         warned[0].starts_with("compact_at 10% is below 40,000"),
         "{warned:?}"
@@ -946,14 +947,7 @@ fn per_place_flags_beat_the_tables_for_one_run_and_the_session_beats_them() {
 fn a_per_place_flag_point_below_the_floor_is_warned_about_like_a_saved_one() {
     let flagged = ModelSettings::shipped_only()
         .with_flags(&[place_flag("models.\"claude-opus-5-5\".compact_at", "10000")]);
-    let warnings = flagged.low_points(
-        "env",
-        "claude-opus-5-5",
-        &|_, _| 64_000,
-        CacheTtl::OneHour,
-        &none,
-        &none,
-    );
+    let warnings = flagged.low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &none, &none);
     assert!(
         warnings
             .iter()
@@ -1031,14 +1025,13 @@ fn the_background_warning_uses_a_flagged_window_over_the_saved_one() {
         ConfigModels::parse(text).unwrap(),
     );
     let band = |_: &str, _: &str| Some(BACKGROUND_TOKENS);
-    let ttl = CacheTtl::OneHour;
-    let saved = models.low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &band, &none);
+    let saved = models.low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &band, &none);
     let flagged = models
         .with_flags(&[place_flag(
             "models.\"claude-opus-5-5\".context_window",
             "120000",
         )])
-        .low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &band, &none);
+        .low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &band, &none);
     assert!(saved.is_empty(), "{saved:?}");
     let narrow = ModelSettings::new(
         crate::models::ModelTable::shipped().unwrap(),
@@ -1046,7 +1039,7 @@ fn the_background_warning_uses_a_flagged_window_over_the_saved_one() {
     );
     assert!(
         !narrow
-            .low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &band, &none)
+            .low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &band, &none)
             .is_empty()
     );
     let widened = narrow
@@ -1054,7 +1047,7 @@ fn the_background_warning_uses_a_flagged_window_over_the_saved_one() {
             "models.\"claude-opus-5-5\".context_window",
             "300000",
         )])
-        .low_points("env", "claude-opus-5-5", &|_, _| 64_000, ttl, &band, &none);
+        .low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &band, &none);
     assert!(widened.is_empty(), "{widened:?}");
     assert!(
         flagged

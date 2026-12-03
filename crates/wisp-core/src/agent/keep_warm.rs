@@ -155,7 +155,7 @@ impl Agent {
         self.held_cache_ttl(self.cache_ttl_setting())
     }
 
-    pub(super) fn next_cache_ttl_in_use(&self) -> CacheTtl {
+    pub fn next_cache_ttl_in_use(&self) -> CacheTtl {
         self.held_cache_ttl(
             self.next_cache_ttl()
                 .unwrap_or_else(|| self.cache_ttl_setting()),

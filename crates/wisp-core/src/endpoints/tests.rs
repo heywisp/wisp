@@ -1159,6 +1159,10 @@ fn provider_kinds_dispatch_through_one_table() {
     );
     assert_eq!(ProviderKind::parse("Anthropic"), None);
     assert_eq!(ProviderKind::default(), ProviderKind::Anthropic);
+    assert_eq!(
+        ProviderKind::ALL.map(ProviderKind::keeps_warm),
+        [true, false, false]
+    );
     for kind in ProviderKind::ALL {
         assert!(ProviderKind::accepted().contains(kind.as_str()));
         assert!(http_url(kind.default_url()).is_some());

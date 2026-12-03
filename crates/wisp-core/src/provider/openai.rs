@@ -784,6 +784,11 @@ impl Provider for OpenAiProvider {
     fn kind(&self) -> ProviderKind {
         ProviderKind::OpenAi
     }
+
+    fn keeps_warm(&self) -> bool {
+        self.kind().keeps_warm()
+    }
+
     fn capabilities(&self, model: &str) -> Option<ModelCapabilities> {
         let mut caps = listed_capabilities(self.list.get().as_deref(), model)?;
         caps.inline_tools = self.official && takes_additional_tools(model, self.subscription);

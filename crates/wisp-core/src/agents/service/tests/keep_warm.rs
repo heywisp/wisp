@@ -361,14 +361,14 @@ async fn a_cache_ttl_set_under_keep_warm_is_what_an_unmarked_resume_runs_at() {
         let setup = Setup {
             keep_warm_main: true,
             root_ttl: Some(setting),
+            prints: apply.then_some(Prints::Real),
             ..marked()
         };
-        let mut run = start(
-            "warm-main-set",
-            setup,
-            vec![("/", vec![done("hi"), done("again")])],
-        )
-        .await;
+        let mut replies = vec![done("hi"), done("again")];
+        if apply {
+            replies.push(done("warm"));
+        }
+        let mut run = start("warm-main-set", setup, vec![("/", replies)]).await;
         run.say("hello").await;
         run.root_ended().await;
         assert_eq!(main_ttl(&run), OneHour);
@@ -389,6 +389,32 @@ async fn a_cache_ttl_set_under_keep_warm_is_what_an_unmarked_resume_runs_at() {
         if apply {
             run.say("again").await;
             run.root_ended().await;
+            tokio::time::sleep(IDLE).await;
+            assert_eq!(refreshes(&run, "/"), 1);
+            let requests = run.requests("/");
+            let [_, turn, refresh] = requests.as_slice() else {
+                panic!("expected two turns and a refresh");
+            };
+            let marker = json!({"type": "ephemeral", "ttl": "1h"});
+            for body in [turn.body(), refresh.body()] {
+                assert_eq!(body["cache_control"], marker);
+                assert_eq!(body["system"][0]["cache_control"], marker);
+                assert!(
+                    body["tools"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .all(|tool| tool.get("cache_control").is_none())
+                );
+            }
+            assert_eq!(
+                prefix_bytes(&turn.request()).unwrap(),
+                prefix_bytes(&refresh.request()).unwrap()
+            );
+            let turn = wire_print(&turn.request()).unwrap();
+            let refresh = wire_print(&refresh.request()).unwrap();
+            assert!(!turn.messages.is_empty());
+            assert_eq!(refresh.messages, turn.messages);
         }
         assert_eq!(main_ttl(&run), OneHour);
         let old = run.quit().await;

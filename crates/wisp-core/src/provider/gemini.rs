@@ -789,6 +789,10 @@ impl Provider for GeminiProvider {
         ProviderKind::Gemini
     }
 
+    fn keeps_warm(&self) -> bool {
+        self.kind().keeps_warm()
+    }
+
     fn official(&self) -> bool {
         self.official
     }

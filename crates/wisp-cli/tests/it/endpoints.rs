@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use support::server::{Server, json, text_reply};
 use support::{
     WISP,
-    home::{CONFIG, CREDENTIALS, Home, KEYS_FILE, both, command_in, run},
+    home::{CONFIG, CREDENTIALS, Home, KEYS_FILE, both, command_in, out, run},
 };
 
 const MODEL: &str = "claude-sonnet-5-5";
@@ -315,6 +315,73 @@ fn doctor_maps_each_variable_to_its_host_without_secrets() {
         "{all}"
     );
     assert_no_canary("broken doctor", &all);
+}
+
+#[test]
+fn doctor_prices_the_selected_account_the_same_with_or_without_its_key() {
+    let home = Home::configured("doctor-account-prices");
+    for (default, flag, variable) in [
+        ("claude", true, false),
+        ("claude", false, true),
+        ("gpt", false, false),
+    ] {
+        home.write(
+            CONFIG,
+            &format!(concat!(
+                "default = \"{}\"\ncompact_at = 10000\nkeep_warm = true\ncache_ttl = \"5m\"\n",
+                "[endpoints.claude]\nauth = \"api_key\"\nkey_env = \"CLAUDE_KEY\"\nurl = \"http://127.0.0.1:9\"\n",
+                "[endpoints.gpt]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_env = \"GPT_KEY\"\nurl = \"http://127.0.0.1:9\"\n",
+                "[models.custom-model]\ncontext_window = 200000\ncompact_at = 11000\n",
+                "price_input = 4\nprice_output = 16\nprice_cache_read = 0.4\n",
+            ), default),
+        );
+        for ready in [true, false] {
+            let mut env = Vec::new();
+            if variable {
+                env.push(("WISP_ENDPOINT", "gpt"));
+            }
+            if ready {
+                env.push(("GPT_KEY", "openai-CANARY"));
+            }
+            let mut command = home.command_on("custom-model");
+            if flag {
+                command.args(["--account", "gpt"]);
+            }
+            let output = command
+                .arg("doctor")
+                .envs(env.iter().copied())
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let all = both(&output);
+            assert_eq!(all.contains("GPT_KEY is not set"), !ready, "{all}");
+            assert_eq!(
+                all.matches("~$0.06 to write the head again").count(),
+                2,
+                "default={default}, flag={flag}, variable={variable}, ready={ready}: {all}"
+            );
+            if !ready && !flag {
+                let output = command_in(&home.0, WISP)
+                    .arg("doctor")
+                    .envs(env)
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap();
+                let text = out(&output);
+                let model = wisp_core::endpoints::ProviderKind::OpenAi.default_model();
+                for section in ["\ncontext\n", "\nweb search\n"] {
+                    let first = text
+                        .split_once(section)
+                        .and_then(|(_, rows)| rows.lines().next());
+                    assert_eq!(
+                        first,
+                        Some(format!("  {:<18} {model}", "model").as_str()),
+                        "default={default}, variable={variable}, section={section:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

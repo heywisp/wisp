@@ -706,15 +706,18 @@ fn run_logged(home: &Home, port: u16, args: &[&str], line: &str) -> Output {
 fn the_low_point_warning_prices_the_head_at_the_lifetime_the_chat_runs_at() {
     let server = replying_server();
     let home = Home::new("compact-point-ttl");
-    for (resume, keep_warm, amount) in [
-        (false, "keep_warm=false", "~$0.075"),
-        (false, "keep_warm=true", "~$0.12"),
-        (true, "keep_warm=true", "~$0.12"),
-        (true, "keep_warm=false", "~$0.075"),
+    let mut mismatches = Vec::new();
+    for (resume, keep_warm, ttl, amount) in [
+        (false, "keep_warm=false", "5m", "~$0.075"),
+        (false, "keep_warm=true", "5m", "~$0.12"),
+        (true, "keep_warm=true", "5m", "~$0.12"),
+        (true, "keep_warm=false", "5m", "~$0.075"),
+        (true, "keep_warm=false", "1h", "~$0.12"),
+        (true, "keep_warm=false", "5m", "~$0.075"),
     ] {
         let mut args = vec![
             "--cache-ttl",
-            "5m",
+            ttl,
             "--compact-at",
             "10000",
             "--no-auto-compact",
@@ -725,11 +728,11 @@ fn the_low_point_warning_prices_the_head_at_the_lifetime_the_chat_runs_at() {
             args.push("--resume");
         }
         let stderr = err(&run_logged(&home, server.port, &args, "hello"));
-        assert!(
-            stderr.contains(&format!("{amount} to write the head again")),
-            "resume={resume}, {keep_warm}: {stderr}"
-        );
+        if !stderr.contains(&format!("{amount} to write the head again")) {
+            mismatches.push(format!("resume={resume}, {keep_warm}, ttl={ttl}: {stderr}"));
+        }
     }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
 #[test]

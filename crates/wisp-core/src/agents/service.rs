@@ -59,12 +59,6 @@ pub struct TreeSetup {
     pub unusable: Vec<wisp_protocol::subscription_auth::Unusable>,
 }
 
-impl TreeSetup {
-    pub fn start_cache_ttl(&self, keeps_warm: bool, setting: CacheTtl) -> CacheTtl {
-        warm_ttl(warm_mark(self.keep_warm_main, keeps_warm), setting)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub session_id: String,
