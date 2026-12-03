@@ -12,11 +12,12 @@ use wisp_protocol::{
 };
 
 use super::choice::Continuation;
-use super::{Agent, emit};
+use super::{Agent, Durability, emit};
 use crate::endpoints::{EndpointName, unknown_endpoint};
 use crate::provider::{
     Feature, FeatureUse, Features, Provider, Request, UNRENDERED, pair_features,
 };
+use crate::session::SessionLog;
 use crate::settings::host::StartLayers;
 use crate::settings::{Current, Given, Layer, Layers, resolve_one};
 
@@ -1100,6 +1101,78 @@ impl Agent {
         Some((change, logged))
     }
 
+    pub(super) fn record_resume_flags(
+        &mut self,
+        writer: Option<&mut SessionLog>,
+    ) -> (bool, Option<String>) {
+        if self.settings.kernel.resume_flags.is_empty() {
+            return (true, None);
+        }
+        let layers = self.layers();
+        let current = self.current_at(&Place::Global);
+        let changes: Vec<_> = self
+            .settings
+            .kernel
+            .resume_flags
+            .iter()
+            .filter(|(name, value)| self.applied_value(name).as_ref() == Some(value))
+            .filter_map(|(name, value)| {
+                Self::restated_change(
+                    name,
+                    value.clone(),
+                    Some(CacheEffect::Kept),
+                    Some(Layer::Flag),
+                    &layers,
+                    &current,
+                )
+                .map(|(_, logged)| logged)
+            })
+            .collect();
+        let result = if changes.is_empty() {
+            (true, None)
+        } else {
+            let record = self.settings_record(
+                &self.session_pair(),
+                CacheEffect::Kept,
+                Vec::new(),
+                changes,
+                None,
+            );
+            self.record_logged_sync(writer, record, Durability::Sync)
+        };
+        if result.0 {
+            self.settings.kernel.resume_flags.clear();
+        }
+        result
+    }
+
+    pub(super) fn settings_record(
+        &mut self,
+        target: &Pending,
+        cache: CacheEffect,
+        account_bound: Vec<String>,
+        changes: Vec<LoggedChange>,
+        withdrawn: Option<Withdrawal>,
+    ) -> LogEvent {
+        let endpoint = self.connection_name(target.endpoint).to_owned();
+        let (tools, tools_sha256) = self.tools_to_log(&endpoint, &target.model);
+        let context = self.connections.get(target.endpoint).map(|c| &c.context);
+        LogEvent::SettingsChanged {
+            model: target.model.clone(),
+            effort: target.effort,
+            cache,
+            endpoint_name: Some(endpoint),
+            provider: Some(self.provider_at(target.endpoint).kind().as_str().to_owned()),
+            endpoint: context.map(|c| c.endpoint.clone()),
+            credential_source: context.map(|c| c.credential_source.clone()),
+            account_bound,
+            tools,
+            tools_sha256,
+            changes,
+            withdrawn,
+        }
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "one record and its event share every field"
@@ -1116,22 +1189,13 @@ impl Agent {
     ) {
         let (withdrawn, restored) = withdrawal.unzip();
         let endpoint = self.connection_name(target.endpoint).to_owned();
-        let (tools, tools_sha256) = self.tools_to_log(&endpoint, &target.model);
-        let context = self.connections.get(target.endpoint).map(|c| &c.context);
-        let record = LogEvent::SettingsChanged {
-            model: target.model.clone(),
-            effort: target.effort,
-            cache: cache.clone(),
-            endpoint_name: Some(endpoint.clone()),
-            provider: Some(self.provider_at(target.endpoint).kind().as_str().to_owned()),
-            endpoint: context.map(|c| c.endpoint.clone()),
-            credential_source: context.map(|c| c.credential_source.clone()),
-            account_bound: account_bound.clone(),
-            tools,
-            tools_sha256,
-            changes: logged,
-            withdrawn: withdrawn.clone(),
-        };
+        let record = self.settings_record(
+            &target,
+            cache.clone(),
+            account_bound.clone(),
+            logged,
+            withdrawn.clone(),
+        );
         self.log(events, record).await;
         self.refresh_plan_usage_for(&endpoint, &target.model);
         emit(

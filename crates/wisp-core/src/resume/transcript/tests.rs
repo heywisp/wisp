@@ -1189,6 +1189,34 @@ fn a_record_of_only_client_owned_changes_draws_no_settings_note_on_resume() {
 }
 
 #[test]
+fn flag_restatements_leave_a_pending_rebuild_note_unchanged() {
+    let rebuild = logged(
+        json!({"type": "settings_changed", "model": "claude-sonnet-5",
+        "effort": "high", "cache": {"type": "rebuilt", "reason": "endpoint_switch"},
+        "endpoint_name": "direct"}),
+    );
+    let restatement = settings_record(json!([
+        {"target": {"name": "time"}, "value": {"kind": "text", "text": "utc"},
+            "layer": "flag", "when": "next_turn"},
+        {"target": {"name": "context.context_note"}, "value": {"kind": "bool", "text": "off"},
+            "layer": "flag", "when": "next_turn"},
+    ]));
+    assert_eq!(settings_shown(vec![restatement.clone()]), 0);
+    let mut events = opening(1, "tui-1", "first");
+    events.push(rebuild);
+    let mut with_restatement = events.clone();
+    with_restatement.push(restatement);
+    let second = opening(2, "tui-2", "second");
+    events.extend(second.clone());
+    with_restatement.extend(second);
+    let toolbox = Toolbox::default();
+    assert_eq!(
+        transcript(&records(with_restatement), &toolbox, None),
+        transcript(&records(events), &toolbox, None)
+    );
+}
+
+#[test]
 fn a_record_with_no_changes_or_a_kernel_change_still_draws_its_note_on_resume() {
     let bare = logged(
         json!({"type": "settings_changed", "model": "claude-sonnet-5",

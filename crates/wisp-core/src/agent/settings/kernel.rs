@@ -23,6 +23,7 @@ pub(in crate::agent) struct KernelSettings {
     pub(in crate::agent) options: RequestOptions,
     pub(in crate::agent) cache_ttl_setting: Option<CacheTtl>,
     later: Later,
+    pub(super) resume_flags: Vec<(&'static str, SettingValue)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -343,6 +344,12 @@ impl Agent {
         }
         self.tool_switches.own.clone_from(&logged.own_off);
         self.begin_kernel_turn();
+        let (flags, _) = self.changed_resume_options(logged);
+        self.settings.kernel.resume_flags = flags
+            .values()
+            .into_iter()
+            .filter(|(name, _)| self.applied_value(name).is_some())
+            .collect();
         let later = self.with_flags(logged.later.clone());
         self.settings.kernel.later.options = later.beyond(&self.now_options());
         let source = logged
@@ -355,7 +362,16 @@ impl Agent {
         self.settings.kernel.later.instructions_source = self.source_change(source);
     }
 
-    pub(in crate::agent) fn with_flags(&self, mut options: LaterOptions) -> LaterOptions {
+    pub(in crate::agent) fn changed_resume_options(
+        &self,
+        logged: &LoggedSession,
+    ) -> (LaterOptions, LaterOptions) {
+        let plain = logged.later.clone().or(self.now_options());
+        let changed = self.with_flags(LaterOptions::default()).beyond(&plain);
+        (changed, plain)
+    }
+
+    fn with_flags(&self, mut options: LaterOptions) -> LaterOptions {
         for flag in self.explicit_flags() {
             if let Target::Name(spec) = &flag.target {
                 options.set(spec.name, Some(&flag.value));

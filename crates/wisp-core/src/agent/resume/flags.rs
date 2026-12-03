@@ -186,8 +186,7 @@ impl Agent {
                 class: block_class,
             });
         }
-        let plain = logged.later.clone().or(self.now_options());
-        let flags = self.with_flags(LaterOptions::default());
+        let (flags, plain) = self.changed_resume_options(logged);
         let last_ttl = self.last.as_ref().and_then(|l| l.ttl);
         let ttl_moves = flags
             .cache_ttl
@@ -199,7 +198,7 @@ impl Agent {
         let ttl_held = flags
             .cache_ttl
             .is_some_and(|flag| self.held_cache_ttl(flag) != flag);
-        let values = flags.beyond(&plain).values();
+        let values = flags.values();
         for (name, label) in LABELS {
             if let Some((_, value)) = values.iter().find(|(option, _)| *option == name) {
                 let setting = format!("{label} {}", value.text());

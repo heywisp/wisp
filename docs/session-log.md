@@ -1107,18 +1107,22 @@ post-cut events or change the stored conversation.
 - **Flags on resume.** Only the resume command's own flags and `--set`
   values count (a `--set` form behaves exactly as its flag); config,
   environment and saved defaults never override the session. `--model`,
-  `--effort`, `--cache-ttl`, `--debug-cache`, `--no-fallback`, `--time` and
-  `--context-note` become pending changes for the next ordinary turn, in
-  place of any logged pending change for the same setting; `--endpoint`
-  starts the run on that endpoint; `--instructions` replaces the project
-  block (below). A flag equal to the value the next turn would use anyway (a
-  logged pending value, else the session's) changes nothing: the requests
-  are the bytes a plain resume sends and the notice doesn't name it. A flag
-  that differs is named in the notice, so replacing a logged pending change
-  is never silent. When the resume rebuilds the cache, one sentence names
-  every cause, the flags that rebuild (a model or endpoint switch, effort on
-  a pair without per-message markers, the project instructions) and a tools
-  or prompt change, with one price for the next turn's model and cache TTL:
+  `--effort`, `--cache-ttl`, `--debug-cache`, `--no-fallback`, `--time`,
+  `--context-note` and `--no-auto-compact` become pending changes for the next
+  ordinary turn, in place of any logged pending change for the same setting;
+  `--endpoint` starts the run on that endpoint; `--instructions` replaces the
+  project block (below). When an ordinary turn applies a `--time`,
+  `--context-note` or `--no-auto-compact` flag that changed the value, the log
+  restates that value by name, so a later resume without the flag keeps it.
+  A flag no ordinary turn applied isn't kept. A flag equal to the value the
+  next turn would use anyway (a logged pending value, else the session's)
+  changes nothing: the requests are the bytes a plain resume sends and the
+  notice doesn't name it. A flag that differs is named in the notice, except
+  for `--no-auto-compact`. When the resume rebuilds the cache, one sentence
+  names every cause, the flags that rebuild (a model or endpoint switch,
+  effort on a pair without per-message markers, the project instructions)
+  and a tools or prompt change, with one price for the next turn's model and
+  cache TTL:
   "Your flags change the model to claude-sonnet-5-5 and the project
   instructions: the cache is rebuilt (~$0.41) and the model's earlier
   reasoning is dropped." When an image the session sent is no longer
