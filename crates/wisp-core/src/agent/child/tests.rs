@@ -1,9 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{NO_USER, SESSION_ACCOUNTS, SESSION_ONLY, SESSION_SETTINGS};
+use super::{NEVER_ASKS_USER, SESSION_ACCOUNTS, SESSION_ONLY, SESSION_SETTINGS};
 use crate::test_guard::ticked;
 
-const REASONS: [&str; 4] = [SESSION_SETTINGS, SESSION_ACCOUNTS, SESSION_ONLY, NO_USER];
+const REASONS: [&str; 4] = [
+    SESSION_SETTINGS,
+    SESSION_ACCOUNTS,
+    SESSION_ONLY,
+    NEVER_ASKS_USER,
+];
 
 type Groups = BTreeMap<Option<&'static str>, BTreeSet<&'static str>>;
 
@@ -38,7 +43,7 @@ fn routed_by_code() -> Groups {
                 "None" => None,
                 "Some(SESSION_ACCOUNTS)" => Some(SESSION_ACCOUNTS),
                 "Some(SESSION_ONLY)" => Some(SESSION_ONLY),
-                "Some(NO_USER)" => Some(NO_USER),
+                "Some(NEVER_ASKS_USER)" => Some(NEVER_ASKS_USER),
                 other => panic!("route_refusal has an unread arm result: {other}"),
             };
             groups

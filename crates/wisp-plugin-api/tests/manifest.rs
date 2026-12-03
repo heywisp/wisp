@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, RawString, Table, Value};
 use wisp_plugin_api::manifest::{
-    AGENT_POINTS, ArgValues, BUNDLED_IDS, Busy, Capability, Manifest, OnFailure, Origin, Platform,
-    PointKind, Problem, RowDefault, RowKind, SettingRow, Switch, Threshold,
+    AGENT_POINTS, ArgValues, BUNDLED_IDS, Busy, Capability, DATA_BLOCK, Manifest, NO_USER,
+    OnFailure, Origin, Platform, PointKind, Problem, RowDefault, RowKind, SettingRow, Switch,
+    Threshold,
 };
 
 mod support;
@@ -348,7 +349,7 @@ fn ids_follow_the_grammar() {
 }
 
 #[test]
-fn reserved_ids_are_refused() {
+fn reserved_names_are_refused() {
     for id in ["core", "wisp"] {
         let text = minimal("").replace("\"acme\"", &format!("\"{id}\""));
         assert_eq!(message(&text), format!("id `{id}` is reserved"));
@@ -364,6 +365,17 @@ fn reserved_ids_are_refused() {
             format!("id `{id}` is reserved for a bundled plugin")
         );
         assert!(Manifest::parse(&text, Origin::Bundled).is_ok(), "{id}");
+    }
+    for capability in [DATA_BLOCK, NO_USER] {
+        let text = minimal(&format!(
+            "[[tools]]\nname = \"t\"\nprovides = [\"shell\", \"{capability}\"]\n"
+        ));
+        for origin in [Origin::Bundled, Origin::External] {
+            assert_eq!(
+                Manifest::parse(&text, origin).unwrap_err().message,
+                format!("tool `t` provides `{capability}`, which is reserved for the kernel")
+            );
+        }
     }
 }
 
