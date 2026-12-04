@@ -151,7 +151,7 @@ fn ownership_warnings(
 
 fn credentials_row(sources: &Sources, config: &ConfigFile, home: Option<&str>) -> Option<String> {
     let store = FileStore::beside(&config.path, config.shown);
-    if !store.exists() && !config.stores(StoreKind::File) {
+    if !config.stores(StoreKind::File) && !store.exists() {
         return None;
     }
     let shown = match config.shown {
@@ -318,6 +318,9 @@ pub(crate) fn doctor(
         if let Some(line) = &environment {
             text.push_str(&row("environment", line));
         }
+        for notice in sources.refused_notices() {
+            text.push_str(&row("warning", &notice));
+        }
         return Report { text, broken };
     };
     if let Some(config) = config
@@ -450,6 +453,12 @@ pub(crate) fn doctor(
             }
         }
         warnings.extend(wisp_core::endpoints::shadowed(&entries).map(str::to_owned));
+        warnings.extend(
+            config
+                .refused
+                .iter()
+                .map(wisp_core::endpoints::refused_notice),
+        );
         if sources.only.is_none()
             && let Some(default) = &config.default
             && !matches!(
@@ -552,6 +561,13 @@ pub(crate) fn check_targets(
             .map(|asked| match EndpointName::parse(asked) {
                 Some(name) => match entries.get(&name) {
                     Some(entry) => (name.to_string(), target(entry)),
+                    None if config.as_ref().is_some_and(|c| c.is_refused(&name)) => (
+                        name.to_string(),
+                        Target::Skip {
+                            why: wisp_core::endpoints::ANTIGRAVITY_DIRECT_OFF.to_owned(),
+                            fatal: true,
+                        },
+                    ),
                     None => (
                         name.to_string(),
                         Target::Skip {

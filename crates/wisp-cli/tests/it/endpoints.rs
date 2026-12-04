@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use support::server::{Server, json, text_reply};
 use support::{
     WISP,
-    home::{CONFIG, CREDENTIALS, Home, KEYS_FILE, both, command_in, out, run},
+    home::{CONFIG, CREDENTIALS, Home, KEYS_FILE, SESSIONS, both, command_in, out, run},
 };
 
 const MODEL: &str = "claude-sonnet-5-5";
@@ -1186,26 +1186,9 @@ fn a_typed_model_starts_by_its_catalog_id_on_an_account_that_offers_it() {
 
 #[test]
 fn an_off_subscriptions_start_and_resume_name_it_without_offering_a_sign_in() {
+    use wisp_protocol::log::LOG_SCHEMA_VERSION;
     use wisp_render::chrome::account::SaidWords;
-    let model = wisp_core::provider::gemini::default_model();
-    let ag = Server::start(move |request| {
-        if request.head.contains("fetchAvailableModels") {
-            json(
-                "200 OK",
-                &serde_json::json!({"models": {(model): {}}}).to_string(),
-            )
-        } else {
-            json(
-                "200 OK",
-                &super::gemini::sse_chunk(
-                    model,
-                    vec![serde_json::json!({"text": "Initial."})],
-                    Some("STOP"),
-                ),
-            )
-            .replacen("application/json", "text/event-stream", 1)
-        }
-    });
+
     let other = serve();
     let home = Home::configured("provider-off-start-and-resume");
     let configured = |default: &str, off: bool, another: bool| {
@@ -1217,35 +1200,77 @@ fn an_off_subscriptions_start_and_resume_name_it_without_offering_a_sign_in() {
         } else {
             String::new()
         };
-        home.write(CONFIG, &format!("store_id = \"0123456789abcdef\"\ndefault = \"{default}\"\n[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\nurl = \"http://127.0.0.1:{}\"\n{extra}[plugins.gemini]\nenabled = {}\n", ag.port, !off));
+        home.write(
+            CONFIG,
+            &format!(
+                "store_id = \"0123456789abcdef\"\ndefault = \"{default}\"\n[endpoints.chatgpt]\nprovider = \"openai\"\nauth = \"chatgpt_subscription\"\nkey_store = \"file\"\n{extra}[plugins.openai]\nenabled = {}\n",
+                !off
+            ),
+        );
     };
-    configured("antigravity", false, true);
-    let (profile, _) = home.antigravity(Some("CANARY_PROJECT"));
+    configured("chatgpt", false, true);
+    let config_path = home.file(CONFIG);
+    wisp_core::oauth::prepare(&config_path).unwrap();
+    let handle = "oauth:11111111111111111111111111111111";
+    let credentials = serde_json::json!({
+        "version": 1,
+        "stores": {"0123456789abcdef": {"chatgpt": {"key": handle}}}
+    })
+    .to_string();
+    wisp_core::secrets::write_atomic(&home.file(CREDENTIALS), credentials.as_bytes(), 0o600)
+        .unwrap();
+    let profile = wisp_core::oauth::profile_path(&config_path, handle).unwrap();
+    let tokens = serde_json::json!({
+        "version": 1,
+        "kind": "chat_gpt",
+        "access_token": "CANARY_chatgpt_fixture",
+        "refresh_token": "CANARY_chatgpt_refresh",
+        "expires_at": 4_102_444_800_u64,
+        "generation": 1
+    })
+    .to_string();
+    wisp_core::secrets::write_atomic(&profile, tokens.as_bytes(), 0o600).unwrap();
     let before = wisp_core::oauth::status(
         &profile,
-        wisp_core::provider::credential::SubscriptionKind::Antigravity,
+        wisp_core::provider::credential::SubscriptionKind::ChatGpt,
     )
     .unwrap();
-    let initial = chat(home.command_on(model).env("WISP_DIRECT_KEY", DIRECT_KEY));
-    assert!(initial.status.success(), "{}", both(&initial));
+    let sessions = home.dir(SESSIONS);
+    let id = "01a167d6-0000-7000-8000-000000000000";
+    let start = serde_json::json!({
+        "schema_version": LOG_SCHEMA_VERSION,
+        "seq": 0,
+        "at": "2026-10-25T10:00:00Z",
+        "type": "session_started",
+        "session_id": id,
+        "wisp_version": "0.1.0",
+        "model": "gpt-6.1-sol",
+        "effort": "medium",
+        "cache_ttl": "one_hour",
+        "endpoint": "https://chatgpt.com",
+        "credential_source": {"mode": {"billing": "chat_gpt_plan", "source": "credential_file"}},
+        "endpoint_name": "chatgpt",
+        "cwd": home.0.to_str().unwrap()
+    });
+    std::fs::write(sessions.join(format!("{id}.jsonl")), format!("{start}\n")).unwrap();
     configured("direct", true, true);
     let resumed = chat(
         home.command()
-            .arg("--resume")
+            .args(["--resume", id])
             .env("WISP_DIRECT_KEY", DIRECT_KEY),
     );
     assert!(!resumed.status.success(), "{}", both(&resumed));
     assert!(
-        both(&resumed).contains("antigravity, which can't be used now (gemini is off)"),
+        both(&resumed).contains("chatgpt, which can't be used now (openai is off)"),
         "{}",
         both(&resumed)
     );
-    configured("antigravity", true, true);
+    configured("chatgpt", true, true);
     let started = chat(home.command().env("WISP_DIRECT_KEY", DIRECT_KEY));
     assert!(!started.status.success(), "{}", both(&started));
     assert!(
         both(&started)
-            .contains("antigravity, where new chats start, can't be used now (gemini is off)"),
+            .contains("chatgpt, where new chats start, can't be used now (openai is off)"),
         "{}",
         both(&started)
     );
@@ -1265,19 +1290,25 @@ fn an_off_subscriptions_start_and_resume_name_it_without_offering_a_sign_in() {
     let (left, ..) = wisp_start::resume::start_left(&sources, true).unwrap();
     assert_eq!(
         left.lead(&|_| None).plain(),
-        "antigravity can't be used now (gemini is off)."
+        "chatgpt can't be used now (openai is off)."
     );
-    configured("g1", true, true);
-    home.write(CONFIG, &(home.read(CONFIG) + &format!("\n[endpoints.g1]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"GEMINI_UNUSED\"\nurl = \"http://127.0.0.1:{}\"\n", ag.port)));
+    configured("o1", true, true);
+    let mut text = home.read(CONFIG);
+    text.push_str(
+        "\n[endpoints.o1]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_env = \"OPENAI_UNUSED\"\nurl = \"http://127.0.0.1:9\"\n",
+    );
+    home.write(CONFIG, &text);
     let automatic = chat(
         home.command()
             .env("WISP_DIRECT_KEY", DIRECT_KEY)
-            .env("GEMINI_UNUSED", "CANARY_GEMINI_OFF_START"),
+            .env("OPENAI_UNUSED", "CANARY_OPENAI_OFF_START"),
     );
     assert!(automatic.status.success(), "{}", both(&automatic));
-    assert!(both(&automatic).contains("g1, where new chats start, can't be used now (gemini is off); this chat starts on direct."), "{}", both(&automatic));
-    configured("antigravity", true, false);
-    for args in [vec![], vec!["--resume"], vec!["--account", "antigravity"]] {
+    let line =
+        "o1, where new chats start, can't be used now (openai is off); this chat starts on direct.";
+    assert!(both(&automatic).contains(line), "{}", both(&automatic));
+    configured("chatgpt", true, false);
+    for args in [vec![], vec!["--resume", id], vec!["--account", "chatgpt"]] {
         let output = home
             .command()
             .args(&args)
@@ -1287,11 +1318,11 @@ fn an_off_subscriptions_start_and_resume_name_it_without_offering_a_sign_in() {
         let shown = both(&output);
         assert!(!output.status.success(), "{shown}");
         assert!(
-            shown.contains("account \"antigravity\" is unavailable: gemini is off"),
+            shown.contains("account \"chatgpt\" is unavailable: openai is off"),
             "{shown}"
         );
         assert_eq!(
-            shown.contains("wisp plugin enable gemini"),
+            shown.contains("wisp plugin enable openai"),
             !args.contains(&"--account"),
             "{shown}"
         );
@@ -1300,7 +1331,7 @@ fn an_off_subscriptions_start_and_resume_name_it_without_offering_a_sign_in() {
     assert_eq!(
         wisp_core::oauth::status(
             &profile,
-            wisp_core::provider::credential::SubscriptionKind::Antigravity
+            wisp_core::provider::credential::SubscriptionKind::ChatGpt
         )
         .unwrap(),
         before

@@ -866,20 +866,70 @@ fn serve_http(
 #[test]
 fn startup_fetches_a_model_missing_from_a_fresh_saved_list_before_selecting_it() {
     use support::WISP;
-    use support::home::{CONFIG, both, command_in, out, run};
-    use support::server::{Server, json as http_json};
+    use support::home::{CONFIG, both, command_in, err, out, run};
+    use support::server::{Server, json as http_json, text_reply};
     use wisp_core::models::list::{SavedList, key};
     use wisp_core::provider::credential::{Credential, SubscriptionKind};
 
-    const CACHED: &str = "gemini-4-carbon-high";
-    const NEW: &str = "gemini-startup-fixture";
-    assert!(wisp_core::models::ModelTable::shared().find(NEW).is_none());
-    let server = Server::start(|request| {
+    let locked = !wisp_core::endpoints::ANTIGRAVITY_DIRECT;
+    let (cached, new, account, list_prefix) = if locked {
+        (
+            "claude-cached-fixture",
+            "claude-startup-fixture",
+            "direct",
+            "GET /v1/models",
+        )
+    } else {
+        (
+            "gemini-4-carbon-high",
+            "gemini-startup-fixture",
+            "antigravity",
+            "POST /v1internal:fetchAvailableModels ",
+        )
+    };
+    assert!(wisp_core::models::ModelTable::shared().find(new).is_none());
+    let server = Server::with_models(move |request| {
+        if locked {
+            if request.head.starts_with("GET /v1/models") {
+                let off = json!({"supported": false});
+                let on = json!({"supported": true});
+                let page = json!({
+                    "data": [{
+                        "id": new,
+                        "lifecycle": "active",
+                        "max_input_tokens": 200_000,
+                        "max_tokens": 16_384,
+                        "capabilities": {
+                            "effort": {
+                                "supported": false,
+                                "low": off,
+                                "medium": off,
+                                "high": off,
+                                "max": off
+                            },
+                            "thinking": {"types": {"adaptive": on}},
+                            "image_input": off,
+                            "server_tools": {"web_search": off}
+                        }
+                    }]
+                });
+                return http_json("200 OK", &page.to_string());
+            }
+            let head = &request.head;
+            assert!(head.starts_with("POST /v1/messages "), "{head}");
+            let body: Value = serde_json::from_str(&request.body).unwrap();
+            return text_reply(
+                "msg_startup",
+                body["model"].as_str().unwrap(),
+                "STARTUP-FIXTURE",
+                (1, 5),
+            );
+        }
         if request
             .head
             .starts_with("POST /v1internal:fetchAvailableModels ")
         {
-            return http_json("200 OK", &json!({"models": { (NEW): {} }}).to_string());
+            return http_json("200 OK", &json!({"models": { (new): {} }}).to_string());
         }
         assert!(
             request
@@ -889,7 +939,7 @@ fn startup_fetches_a_model_missing_from_a_fresh_saved_list_before_selecting_it()
         let body: Value = serde_json::from_str(&request.body).unwrap();
         let reply = sse_chunk(
             body["model"].as_str().unwrap(),
-            vec![json!({"text": "GEMINI-STARTUP-FIXTURE"})],
+            vec![json!({"text": "STARTUP-FIXTURE"})],
             Some("STOP"),
         );
         http_json("200 OK", &reply).replacen("application/json", "text/event-stream", 1)
@@ -902,32 +952,59 @@ fn startup_fetches_a_model_missing_from_a_fresh_saved_list_before_selecting_it()
             "store_id = \"0123456789abcdef\"\ndefault = \"direct\"\n[endpoints.direct]\nauth = \"api_key\"\nkey_env = \"WORK_TEST_KEY\"\nurl = \"{url}\"\n[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\nurl = \"{url}\"\n"
         ),
     );
-    let (profile, _) = home.antigravity(Some("CANARY_PROJECT"));
-    let key = key(
-        &url,
-        &Credential::Subscription {
+    let (profile, tokens) = home.antigravity(Some("CANARY_PROJECT"));
+    let credential = if locked {
+        Credential::ApiKey("CANARY_STARTUP_MODEL".into())
+    } else {
+        Credential::Subscription {
             kind: SubscriptionKind::Antigravity,
             secret: String::new(),
-            profile: Some(profile),
-        },
-        "antigravity",
-    )
-    .unwrap();
+            profile: Some(profile.clone()),
+        }
+    };
+    let key = key(&url, &credential, account).unwrap();
     let folder = home.file(".local/share/wisp/models");
-    let set = format!("model={NEW}");
-    for (flags, expected, fetches) in [
-        (&["--model", CACHED][..], CACHED, 0),
-        (&["--model", NEW][..], NEW, 1),
-        (&["--account", "antigravity", "--set", &set][..], NEW, 1),
-    ] {
+    let save_cached = || {
         let saved: SavedList = serde_json::from_value(json!({
             "attempted": jiff::Timestamp::now().as_second(),
-            "default_model": CACHED,
-            "list": [{"id": CACHED, "shown": true, "levels": [], "images": true, "search": false}]
+            "default_model": cached,
+            "list": [{
+                "id": cached,
+                "shown": true,
+                "levels": [],
+                "adaptive": true,
+                "images": true,
+                "search": false
+            }]
         }))
         .unwrap();
-        assert!(saved.list.find(NEW).is_none());
+        assert!(saved.list.find(new).is_none());
         saved.save(&folder, &key).unwrap();
+    };
+    if locked {
+        let mut command = command_in(&home.0, WISP);
+        command.env("WORK_TEST_KEY", "CANARY_STARTUP_MODEL");
+        command.args([
+            "--output",
+            "jsonl",
+            "--account",
+            "antigravity",
+            "--model",
+            "gemini-startup-fixture",
+        ]);
+        let output = run(&mut command, "hello\n");
+        let notice = wisp_core::endpoints::refused_notice("antigravity");
+        assert!(!output.status.success() && err(&output).contains(&notice));
+        assert!(server.seen.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), tokens);
+    }
+    let set = format!("model={new}");
+    for (flags, expected, fetches) in [
+        (&["--model", cached][..], cached, 0),
+        (&["--model", new][..], new, 1),
+        (&["--account", account, "--set", &set][..], new, 1),
+    ] {
+        save_cached();
         let mut command = command_in(&home.0, WISP);
         command
             .env("WORK_TEST_KEY", "CANARY_STARTUP_MODEL")
@@ -948,15 +1025,11 @@ fn startup_fetches_a_model_missing_from_a_fresh_saved_list_before_selecting_it()
             .filter(|event| event["type"] == "text_delta")
             .filter_map(|event| event["text"].as_str().map(str::to_owned))
             .collect();
-        assert!(text.contains("GEMINI-STARTUP-FIXTURE"), "{text}");
+        assert!(text.contains("STARTUP-FIXTURE"), "{text}");
         let seen = std::mem::take(&mut *server.seen.lock().unwrap());
         assert_eq!(seen.len(), fetches + 1, "{flags:?}: {}", both(&output));
         for request in &seen[..fetches] {
-            assert!(
-                request
-                    .head
-                    .starts_with("POST /v1internal:fetchAvailableModels ")
-            );
+            assert!(request.head.starts_with(list_prefix), "{}", request.head);
         }
         let request: Value = serde_json::from_str(&seen[fetches].body).unwrap();
         assert_eq!(request["model"], expected, "{flags:?}");
@@ -969,6 +1042,67 @@ fn doctor_check_resolves_antigravity_and_gemini_api_defaults_without_anthropic_w
     use support::WISP;
     use support::home::{CONFIG, both, command_in, out};
 
+    let (api_url, api_heads, api_server) = serve_http(vec![(
+        "GET /v1beta/models?pageSize=1 ",
+        json!({"models": []}).to_string(),
+    )]);
+    let api_home = Home::configured("gemini-api-doctor");
+    api_home.write(
+        CONFIG,
+        &format!(
+            "default = \"gemini\"\n[endpoints.gemini]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"WORK_GEMINI_KEY\"\nurl = \"{api_url}\"\n[models.\"gemini-4-carbon\"]\nweb_search = [\"google_search\"]\n"
+        ),
+    );
+    let api_out = command_in(&api_home.0, WISP)
+        .env("WORK_GEMINI_KEY", TEST_KEY)
+        .args(["doctor", "--check"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    api_server.join().unwrap();
+    let api_all = both(&api_out);
+    let api_stdout = out(&api_out);
+    assert!(api_out.status.success(), "{api_all}");
+    assert_eq!(api_heads.lock().unwrap().len(), 1, "{api_all}");
+    assert!(
+        api_stdout.contains("  model              gemini-4-carbon\n"),
+        "{api_stdout}"
+    );
+    assert!(
+        api_stdout
+            .contains("  gemini             on (web_search: model; native_web_search: default)\n"),
+        "{api_stdout}"
+    );
+    let api_check = api_stdout
+        .split("\naccount check\n")
+        .nth(1)
+        .unwrap_or_default();
+    for line in [
+        "  request            models list",
+        "  cost               free on Google's side; a gateway may count it",
+        "  gemini             ok",
+    ] {
+        assert!(
+            api_check.lines().any(|l| l == line),
+            "missing {line:?} in\n{api_check}"
+        );
+    }
+    for forbidden in ["claude-opus", "count_tokens", "Anthropic", "CANARY"] {
+        assert!(
+            !api_all.contains(forbidden),
+            "{forbidden} found in\n{api_all}"
+        );
+    }
+    for line in api_stdout.lines() {
+        let shown = ["--endpoint", "endpoints.", "endpoint = "]
+            .iter()
+            .fold(line.to_owned(), |l, form| l.replace(form, ""));
+        assert_eq!(
+            wisp_render::chrome::account::vocabulary_slips(&shown),
+            Vec::<&str>::new(),
+            "{line}"
+        );
+    }
     let ag_server = support::server::Server::start(|request| {
         if request
             .head
@@ -1005,6 +1139,45 @@ fn doctor_check_resolves_antigravity_and_gemini_api_defaults_without_anthropic_w
         ),
     );
     let (profile, tokens) = home.antigravity(Some("CANARY_PROJECT"));
+    let models_dir = home.file(".local/share/wisp/models");
+    let key = wisp_core::models::list::key(
+        &ag_url,
+        &wisp_core::provider::credential::Credential::Subscription {
+            kind: wisp_core::provider::credential::SubscriptionKind::Antigravity,
+            secret: String::new(),
+            profile: Some(profile.clone()),
+        },
+        "antigravity",
+    )
+    .unwrap();
+    let cache = |model: &str| {
+        let saved: wisp_core::models::list::SavedList = serde_json::from_value(json!({
+            "attempted": jiff::Timestamp::now().as_second(),
+            "default_model": model,
+            "list": [{
+                "id": model, "shown": true, "window": 1_048_576,
+                "levels": [], "images": true, "search": false
+            }]
+        }))
+        .unwrap();
+        saved.save(&models_dir, &key).unwrap();
+    };
+    let models = ["gemini-4-carbon-high", "gemini-4-carbon-medium"];
+
+    if !wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+        let output = command_in(&home.0, WISP)
+            .args(["doctor", "--check"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let all = both(&output);
+        let notice = wisp_core::endpoints::refused_notice("antigravity");
+        assert!(output.status.success() && !all.contains("CANARY"), "{all}");
+        assert!(ag_heads.lock().unwrap().is_empty(), "{all}");
+        assert!(out(&output).contains(&notice), "{all}");
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), tokens);
+        return;
+    }
 
     let output = command_in(&home.0, WISP)
         .args(["doctor", "--check"])
@@ -1073,31 +1246,6 @@ fn doctor_check_resolves_antigravity_and_gemini_api_defaults_without_anthropic_w
         );
     }
 
-    let key = wisp_core::models::list::key(
-        &ag_url,
-        &wisp_core::provider::credential::Credential::Subscription {
-            kind: wisp_core::provider::credential::SubscriptionKind::Antigravity,
-            secret: String::new(),
-            profile: Some(profile),
-        },
-        "antigravity",
-    )
-    .unwrap();
-    let cache = |model: &str| {
-        let saved: wisp_core::models::list::SavedList = serde_json::from_value(json!({
-            "attempted": jiff::Timestamp::now().as_second(),
-            "default_model": model,
-            "list": [{
-                "id": model, "shown": true, "window": 1_048_576,
-                "levels": [], "images": true, "search": false
-            }]
-        }))
-        .unwrap();
-        saved
-            .save(&home.file(".local/share/wisp/models"), &key)
-            .unwrap();
-    };
-    let models = ["gemini-4-carbon-high", "gemini-4-carbon-medium"];
     cache(models[0]);
     let config = home.read(CONFIG);
     let command = || {
@@ -1175,68 +1323,6 @@ fn doctor_check_resolves_antigravity_and_gemini_api_defaults_without_anthropic_w
         })
         .collect();
     assert_eq!(sent, models);
-
-    let (api_url, api_heads, api_server) = serve_http(vec![(
-        "GET /v1beta/models?pageSize=1 ",
-        json!({"models": []}).to_string(),
-    )]);
-    let api_home = Home::configured("gemini-api-doctor");
-    api_home.write(
-        CONFIG,
-        &format!(
-            "default = \"gemini\"\n[endpoints.gemini]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"WORK_GEMINI_KEY\"\nurl = \"{api_url}\"\n[models.\"gemini-4-carbon\"]\nweb_search = [\"google_search\"]\n"
-        ),
-    );
-    let api_out = command_in(&api_home.0, WISP)
-        .env("WORK_GEMINI_KEY", TEST_KEY)
-        .args(["doctor", "--check"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    api_server.join().unwrap();
-    let api_all = both(&api_out);
-    let api_stdout = out(&api_out);
-    assert!(api_out.status.success(), "{api_all}");
-    assert_eq!(api_heads.lock().unwrap().len(), 1, "{api_all}");
-    assert!(
-        api_stdout.contains("  model              gemini-4-carbon\n"),
-        "{api_stdout}"
-    );
-    assert!(
-        api_stdout
-            .contains("  gemini             on (web_search: model; native_web_search: default)\n"),
-        "{api_stdout}"
-    );
-    let api_check = api_stdout
-        .split("\naccount check\n")
-        .nth(1)
-        .unwrap_or_default();
-    for line in [
-        "  request            models list",
-        "  cost               free on Google's side; a gateway may count it",
-        "  gemini             ok",
-    ] {
-        assert!(
-            api_check.lines().any(|l| l == line),
-            "missing {line:?} in\n{api_check}"
-        );
-    }
-    for forbidden in ["claude-opus", "count_tokens", "Anthropic", "CANARY"] {
-        assert!(
-            !api_all.contains(forbidden),
-            "{forbidden} found in\n{api_all}"
-        );
-    }
-    for line in api_stdout.lines() {
-        let shown = ["--endpoint", "endpoints.", "endpoint = "]
-            .iter()
-            .fold(line.to_owned(), |l, form| l.replace(form, ""));
-        assert_eq!(
-            wisp_render::chrome::account::vocabulary_slips(&shown),
-            Vec::<&str>::new(),
-            "{line}"
-        );
-    }
 }
 
 #[test]
@@ -1245,10 +1331,15 @@ fn doctor_check_with_antigravity_default_probes_anthropic_account_with_claude_mo
     use support::WISP;
     use support::home::{CONFIG, both, command_in, out};
 
-    let (ag_url, ag_seen, ag_server) = serve_http(vec![(
-        "POST /v1internal:fetchAvailableModels ",
-        json!({"models": {}}).to_string(),
-    )]);
+    let ag = wisp_core::endpoints::ANTIGRAVITY_DIRECT.then(|| {
+        serve_http(vec![(
+            "POST /v1internal:fetchAvailableModels ",
+            json!({"models": {}}).to_string(),
+        )])
+    });
+    let ag_url = ag
+        .as_ref()
+        .map_or("http://127.0.0.1:9", |(url, _, _)| url.as_str());
     let (claude_url, claude_seen, claude_server) = serve_http(vec![(
         "POST /v1/messages/count_tokens ",
         json!({"input_tokens": 8}).to_string(),
@@ -1269,18 +1360,26 @@ fn doctor_check_with_antigravity_default_probes_anthropic_account_with_claude_mo
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    ag_server.join().unwrap();
     claude_server.join().unwrap();
     let all = both(&output);
     let stdout = out(&output);
     assert!(output.status.success(), "{all}");
-    assert_eq!(ag_seen.lock().unwrap().len(), 1, "{all}");
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), tokens);
 
     let claude_reqs = claude_seen.lock().unwrap();
     assert_eq!(claude_reqs.len(), 1, "{all}");
     let probe_body: Value = serde_json::from_str(&claude_reqs[0].1).unwrap();
     assert_eq!(probe_body["model"], "claude-opus-5-5", "{probe_body}");
+
+    let Some((_, ag_seen, ag_server)) = ag else {
+        let notice = wisp_core::endpoints::refused_notice("antigravity");
+        assert!(stdout.contains(&notice) && !all.contains("CANARY"), "{all}");
+        assert!(stdout.contains("  would start on     nothing:"), "{stdout}");
+        assert!(stdout.contains("  claude             ok\n"), "{stdout}");
+        return;
+    };
+    ag_server.join().unwrap();
+    assert_eq!(ag_seen.lock().unwrap().len(), 1, "{all}");
 
     for section in ["\ncontext\n", "\nweb search\n"] {
         let block = stdout

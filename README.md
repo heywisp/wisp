@@ -27,8 +27,9 @@
 ## What works today
 
 - A full-screen terminal chat with Markdown, highlighted code and diffs.
-- Sign-in with a Claude, ChatGPT or Antigravity (Gemini) subscription, or an
-  API key for Claude, OpenAI, Gemini or a compatible gateway.
+- Sign-in with a Claude or ChatGPT subscription, or an API key for Claude,
+  OpenAI, Gemini or a compatible gateway (Antigravity's direct mode is locked
+  off until Google's terms allow it; an Antigravity app route is planned).
 - Switching account, model and thinking effort mid-chat with `/account`,
   `/model` and `/effort`.
 - Tools for the model: shell commands and background processes, reading files,

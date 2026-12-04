@@ -943,6 +943,9 @@ pub fn ownership(config: &ConfigFile, every: &Every) -> Ownership {
         && let Some(store) = every.get(id)
     {
         for (name, stored) in store {
+            if config.is_refused(name) {
+                continue;
+            }
             match config.endpoints.get(name).map(|e| &e.key) {
                 Some(KeyFrom::Store(StoreKind::File)) => {}
                 Some(KeyFrom::Variable(_)) => {

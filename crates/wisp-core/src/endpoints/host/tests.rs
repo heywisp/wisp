@@ -133,7 +133,11 @@ fn oauth_only_subscriptions_are_refused_in_check_spec_with_their_login_hint() {
             },
             &key,
         ),
-        Err("Antigravity subscription sign-in uses wisp login antigravity".to_owned())
+        if crate::endpoints::ANTIGRAVITY_DIRECT {
+            Err("Antigravity subscription sign-in uses wisp login antigravity".to_owned())
+        } else {
+            Err(crate::endpoints::ANTIGRAVITY_DIRECT_OFF.to_owned())
+        }
     );
     assert_eq!(
         check_spec(

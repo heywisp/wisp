@@ -50,6 +50,12 @@ pub use variables::{Keychain, Variables};
 pub const ENV: &str = wisp_protocol::KEYS_FILE_ALIAS;
 pub use wisp_protocol::GIVEN_CONFIG;
 
+pub use wisp_protocol::subscription_auth::{ANTIGRAVITY_DIRECT, ANTIGRAVITY_DIRECT_OFF};
+
+pub fn refused_notice(name: impl fmt::Display) -> String {
+    format!("{name} isn't loaded: {ANTIGRAVITY_DIRECT_OFF}")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathShown {
     Default,
@@ -122,6 +128,12 @@ impl AuthKind {
             None if self == Self::Bearer => Credential::AuthToken(key),
             None => Credential::ApiKey(key),
         }
+    }
+
+    pub fn refusal(self) -> Option<&'static str> {
+        self.subscription()
+            .map(wisp_protocol::subscription_auth::SubscriptionProvider::from)
+            .and_then(wisp_protocol::subscription_auth::SubscriptionProvider::refusal)
     }
 
     pub fn subscription(self) -> Option<SubscriptionKind> {
@@ -715,6 +727,7 @@ type ParsedEndpoint = (
 enum Parsed {
     Named(EndpointConfig),
     Env { pricing: PricingMode, line: usize },
+    Refused(Option<StoreKind>),
 }
 
 pub const ENV_CONNECTION_FIELDS: [&str; 6] =
@@ -741,6 +754,9 @@ pub struct ConfigFile {
     pub store_id: Option<StoreId>,
     pub default: Option<EndpointName>,
     pub endpoints: BTreeMap<EndpointName, EndpointConfig>,
+    pub refused: Vec<EndpointName>,
+    pub refused_stores: BTreeMap<EndpointName, StoreKind>,
+    pub refused_default: bool,
     pub instructions: InstructionsConfig,
     pub models: Vec<ModelRow>,
     pub endpoint_models: BTreeMap<EndpointName, Vec<ModelRow>>,
@@ -765,6 +781,9 @@ impl fmt::Debug for ConfigFile {
             .field("store_id", &self.store_id)
             .field("default", &self.default)
             .field("endpoints", &self.endpoints)
+            .field("refused", &self.refused)
+            .field("refused_stores", &self.refused_stores)
+            .field("refused_default", &self.refused_default)
             .field("instructions", &self.instructions)
             .field("models", &self.models)
             .field("endpoint_models", &self.endpoint_models)
@@ -779,6 +798,21 @@ impl fmt::Debug for ConfigFile {
 impl ConfigFile {
     pub fn stores(&self, kind: StoreKind) -> bool {
         self.endpoints.values().any(|e| e.store() == Some(kind))
+    }
+
+    pub fn is_refused(&self, name: &EndpointName) -> bool {
+        self.refused.contains(name)
+    }
+
+    pub fn occupied(&self, name: &EndpointName) -> bool {
+        self.endpoints.contains_key(name) || self.is_refused(name)
+    }
+
+    pub fn store_of(&self, name: &EndpointName) -> Option<StoreKind> {
+        self.endpoints
+            .get(name)
+            .and_then(EndpointConfig::store)
+            .or_else(|| self.refused_stores.get(name).copied())
     }
 }
 
@@ -1334,6 +1368,8 @@ impl Walk<'_> {
         let mut store_id = None;
         let mut first_store = None;
         let mut endpoints = BTreeMap::new();
+        let mut refused = Vec::new();
+        let mut refused_stores = BTreeMap::new();
         let mut endpoint_models = BTreeMap::new();
         let mut env = None;
         let mut marks = Vec::new();
@@ -1365,19 +1401,29 @@ impl Walk<'_> {
                     for (name, entry) in in_order(table) {
                         let (name, parsed, store_at, rows, mark) =
                             self.endpoint(name, entry, &mut saved)?;
-                        marks.push((name.clone(), mark));
-                        if first_store.is_none() {
-                            first_store = store_at;
-                        }
-                        if !rows.is_empty() {
-                            endpoint_models.insert(name.clone(), rows);
-                        }
                         match parsed {
                             Parsed::Named(config) => {
+                                marks.push((name.clone(), mark));
+                                if first_store.is_none() {
+                                    first_store = store_at;
+                                }
+                                if !rows.is_empty() {
+                                    endpoint_models.insert(name.clone(), rows);
+                                }
                                 endpoints.insert(name, config);
                             }
                             Parsed::Env { pricing, line } => {
+                                marks.push((name.clone(), mark));
+                                if !rows.is_empty() {
+                                    endpoint_models.insert(name.clone(), rows);
+                                }
                                 env = Some(EnvTable { pricing, line });
+                            }
+                            Parsed::Refused(store) => {
+                                if let Some(kind) = store {
+                                    refused_stores.insert(name.clone(), kind);
+                                }
+                                refused.push(name);
                             }
                         }
                     }
@@ -1417,20 +1463,27 @@ impl Walk<'_> {
                 }
             }
         }
+        let mut refused_default = false;
         let default = match default {
             None => None,
             Some((text, at)) => {
-                let name = EndpointName::parse(&text)
-                    .filter(|n| n.is_env() || endpoints.contains_key(n))
-                    .ok_or_else(|| self.fail(Some(at.clone()), Problem::UnknownDefault))?;
-                if let Some(spec) = wisp_protocol::settings::find(names::ENDPOINT) {
-                    saved.insert(
-                        SitePath::global(spec),
-                        SettingValue::Text(name.as_str().to_owned()),
-                        self.line(at),
-                    );
+                let parsed = EndpointName::parse(&text);
+                if parsed.as_ref().is_some_and(|n| refused.contains(n)) {
+                    refused_default = true;
+                    None
+                } else {
+                    let name = parsed
+                        .filter(|n| n.is_env() || endpoints.contains_key(n))
+                        .ok_or_else(|| self.fail(Some(at.clone()), Problem::UnknownDefault))?;
+                    if let Some(spec) = wisp_protocol::settings::find(names::ENDPOINT) {
+                        saved.insert(
+                            SitePath::global(spec),
+                            SettingValue::Text(name.as_str().to_owned()),
+                            self.line(at),
+                        );
+                    }
+                    Some(name)
                 }
-                Some(name)
             }
         };
         if let (Some(at), None) = (first_store, &store_id) {
@@ -1452,6 +1505,9 @@ impl Walk<'_> {
             store_id,
             default,
             endpoints,
+            refused,
+            refused_stores,
+            refused_default,
             instructions,
             models,
             endpoint_models,
@@ -1477,6 +1533,19 @@ impl Walk<'_> {
         let Some(table) = value.get_ref().as_table() else {
             return Err(self.fail(Some(at), Problem::EntryNotTable));
         };
+        if !env && is_refused_table(table) {
+            let store = table
+                .get("key_store")
+                .and_then(|v| v.get_ref().as_str())
+                .and_then(StoreKind::parse);
+            return Ok((
+                name,
+                Parsed::Refused(store),
+                None,
+                Vec::new(),
+                marks::Mark::Unset,
+            ));
+        }
         let mut provider = ProviderKind::default();
         let mut auth: Option<(String, Range<usize>)> = None;
         let mut key_env = None;
@@ -1484,7 +1553,7 @@ impl Walk<'_> {
         let mut url: Option<(String, Range<usize>)> = None;
         let mut url_env: Option<(VariableName, Range<usize>)> = None;
         let mut pricing = PricingMode::List;
-        let mut rows = Vec::new();
+        let mut models_table = None;
         let mut mark = marks::Mark::Unset;
         let mut recorded: Vec<(&'static str, String, usize)> = Vec::new();
         let mut values: Vec<(&'static str, SettingValue, usize)> = Vec::new();
@@ -1502,19 +1571,7 @@ impl Walk<'_> {
                 recorded.push((spec.name, text.to_owned(), self.line(at.clone())));
             }
             match field_name {
-                "models" => {
-                    let endpoint = name.as_str().to_owned();
-                    rows = self.models(
-                        RowSite::EndpointModels,
-                        at,
-                        value,
-                        |m| Place::EndpointModel {
-                            endpoint: endpoint.clone(),
-                            model: m.to_owned(),
-                        },
-                        saved,
-                    )?;
-                }
+                "models" => models_table = Some((at, value)),
                 "mark" => mark = marks::Mark::parse(config::integer(value)),
                 "provider" => {
                     let text = self.string("provider", &at, value)?;
@@ -1579,31 +1636,9 @@ impl Walk<'_> {
                 }
             }
         }
-        for (setting, text, line) in recorded {
-            if let Some(spec) = wisp_protocol::settings::find(setting) {
-                saved.insert(
-                    SitePath::new(Place::Endpoint(name.as_str().to_owned()), spec),
-                    SettingValue::Text(text),
-                    line,
-                );
-            }
-        }
-        let client_version = values
-            .iter()
-            .find_map(|(setting, value, _)| match (setting, value) {
-                (&names::CLIENT_VERSION, SettingValue::Text(text)) => ClientVersion::parse(text),
-                _ => None,
-            });
-        for (setting, value, line) in values {
-            if let Some(spec) = wisp_protocol::settings::find(setting) {
-                saved.insert(
-                    SitePath::new(Place::Endpoint(name.as_str().to_owned()), spec),
-                    value,
-                    line,
-                );
-            }
-        }
         if env {
+            let rows = self.endpoint_models(&name, models_table, saved)?;
+            record_endpoint_settings(&name, recorded, values, saved);
             let line = table_line;
             return Ok((name, Parsed::Env { pricing, line }, None, rows, mark));
         }
@@ -1680,6 +1715,14 @@ impl Walk<'_> {
             }
             Some(_) | None => {}
         }
+        let rows = self.endpoint_models(&name, models_table, saved)?;
+        let client_version = values
+            .iter()
+            .find_map(|(setting, value, _)| match (setting, value) {
+                (&names::CLIENT_VERSION, SettingValue::Text(text)) => ClientVersion::parse(text),
+                _ => None,
+            });
+        record_endpoint_settings(&name, recorded, values, saved);
         let config = EndpointConfig {
             provider,
             auth,
@@ -1690,6 +1733,28 @@ impl Walk<'_> {
             client_version,
         };
         Ok((name, Parsed::Named(config), store_at, rows, mark))
+    }
+
+    fn endpoint_models(
+        &self,
+        name: &EndpointName,
+        models: Option<(Range<usize>, &DeValue<'_>)>,
+        saved: &mut SavedSettings,
+    ) -> Result<Vec<ModelRow>, EndpointError> {
+        let Some((at, value)) = models else {
+            return Ok(Vec::new());
+        };
+        let endpoint = name.as_str().to_owned();
+        self.models(
+            RowSite::EndpointModels,
+            at,
+            value,
+            |m| Place::EndpointModel {
+                endpoint: endpoint.clone(),
+                model: m.to_owned(),
+            },
+            saved,
+        )
     }
 
     fn variable(
@@ -1704,11 +1769,49 @@ impl Walk<'_> {
     }
 }
 
+pub(crate) fn is_refused_table(table: &DeTable<'_>) -> bool {
+    let provider = table
+        .get("provider")
+        .and_then(|v| v.get_ref().as_str())
+        .map_or(Some(ProviderKind::default()), ProviderKind::parse);
+    let auth = table.get("auth").and_then(|v| v.get_ref().as_str());
+    provider
+        .zip(auth)
+        .and_then(|(provider, auth)| provider.auth(auth))
+        .is_some_and(|auth| auth.refusal().is_some())
+}
+
 impl ConfigFile {
     pub fn parse(path: &Path, shown: PathShown, text: &str) -> Result<Self, EndpointError> {
         let walk = Walk { path, shown, text };
         let root = DeTable::parse(text).map_err(|e| walk.fail(e.span(), Problem::Syntax))?;
         walk.root(root.get_ref())
+    }
+}
+
+fn record_endpoint_settings(
+    name: &EndpointName,
+    recorded: Vec<(&'static str, String, usize)>,
+    values: Vec<(&'static str, SettingValue, usize)>,
+    saved: &mut SavedSettings,
+) {
+    for (setting, text, line) in recorded {
+        if let Some(spec) = wisp_protocol::settings::find(setting) {
+            saved.insert(
+                SitePath::new(Place::Endpoint(name.as_str().to_owned()), spec),
+                SettingValue::Text(text),
+                line,
+            );
+        }
+    }
+    for (setting, value, line) in values {
+        if let Some(spec) = wisp_protocol::settings::find(setting) {
+            saved.insert(
+                SitePath::new(Place::Endpoint(name.as_str().to_owned()), spec),
+                value,
+                line,
+            );
+        }
     }
 }
 
@@ -2599,7 +2702,9 @@ impl EndpointBook {
             {
                 entry = Availability::SameAs(twin);
             }
-            let alias = match (entry, entries.contains_key(&name)) {
+            let occupied =
+                entries.contains_key(&name) || config.is_some_and(|c| c.is_refused(&name));
+            let alias = match (entry, occupied) {
                 (Availability::SameAs(twin), true) => Some(twin),
                 (entry, true) => {
                     let shadowed = shadow.map_or(entry, Availability::Unavailable);
@@ -2758,7 +2863,9 @@ impl EndpointBook {
             });
         }
         let named = available(entries);
-        if let [only] = named.as_slice() {
+        if !config.refused_default
+            && let [only] = named.as_slice()
+        {
             return Self::pick(entries, only, StartReason::OnlyOne);
         }
         if named.is_empty() {
@@ -2824,7 +2931,7 @@ impl EndpointBook {
             Some(Availability::SameAs(alias)) => entries.get(alias),
             _ => None,
         };
-        if exported(variables) && keys_file.is_some() {
+        if !config.refused_default && exported(variables) && keys_file.is_some() {
             if let Some(Availability::Unavailable(Unready { reason, .. })) = keys_file {
                 return Err(
                     implicit_error().unwrap_or(EndpointError::EndpointUnavailable {
@@ -2863,10 +2970,12 @@ impl EndpointBook {
                 other => other,
             });
         }
-        if matches!(
-            entries.get(&env_name),
-            Some(Availability::Ready(_) | Availability::SameAs(_))
-        ) {
+        if !config.refused_default
+            && matches!(
+                entries.get(&env_name),
+                Some(Availability::Ready(_) | Availability::SameAs(_))
+            )
+        {
             return Self::pick(&entries, &env_name, StartReason::EnvFile);
         }
         let named: Vec<&EndpointName> = entries
@@ -2876,7 +2985,9 @@ impl EndpointBook {
             })
             .map(|(name, _)| name)
             .collect();
-        if let [only] = named.as_slice() {
+        if !config.refused_default
+            && let [only] = named.as_slice()
+        {
             return Self::pick(&entries, only, StartReason::OnlyOne);
         }
         let available = available(&entries);

@@ -49,13 +49,13 @@ pub trait PendingSubscriptionLogin: Send {
 }
 
 pub trait Approved: Send {
-    fn held_by(&self, config: &Path, own: Option<&Path>) -> Vec<PathBuf>;
+    fn held_by(&self, config: &Path, own: Option<&Path>, candidates: &[PathBuf]) -> Vec<PathBuf>;
     fn persist(self: Box<Self>, config: &Path, store: StoreKind) -> Result<Secret, AuthError>;
 }
 
 impl Approved for oauth::Exchanged {
-    fn held_by(&self, config: &Path, own: Option<&Path>) -> Vec<PathBuf> {
-        oauth::Exchanged::held_by(self, config, own)
+    fn held_by(&self, config: &Path, own: Option<&Path>, candidates: &[PathBuf]) -> Vec<PathBuf> {
+        oauth::Exchanged::held_by(self, config, own, candidates)
     }
 
     fn persist(self: Box<Self>, config: &Path, store: StoreKind) -> Result<Secret, AuthError> {
@@ -348,20 +348,24 @@ pub fn same_account(
     config: &ConfigFile,
     name: &EndpointName,
     auth: AuthKind,
-    matches: &[PathBuf],
+    own: Option<&Path>,
+    approved: &dyn Approved,
     keychain: &dyn KeyringAccess,
 ) -> Option<EndpointName> {
-    if matches.is_empty() {
-        return None;
-    }
-    config
+    let candidates: Vec<(EndpointName, PathBuf)> = config
         .endpoints
         .iter()
         .filter(|(other, endpoint)| *other != name && endpoint.auth == auth)
-        .find_map(|(other, _)| {
+        .filter_map(|(other, _)| {
             let (profile, _) = profile(path, config, other, keychain).ok()?;
-            matches.contains(&profile).then(|| other.clone())
+            Some((other.clone(), profile))
         })
+        .collect();
+    let profiles: Vec<PathBuf> = candidates.iter().map(|(_, path)| path.clone()).collect();
+    let matches = approved.held_by(path, own, &profiles);
+    candidates
+        .into_iter()
+        .find_map(|(other, profile)| matches.contains(&profile).then_some(other))
 }
 
 fn stored_profile(

@@ -110,6 +110,7 @@ struct Prepared {
     shown: PathShown,
     picked: Picked,
     notes: Vec<String>,
+    refused_default: bool,
 }
 
 struct Draft {
@@ -277,21 +278,22 @@ impl CliEndpointHost {
         let config = ConfigText::read(&path, shown)
             .and_then(|t| t.current())
             .map_err(|e| e.to_string())?;
-        if config.endpoints.contains_key(name) {
+        if config.occupied(name) {
             return Err(format!(
                 "an account named \"{name}\" already exists; choose another name"
             ));
         }
         let store = FileStore::beside(&path, shown);
-        early_store_check(&store, home.as_deref())?;
         let file = credentials_words(&store, home.as_deref());
         let (picked, note) = pick_store_and_note(Some(spec.store), &self.keychain, &file)
             .map_err(|origin| keychain_off_for_key(&origin))?;
+        early_store_check(&store, home.as_deref())?;
         Ok(Prepared {
             path,
             shown,
             picked,
             notes: note.into_iter().collect(),
+            refused_default: config.refused_default,
         })
     }
 
@@ -346,7 +348,7 @@ impl CliEndpointHost {
                 pricing: PricingMode::default(),
             },
             record: record.clone(),
-            make_default: spec.default,
+            make_default: spec.default && !prepared.refused_default,
         };
         let kind = match prepared.picked {
             Picked::Kind(kind) => kind,

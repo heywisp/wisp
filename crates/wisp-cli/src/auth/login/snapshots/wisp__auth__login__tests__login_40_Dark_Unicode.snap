@@ -63,25 +63,22 @@ enter choose · esc cancel
   3  Add another Claude account
 enter choose · esc cancel
 --
-Sign in to Claude, ChatGPT, Antigravity
-or an API key.
+Sign in to Claude, ChatGPT or an API
+key.
 
 Usage: wisp login WHAT
 
 WHAT is one of:
-  claude       a Claude Pro or Max
-               subscription
-  chatgpt      a ChatGPT Plus or Pro
-               subscription
-  antigravity  an Antigravity Gemini
-               subscription
-  key          an API key: Claude,
-               OpenAI, Gemini or a
-               gateway
-  NAME         one of your accounts, to
-               sign in to it again; a
-               new name adds an account
-               with that name
+  claude   a Claude Pro or Max
+           subscription
+  chatgpt  a ChatGPT Plus or Pro
+           subscription
+  key      an API key: Claude, OpenAI,
+           Gemini or a gateway
+  NAME     one of your accounts, to sign
+           in to it again; a new name
+           adds an account with that
+           name
 Leave it out and wisp asks.
 
 For scripts:

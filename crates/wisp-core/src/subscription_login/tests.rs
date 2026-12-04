@@ -98,7 +98,7 @@ impl PendingSubscriptionLogin for FakePending {
 struct FakeApproved;
 
 impl Approved for FakeApproved {
-    fn held_by(&self, _: &Path, _: Option<&Path>) -> Vec<PathBuf> {
+    fn held_by(&self, _: &Path, _: Option<&Path>, _: &[PathBuf]) -> Vec<PathBuf> {
         vec![]
     }
 
@@ -621,15 +621,55 @@ fn same_account_names_the_first_other_holder_and_reads_nothing_without_a_match()
     let auth = AuthKind::ChatGptSubscription;
     let new = EndpointName::parse("new").unwrap();
     let all = [at(handles[0].1), at(handles[1].1), at(HANDLE)];
+    struct Matching<'a>(&'a [PathBuf]);
+    impl Approved for Matching<'_> {
+        fn held_by(&self, _: &Path, _: Option<&Path>, candidates: &[PathBuf]) -> Vec<PathBuf> {
+            candidates
+                .iter()
+                .filter(|path| self.0.contains(path))
+                .cloned()
+                .collect()
+        }
+        fn persist(self: Box<Self>, _: &Path, _: StoreKind) -> Result<Secret, AuthError> {
+            Ok(Secret::new(HANDLE))
+        }
+    }
     let counting = Counting(&fixture.keys, AtomicUsize::new(0));
-    assert_eq!(
-        same_account(&fixture.path, &config, &new, auth, &[], &counting),
-        None
+    let empty = Matching(&[]);
+    let all_matches = Matching(&all);
+    let none_other = same_account(
+        &fixture.path,
+        &config,
+        &new,
+        AuthKind::AnthropicSubscription,
+        None,
+        &all_matches,
+        &counting,
     );
+    assert_eq!(none_other, None);
     assert_eq!(counting.1.load(Ordering::SeqCst), 0);
+    let none_empty = same_account(
+        &fixture.path,
+        &config,
+        &new,
+        auth,
+        None,
+        &empty,
+        &fixture.keys,
+    );
+    assert_eq!(none_empty, None);
     let found = |name: &EndpointName, matches: &[PathBuf]| {
-        same_account(&fixture.path, &config, name, auth, matches, &fixture.keys)
-            .map(|name| name.to_string())
+        let approved = Matching(matches);
+        same_account(
+            &fixture.path,
+            &config,
+            name,
+            auth,
+            None,
+            &approved,
+            &fixture.keys,
+        )
+        .map(|name| name.to_string())
     };
     assert_eq!(found(&new, &all).as_deref(), Some("beta"));
     assert_eq!(
@@ -637,22 +677,17 @@ fn same_account_names_the_first_other_holder_and_reads_nothing_without_a_match()
         Some("plan")
     );
     assert_eq!(found(&new, &all[..1]).as_deref(), Some("zeta"));
-    assert_eq!(
-        same_account(
-            &fixture.path,
-            &config,
-            &new,
-            AuthKind::AnthropicSubscription,
-            &all,
-            &fixture.keys
-        ),
-        None
-    );
     let unreachable = Unreachable(KeyringError::Locked);
-    assert_eq!(
-        same_account(&fixture.path, &config, &new, auth, &all, &unreachable),
-        None
+    let locked = same_account(
+        &fixture.path,
+        &config,
+        &new,
+        auth,
+        None,
+        &all_matches,
+        &unreachable,
     );
+    assert_eq!(locked, None);
 }
 
 fn add_subscription(fixture: &LogoutFixture, name: &str, kind: SubscriptionKind) {

@@ -37,10 +37,22 @@ const WATCH_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) const CANCELLED: &str = "Sign-in cancelled; nothing was saved.";
 pub(crate) fn no_word() -> String {
-    let mut words = SubscriptionProvider::names().to_vec();
+    let mut words = SubscriptionProvider::available_names();
     words.push("key");
     format!(
         "say what to sign in to: wisp login {}.",
+        wisp_protocol::settings::listed(&words, "or")
+    )
+}
+
+pub(crate) fn summary() -> String {
+    let mut words: Vec<&str> = SubscriptionProvider::sign_in_providers()
+        .into_iter()
+        .map(SubscriptionProvider::title)
+        .collect();
+    words.push("an API key");
+    format!(
+        "Sign in to {}",
         wisp_protocol::settings::listed(&words, "or")
     )
 }
@@ -72,6 +84,9 @@ pub(crate) fn keyword(word: &str) -> Option<SubscriptionProvider> {
 }
 
 fn named(name: &str, accounts: &Accounts) -> Goal {
+    if accounts.is_refused(name) {
+        return Goal::Refuse(wisp_core::endpoints::refused_notice(name));
+    }
     match accounts.get(name) {
         Some(account) => Goal::Again(account.clone()),
         None => Goal::Pick {
@@ -900,6 +915,9 @@ pub(crate) fn plan_subscription(
         let Some(name) = account_name(&given) else {
             return Err(Stop::Failed(account_name_problem(&given)));
         };
+        if accounts.is_refused(&name) {
+            return Err(Stop::Failed(account_name_taken(&name)));
+        }
         return match accounts.get(&name) {
             Some(account) if account.held == Held::Subscription(provider) => Ok(Want {
                 provider,
@@ -994,8 +1012,10 @@ pub(crate) enum Picked {
 }
 
 pub(crate) fn first_question(front: &mut dyn Front) -> Result<Picked, Stop> {
-    let mut rows: Vec<Row> = SubscriptionProvider::ALL
-        .into_iter()
+    let providers = SubscriptionProvider::sign_in_providers();
+    let mut rows: Vec<Row> = providers
+        .iter()
+        .copied()
         .map(|provider| Row {
             word: provider.default_name().to_owned(),
             mark: None,
@@ -1011,12 +1031,10 @@ pub(crate) fn first_question(front: &mut dyn Front) -> Result<Picked, Stop> {
         detail: SubscriptionProvider::API_KEY_WORDS.to_owned(),
         keep_detail: false,
     });
-    Ok(
-        match SubscriptionProvider::ALL.get(front.choose(&rows)?).copied() {
-            Some(provider) => Picked::Subscription(provider),
-            None => Picked::Key,
-        },
-    )
+    Ok(match providers.get(front.choose(&rows)?).copied() {
+        Some(provider) => Picked::Subscription(provider),
+        None => Picked::Key,
+    })
 }
 
 pub(crate) fn setup_token_line(name: &str) -> String {
@@ -1119,6 +1137,9 @@ pub(crate) fn login(
             }
         }
     };
+    if let Some(reason) = provider.refusal() {
+        return finish(Stop::Failed(reason.to_owned()), &ctx.caps);
+    }
     let want = match plan_subscription(front, &accounts, provider, name, terminal) {
         Ok(want) => want,
         Err(stop) => return finish(stop, &ctx.caps),
@@ -1178,32 +1199,40 @@ fn key(
     crate::manage::add_signing_in(ctx, name, provider.map(super::session::provider_kind))
 }
 
+fn provider_help_words(provider: SubscriptionProvider) -> String {
+    let article = if matches!(provider, SubscriptionProvider::Antigravity) {
+        "an"
+    } else {
+        "a"
+    };
+    format!(
+        "{article} {} {}",
+        provider.title(),
+        provider.subscription_words()
+    )
+}
+
 pub(crate) fn help(width: usize, glyphs: &Glyphs) -> String {
     let wide = width >= 60;
     let mut out = String::new();
-    out.push_str(&wrapped(
-        "Sign in to Claude, ChatGPT, Antigravity or an API key.",
-        width,
-        "",
-        glyphs,
-    ));
+    out.push_str(&wrapped(&format!("{}.", summary()), width, "", glyphs));
     out.push_str("\n\nUsage: wisp login WHAT\n\nWHAT is one of:\n");
     let key_words = format!("an API key: {}", SubscriptionProvider::API_KEY_WORDS);
-    let whats = [
-        ("claude", "a Claude Pro or Max subscription"),
-        ("chatgpt", "a ChatGPT Plus or Pro subscription"),
-        ("antigravity", "an Antigravity Gemini subscription"),
-        ("key", key_words.as_str()),
-        (
-            "NAME",
-            "one of your accounts, to sign in to it again; a new name adds an account with that name",
-        ),
-    ];
+    let mut whats: Vec<(&str, String)> = SubscriptionProvider::sign_in_providers()
+        .into_iter()
+        .map(|provider| (provider.default_name(), provider_help_words(provider)))
+        .collect();
+    whats.push(("key", key_words));
+    whats.push((
+        "NAME",
+        "one of your accounts, to sign in to it again; a new name adds an account with that name"
+            .to_owned(),
+    ));
     let longest = whats.iter().map(|(word, _)| word.len()).max().unwrap_or(0);
     let column = 2 + longest + if wide { 4 } else { 2 };
     for (word, words) in whats {
         let lead = format!("  {word}{}", " ".repeat(column - 2 - word.len()));
-        out.push_str(&wrapped(words, width, &lead, glyphs));
+        out.push_str(&wrapped(&words, width, &lead, glyphs));
         out.push('\n');
     }
     out.push_str("Leave it out and wisp asks.\n\nFor scripts:\n");

@@ -126,10 +126,18 @@ impl fmt::Debug for Exchanged {
 }
 
 impl Exchanged {
-    pub fn held_by(&self, config: &Path, own: Option<&Path>) -> Vec<PathBuf> {
+    pub fn held_by(
+        &self,
+        config: &Path,
+        own: Option<&Path>,
+        candidates: &[PathBuf],
+    ) -> Vec<PathBuf> {
         let Some(account) = &self.account else {
             return vec![];
         };
+        if candidates.is_empty() {
+            return vec![];
+        }
         if let Some(own) = own
             && read_account(own).is_none_or(|held| held == account.0)
         {
@@ -141,21 +149,14 @@ impl Exchanged {
         if secure_folder(&folder).is_err() {
             return vec![];
         }
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            return vec![];
-        };
-        let mut held: Vec<PathBuf> = entries
-            .filter_map(|entry| {
-                let name = entry.ok()?.file_name();
-                let id = name
-                    .to_str()?
-                    .strip_prefix("oauth-")?
-                    .strip_suffix(".account")?;
-                let profile = profile_path(config, &format!("oauth:{id}"))?;
-                (read_account(&profile)? == account.0).then_some(profile)
-            })
+        let mut held: Vec<PathBuf> = candidates
+            .iter()
+            .filter(|profile| profile.parent() == Some(folder.as_path()))
+            .filter(|profile| read_account(profile).is_some_and(|held| held == account.0))
+            .cloned()
             .collect();
         held.sort();
+        held.dedup();
         held
     }
 

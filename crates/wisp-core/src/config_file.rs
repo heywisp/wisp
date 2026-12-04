@@ -111,6 +111,7 @@ pub struct ConfigText {
     doc: DocumentMut,
     existed: bool,
     leading: usize,
+    refused: Vec<EndpointName>,
 }
 
 impl fmt::Debug for ConfigText {
@@ -227,7 +228,7 @@ impl ConfigText {
             }
             Err(e) => return Err(fail(WriteProblem::Unreadable(e.kind()))),
         };
-        ConfigFile::parse(path, shown, &text)
+        let parsed = ConfigFile::parse(path, shown, &text)
             .map_err(|e| fail(WriteProblem::Broken(Box::new(file_error(e, path, shown)))))?;
         let doc = DocumentMut::from_str(&text).map_err(|_| {
             fail(WriteProblem::Broken(Box::new(FileError {
@@ -244,6 +245,7 @@ impl ConfigText {
             doc,
             existed,
             leading,
+            refused: parsed.refused,
         })
     }
 
@@ -647,8 +649,21 @@ impl SiteEdit {
 pub enum EditRefused {
     NotWritable(SitePath),
     NotATable(SitePath),
+    LockedEndpoint(EndpointName),
     KeyShapedModel,
     NotAModelId,
+}
+
+fn place_endpoint(place: &Place) -> Option<&str> {
+    match place {
+        Place::Endpoint(endpoint) | Place::EndpointModel { endpoint, .. } => Some(endpoint),
+        Place::Global
+        | Place::Model(_)
+        | Place::Agent(_)
+        | Place::PluginHook { .. }
+        | Place::PluginSlot { .. }
+        | Place::Plugin(_) => None,
+    }
 }
 
 fn model_table(place: &Place) -> Vec<&str> {
@@ -936,10 +951,25 @@ impl ConfigText {
     }
 
     fn refused(&self, edit: &SiteEdit) -> Option<EditRefused> {
+        let path = edit.path();
+        if let Some(endpoint) = place_endpoint(&path.place)
+            && let Some(name) = EndpointName::parse(endpoint)
+            && self.refused.contains(&name)
+        {
+            return Some(EditRefused::LockedEndpoint(name));
+        }
+        if let SiteEdit::Set(path, value) = edit
+            && path.place == Place::Global
+            && path.spec().name == names::ENDPOINT
+            && let Some(name) = EndpointName::parse(&value.text())
+            && self.refused.contains(&name)
+        {
+            return Some(EditRefused::LockedEndpoint(name));
+        }
         if key_shaped_value(edit) {
             return Some(EditRefused::KeyShapedModel);
         }
-        let place = &edit.path().place;
+        let place = &path.place;
         let model = place.model()?;
         if check_model_id(model).is_err() {
             return Some(EditRefused::NotAModelId);
@@ -1142,6 +1172,11 @@ impl fmt::Display for SaveError {
                 f,
                 "{CONFIG_FILE} wasn't changed: a key on the way to {} isn't a table",
                 path.shown()
+            ),
+            Self::Refused(EditRefused::LockedEndpoint(name)) => write!(
+                f,
+                "{CONFIG_FILE} wasn't changed: {}",
+                crate::endpoints::refused_notice(name)
             ),
             Self::Refused(EditRefused::KeyShapedModel) => f.write_str(KEY_SHAPED_MODEL),
             Self::Refused(EditRefused::NotAModelId) => f.write_str(NOT_A_MODEL_ID_PLACE),

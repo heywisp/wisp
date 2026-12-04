@@ -2287,3 +2287,157 @@ fn failed_source_file_removal_after_a_move_is_returned_as_a_left_note() {
     let StoredRecord::Key { key, .. } = stored.record;
     assert!(key.expose() == "synthetic-old");
 }
+
+#[test]
+fn refused_antigravity_account_blocks_add_rename_and_remove_without_touching_stores() {
+    use crate::config_file::{EditRefused, SaveError, SiteEdit, save};
+    use wisp_protocol::settings::{SitePath, Target, parse_target};
+
+    let root = dir();
+    let config = root.path().join("config.toml");
+    let block = "[endpoints.old-demo]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"keyring\"\n";
+    let initial = format!(
+        "store_id = \"0123456789abcdef\"\n{block}[endpoints.work]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_store = \"file\"\n"
+    );
+    std::fs::write(&config, &initial).unwrap();
+    let old = name("old-demo");
+    let taken = ChangeError::NameTaken(old.clone());
+    let missing = ChangeError::NoSuchEndpoint(old.clone());
+    let rename = Edit {
+        rename: Some(old.clone()),
+        ..Edit::default()
+    };
+    let reprice = Edit {
+        pricing: Some(PricingMode::None),
+        ..Edit::default()
+    };
+    for (change, expected) in [
+        (add("old-demo", "CANARY_SAME_NAME"), taken.clone()),
+        (edit("work", rename), taken),
+        (edit("old-demo", reprice), missing.clone()),
+        (remove("old-demo"), missing.clone()),
+        (Change::SetDefault { name: old.clone() }, missing),
+    ] {
+        let checked = check(&config, PathShown::Default, &change, &NO_KEYCHAIN);
+        assert_eq!(checked, Err(expected.clone()));
+        assert_eq!(run(&config, change), Err(expected));
+        assert_eq!(read(&config), initial);
+    }
+    let set = |target: &str, value: &str| {
+        let path = match parse_target(target).unwrap() {
+            Target::Name(spec) => SitePath::global(spec),
+            Target::Path(path) => path,
+        };
+        let parsed = path.spec().parse(value).unwrap();
+        SiteEdit::Set(path, parsed)
+    };
+    let locked_err = SaveError::Refused(EditRefused::LockedEndpoint(old));
+    let price = "endpoints.old-demo.pricing";
+    for edits in [
+        vec![set(price, "list")],
+        vec![set("default", "old-demo")],
+        vec![set("endpoint", "old-demo")],
+        vec![set("effort", "low"), set(price, "list")],
+    ] {
+        let err = save(&config, PathShown::Default, &edits, WAIT).unwrap_err();
+        assert_eq!(err, locked_err);
+        assert_eq!(read(&config), initial);
+    }
+    save(&config, PathShown::Default, &[set("effort", "low")], WAIT).unwrap();
+    assert!(read(&config).contains(block));
+}
+
+#[test]
+fn interrupted_replace_with_locked_account_keeps_previous_and_locked_records() {
+    use crate::secrets::keyring::{BackendError, MemoryKeyring, MemoryMode};
+
+    let root = dir();
+    let config = root.path().join("config.toml");
+    let memory = MemoryKeyring::new();
+    let keys = memory.store(WAIT);
+    run(&config, add("plan", "CANARY_OLD_PLAN")).unwrap();
+    run(&config, add("old-file", "CANARY_LOCKED_FILE")).unwrap();
+    let mut ring_add = add("old-ring", "CANARY_LOCKED_RING");
+    if let Change::Add { endpoint, .. } = &mut ring_add {
+        endpoint.store = StoreKind::Keyring;
+    }
+    apply(&config, PathShown::Default, ring_add, &keys, WAIT).unwrap();
+    let id = store_id(&config).unwrap();
+    let raw_id = id.as_str();
+    let with_locked = format!(
+        "store_id = \"{raw_id}\"\n[endpoints.plan]\nauth = \"api_key\"\nkey_store = \"file\"\n[endpoints.old-file]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n[endpoints.old-ring]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"keyring\"\n"
+    );
+    std::fs::write(&config, &with_locked).unwrap();
+    let replacement = edit(
+        "plan",
+        Edit {
+            record: Some(record("CANARY_NEW_PLAN")),
+            ..Edit::default()
+        },
+    );
+
+    memory.set_mode(MemoryMode::Failing(BackendError::NoStorageAccess));
+    let locked_keys = memory.store(WAIT);
+    let err = apply(
+        &config,
+        PathShown::Default,
+        replacement.clone(),
+        &locked_keys,
+        WAIT,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        &err,
+        ChangeError::Keychain { name, .. } if name.as_str() == "old-ring"
+    ));
+    assert_eq!(read(&config), with_locked);
+    assert_eq!(key_of(&config, "plan").as_deref(), Some("CANARY_OLD_PLAN"));
+    memory.set_mode(MemoryMode::Working);
+    let keys = memory.store(WAIT);
+
+    let failed = apply_with(
+        &config,
+        PathShown::Default,
+        replacement.clone(),
+        &keys,
+        WAIT,
+        &|| Err(ChangeError::Interrupted),
+    );
+    assert_eq!(failed.unwrap_err(), ChangeError::Interrupted);
+    assert_eq!(read(&config), with_locked);
+    let locked_file = Some("CANARY_LOCKED_FILE");
+    let old_ring_acct = account(&id, &name("old-ring"));
+    let has_ring = |acct: &str| {
+        memory
+            .items()
+            .get(acct)
+            .is_some_and(|v| v.contains("CANARY_LOCKED_RING"))
+    };
+    assert_eq!(key_of(&config, "plan").as_deref(), Some("CANARY_OLD_PLAN"));
+    assert_eq!(key_of(&config, "old-file").as_deref(), locked_file);
+    assert!(has_ring(&old_ring_acct));
+
+    apply(&config, PathShown::Default, replacement, &keys, WAIT).unwrap();
+    let new_id = store_id(&config).unwrap();
+    let new_ring_acct = account(&new_id, &name("old-ring"));
+    assert_ne!(new_id, id);
+    assert_eq!(key_of(&config, "plan").as_deref(), Some("CANARY_NEW_PLAN"));
+    assert_eq!(key_of(&config, "old-file").as_deref(), locked_file);
+    assert!(!store_of(&config).read_every().unwrap().contains_key(&id));
+    assert!(has_ring(&new_ring_acct));
+    assert!(!memory.items().contains_key(&old_ring_acct));
+
+    let current = read(&config);
+    let with_empty = format!(
+        "{current}[endpoints.old-empty]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n[endpoints.old-empty-ring]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"keyring\"\n"
+    );
+    std::fs::write(&config, with_empty).unwrap();
+    assert_eq!(key_of(&config, "old-empty"), None);
+    let set_default = Change::SetDefault { name: name("plan") };
+    check(&config, PathShown::Default, &set_default, &keys).unwrap();
+    let applied = apply(&config, PathShown::Default, set_default, &keys, WAIT).unwrap();
+    assert_eq!(applied.outcome, Outcome::DefaultSet);
+    assert_eq!(applied.detached, None);
+    assert_eq!(store_id(&config).as_ref(), Some(&new_id));
+    assert!(read(&config).contains("default = \"plan\""));
+}

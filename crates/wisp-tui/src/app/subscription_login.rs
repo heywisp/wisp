@@ -377,7 +377,7 @@ impl Wizard {
     }
     fn choices(&self) -> Vec<Choice> {
         match self.phase {
-            Phase::Provider => SubscriptionProvider::ALL
+            Phase::Provider => SubscriptionProvider::sign_in_providers()
                 .into_iter()
                 .map(Choice::Provider)
                 .chain([Choice::Key])

@@ -1398,8 +1398,9 @@ async fn the_api_key_row_opens_the_key_form_with_its_name_filled_in() {
     scenario_with(Screen::new(24, 80), opts, |s| async move {
         s.say("/login");
         s.settle().await;
-        assert!(s.shown().contains("4 API key"), "{}", s.shown());
-        s.key(KeyCode::Char('4'));
+        assert!(s.shown().contains("3 API key"), "{}", s.shown());
+        assert!(!s.shown().contains("Antigravity"));
+        s.key(KeyCode::Char('3'));
         s.settle().await;
         let shown = s.shown();
         assert!(shown.contains("Add an API key"), "{shown}");

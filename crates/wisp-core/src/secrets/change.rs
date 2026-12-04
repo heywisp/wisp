@@ -392,7 +392,7 @@ impl Plan<'_> {
     }
 
     fn kind_of(&self, name: &EndpointName) -> Option<StoreKind> {
-        self.config.endpoints.get(name).and_then(|e| e.store())
+        self.config.store_of(name)
     }
 
     fn record(&self, kind: StoreKind, name: &EndpointName) -> Option<&Stored> {
@@ -409,7 +409,7 @@ impl Plan<'_> {
     fn validate(&self, change: &Change) -> Result<(), ChangeError> {
         match change {
             Change::Add { name, endpoint, .. } => {
-                if name.is_env() || self.config.endpoints.contains_key(name) {
+                if name.is_env() || self.config.occupied(name) {
                     return Err(ChangeError::NameTaken(name.clone()));
                 }
                 self.keyring_usable(endpoint.store, name)?;
@@ -418,13 +418,18 @@ impl Plan<'_> {
                 }
             }
             Change::Remove { name, keep_key, .. } => {
+                if self.config.is_refused(name) {
+                    return Err(ChangeError::NoSuchEndpoint(name.clone()));
+                }
                 if !self.config.endpoints.contains_key(name) {
                     return self.leftover(name).map(|_| ());
                 }
                 self.remove_shape(name, *keep_key)?;
             }
             Change::SetDefault { name } => {
-                if !name.names_keys_file() && !self.config.endpoints.contains_key(name) {
+                if self.config.is_refused(name)
+                    || (!name.names_keys_file() && !self.config.endpoints.contains_key(name))
+                {
                     return Err(ChangeError::NoSuchEndpoint(name.clone()));
                 }
                 if self.needs_detach(&self.stored_names(), None) {
@@ -435,7 +440,7 @@ impl Plan<'_> {
                 self.edit_shape(name, edit)?;
             }
             Change::AddTable { name, .. } => {
-                if name.is_env() || self.config.endpoints.contains_key(name) {
+                if name.is_env() || self.config.occupied(name) {
                     return Err(ChangeError::NameTaken(name.clone()));
                 }
                 if self.needs_detach(&self.stored_names(), None) {
@@ -514,7 +519,7 @@ impl Plan<'_> {
         };
         if let Some(new) = &edit.rename
             && new != name
-            && (new.is_env() || self.config.endpoints.contains_key(new))
+            && (new.is_env() || self.config.occupied(new))
         {
             return Err(ChangeError::NameTaken(new.clone()));
         }
@@ -595,6 +600,7 @@ impl Plan<'_> {
     fn detach_from(&self, names: &[EndpointName]) -> Option<DetachNote> {
         let mut from: Vec<Option<PathBuf>> = names
             .iter()
+            .filter(|n| !self.config.is_refused(n))
             .filter_map(|n| self.current(n))
             .filter(|s| !self.owned(s))
             .map(|s| s.owner.clone())
@@ -809,7 +815,7 @@ impl Plan<'_> {
         record: StoredRecord,
         make_default: bool,
     ) -> Result<Applied, ChangeError> {
-        if name.is_env() || self.config.endpoints.contains_key(&name) {
+        if name.is_env() || self.config.occupied(&name) {
             return Err(ChangeError::NameTaken(name));
         }
         let kind = endpoint.store;
@@ -861,6 +867,9 @@ impl Plan<'_> {
         keep_key: bool,
         chat: Option<EndpointName>,
     ) -> Result<Applied, ChangeError> {
+        if self.config.is_refused(&name) {
+            return Err(ChangeError::NoSuchEndpoint(name));
+        }
         let Some(endpoint) = self.config.endpoints.get(&name) else {
             return self.remove_leftover(name);
         };
@@ -961,7 +970,9 @@ impl Plan<'_> {
     }
 
     fn set_default(mut self, name: EndpointName) -> Result<Applied, ChangeError> {
-        if !name.names_keys_file() && !self.config.endpoints.contains_key(&name) {
+        if self.config.is_refused(&name)
+            || (!name.names_keys_file() && !self.config.endpoints.contains_key(&name))
+        {
             return Err(ChangeError::NoSuchEndpoint(name));
         }
         let mut notes = self.lock_notes();
@@ -982,7 +993,7 @@ impl Plan<'_> {
         table: NewTable,
         make_default: bool,
     ) -> Result<Applied, ChangeError> {
-        if name.is_env() || self.config.endpoints.contains_key(&name) {
+        if name.is_env() || self.config.occupied(&name) {
             return Err(ChangeError::NameTaken(name));
         }
         let mut notes = self.lock_notes();
@@ -1294,13 +1305,26 @@ fn apply_with_notes(
     .map_err(failed)
 }
 
-fn keyring_reads(config: &ConfigFile, change: &Change) -> Vec<EndpointName> {
+fn stored_of(config: &ConfigFile, kind: StoreKind) -> Vec<EndpointName> {
     let mut names: Vec<EndpointName> = config
         .endpoints
         .iter()
-        .filter(|(_, e)| e.store() == Some(StoreKind::Keyring))
+        .filter(|(_, e)| e.store() == Some(kind))
         .map(|(n, _)| n.clone())
+        .chain(
+            config
+                .refused_stores
+                .iter()
+                .filter(|(_, k)| **k == kind)
+                .map(|(n, _)| n.clone()),
+        )
         .collect();
+    names.sort();
+    names
+}
+
+fn keyring_reads(config: &ConfigFile, change: &Change) -> Vec<EndpointName> {
+    let mut names = stored_of(config, StoreKind::Keyring);
     match change {
         Change::Add { name, endpoint, .. } if endpoint.store == StoreKind::Keyring => {
             names.push(name.clone());
@@ -1324,6 +1348,29 @@ fn keyring_reads(config: &ConfigFile, change: &Change) -> Vec<EndpointName> {
     names
 }
 
+fn refuses_locked(config: &ConfigFile, change: &Change) -> Result<(), ChangeError> {
+    match change {
+        Change::Add { name, .. } | Change::AddTable { name, .. } if config.is_refused(name) => {
+            Err(ChangeError::NameTaken(name.clone()))
+        }
+        Change::Remove { name, .. } | Change::SetDefault { name } if config.is_refused(name) => {
+            Err(ChangeError::NoSuchEndpoint(name.clone()))
+        }
+        Change::Edit { name, edit } => {
+            if config.is_refused(name) {
+                return Err(ChangeError::NoSuchEndpoint(name.clone()));
+            }
+            if let Some(new) = &edit.rename
+                && config.is_refused(new)
+            {
+                return Err(ChangeError::NameTaken(new.clone()));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn plan<'a>(
     config_path: &Path,
     shown: PathShown,
@@ -1332,22 +1379,23 @@ fn plan<'a>(
     keys: &'a dyn KeyringAccess,
     between: &'a dyn Fn() -> Result<(), ChangeError>,
 ) -> Result<Plan<'a>, ChangeError> {
-    keys.begin_phase();
     let store = FileStore::beside(config_path, shown);
     let text = ConfigText::read(config_path, shown)?;
     let config = text.current()?;
-    let files: Vec<EndpointName> = config
-        .endpoints
-        .iter()
-        .filter(|(_, e)| e.store() == Some(StoreKind::File))
-        .map(|(n, _)| n.clone())
-        .collect();
-    let keyrings = super::keyring_names(&config);
+    refuses_locked(&config, change)?;
+    keys.begin_phase();
+    let mut files = stored_of(&config, StoreKind::File);
+    let mut keyrings = stored_of(&config, StoreKind::Keyring);
     let leftover =
         matches!(change, Change::Remove { name, .. } if !config.endpoints.contains_key(name));
-    let converts = matches!(change, Change::Edit { edit, .. } if edit.record.is_some() || edit.store == Some(StoreKind::File));
-    let needs_store =
-        !files.is_empty() || matches!(change, Change::Add { .. }) || leftover || converts;
+    let converts = matches!(
+        change,
+        Change::Edit { edit, .. } if edit.store == Some(StoreKind::File)
+    );
+    let needs_store = !files.is_empty()
+        || matches!(change, Change::Add { endpoint, .. } if endpoint.store == StoreKind::File)
+        || leftover
+        || converts;
     let every = if needs_store {
         read_every(&store)?
     } else {
@@ -1374,6 +1422,9 @@ fn plan<'a>(
             }
         }
     }
+    files.retain(|n| !config.is_refused(n) || records.contains_key(n));
+    keyrings
+        .retain(|n| !config.is_refused(n) || items.contains_key(n) || unreadable.contains_key(n));
     Ok(Plan {
         store,
         locks,

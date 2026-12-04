@@ -58,7 +58,7 @@ impl Home {
 
 pub(super) fn key_card(session: &mut Pty) {
     session.wait_shown("Sign in to start");
-    session.send(b"4");
+    session.send(b"3");
     session.wait_shown(CARD_TITLE);
 }
 
@@ -445,7 +445,6 @@ fn without_a_terminal_nothing_found_keeps_todays_message_and_adds_the_hint() {
 fn an_unavailable_default_keeps_its_reason_and_names_the_list() {
     let home = Home::new("unavailable-default");
     home.write(CONFIG, "store_id = \"0123456789abcdef\"\n");
-    home.antigravity(Some("CANARY_PROJECT"));
     let bearer = |var: &str| {
         format!("auth = \"bearer\"\nkey_env = \"{var}\"\nurl = \"https://gw.example.com\"\n")
     };
@@ -476,14 +475,14 @@ fn an_unavailable_default_keeps_its_reason_and_names_the_list() {
             "a, b)".to_owned(),
         ),
         (
-            "default = \"antigravity\"\n[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n[plugins.gemini]\nenabled = false\n".to_owned(),
-            "wisp: account \"antigravity\" is unavailable: ",
+            "default = \"gemini\"\n[endpoints.gemini]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"SET_TOKEN\"\n[plugins.gemini]\nenabled = false\n".to_owned(),
+            "wisp: account \"gemini\" is unavailable: ",
             "gemini is off; turn it on with wisp plugin enable gemini".to_owned(),
         ),
         (
-            "[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n[plugins.gemini]\nenabled = false\n".to_owned(),
+            "[endpoints.gemini]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"SET_TOKEN\"\n[plugins.gemini]\nenabled = false\n".to_owned(),
             "wisp: no account is available: ",
-            "antigravity: gemini is off".to_owned(),
+            "gemini: gemini is off".to_owned(),
         ),
     ];
     for (accounts, start, end) in cases {

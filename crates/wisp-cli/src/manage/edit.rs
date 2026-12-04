@@ -293,12 +293,6 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
     let Some(endpoint) = config.endpoints.get(&name).cloned() else {
         return fail(ChangeError::NoSuchEndpoint(name));
     };
-    if let Some(new) = &wanted.rename
-        && *new != name
-        && config.endpoints.contains_key(new)
-    {
-        return fail(ChangeError::NameTaken(new.clone()));
-    }
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let prompter = ctx.prompter("Cancelled; nothing was changed.");
     let prompter = interactive.then_some(&prompter);
@@ -315,6 +309,15 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
             Asked::Declined => return declined(),
             Asked::Failed(e) => return fail(e),
         }
+    }
+    if let Some(new) = &wanted.rename
+        && *new != name
+        && config.occupied(new)
+    {
+        return fail(ChangeError::NameTaken(new.clone()));
+    }
+    if let Some(reason) = wanted.auth.and_then(AuthKind::refusal) {
+        return fail(reason);
     }
     let effective_auth = wanted.auth.unwrap_or(endpoint.auth);
     if let Some(kind) = wanted

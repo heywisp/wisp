@@ -7,8 +7,8 @@ use clap::builder::TypedValueParser;
 use clap::{Args, Subcommand};
 use wisp_core::config_file::{ConfigText, NewEndpoint, NewTable, WriteProblem, canonical_config};
 use wisp_core::endpoints::{
-    AuthKind, CHECK_TIMEOUT, CheckOutcome, ConfigFile, EndpointName, GIVEN_CONFIG, PathShown,
-    PricingMode, ProviderKind, ResolvedEndpoint, UrlSource, http_url,
+    ANTIGRAVITY_DIRECT_OFF, AuthKind, CHECK_TIMEOUT, CheckOutcome, ConfigFile, EndpointName,
+    GIVEN_CONFIG, PathShown, PricingMode, ProviderKind, ResolvedEndpoint, UrlSource, http_url,
 };
 use wisp_core::provider::credential::{EnvFile, GIVEN_CREDENTIALS, Source};
 use wisp_core::secrets::import::{Place, read_var};
@@ -45,6 +45,7 @@ pub(crate) fn store_words(kind: StoreKind, file: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Picked {
     Kind(StoreKind),
     Auto,
@@ -886,6 +887,7 @@ fn taken_names(ctx: &Context<'_>, config: &ConfigFile) -> BTreeSet<EndpointName>
     config
         .endpoints
         .keys()
+        .chain(&config.refused)
         .chain(keys_file.keys())
         .cloned()
         .collect()
@@ -1104,6 +1106,18 @@ fn early_store_check(store: &FileStore, home: Option<&str>) -> Result<(), String
     }
 }
 
+fn name_occupied_words(config: &ConfigFile, name: &EndpointName) -> String {
+    if config.is_refused(name) {
+        format!(
+            "an account named \"{name}\" is reserved ({ANTIGRAVITY_DIRECT_OFF}); choose another name"
+        )
+    } else {
+        format!(
+            "an account named \"{name}\" already exists; remove it first with wisp account remove {name}"
+        )
+    }
+}
+
 struct AddVars {
     key_var: Option<VariableName>,
     url_var: Option<VariableName>,
@@ -1153,6 +1167,9 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
     if args.key.is_some() || args.api_key.is_some() || args.token.is_some() {
         return usage_fail(KEY_ON_COMMAND_LINE);
     }
+    if let Some(reason) = args.auth.and_then(AuthKind::refusal) {
+        return fail(reason);
+    }
     let vars = match add_vars(args) {
         Ok(vars) => vars,
         Err(e) => return usage_fail(e),
@@ -1201,20 +1218,18 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
     };
     let (existed, config) = current;
     if let Some(name) = &name
-        && config.endpoints.contains_key(name)
+        && config.occupied(name)
     {
-        return fail(format!(
-            "an account named \"{name}\" already exists; remove it first with wisp account remove {name}"
-        ));
+        return fail(name_occupied_words(&config, name));
     }
     let store = FileStore::beside(&path, shown);
-    if let Err(e) = early_store_check(&store, home) {
-        return fail(e);
-    }
     let picked = match pick_store(args.store, ctx, &credentials_words(&store, home)) {
         Ok(picked) => picked,
         Err(e) => return fail(e),
     };
+    if let Err(e) = early_store_check(&store, home) {
+        return fail(e);
+    }
     let stdin_terminal = std::io::stdin().is_terminal();
     let interactive = !args.key_stdin && stdin_terminal && std::io::stderr().is_terminal();
     if args.key_stdin && stdin_terminal {
@@ -1573,11 +1588,9 @@ fn add_table(
             Err(e) => return fail(e),
         };
     if let Some(name) = &name
-        && config.endpoints.contains_key(name)
+        && config.occupied(name)
     {
-        return fail(format!(
-            "an account named \"{name}\" already exists; remove it first with wisp account remove {name}"
-        ));
+        return fail(name_occupied_words(&config, name));
     }
     let custom = args.url.is_some() || url_env.is_some();
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
@@ -1658,8 +1671,7 @@ fn preflight(
     keys: &dyn KeyringAccess,
 ) -> Result<(), String> {
     keys.begin_phase();
-    let leftover =
-        matches!(change, Change::Remove { name, .. } if !config.endpoints.contains_key(name));
+    let leftover = matches!(change, Change::Remove { name, .. } if !config.occupied(name));
     let files = config
         .endpoints
         .values()
@@ -1850,6 +1862,9 @@ fn remove(name: &str, yes: bool, keep_key: bool, ctx: &Context<'_>) -> ExitCode 
         Ok(config) => config,
         Err(e) => return fail(e),
     };
+    if config.is_refused(&name) {
+        return fail(ChangeError::NoSuchEndpoint(name));
+    }
     let keys = ctx.keychain.access();
     let change = Change::Remove {
         name: name.clone(),
@@ -1997,7 +2012,9 @@ fn set_default(name: &str, ctx: &Context<'_>) -> ExitCode {
             Ok(config) => config,
             Err(e) => return fail(e),
         };
-        if !name.names_keys_file() && !config.endpoints.contains_key(&name) {
+        if config.is_refused(&name)
+            || (!name.names_keys_file() && !config.endpoints.contains_key(&name))
+        {
             return fail(ChangeError::NoSuchEndpoint(name));
         }
         let change = Change::SetDefault { name: name.clone() };
