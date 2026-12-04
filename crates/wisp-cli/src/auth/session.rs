@@ -73,6 +73,9 @@ fn implementation(
     host: &CliEndpointHost,
     provider: SubscriptionProvider,
 ) -> Result<Arc<dyn SubscriptionLogin>, Failure> {
+    if let Some(reason) = provider.refusal() {
+        return Err((AuthFailureKind::UnsupportedProvider, reason.to_owned()));
+    }
     host.auth
         .logins
         .iter()
@@ -244,6 +247,9 @@ async fn start(
             AuthFailureKind::InvalidAlias,
             "choose a valid account name".to_owned(),
         ))?;
+    if config.as_ref().is_some_and(|c| c.is_refused(&name)) {
+        return Err(taken(&alias));
+    }
     let exists = config
         .as_ref()
         .is_some_and(|config| config.endpoints.contains_key(&name));
@@ -388,9 +394,8 @@ fn still_free(host: &CliEndpointHost, login: RequestId, alias: &str) -> Result<(
     }
     let ctx = host.context();
     let current = super::login_config(&path, ctx.config.is_some()).map_err(failed)?;
-    if current
-        .as_ref()
-        .is_some_and(|config| config.endpoints.keys().any(|name| name.as_str() == alias))
+    if let Some(name) = EndpointName::parse(alias)
+        && current.as_ref().is_some_and(|c| c.occupied(&name))
     {
         return Err(taken(alias));
     }
@@ -500,13 +505,13 @@ async fn finish(
         && !(reauthorize && previous.is_none())
     {
         let own = previous.as_deref().filter(|_| reauthorize);
-        let held = approved.held_by(&path, own);
         if let Some(other) = subscription_login::same_account(
             &path,
             current,
             &name,
             endpoint.auth,
-            &held,
+            own,
+            approved.as_ref(),
             host.keychain.access(),
         ) {
             return Err(Refusal::SameAccount(
@@ -588,6 +593,14 @@ fn status(host: &CliEndpointHost, selected: Option<String>) -> Result<AuthOutcom
     let config = super::login_config(&path, ctx.config.is_some())
         .map_err(failed)?
         .ok_or_else(|| failed("no accounts are configured"))?;
+    if let Some(name) = selected.as_deref().and_then(EndpointName::parse)
+        && config.is_refused(&name)
+    {
+        return Err((
+            AuthFailureKind::UnsupportedProvider,
+            wisp_core::endpoints::ANTIGRAVITY_DIRECT_OFF.to_owned(),
+        ));
+    }
     let mut endpoints = Vec::new();
     for (name, definition) in &config.endpoints {
         if selected

@@ -300,7 +300,7 @@ where
     F: Future<Output = ()>,
 {
     let mut options = options;
-    options.typed.insert(0, b'4');
+    options.typed.insert(0, b'3');
     opened(screen, options, drive, |setup, start| Opening::FirstRun {
         setup,
         card: card_setup(),

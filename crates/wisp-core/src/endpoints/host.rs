@@ -257,7 +257,7 @@ pub fn check_spec(spec: &EndpointSpec, key: &Secret) -> Result<ProviderKind, Str
     let Some(provider) = ProviderKind::parse(&spec.provider) else {
         return Err(unknown_provider());
     };
-    if provider.auth(&spec.auth).is_none() {
+    let Some(auth) = provider.auth(&spec.auth) else {
         return Err(format!(
             "{} takes its key as one of: {}",
             provider.title(),
@@ -268,13 +268,11 @@ pub fn check_spec(spec: &EndpointSpec, key: &Secret) -> Result<ProviderKind, Str
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    };
+    if let Some(reason) = auth.refusal() {
+        return Err(reason.to_owned());
     }
-    if provider
-        .auth(&spec.auth)
-        .and_then(super::AuthKind::subscription)
-        .is_some()
-        && spec.url.is_some()
-    {
+    if auth.subscription().is_some() && spec.url.is_some() {
         return Err("subscription accounts do not accept a URL override".to_owned());
     }
     if let Some(url) = &spec.url
@@ -282,7 +280,7 @@ pub fn check_spec(spec: &EndpointSpec, key: &Secret) -> Result<ProviderKind, Str
     {
         return Err(NOT_HTTP.to_owned());
     }
-    if let Some(auth) = provider.auth(&spec.auth).filter(|a| a.requires_oauth()) {
+    if auth.requires_oauth() {
         return Err(provider_login_hint(auth));
     }
     check_key(key.expose()).map_err(|problem| problem.to_string())?;

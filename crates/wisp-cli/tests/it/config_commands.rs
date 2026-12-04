@@ -12,7 +12,7 @@ use std::process::Output;
 use support::server::{Server, json};
 use support::{
     WISP,
-    home::{CONFIG, Home, KEYS_FILE, both, command_in, err, out, run},
+    home::{CONFIG, CREDENTIALS, Home, KEYS_FILE, both, command_in, err, out, run},
 };
 
 const CANARY_KEY: &str = "sk-ant-CANARYSETTINGKEY0001";
@@ -2613,4 +2613,46 @@ fn doctor_shows_a_configured_mcp_server_without_starting_it() {
         home.read(CONFIG) == config,
         "doctor changed the saved config"
     );
+}
+
+#[test]
+fn locked_antigravity_cli_paths_emit_notices_and_protect_toml() {
+    if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+        return;
+    }
+    let off = wisp_core::endpoints::ANTIGRAVITY_DIRECT_OFF;
+    let notice = wisp_core::endpoints::refused_notice("old-demo");
+    let locked_only = "# keep\nstore_id = \"0123456789abcdef\"\ndefault = \"old-demo\"\n\n[endpoints.old-demo]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\npricing = \"none\"\n";
+    let creds = "{\"version\":1,\"stores\":{\"0123456789abcdef\":{\"old-demo\":{\"key\":\"oauth:00000000000000000000000000000009\"}}}}\n";
+    let home = Home::configured("locked-antigravity-cli");
+    home.write(CONFIG, locked_only);
+    home.write(CREDENTIALS, creds);
+
+    let doc = home.run(&["doctor"]);
+    let doc_out = out(&doc);
+    assert!(doc.status.success() && doc_out.contains(&notice));
+    assert!(!doc_out.contains("doesn't name"));
+
+    let miss = home.run(&["--env-file", "missing.env", "doctor"]);
+    assert!(!miss.status.success() && out(&miss).contains(&notice));
+
+    let chk = home.run(&["doctor", "--check", "old-demo"]);
+    let chk_out = out(&chk);
+    assert!(!chk.status.success() && chk_out.contains(off));
+    assert!(!chk_out.contains("no such account"));
+
+    let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let st = home.run(&["status"]);
+    assert!(st.status.success() && joined(&out(&st)).contains(&notice));
+    let one = home.run(&["status", "old-demo"]);
+    assert!(!one.status.success() && err(&one).contains(&notice));
+    assert!(!err(&one).contains("no account"));
+
+    let ag = home.run(&["login", "antigravity"]);
+    assert!(!ag.status.success() && err(&ag).contains(off));
+    let set = home.run(&["config", "set", "endpoints.old-demo.pricing", "list"]);
+    assert!(!set.status.success());
+    assert_eq!(home.read(CONFIG), locked_only);
+    assert_eq!(home.read(CREDENTIALS), creds);
+    clean(&set, &home);
 }

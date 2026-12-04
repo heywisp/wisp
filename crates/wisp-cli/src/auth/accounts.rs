@@ -65,6 +65,8 @@ pub(crate) struct Accounts {
     pub(crate) default: Option<String>,
     pub(crate) keys_file: String,
     pub(crate) shadowed: Option<String>,
+    pub(crate) refused: Vec<String>,
+    pub(crate) refused_default: bool,
 }
 
 impl Accounts {
@@ -105,8 +107,12 @@ impl Accounts {
         self.list.iter().all(|account| account.name == name)
     }
 
+    pub(crate) fn is_refused(&self, name: &str) -> bool {
+        self.refused.iter().any(|refused| refused == name)
+    }
+
     pub(crate) fn taken(&self, name: &str) -> bool {
-        self.get(name).is_some()
+        self.get(name).is_some() || self.is_refused(name)
     }
 }
 
@@ -225,6 +231,11 @@ pub(crate) fn gather(ctx: &Context<'_>) -> Result<Accounts, String> {
             .map(ToString::to_string),
         keys_file: sources.file_words(),
         shadowed: sources.shadowed(),
+        refused: config
+            .as_ref()
+            .map(|config| config.refused.iter().map(ToString::to_string).collect())
+            .unwrap_or_default(),
+        refused_default: config.as_ref().is_some_and(|config| config.refused_default),
     })
 }
 
@@ -283,13 +294,14 @@ pub(crate) fn panel(
     marked: bool,
     now: i64,
 ) -> Vec<StyledLine> {
-    let start = accounts
-        .default
-        .clone()
-        .or_else(|| match accounts.list.as_slice() {
-            [one] => Some(one.name.clone()),
-            _ => None,
-        });
+    let start = accounts.default.clone().or_else(|| {
+        (!accounts.refused_default)
+            .then(|| match accounts.list.as_slice() {
+                [one] => Some(one.name.clone()),
+                _ => None,
+            })
+            .flatten()
+    });
     let rows: Vec<AccountRow<'_>> = accounts
         .list
         .iter()
@@ -321,8 +333,8 @@ pub(crate) fn panel(
         })
         .collect();
     let plain = |line: String| StyledLine::new(vec![StyledSpan::plain(line)]);
-    if rows.is_empty() {
-        return fit_command(
+    let mut lines = if rows.is_empty() {
+        fit_command(
             "No accounts yet.",
             "Run wisp login to sign in.",
             room,
@@ -330,17 +342,26 @@ pub(crate) fn panel(
         )
         .into_iter()
         .map(plain)
-        .collect();
-    }
-    let mut lines = accounts_panel(&rows, room, glyphs.set, marked);
-    if only.is_none()
-        && let Some(line) = &accounts.shadowed
-    {
-        lines.extend(
-            wrap_plain(line, room, "", "", glyphs)
-                .into_iter()
-                .map(plain),
-        );
+        .collect()
+    } else {
+        accounts_panel(&rows, room, glyphs.set, marked)
+    };
+    if only.is_none() {
+        if let Some(line) = &accounts.shadowed {
+            lines.extend(
+                wrap_plain(line, room, "", "", glyphs)
+                    .into_iter()
+                    .map(plain),
+            );
+        }
+        for name in &accounts.refused {
+            let notice = wisp_core::endpoints::refused_notice(name);
+            lines.extend(
+                wrap_plain(&notice, room, "", "", glyphs)
+                    .into_iter()
+                    .map(plain),
+            );
+        }
     }
     lines
 }
@@ -439,6 +460,16 @@ pub(crate) fn show(
 }
 
 pub(crate) fn status(ctx: &Context<'_>, name: Option<&str>) -> ExitCode {
+    if let Some(name) = name
+        && let Some(parsed) = EndpointName::parse(name)
+        && let Ok((path, shown)) = ctx.target(false)
+        && let Ok(Some(config)) =
+            crate::endpoints::read_config(&path, shown == wisp_core::endpoints::PathShown::Given)
+        && config.is_refused(&parsed)
+    {
+        eprintln!("wisp: {}", wisp_core::endpoints::refused_notice(&parsed));
+        return ExitCode::FAILURE;
+    }
     let shown = gather(ctx).and_then(|accounts| match name {
         Some(name) if !accounts.taken(name) => {
             Err(format!("{}.", no_such_account(name, &accounts)))

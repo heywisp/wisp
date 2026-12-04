@@ -470,13 +470,16 @@ A value that looks like a key is refused at once, for every command: `wisp: --mo
 
 ## Subscription sign-in
 
-`/login [claude|chatgpt|antigravity|NAME]` or `/login --name NAME` signs in between turns, in
+`/login [claude|chatgpt|NAME]` or `/login --name NAME` signs in between turns, in
 one card that changes in place. This card and the `/logout` card stay open while
 a turn runs (after a child's report, say), and the sign-in waits for you.
-`/login` asks Claude, ChatGPT, Antigravity or API key; `/login claude`, `/login chatgpt`
-and `/login antigravity` start one step in. When that provider already has accounts, the card offers
+`/login` asks Claude, ChatGPT or API key; `/login claude` and `/login chatgpt`
+start one step in. Antigravity's direct subscription mode is locked off until
+Google's terms allow it (an Antigravity app route is coming later), so
+`/login antigravity` is refused and Antigravity is omitted from the picker.
+When an active provider already has accounts, the card offers
 `Sign in again to NAME` for each, then `Add another … account`. The name step
-suggests `claude`, `chatgpt` or `antigravity`; when it is taken, it asks for one. `/login NAME` signs
+suggests `claude` or `chatgpt`; when it is taken, it asks for one. `/login NAME` signs
 in again to that account, and provider keywords win: `/login --name claude`
 signs in again to an account named `claude`. API key opens the key form, titled
 `Add an API key`, with its name filled in.
@@ -492,9 +495,9 @@ computer the terminal runs on. A plain click on the link row opens the page agai
 at most once a second, or copies the link again when no browser opened; a click
 with ctrl, alt or shift does nothing in Wisp. `ctrl-o` opens and `ctrl-l` copies
 when the card has an input field (Claude's `Code`, or headless Antigravity's
-`Callback URL`); enter opens and `c` copies when waiting on a local loopback
-listener (ChatGPT, or Antigravity with a local browser). When no browser opened and the
-copy fails, the card says `quit, then run wisp login claude` (or `chatgpt` / `antigravity`), which
+dormant `Callback URL`); enter opens and `c` copies when waiting on a local loopback
+listener (ChatGPT, or dormant Antigravity direct mode with a local browser). When no browser opened and the
+copy fails, the card says `quit, then run wisp login claude` (or `chatgpt`), which
 prints the link whole in the shell. The copied link stays in clipboards and tmux's
 buffers after Wisp exits, which is harmless: its `state` is single-use and expires
 with the sign-in.
@@ -504,8 +507,7 @@ Over SSH, VS Code's Remote-SSH terminal opens the page by itself through VS Code
 port, free 1455 locally and sign in again. In other terminals, run `ssh -L
 1455:localhost:1455 HOST` for ChatGPT, then open the link with the terminal's link
 click or paste the copied link into your browser. A Claude sign-in needs no port
-(its page shows the code to paste), and headless Antigravity prompts for the
-browser's `http://127.0.0.1:51121/oauth-callback?...` redirect URL (`Callback URL`).
+(its page shows the code to paste).
 
 Paste Claude's code into the `Code` field, never the message composer: a paste
 replaces what's there, typing adds to it, and it stays masked, with at most its first

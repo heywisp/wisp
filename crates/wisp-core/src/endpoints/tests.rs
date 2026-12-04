@@ -2645,60 +2645,71 @@ fn antigravity_subscription_rejects_static_keys_and_non_google_urls_but_allows_g
     let bad_url = parse(
         "store_id = \"0000000000000000\"\n[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\nurl = \"https://evil.example.com\"\n",
     );
-    assert!(bad_url.is_err());
-
     let bad_url_env = parse(
         "[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_env = \"GEMINI_API_KEY\"\nurl_env = \"GEMINI_BASE_URL\"\n",
     );
-    assert!(bad_url_env.is_err());
-
     let prod_override = parse(
         "store_id = \"0000000000000000\"\n[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\nurl = \"https://cloudcode-pa.googleapis.com\"\n",
     )
     .unwrap();
+    if ANTIGRAVITY_DIRECT {
+        assert!(bad_url.is_err());
+        assert!(bad_url_env.is_err());
+        assert_eq!(
+            prod_override.endpoints[&name("antigravity")].url.as_deref(),
+            Some("https://cloudcode-pa.googleapis.com")
+        );
+    } else {
+        use crate::provider::gemini::valid_antigravity_url;
+        assert!(!valid_antigravity_url("https://evil.example.com"));
+        assert!(valid_antigravity_url("https://cloudcode-pa.googleapis.com"));
+        for parsed in [bad_url.unwrap(), bad_url_env.unwrap(), prod_override] {
+            assert_eq!(parsed.refused, [name("antigravity")]);
+            assert!(parsed.endpoints.is_empty());
+        }
+    }
+    let direct = EndpointConfig {
+        provider: ProviderKind::Gemini,
+        auth: AuthKind::AntigravitySubscription,
+        key: KeyFrom::Store(StoreKind::File),
+        url: Some("https://cloudcode-pa.googleapis.com".to_owned()),
+        url_env: None,
+        pricing: PricingMode::List,
+        client_version: None,
+    };
+    assert_eq!(direct.official(), Some(true));
     assert_eq!(
-        prod_override.endpoints[&name("antigravity")].url.as_deref(),
-        Some("https://cloudcode-pa.googleapis.com")
-    );
-    assert_eq!(
-        prod_override.endpoints[&name("antigravity")].official(),
-        Some(true)
-    );
-    assert_eq!(
-        prod_override.endpoints[&name("antigravity")].default_model(),
+        direct.default_model(),
         crate::provider::gemini::antigravity_default_model()
     );
-
-    let stored = stored_config(
-        "[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n",
-    );
-    let entries = EndpointBook::entries(
-        Some(&stored),
+    let ag = name("antigravity");
+    let stored_entry = stored_endpoint(
+        &ag,
+        &direct,
+        StoreKind::File,
+        &stored_config(""),
         &records(&[("antigravity", "static-token-not-oauth", None)]),
-        &absent(&env_of(&[]), None, false),
     );
-    assert_eq!(
-        reason(&entries, "antigravity"),
-        "Antigravity subscription requires wisp login"
+    let var_cfg = EndpointConfig {
+        key: KeyFrom::Variable(var("GEMINI_API_KEY")),
+        url: None,
+        ..direct
+    };
+    let env = env_of(&[("GEMINI_API_KEY", "AIzaCANARY_gemini_key_with_underscre_1")]);
+    let var_entry = variable_endpoint(
+        &ag,
+        &var_cfg,
+        &var("GEMINI_API_KEY"),
+        &parse("").unwrap(),
+        &Variables::new(&env, None, false),
     );
-
-    let variable = parse(
-        "[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_env = \"GEMINI_API_KEY\"\n",
-    )
-    .unwrap();
-    let var_entries = EndpointBook::entries(
-        Some(&variable),
-        &records(&[]),
-        &absent(
-            &env_of(&[("GEMINI_API_KEY", "AIzaCANARY_gemini_key_with_underscre_1")]),
-            None,
-            false,
-        ),
-    );
-    assert_eq!(
-        reason(&var_entries, "antigravity"),
-        "Antigravity subscription requires wisp login"
-    );
+    for entry in [stored_entry, var_entry] {
+        let entries = BTreeMap::from([(ag.clone(), entry)]);
+        assert_eq!(
+            reason(&entries, "antigravity"),
+            "Antigravity subscription requires wisp login"
+        );
+    }
 }
 
 #[test]

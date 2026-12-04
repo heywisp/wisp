@@ -1125,10 +1125,14 @@ impl ConfigModels {
                         continue;
                     };
                     for (name, entry) in in_order(endpoints) {
-                        out.tables.insert(name.get_ref().to_string());
                         let Some(entry) = entry.get_ref().as_table() else {
+                            out.tables.insert(name.get_ref().to_string());
                             continue;
                         };
+                        if crate::endpoints::is_refused_table(entry) {
+                            continue;
+                        }
+                        out.tables.insert(name.get_ref().to_string());
                         for (field, models) in in_order(entry) {
                             if &**field.get_ref() == "native_web_search" {
                                 let (at, on) = (field.span(), models.get_ref());

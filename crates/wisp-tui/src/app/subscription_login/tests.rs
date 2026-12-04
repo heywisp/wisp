@@ -408,9 +408,8 @@ fn mouse_selection_and_a_restarted_login_keep_identity_and_cancel_visible() {
     for (key, row) in [
         (KeyCode::Down, 1),
         (KeyCode::Down, 2),
-        (KeyCode::Down, 3),
-        (KeyCode::Down, 3),
-        (KeyCode::Up, 2),
+        (KeyCode::Down, 2),
+        (KeyCode::Up, 1),
     ] {
         selected.key(Key::plain(key), Duration::ZERO);
         assert_eq!(selected.pick.focus, Some(row));
@@ -422,7 +421,7 @@ fn mouse_selection_and_a_restarted_login_keep_identity_and_cancel_visible() {
     assert!(screen(&selected, 40, GlyphSet::Ascii).contains("esc cancel"));
     let (mut key, _) = wizard("");
     assert!(matches!(
-        key.click(CardHit::Option(3), Duration::ZERO),
+        key.click(CardHit::Option(2), Duration::ZERO),
         Some(Intent::AddKey)
     ));
     let (mut raced, started) = wizard("claude new");

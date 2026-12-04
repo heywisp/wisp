@@ -221,6 +221,7 @@ fn example() -> Accounts {
         default: Some("claude-subscription".to_owned()),
         keys_file: "~/.config/wisp/.env".to_owned(),
         shadowed: None,
+        ..Accounts::default()
     }
 }
 

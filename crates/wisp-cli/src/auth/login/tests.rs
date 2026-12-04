@@ -46,6 +46,7 @@ fn accounts(list: Vec<Account>) -> Accounts {
         default: None,
         keys_file: "~/.config/wisp/.env".to_owned(),
         shadowed: None,
+        ..Accounts::default()
     }
 }
 
@@ -1344,10 +1345,12 @@ fn the_cli_help_says_none_of_the_banned_words() {
         }
     }
     let missing_word = super::no_word();
-    assert_eq!(
-        missing_word,
+    let expected = if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
         "say what to sign in to: wisp login claude, chatgpt, antigravity or key."
-    );
+    } else {
+        "say what to sign in to: wisp login claude, chatgpt or key."
+    };
+    assert_eq!(missing_word, expected);
     for line in [missing_word.as_str(), KEY_SCRIPT, FIRST, CANCELLED] {
         assert_eq!(vocabulary_slips(line), Vec::<&str>::new(), "{line}");
     }
@@ -1542,18 +1545,32 @@ fn the_key_path_gets_the_same_name_step() {
 
 #[test]
 fn antigravity_loopback_waits_for_the_browser_and_lists_option_in_first_question() {
-    let mut picker = Script::new(&["antigravity"]);
-    let picked = first_question(&mut picker).unwrap();
-    assert!(matches!(
-        picked,
-        Picked::Subscription(SubscriptionProvider::Antigravity)
-    ));
-    assert!(
-        picker.asked[0].contains("3  Antigravity   Gemini subscription")
-            && picker.asked[0].contains("4  API key       Claude, OpenAI, Gemini or a gateway"),
-        "{:?}",
-        picker.asked
-    );
+    if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+        let mut picker = Script::new(&["antigravity"]);
+        let picked = first_question(&mut picker).unwrap();
+        assert!(matches!(
+            picked,
+            Picked::Subscription(SubscriptionProvider::Antigravity)
+        ));
+        assert!(
+            picker.asked[0].contains("3  Antigravity   Gemini subscription")
+                && picker.asked[0].contains("4  API key       Claude, OpenAI, Gemini or a gateway"),
+            "{:?}",
+            picker.asked
+        );
+    } else {
+        let mut picker = Script::new(&["3"]);
+        let picked = first_question(&mut picker).unwrap();
+        assert!(matches!(picked, Picked::Key));
+        assert!(
+            !picker.asked[0].contains("Antigravity")
+                && picker.asked[0].contains("3  API key   Claude, OpenAI, Gemini or a gateway"),
+            "{:?}",
+            picker.asked
+        );
+        let mut refused = Script::new(&["antigravity"]);
+        assert!(first_question(&mut refused).is_err());
+    }
     let auth = Recorder::new(vec![
         challenge(SubscriptionProvider::Antigravity, "antigravity", true),
         ready("antigravity", SubscriptionProvider::Antigravity),

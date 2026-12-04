@@ -275,7 +275,7 @@ struct Args {
 #[cfg_attr(test, derive(Debug))]
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Sign in to Claude, ChatGPT, Antigravity or an API key")]
+    #[command(about = auth::login::summary())]
     Login {
         #[arg(value_name = "WHAT")]
         what: Option<String>,

@@ -497,23 +497,27 @@ fn profile_files_and_parent_folders_reject_other_user_access_or_symlinks() {
     let config = folder.path().join("config.toml");
     prepare(&config).unwrap();
     let other = profile_path(&config, "oauth:00000000000000000000000000000001").unwrap();
+    let candidates = [other.clone()];
     let file = account_path(&other);
     let signed = approved(Some(held('a')));
     write_account(&other, Some(&held('a')));
-    assert_eq!(signed.held_by(&config, None), vec![other.clone()]);
+    assert_eq!(
+        signed.held_by(&config, None, &candidates),
+        vec![other.clone()]
+    );
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(read_account(&other), None);
-    assert!(signed.held_by(&config, None).is_empty());
+    assert!(signed.held_by(&config, None, &candidates).is_empty());
     std::fs::remove_file(&file).unwrap();
     secrets::write_atomic(&file, "a".repeat(MAX_ACCOUNT + 1).as_bytes(), 0o600).unwrap();
     assert_eq!(read_account(&other), None);
-    assert!(signed.held_by(&config, None).is_empty());
+    assert!(signed.held_by(&config, None, &candidates).is_empty());
     std::fs::remove_file(&file).unwrap();
     let decoy = folder.path().join("decoy");
     secrets::write_atomic(&decoy, held('a').0.as_bytes(), 0o600).unwrap();
     symlink(&decoy, &file).unwrap();
     assert_eq!(read_account(&other), None);
-    assert!(signed.held_by(&config, None).is_empty());
+    assert!(signed.held_by(&config, None, &candidates).is_empty());
 }
 
 #[tokio::test]
@@ -2018,27 +2022,41 @@ async fn account_hash_takes_both_halves_and_never_fails_a_sign_in() {
 }
 
 #[test]
-fn held_by_reads_only_account_files_and_trusts_the_own_profile() {
+fn held_by_reads_only_candidate_account_files_and_trusts_the_own_profile() {
     let folder = private_dir();
     let config = folder.path().join("config.toml");
     prepare(&config).unwrap();
     let at = |n: u8| profile_path(&config, &format!("oauth:{n:032x}")).unwrap();
     let signed = approved(Some(held('a')));
-    assert!(signed.held_by(&config, None).is_empty());
-    assert!(approved(None).held_by(&config, None).is_empty());
-    let (claude, work, other) = (at(1), at(2), at(3));
+    let (claude, work, other, locked) = (at(1), at(2), at(3), at(4));
+    assert!(signed.held_by(&config, None, &[]).is_empty());
+    assert!(
+        approved(None)
+            .held_by(&config, None, std::slice::from_ref(&claude))
+            .is_empty()
+    );
     write_account(&claude, Some(&held('a')));
     write_account(&other, Some(&held('f')));
+    write_account(&locked, Some(&held('a')));
     let lock = claude.parent().unwrap().join(".lock");
     std::fs::write(&lock, held('a').0).unwrap();
     std::fs::write(claude.with_extension("stray"), held('a').0).unwrap();
-    assert_eq!(signed.held_by(&config, None), vec![claude.clone()]);
-    assert!(signed.held_by(&config, Some(&work)).is_empty());
-    write_account(&work, Some(&held('a')));
-    assert!(signed.held_by(&config, Some(&work)).is_empty());
+    let candidates = vec![claude.clone(), work.clone(), other.clone()];
     assert_eq!(
-        signed.held_by(&config, Some(&other)),
+        signed.held_by(&config, None, &candidates),
+        vec![claude.clone()]
+    );
+    assert!(signed.held_by(&config, Some(&work), &candidates).is_empty());
+    write_account(&work, Some(&held('a')));
+    assert!(signed.held_by(&config, Some(&work), &candidates).is_empty());
+    assert_eq!(
+        signed.held_by(&config, Some(&other), &candidates),
         vec![claude.clone(), work.clone()]
+    );
+    assert!(
+        !signed
+            .held_by(&config, Some(&other), &candidates)
+            .contains(&locked)
     );
     std::fs::remove_file(account_path(&work)).unwrap();
     let handle = signed.persist(&config, StoreKind::File).unwrap();

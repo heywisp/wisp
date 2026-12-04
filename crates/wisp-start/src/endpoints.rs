@@ -332,6 +332,21 @@ impl Sources {
         wisp_core::endpoints::shadowed(&entries).map(str::to_owned)
     }
 
+    pub fn refused_notices(&self) -> Vec<String> {
+        self.config
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|config| {
+                config
+                    .refused
+                    .iter()
+                    .map(wisp_core::endpoints::refused_notice)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn redactions(&self) -> Redactions {
         let config = self.config.as_ref().ok().and_then(Option::as_ref);
         self.inputs.redactions(config, self.run_servers.values())
@@ -373,6 +388,15 @@ impl Sources {
     }
 
     pub fn start_failure(&self, failure: &Failure) -> String {
+        let message = self.start_failure_message(failure);
+        self.prefixed_failure(message)
+    }
+
+    pub fn prefixed_failure(&self, message: String) -> String {
+        prefix_refused(&self.refused_notices(), message)
+    }
+
+    fn start_failure_message(&self, failure: &Failure) -> String {
         if let Failure::Resolve(EndpointError::DefaultUnavailable { name, .. }) = failure
             && let Some(reason) = self.off_stop(name)
         {
@@ -438,6 +462,19 @@ impl Sources {
 }
 
 pub const KEYCHAIN_NOTHING_FOUND: &str = "no account is set up yet. Run \"wisp setup\" in a terminal, or store a key with:\nprintenv VAR | wisp account add NAME --key-stdin";
+
+pub fn prefix_refused(refused: &[String], message: String) -> String {
+    let notices: Vec<String> = refused
+        .iter()
+        .map(|line| format!("wisp: {line}"))
+        .filter(|line| !message.contains(line.as_str()))
+        .collect();
+    if notices.is_empty() {
+        message
+    } else {
+        format!("{}\n{message}", notices.join("\n"))
+    }
+}
 
 pub const ENV_FILE_REFUSED: &str = "--env-file supplies variables, which Wisp doesn't read on a machine with a keychain. Store its keys once with: wisp account import --env-file FILE";
 
@@ -981,18 +1018,17 @@ mod tests {
         const HANDLE: &str = "oauth:00000000000000000000000000000001";
         const ACCESS: &str = "CANARYsubscriptionAccessToken";
         const REFRESH: &str = "CANARYsubscriptionRefreshToken";
-        const PROJECT: &str = "CANARYproj";
         let scratch = tempfile::tempdir().unwrap();
         let config = scratch.path().join("config.toml");
         let mut sources = doctor_sources(Some(&scratch.path().join("missing-keys")));
         sources.config = Ok(Some(ConfigFile::parse(&config, PathShown::Given,
-            "store_id = \"0123456789abcdef\"\n[endpoints.main]\nauth = \"api_key\"\nkey_store = \"file\"\n[endpoints.profile]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n",
+            "store_id = \"0123456789abcdef\"\n[endpoints.main]\nauth = \"api_key\"\nkey_store = \"file\"\n[endpoints.profile]\nprovider = \"openai\"\nauth = \"chatgpt_subscription\"\nkey_store = \"file\"\n",
         ).unwrap()));
         wisp_core::oauth::prepare(&config).unwrap();
         let profile = wisp_core::oauth::profile_path(&config, HANDLE).unwrap();
         let tokens = serde_json::json!({
-            "version": 1, "kind": "antigravity", "access_token": ACCESS,
-            "refresh_token": REFRESH, "expires_at": 4102444800_u64, "project_id": PROJECT,
+            "version": 1, "kind": "chat_gpt", "access_token": ACCESS,
+            "refresh_token": REFRESH, "expires_at": 4102444800_u64,
         });
         wisp_core::secrets::write_atomic(&profile, tokens.to_string().as_bytes(), 0o600).unwrap();
         let url = format!("https://user:{PASS}{}host.invalid", '@');
@@ -1008,11 +1044,70 @@ mod tests {
             Ok(Some(stored_key(RING, Some(&url)))),
         )]));
         assert!(sources.entries().is_err());
-        assert_doctor_checks(
-            &sources,
-            None,
-            &[FILE, RING, PASS, ACCESS, REFRESH, PROJECT],
+        assert_doctor_checks(&sources, None, &[FILE, RING, PASS, ACCESS, REFRESH]).await;
+    }
+
+    #[test]
+    fn startup_skips_locked_antigravity_account_without_reading_its_stores_and_emits_one_notice() {
+        use wisp_core::endpoints::Cause;
+        use wisp_core::secrets::detect::{Backend, Detected, KeychainChoice, KeychainSetting};
+        use wisp_core::secrets::keyring::MemoryKeyring;
+
+        const ENV_KEY: &str = "sk-ant-api03-CANARY_ENV";
+        let memory = MemoryKeyring::new();
+        memory.insert("0123456789abcdef/work", r#"{"v":1,"key":"sk-CANARY"}"#);
+        memory.insert("0123456789abcdef/claude-api", r#"{"v":1,"key":"CANARY"}"#);
+        let keychain = crate::keychain::Keychain::assemble(
+            KeychainChoice {
+                setting: KeychainSetting::On,
+                origin: None,
+            },
+            Detected::Available {
+                backend: Backend::SecretService,
+                down: None,
+            },
+            false,
+            Some(memory.store(Duration::from_secs(1))),
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let config = scratch.path().join("config.toml");
+        std::fs::write(
+            &config,
+            "store_id = \"0123456789abcdef\"\ndefault = \"claude-api\"\n[endpoints.claude-api]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"keyring\"\npricing = \"bogus\"\nurl = \"not-a-url\"\n[endpoints.work]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_store = \"keyring\"\n",
         )
-        .await;
+        .unwrap();
+        let mut sources = Sources::load(
+            &Flags {
+                env_file: None,
+                config: Some(&config),
+                endpoint: None,
+                keychain: &keychain,
+                set: &[],
+            },
+            None,
+            None,
+        );
+        let locked = EndpointName::parse("claude-api").unwrap();
+        let notice = wisp_core::endpoints::refused_notice(&locked);
+        assert_eq!(sources.refused_notices(), [notice]);
+        let no_pick = |s: &Sources| {
+            matches!(
+                s.resolve(),
+                Err(Failure::Resolve(EndpointError::NoEndpointChosen { .. }))
+            )
+        };
+        assert!(no_pick(&sources));
+        sources.inputs = KeychainInputs::load(false, None, false, None)
+            .with_env(&|k| (k == "ANTHROPIC_API_KEY").then(|| ENV_KEY.into()));
+        assert!(no_pick(&sources));
+        sources.choice = Some("work".into());
+        let book = sources.book().unwrap();
+        assert_eq!(book.active.name.as_str(), "work");
+        assert!(!book.entries.contains_key(&locked));
+        assert!(matches!(
+            book.entries.get(&EndpointName::env()),
+            Some(Availability::Unavailable(u)) if u.cause == Cause::Shadowed
+        ));
+        assert_eq!(memory.state().calls, 1);
     }
 }

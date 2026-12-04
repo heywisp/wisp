@@ -33,6 +33,10 @@ impl Server {
         Self::naming(answer, not_named())
     }
 
+    pub(crate) fn with_models(answer: impl Fn(&Seen) -> String + Send + Sync + 'static) -> Server {
+        Self::serve(answer, not_named(), false)
+    }
+
     pub(crate) fn replying(reply: String) -> Server {
         Self::start(move |_| reply.clone())
     }
@@ -40,6 +44,14 @@ impl Server {
     pub(crate) fn naming(
         answer: impl Fn(&Seen) -> String + Send + Sync + 'static,
         name: String,
+    ) -> Server {
+        Self::serve(answer, name, true)
+    }
+
+    fn serve(
+        answer: impl Fn(&Seen) -> String + Send + Sync + 'static,
+        name: String,
+        intercept_models: bool,
     ) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -60,13 +72,14 @@ impl Server {
                     let mut reader = BufReader::new(stream);
                     while let Some(request) = read_request(&mut reader) {
                         arrive.fetch_add(1, Ordering::Relaxed);
-                        let (reply, log) = if request.head.starts_with("GET /v1/models") {
-                            (json("404 Not Found", "{}"), None)
-                        } else if is_naming(&request.body) {
-                            (name.clone(), Some(&naming))
-                        } else {
-                            (answer(&request), Some(&recorded))
-                        };
+                        let (reply, log) =
+                            if intercept_models && request.head.starts_with("GET /v1/models") {
+                                (json("404 Not Found", "{}"), None)
+                            } else if is_naming(&request.body) {
+                                (name.clone(), Some(&naming))
+                            } else {
+                                (answer(&request), Some(&recorded))
+                            };
                         if let Some(log) = log {
                             log.lock().unwrap().push(request);
                         }

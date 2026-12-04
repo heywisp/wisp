@@ -60,7 +60,7 @@ pub(crate) fn opening(facts: Facts) -> Opening {
 }
 
 pub(crate) fn unconfigured(config: Option<&ConfigFile>) -> bool {
-    config.is_none_or(|c| c.endpoints.is_empty() && c.default.is_none())
+    config.is_none_or(|c| c.endpoints.is_empty() && c.default.is_none() && c.refused.is_empty())
 }
 
 pub(crate) fn nothing_found(sources: &Sources) -> Option<bool> {
@@ -100,7 +100,15 @@ pub(crate) fn start(ctx: &Context<'_>, endpoint: Option<&str>, mode: OutputMode)
         },
         Err(_) => Output::Refused,
     };
-    let lead = crate::resume::nothing_left(&sources);
+    let refused = sources.refused_notices();
+    let lead = match crate::resume::nothing_left(&sources) {
+        Some(left) if !refused.is_empty() => Some(format!("{}\n{left}", refused.join("\n"))),
+        Some(left) => Some(left),
+        None if !refused.is_empty() && sources.entries().is_ok_and(|e| e.is_empty()) => {
+            Some(refused.join("\n"))
+        }
+        None => None,
+    };
     let facts = Facts {
         nothing_found,
         nothing_left: lead.is_some(),
@@ -128,6 +136,10 @@ pub(crate) fn start(ctx: &Context<'_>, endpoint: Option<&str>, mode: OutputMode)
                 if lead.is_none() {
                     eprintln!("{WELCOME_UNSET}");
                     eprintln!();
+                } else {
+                    for line in &refused {
+                        eprintln!("wisp: {line}");
+                    }
                 }
                 match offer(ctx, &presence, &sources.file_words()) {
                     Offered::Stored => return Start::Session,
@@ -290,8 +302,11 @@ pub(crate) fn command(ctx: &Context<'_>) -> ExitCode {
         .config
         .ok()
         .flatten()
-        .is_some_and(|config| config.default.is_some());
+        .is_some_and(|config| config.default.is_some() || config.refused_default);
     if accounts.list.is_empty() {
+        for name in &accounts.refused {
+            eprintln!("wisp: {}", wisp_core::endpoints::refused_notice(name));
+        }
         eprintln!("{WELCOME}");
         eprintln!();
         return manage::add_asking(ctx, first, &SETUP);

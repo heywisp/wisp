@@ -588,7 +588,7 @@ fn ctrl_c_while_waiting_for_the_browser_callback_cancels() {
     let extra = [("TERM", OsString::from("dumb"))];
     let mut login = sign_in(
         "login-callback",
-        &["antigravity", "--name", "antigravity"],
+        &["chatgpt", "--name", "chatgpt"],
         "",
         &extra,
     );
@@ -654,10 +654,12 @@ fn login_without_a_word_or_terminal_says_what_to_give() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
+    let expected = if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
         "wisp: say what to sign in to: wisp login claude, chatgpt, antigravity or key.\n"
-    );
+    } else {
+        "wisp: say what to sign in to: wisp login claude, chatgpt or key.\n"
+    };
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
     let status = command_in(&home.0, WISP)
         .args(["--config"])
         .arg(home.file("config.toml"))
@@ -783,7 +785,14 @@ fn login_lists_take_the_arrow_keys_and_numbers_only_when_they_cannot() {
         ];
         args.extend(key.then(|| "key".into()));
         let mut session = launch(&home, term, rows, true, &args, &[]);
-        session.wait_for(if key { "Choose [1]: " } else { "Choose 1-4: " });
+        let prompt = if key {
+            "Choose [1]: "
+        } else if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+            "Choose 1-4: "
+        } else {
+            "Choose 1-3: "
+        };
+        session.wait_for(prompt);
         assert!(!session.saw(b"esc cancel"), "{term} {rows}");
         let shown = session.shown();
         let lead = shown.contains(&format!(

@@ -5,6 +5,10 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use crate::endpoint::StoreKind;
 use crate::{Billing, CodeProblem, Effort, RequestId, Secret};
 
+pub const ANTIGRAVITY_DIRECT: bool = false;
+pub const ANTIGRAVITY_DIRECT_OFF: &str =
+    "Antigravity's direct mode is off: Google's terms don't allow it yet.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubscriptionProvider {
@@ -66,16 +70,46 @@ impl SubscriptionProvider {
         )
     }
 
-    pub fn names() -> [&'static str; Self::ALL.len()] {
+    pub const fn available(self) -> bool {
+        match self {
+            Self::Claude | Self::ChatGpt => true,
+            Self::Antigravity => ANTIGRAVITY_DIRECT,
+        }
+    }
+
+    pub const fn refusal(self) -> Option<&'static str> {
+        if self.available() {
+            None
+        } else {
+            Some(ANTIGRAVITY_DIRECT_OFF)
+        }
+    }
+
+    pub fn sign_in_providers() -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|provider| provider.available())
+            .collect()
+    }
+
+    pub fn names() -> [&'static str; 3] {
         Self::ALL.map(Self::default_name)
     }
 
+    pub fn available_names() -> Vec<&'static str> {
+        Self::ALL
+            .into_iter()
+            .filter(|provider| provider.available())
+            .map(Self::default_name)
+            .collect()
+    }
+
     pub fn names_or() -> String {
-        crate::settings::listed(&Self::names(), "or")
+        crate::settings::listed(&Self::available_names(), "or")
     }
 
     pub fn names_pipe() -> String {
-        Self::names().join("|")
+        Self::available_names().join("|")
     }
 }
 
@@ -563,14 +597,25 @@ mod tests {
             SubscriptionProvider::Antigravity.login_hint(),
             "Antigravity subscription sign-in uses wisp login antigravity"
         );
-        assert_eq!(
-            SubscriptionProvider::names_or(),
-            "claude, chatgpt or antigravity"
-        );
-        assert_eq!(
-            SubscriptionProvider::names_pipe(),
-            "claude|chatgpt|antigravity"
-        );
+        let (or, pipe, providers, refusal) = if ANTIGRAVITY_DIRECT {
+            (
+                "claude, chatgpt or antigravity",
+                "claude|chatgpt|antigravity",
+                SubscriptionProvider::ALL.as_slice(),
+                None,
+            )
+        } else {
+            (
+                "claude or chatgpt",
+                "claude|chatgpt",
+                &[SubscriptionProvider::Claude, SubscriptionProvider::ChatGpt][..],
+                Some(ANTIGRAVITY_DIRECT_OFF),
+            )
+        };
+        assert_eq!(SubscriptionProvider::names_or(), or);
+        assert_eq!(SubscriptionProvider::names_pipe(), pipe);
+        assert_eq!(SubscriptionProvider::sign_in_providers(), providers);
+        assert_eq!(SubscriptionProvider::Antigravity.refusal(), refusal);
         assert_eq!(SubscriptionProvider::from_name("gemini"), None);
     }
 }

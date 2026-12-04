@@ -107,7 +107,7 @@ struct FakeApproved {
 }
 
 impl Approved for FakeApproved {
-    fn held_by(&self, _: &Path, own: Option<&Path>) -> Vec<PathBuf> {
+    fn held_by(&self, _: &Path, own: Option<&Path>, _: &[PathBuf]) -> Vec<PathBuf> {
         self.held.own.lock().unwrap().push(own.map(Path::to_owned));
         self.held.profiles.lock().unwrap().clone()
     }
@@ -1771,17 +1771,25 @@ async fn another_windows_changes_reach_this_one_only_through_the_watch() {
 
 #[tokio::test]
 async fn antigravity_challenge_kind_follows_browser_check_for_loopback_and_manual_paste() {
-    for (can_open, expected_kind, pasted) in [
-        (true, ChallengeKind::BrowserLoopback, None),
+    let (p1, p2, paste) = if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
         (
-            false,
-            ChallengeKind::ManualCode,
-            Some(Secret::new(
-                "http://127.0.0.1:51121/oauth-callback?code=CODE_CANARY&state=STATE_CANARY",
-            )),
-        ),
+            SubscriptionProvider::Antigravity,
+            SubscriptionProvider::Antigravity,
+            "http://127.0.0.1:51121/oauth-callback?code=CODE_CANARY&state=STATE_CANARY",
+        )
+    } else {
+        (
+            SubscriptionProvider::ChatGpt,
+            SubscriptionProvider::Claude,
+            "CODE_CANARY#STATE_CANARY",
+        )
+    };
+    let pasted = Some(Secret::new(paste));
+    for (provider, can_open, expected_kind, pasted) in [
+        (p1, true, ChallengeKind::BrowserLoopback, None),
+        (p2, false, ChallengeKind::ManualCode, pasted),
     ] {
-        let mut fixture = Fixture::new_for(Mode::Stored, SubscriptionProvider::Antigravity);
+        let mut fixture = Fixture::new_for(Mode::Stored, provider);
         let auth = super::super::SessionAuth::new(
             vec![fixture.fake.clone()],
             Arc::new(move |_: &str| can_open),
@@ -1795,7 +1803,7 @@ async fn antigravity_challenge_kind_follows_browser_check_for_loopback_and_manua
             &fixture.host,
             AuthCommand::Start {
                 request: RequestId(1),
-                provider: SubscriptionProvider::Antigravity,
+                provider,
                 alias: None,
                 reauthorize: false,
             },
@@ -1805,8 +1813,8 @@ async fn antigravity_challenge_kind_follows_browser_check_for_loopback_and_manua
         let AuthOutcome::Challenge { challenge } = started else {
             panic!("{started:?}");
         };
-        assert_eq!(challenge.provider, SubscriptionProvider::Antigravity);
-        assert_eq!(challenge.alias, "antigravity");
+        assert_eq!(challenge.provider, provider);
+        assert_eq!(challenge.alias, provider.default_name());
         assert_eq!(challenge.kind, expected_kind);
         assert_eq!(challenge.opened, can_open);
         let finished = session_auth(
@@ -1825,12 +1833,12 @@ async fn antigravity_challenge_kind_follows_browser_check_for_loopback_and_manua
                 finished,
                 AuthOutcome::Ready {
                     endpoint: SubscriptionEndpoint {
-                        provider: SubscriptionProvider::Antigravity,
+                        provider: got,
                         state: LocalState::Working,
                         ..
                     },
                     ..
-                }
+                } if got == provider
             ),
             "{finished:?}"
         );
@@ -1859,4 +1867,69 @@ fn signing_out_of_a_keys_file_account_answers_the_same_with_its_provider_off() {
     assert_eq!(answers[0], answers[1]);
     assert!(answers[0].1.contains("GEMINI_API_KEY"));
     assert!(!answers[0].1.contains("CANARY"));
+}
+
+#[tokio::test]
+async fn locked_antigravity_start_reauthorize_and_status_are_refused_with_zero_calls() {
+    let f = Fixture::new_for(Mode::Stored, SubscriptionProvider::Claude);
+    let cfg = f.dir.root.join("config.toml");
+    let locked_toml = "store_id = \"0123456789abcdef\"\ndefault = \"old-demo\"\n[endpoints.old-demo]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n";
+    std::fs::write(&cfg, locked_toml).unwrap();
+    let creds = wisp_core::secrets::credentials_path(&cfg);
+    let handle = "oauth:00000000000000000000000000000009";
+    let body = format!(
+        "{{\"version\":1,\"stores\":{{\"0123456789abcdef\":{{\"old-demo\":{{\"key\":\"{handle}\"}}}}}}}}"
+    );
+    std::fs::write(&creds, body).unwrap();
+    let start = |id, reauthorize| AuthCommand::Start {
+        request: RequestId(id),
+        provider: SubscriptionProvider::Antigravity,
+        alias: Some("old-demo".to_owned()),
+        reauthorize,
+    };
+    let off = wisp_core::endpoints::ANTIGRAVITY_DIRECT_OFF;
+    for command in [
+        start(1, false),
+        start(2, true),
+        AuthCommand::Status {
+            request: RequestId(3),
+            alias: Some("old-demo".to_owned()),
+        },
+    ] {
+        let outcome = session_auth(&f.host, command).await.outcome;
+        assert!(matches!(
+            &outcome,
+            AuthOutcome::Failed {
+                kind: AuthFailureKind::UnsupportedProvider,
+                message,
+                ..
+            } if message == off
+        ));
+    }
+    let status = AuthCommand::Status {
+        request: RequestId(4),
+        alias: None,
+    };
+    let all = session_auth(&f.host, status).await.outcome;
+    assert_eq!(all, AuthOutcome::Status { endpoints: vec![] });
+    assert_eq!(f.fake.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), locked_toml);
+    let conflict = f.claude_start(10, Some("old-demo"), false).await;
+    assert!(matches!(
+        conflict,
+        AuthOutcome::Failed {
+            kind: AuthFailureKind::AliasConflict,
+            ..
+        }
+    ));
+    let started = f.claude_start(11, Some("claude"), false).await;
+    assert!(matches!(started, AuthOutcome::Challenge { .. }));
+    let done = f.paste(12, 11, "CODE_CANARY#STATE_CANARY", None).await;
+    assert!(matches!(done, AuthOutcome::Ready { .. }));
+    let after = std::fs::read_to_string(&cfg).unwrap();
+    assert!(after.contains("default = \"old-demo\""));
+    assert!(after.contains("[endpoints.old-demo]"));
+    let creds_after = std::fs::read_to_string(&creds).unwrap();
+    assert!(creds_after.contains("\"old-demo\""));
+    assert!(creds_after.contains(handle));
 }

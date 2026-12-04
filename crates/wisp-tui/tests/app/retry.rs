@@ -561,7 +561,7 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
                 || l.contains("interrupted")));
             a.key(KeyCode::Enter);
             a.settle().await;
-            a.key(KeyCode::Char('4'));
+            a.key(KeyCode::Char('3'));
             a.settle().await;
             a.key(KeyCode::Enter)
                 .paste(super::endpoints::KEY)
@@ -943,7 +943,7 @@ async fn with_held_messages_enter_acts_on_the_choice_and_after_esc_releases_them
         a.emit(gone(&["claude-subscription"], &[], &[], &[])).await;
         a.emit(gone_refused(None)).await;
         a.settle().await;
-        a.key(KeyCode::Char('4'));
+        a.key(KeyCode::Char('3'));
         a.settle().await;
         a.key(KeyCode::Enter)
             .paste(super::endpoints::KEY)

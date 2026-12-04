@@ -195,28 +195,42 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
         &inputs,
         !matches!(setup.value(names::LOG), Some(SettingValue::Bool(false))),
     )?;
-    let at = inputs.at;
-    let asks = inputs.asks;
-    let on_tui = inputs.full_screen;
     let models = models::models(&[]);
     let typed = setup.value(names::MODEL).map(SettingValue::text);
     let named = typed
         .as_deref()
         .map(|typed| named_model(&models, typed).map_or(typed, |m| m.id.as_str()));
     let named = setup.with_model(named);
-    let setup = &named;
-    let mut sources = endpoints::Sources::load_with(
+    let sources = endpoints::Sources::load_with(
         &endpoints::Flags {
             env_file: inputs.env_file,
             config: inputs.config,
-            endpoint: setup.endpoint.as_deref(),
+            endpoint: named.endpoint.as_deref(),
             keychain: inputs.keychain,
-            set: &setup.flags,
+            set: &named.flags,
         },
         xdg_config_home(),
         home_dir(),
-        at.is_some(),
+        inputs.at.is_some(),
     );
+    let refused = sources.refused_notices();
+    match open_loaded(inputs, named, sources, typed).await {
+        Ok(opened) => Ok(opened),
+        Err(Stop::Failed(text)) => Err(Stop::Failed(endpoints::prefix_refused(&refused, text))),
+        Err(other) => Err(other),
+    }
+}
+
+async fn open_loaded(
+    inputs: Inputs<'_>,
+    named: Setup,
+    mut sources: endpoints::Sources,
+    typed: Option<String>,
+) -> Result<Opened<'_>, Stop> {
+    let setup = &named;
+    let at = inputs.at;
+    let asks = inputs.asks;
+    let on_tui = inputs.full_screen;
     if let Some(path) = inputs.mcp_config {
         sources
             .add_servers(path)
@@ -747,6 +761,17 @@ pub async fn build(
     host: Option<Host>,
     accounts: Option<Accounts>,
 ) -> Result<Built, String> {
+    let refused = opened.sources.refused_notices();
+    build_loaded(opened, host, accounts)
+        .await
+        .map_err(|text| endpoints::prefix_refused(&refused, text))
+}
+
+async fn build_loaded(
+    opened: Opened<'_>,
+    host: Option<Host>,
+    accounts: Option<Accounts>,
+) -> Result<Built, String> {
     let Opened {
         inputs,
         setup: opened_setup,
@@ -926,6 +951,12 @@ pub async fn build(
         )
         .collect();
     warnings.extend(sources.shadowed().map(|line| format!("wisp: {line}")));
+    warnings.extend(
+        sources
+            .refused_notices()
+            .into_iter()
+            .map(|line| format!("wisp: {line}")),
+    );
     let known: Vec<&str> = book
         .entries
         .keys()

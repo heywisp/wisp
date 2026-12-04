@@ -103,7 +103,7 @@ pub(super) struct Planned {
 }
 
 fn auth_for(provider: ProviderKind, text: &str) -> Result<AuthKind, String> {
-    provider.auth(text).ok_or_else(|| {
+    let auth = provider.auth(text).ok_or_else(|| {
         format!(
             "{} takes its key as one of: {}",
             provider.title(),
@@ -114,7 +114,11 @@ fn auth_for(provider: ProviderKind, text: &str) -> Result<AuthKind, String> {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
-    })
+    })?;
+    if let Some(reason) = auth.refusal() {
+        return Err(reason.to_owned());
+    }
+    Ok(auth)
 }
 
 impl CliEndpointHost {

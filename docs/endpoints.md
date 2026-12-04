@@ -75,10 +75,10 @@ background_tokens = 40000            # how far below the point it starts (the de
 | `default` | Optional. Names an endpoint in the file, or `env` for the [keys-file endpoint](#the-keys-file-endpoint) |
 | Account name | 1 to 32 of a-z, 0-9, _ and -, starting with a letter or digit. `env` names the [keys-file endpoint](#the-keys-file-endpoint): its table takes settings only |
 | `provider` | Optional, default `anthropic`. Accepts `anthropic`, `openai` or `gemini` |
-| `auth` | Required and explicit. `anthropic` accepts `api_key`, `bearer` or `anthropic_subscription`; `openai` accepts `api_key` or `chatgpt_subscription`; `gemini` accepts `api_key`, `bearer` or `antigravity_subscription`. The provider/auth table below describes their transports. Never guessed from the URL or a token prefix |
-| `key_env` | The name of the variable that holds the secret (letters, digits and `_`). Each endpoint has `key_env` or `key_store`, never both. ChatGPT and Antigravity browser credentials are created with `wisp login` and require a store |
+| `auth` | Required and explicit. `anthropic` accepts `api_key`, `bearer` or `anthropic_subscription`; `openai` accepts `api_key` or `chatgpt_subscription`; `gemini` accepts `api_key` or `bearer` (`antigravity_subscription` is parsed as reserved while direct mode is locked off; see [Gemini and Antigravity](gemini.md)). The provider/auth table below describes their transports. Never guessed from the URL or a token prefix |
+| `key_env` | The name of the variable that holds the secret (letters, digits and `_`). Each endpoint has `key_env` or `key_store`, never both. ChatGPT browser credentials are created with `wisp login` and require a store |
 | `key_store` | `"file"`: the key (and a URL, if it has one) is in `credentials.json`, beside this file (see [Stored keys](#stored-keys)). `"keyring"`: they are in the system keychain (see [Keychain](#keychain)). Browser OAuth stores an opaque profile handle here; `login` manages its protected token bundle |
-| `url`, `url_env` | At most one for API keys and ordinary bearer endpoints. Neither means the provider's API (`https://api.anthropic.com`, `https://api.openai.com` or `https://generativelanguage.googleapis.com`). Must be an `http` or `https` URL. `url_env` names a variable, so a URL with a token in its path can stay in the env file. A `key_store` endpoint takes `url` or a URL in its record, never `url_env`. Claude and ChatGPT subscription modes use fixed official endpoints and refuse URL overrides; `antigravity_subscription` defaults to the shipped Cloud Code PA host in `[providers.gemini.antigravity]` (`https://daily-cloudcode-pa.googleapis.com`) and accepts an explicit `url` override on `https://*.googleapis.com` (or loopback) in `config.toml` |
+| `url`, `url_env` | At most one for API keys and ordinary bearer endpoints. Neither means the provider's API (`https://api.anthropic.com`, `https://api.openai.com` or `https://generativelanguage.googleapis.com`). Must be an `http` or `https` URL. `url_env` names a variable, so a URL with a token in its path can stay in the env file. A `key_store` endpoint takes `url` or a URL in its record, never `url_env`. Claude and ChatGPT subscription modes use fixed official endpoints and refuse URL overrides; dormant `antigravity_subscription` direct mode defaults to the shipped Cloud Code PA host in `[providers.gemini.antigravity]` (`https://daily-cloudcode-pa.googleapis.com`) and accepts an explicit `url` override on `https://*.googleapis.com` (or loopback) in `config.toml` |
 | `store_id` | Top level. 16 lowercase hex characters naming this file's records in `credentials.json`; required when any endpoint has `key_store` |
 | `pricing` | `list` gives estimates at known model list prices (a gateway may charge differently); `none` shows tokens only, and the log still records the estimate (`list_usd`, `docs/session-log.md`). Subscription modes show the API-equivalent estimate marked `~`, not a charge; `none` keeps tokens only |
 | `background_compaction`, `background_tokens` | Optional. This endpoint's background compaction setting and band, below its model tables and above `[context]` ([docs/context.md](context.md#background-compaction)) |
@@ -112,7 +112,7 @@ history and agent loop across all three providers:
 | `openai` | `chatgpt_subscription` | Fixed ChatGPT Codex Responses endpoint, Manifest-compatible Codex profile; browser `wisp login` |
 | `gemini` | `api_key` | Native Gemini API, `x-goog-api-key`; `wisp account add --provider gemini` |
 | `gemini` | `bearer` | Native Gemini API, `Authorization: Bearer`, including gateways |
-| `gemini` | `antigravity_subscription` | Cloud Code PA endpoint (`daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed), Antigravity profile; browser `wisp login antigravity` |
+| `gemini` | `antigravity_subscription` | Direct mode (Cloud Code PA, `daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed): locked off (`ANTIGRAVITY_DIRECT = false`) until Google's terms allow it (an Antigravity app route is coming later); existing tables stay untouched in `config.toml`, are not loaded, keep their names reserved and never touch stored credentials |
 
 These subscription profiles deliberately send the reference client's identity.
 They use no official CLI subprocess. Live login acceptance, account entitlement,
@@ -140,10 +140,9 @@ with `wisp account import`, or sign in.
 ### Subscription login and status
 
 ```sh
-wisp login                 # asks: Claude, ChatGPT, Antigravity or an API key
+wisp login                 # asks: Claude, ChatGPT or an API key
 wisp login claude          # a Claude Pro or Max subscription
 wisp login chatgpt         # a ChatGPT Plus or Pro subscription
-wisp login antigravity     # an Antigravity Gemini subscription
 wisp login key             # an API key: Claude, OpenAI, Gemini or a gateway
 wisp login claude-work     # sign in again to an account
 wisp status                # every account and what needs you
@@ -153,7 +152,7 @@ wisp --account chatgpt --model gpt-6.1-sol --effort low
 wisp logout chatgpt
 ```
 
-`wisp login WHAT` takes `claude`, `chatgpt`, `antigravity`, `key` or an account's name; a new
+`wisp login WHAT` takes `claude`, `chatgpt`, `key` or an account's name (`antigravity` is refused while direct mode is locked off until Google's terms allow it; an Antigravity app route is coming later); a new
 name adds an account with that name. Without a word it asks, on a terminal, with
 one list; without a terminal it says what to give and changes nothing. A list is
 chosen from by marking a row with ↑ and ↓ (stopping at the ends) or its number,
@@ -170,13 +169,13 @@ for a question that opens on a row), which takes a row's number, and in
 `--name NAME` names the new account for scripts. The hidden
 `--provider anthropic|openai|gemini`, `--store auto|keyring|file` (where the sign-in is
 kept) and `--default` (new chats start there) flags still work: `--provider`
-behaves like the `claude`, `chatgpt` or `antigravity` word, so with accounts of that kind it
+behaves like the `claude` or `chatgpt` word (`gemini` is refused while Antigravity's direct mode is locked off), so with accounts of that kind it
 asks "Sign in again to NAME" or "Add another", and without a terminal it
 refuses with the `--name` line instead of replacing an account.
 
 A new account without a name gets one step, the same in `wisp login` and
 `/login`: `Name for this account: claude`, with the suggestion (`claude`,
-`chatgpt`, `antigravity`, `claude-api`, `openai-api` or `gemini-api`) already in the field. Backspace edits
+`chatgpt`, `claude-api`, `openai-api` or `gemini-api`) already in the field. Backspace edits
 it, Ctrl-U clears it and Enter keeps what is there; capitals become lowercase and
 surrounding spaces are dropped. A taken suggestion leaves the field empty after
 `claude is taken.`; names are never numbered. A taken or invalid name says
@@ -218,7 +217,7 @@ even with a line break inside, and a new paste replaces the line. A code Claude
 refuses ends the sign-in, and enter opens a new page. A token request that can't
 reach the provider is retried once on the same sign-in with the same code
 (`Couldn't reach Claude. enter tries again.`). ChatGPT returns through Wisp's
-loopback callback, so there is nothing to paste; Antigravity uses a local
+loopback callback, so there is nothing to paste; Antigravity's dormant direct mode uses a local
 loopback callback when a browser can open here, and on a headless or remote
 machine asks you to paste the `http://127.0.0.1:51121/oauth-callback?...` URL
 instead ([Gemini and Antigravity](gemini.md)). Ctrl-C prints `Sign-in
@@ -240,9 +239,8 @@ another name for `wisp account`.
 `wisp status [NAME]`, `wisp account list [NAME]` and `wisp setup` print the
 same panel, `Accounts`, in the resume picker's frame: subscriptions, then API
 accounts, each sorted by name. A subscription row names its provider and
-shows its 5-hour and weekly limits with `/usage`'s bars. If Antigravity reports
-only model readings, it shows the highest used under `Model used` with its scope
-and reset instead. Used percentages are whole numbers; a gateway
+shows its 5-hour and weekly limits with `/usage`'s bars. (In dormant Antigravity direct mode, if only model readings are reported, it shows the highest used under `Model used` with its scope
+and reset instead.) Used percentages are whole numbers; a gateway
 shows its host. The account new chats
 start on reads `starts new chats`. An account that needs you reads
 `sign-in expired` or `key missing` in the error colour with its fix, such as
@@ -279,7 +277,7 @@ Replacement credentials are written beside the old namespace before config is
 switched, so a failed config write leaves the old endpoint usable. `--default`
 is part of that same config switch, not a second write. When replacing an existing stored credential, an unrelated missing stored key does not block the copy: it remains missing. An existing keyring item that must be copied still has to be readable; a failed save reports the underlying storage or config error and any available recovery action. If the endpoint changed while the browser was open, run login again.
 
-ChatGPT, Claude and Antigravity CLI login, local browser-profile status and logout use a shared kernel workflow. Its pending login owns the OAuth
+ChatGPT and Claude CLI login (and Antigravity's dormant direct mode behind `ANTIGRAVITY_DIRECT`), local browser-profile status and logout use a shared kernel workflow. Its pending login owns the OAuth
 listener and deadline; cancellation drops it. The shared completion transaction
 persists the new profile reference before retiring the previous profile. A failed
 config save rolls back only the new profile; an unconfirmed rollback is reported
@@ -878,23 +876,22 @@ Then the full screen opens on the sign-in card instead of the composer:
 
  ? Sign in to start
 
- › 1 Claude        Pro or Max subscription
-   2 ChatGPT       Plus or Pro subscription
-   3 Antigravity   Gemini subscription
-   4 API key       Claude, OpenAI, Gemini or a gateway
+ › 1 Claude    Pro or Max subscription
+   2 ChatGPT   Plus or Pro subscription
+   3 API key   Claude, OpenAI, Gemini or a gateway
 
    enter choose · esc quit
 ```
 
 A subscription row signs in at once, with `/login`'s card (`docs/commands.md`),
-on the provider's own name (`claude`, `chatgpt` or `antigravity`), with no name step; Esc on
+on the provider's own name (`claude` or `chatgpt`), with no name step; Esc on
 it comes back to these rows. A sign-in that ends ready becomes the `default`,
 the session starts on it, and the chat opens with `✓ Signed in · Claude
 subscription · claude`. Before a session the link is copied only through the
 terminal (OSC 52). Any sign-in made while no account and no `default` is
 configured becomes the `default` the same way, also after the last sign-out.
 
-`4 API key` opens the setup card; Esc there, with nothing saved or saving,
+`3 API key` opens the setup card; Esc there, with nothing saved or saving,
 comes back to the rows:
 
 ```
@@ -1211,13 +1208,13 @@ switch, it names the endpoint to go back to.
 
 ## Each account's model list
 
-A ChatGPT subscription signed in with `wisp login`, a Claude subscription signed in the same way, an Antigravity subscription signed in the same way, a Claude API key or bearer token on its account's URL (Anthropic's or a gateway's), and a Gemini API key or bearer token on Google's own URL read the account's own model list from that URL; a Claude setup token, an OpenAI API key and a Gemini gateway keep the shipped tables. For each model the list names, the list wins for every fact it carries and the tables fill the rest. Claude and ChatGPT use the tables for a model the list lacks. A loaded Gemini list, from an API key or a bearer token, is complete: a model it lacks is refused; Gemini uses the shipped row only before a list loads.
+A ChatGPT subscription signed in with `wisp login`, a Claude subscription signed in the same way (and dormant Antigravity direct mode when enabled), a Claude API key or bearer token on its account's URL (Anthropic's or a gateway's), and a Gemini API key or bearer token on Google's own URL read the account's own model list from that URL; a Claude setup token, an OpenAI API key and a Gemini gateway keep the shipped tables. For each model the list names, the list wins for every fact it carries and the tables fill the rest. Claude and ChatGPT use the tables for a model the list lacks. A loaded Gemini list, from an API key or a bearer token, is complete: a model it lacks is refused; Gemini uses the shipped row only before a list loads.
 
 | Account | Request | Facts taken | Shown in `/model` |
 |---|---|---|---|
 | ChatGPT subscription | `/codex/models` | default window (`context_window`), maximum window (`max_context_window`), effort levels, default level, image input, search | the entries the list marks `list`, in its priority order; the rest follow in the open account's list |
 | Claude subscription, API key or bearer token | `GET /v1/models?limit=1000` on the account's own URL, with the account's usual headers | window (`max_input_tokens`), max output (`max_tokens`), effort levels, adaptive thinking, image input, web search | of each model line, the newest active entry the tables know, ordered as the tables' listed rows, then every active entry the tables have no row for, in the list's order; the rest follow in the open account's list |
-| Antigravity subscription | `POST /v1internal:fetchAvailableModels` on the account's Cloud Code PA URL | default model (`defaultAgentModelId`), search models (`webSearchModelIds`), window (`maxTokens`), max output (`maxOutputTokens`) | listed families and their effort variants in `models.toml` order (variants `low` upward; a listed `defaultAgentModelId` stays in its family's place), then an unlisted `defaultAgentModelId`, then unlisted shipped thinking rows, non-thinking shipped rows and unshipped rows newest version first (tie-broken by ID); saved lists are re-sorted on load |
+| Antigravity subscription (dormant direct mode) | `POST /v1internal:fetchAvailableModels` on the account's Cloud Code PA URL | default model (`defaultAgentModelId`), search models (`webSearchModelIds`), window (`maxTokens`), max output (`maxOutputTokens`) | listed families and their effort variants in `models.toml` order (variants `low` upward; a listed `defaultAgentModelId` stays in its family's place), then an unlisted `defaultAgentModelId`, then unlisted shipped thinking rows, non-thinking shipped rows and unshipped rows newest version first (tie-broken by ID); saved lists are re-sorted on load |
 | Gemini API key or bearer token | `GET /v1beta/models` on Google's URL | window (`inputTokenLimit`), max output (`outputTokenLimit`) | listed rows in `models.toml` order, then unlisted shipped thinking rows, non-thinking shipped rows and unshipped rows newest version first (tie-broken by ID); saved lists are re-sorted on load |
 
 ChatGPT's list request sends the Codex client version as `client_version` (see Client versions below). The server can hide newer models from older client versions.
@@ -1245,7 +1242,7 @@ Add `--latest` to record the latest subscription client release and then list mo
 
 ## Client versions
 
-An unpinned ChatGPT, Claude or Antigravity subscription can automatically check
+An unpinned ChatGPT or Claude subscription (and dormant Antigravity direct mode when enabled) can automatically check
 for the latest stable release of Codex, Claude Code or Antigravity CLI on
 GitHub. It checks when fetching the model list from its own origin, after the
 list request's access token is ready. API keys, bearers, gateways and Antigravity
@@ -2134,13 +2131,12 @@ log: each move logs as that agent's `settings_changed`, and a refused send as
   account data are never protocol outcomes. No session-log schema change is
   introduced.
 
-The provider implementation list is composed once by the CLI. ChatGPT, Claude
-and Antigravity are always registered through the same contract, independently of `claude_usage`.
-All three support in-chat sign-in and config-first endpoint deletion.
+The provider implementation list is composed once by the CLI, with sign-in availability derived from `wisp_protocol::subscription_auth::SubscriptionProvider::sign_in_providers()`, independently of `claude_usage`.
+ChatGPT and Claude are active for in-chat sign-in and config-first endpoint deletion; Antigravity's direct mode stays compiled behind `ANTIGRAVITY_DIRECT = false` until Google's terms allow it (an Antigravity app route is coming later).
 
-The terminal exposes this contract through `/login [claude|chatgpt|antigravity] [NAME]`,
-`/login status [NAME]` and `/logout [NAME|all]` (see [commands](commands.md#subscription-sign-in)).
-All three subscription implementations are always registered. The private card alone
+The terminal exposes this contract through `/login [claude|chatgpt] [NAME]`,
+`/login status [NAME]` and `/logout [NAME|all]` (see [commands](commands.md#subscription-sign-in)); `/login antigravity` is refused while direct mode is locked off.
+The private card alone
 holds the authorization URL and manual code#state; it never opens an editor,
 exports a transcript or writes these values to the clipboard. The full URL uses
 unindented rows, with explicit scrolling when it exceeds the card viewport.

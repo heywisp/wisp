@@ -653,21 +653,33 @@ fn unshipped_gemini_model_warns_at_start_and_resolves_antigravity_default_model(
     );
     assert!(shipped_warnings.is_empty(), "{shipped_warnings:?}");
 
-    let cfg_text = "store_id = \"0123456789abcdef\"\ndefault = \"antigravity\"\n[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"keyring\"\n[endpoints.gemini-api]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"GEMINI_API_KEY\"\n";
+    let cfg_text = "store_id = \"0123456789abcdef\"\ndefault = \"antigravity\"\n[endpoints.antigravity]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"keyring\"\n[endpoints.antigravity.models.\"gemini-9-locked\"]\ncontext_window = 262144\n[endpoints.gemini-api]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"GEMINI_API_KEY\"\n[endpoints.gemini-api.models.\"gemini-9-live\"]\ncontext_window = 524288\n";
     let cfg = ConfigFile::parse(Path::new("config.toml"), PathShown::Default, cfg_text).unwrap();
     let setup = crate::run::Setup {
         flags: Vec::new(),
         endpoint: None,
     };
-    let resolved_ag = crate::run::Run::resolve_on(&setup, Some(&cfg), Some("antigravity"), None);
-    assert_eq!(
-        resolved_ag.model,
-        wisp_core::provider::gemini::antigravity_default_model()
-    );
     let resolved_api = crate::run::Run::resolve_on(&setup, Some(&cfg), Some("gemini-api"), None);
     assert_eq!(
         resolved_api.model,
         wisp_core::provider::gemini::default_model()
+    );
+    if !wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+        assert_eq!(cfg.refused, [EndpointName::parse("antigravity").unwrap()]);
+        assert!(cfg.default.is_none() && cfg.refused_default);
+        let settings = load_text(Some(cfg_text)).settings;
+        let locked = settings.resolve("antigravity", "gemini-9-locked", None, 64_000);
+        let live = settings.resolve("gemini-api", "gemini-9-live", None, 64_000);
+        assert!(!settings.named_models().contains("gemini-9-locked"));
+        assert!(settings.named_models().contains("gemini-9-live"));
+        assert_eq!(locked.window, None);
+        assert_eq!(live.window.map(|w| w.tokens), Some(524_288));
+        return;
+    }
+    let resolved_ag = crate::run::Run::resolve_on(&setup, Some(&cfg), Some("antigravity"), None);
+    assert_eq!(
+        resolved_ag.model,
+        wisp_core::provider::gemini::antigravity_default_model()
     );
 
     let dir = tempfile::tempdir().unwrap();

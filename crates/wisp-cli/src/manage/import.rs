@@ -282,13 +282,13 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
             Err(e) => return fail(e),
         };
     let store = FileStore::beside(&path, shown);
-    if let Err(e) = early_store_check(&store, home) {
-        return fail(e);
-    }
     let picked = match pick_store(args.store, ctx, &credentials_words(&store, home)) {
         Ok(picked) => picked,
         Err(e) => return fail(e),
     };
+    if let Err(e) = early_store_check(&store, home) {
+        return fail(e);
+    }
     let default_file = ctx.env_file_path().and_then(|p| {
         wisp_core::secrets::import::read_file(&p, false)
             .ok()
@@ -353,7 +353,12 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let prompter = ctx.prompter("Cancelled; nothing more was imported.");
     let prompter = interactive.then_some(&prompter);
-    let mut taken: BTreeSet<EndpointName> = config.endpoints.keys().cloned().collect();
+    let mut taken: BTreeSet<EndpointName> = config
+        .endpoints
+        .keys()
+        .chain(&config.refused)
+        .cloned()
+        .collect();
     let mut accepted: Vec<(EndpointName, Found, String)> = Vec::new();
     let mut failed = false;
     for found in findings.found {
@@ -486,7 +491,9 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
         variables.extend(found.variables.iter().map(|v| v.raw().to_owned()));
         imported.push(name);
     }
-    if let (None, Some(first)) = (&config.default, imported.first()) {
+    if !config.refused_default
+        && let (None, Some(first)) = (&config.default, imported.first())
+    {
         let change = Change::SetDefault {
             name: first.clone(),
         };

@@ -357,10 +357,18 @@ fn a_resumed_preset_that_disables_search_refuses_mcp_before_discovery() {
     control.wait_for(READY);
     control.send(b"\x04");
     assert!(wait_for_exit(&mut control.child).success());
-    assert!(
-        catalogue.requests_received() > 0,
-        "the cold subscription did not attempt model discovery"
-    );
+    if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+        assert!(
+            catalogue.requests_received() > 0,
+            "the cold subscription did not attempt model discovery"
+        );
+    } else {
+        assert_eq!(
+            catalogue.requests_received(),
+            0,
+            "locked antigravity should not attempt model discovery"
+        );
+    }
 }
 
 fn flag_service(

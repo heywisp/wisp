@@ -1,16 +1,10 @@
 # Gemini and Antigravity connections
 
-Wisp runs Google Gemini models through its own kernel and native Gemini adapter (`ProviderKind::Gemini`). Named accounts select either an Antigravity subscription (`AuthKind::AntigravitySubscription`) or a Google Gemini API key (`AuthKind::ApiKey`, plus `AuthKind::Bearer` for compatible gateways). Signing in never falls back to API billing, and Wisp does not launch another agent's CLI or read its credentials.
+Wisp runs Google Gemini models through its own kernel and native Gemini adapter (`ProviderKind::Gemini`). Named accounts select a Google Gemini API key (`AuthKind::ApiKey`, plus `AuthKind::Bearer` for compatible gateways); direct Antigravity subscription mode (`AuthKind::AntigravitySubscription`) is currently locked off until Google's terms allow it (an Antigravity app route is planned). Signing in never falls back to API billing, and Wisp does not launch another agent's CLI or read its credentials.
 
-## Antigravity subscription
+## Antigravity subscription (direct mode)
 
-```sh
-wisp login antigravity
-wisp status antigravity
-wisp account models antigravity
-wisp --account antigravity --model gemini-4-carbon-high
-wisp logout antigravity
-```
+Direct mode (`AuthKind::AntigravitySubscription`, signing in to Google from Wisp and sending tokens straight to Cloud Code PA) is locked off by `ANTIGRAVITY_DIRECT = false` in `wisp-protocol/src/subscription_auth.rs` (re-exported from `wisp-core/src/endpoints.rs`) until Google's terms allow it; no setting, flag or environment variable turns it on, and an Antigravity app route is coming later. Existing `antigravity_subscription` tables stay in `config.toml` untouched and are not loaded, their names stay reserved against add, overwrite, rename, edit, settings writes and remove, a default naming one counts as no default, and nothing reads, moves, copies or deletes their stored credentials or profiles. Start-up, `wisp status` and `wisp doctor` report `"<name> isn't loaded: Antigravity's direct mode is off: Google's terms don't allow it yet."`, sign-in, status and `wisp account add` refuse with the same wording, and `/login` and `wisp login` list Claude, ChatGPT and API key only. The implementation documented below stays compiled behind that lock.
 
 Login uses Google OAuth 2.0 with S256 PKCE (`https://accounts.google.com/o/oauth2/v2/auth` and `https://oauth2.googleapis.com/token`) with Google's installed-application desktop OAuth client parameters. The desktop client secret (`ANTIGRAVITY_SECRET`) is the app's fixed sign-in identifier, the same for every user, not a user's secret. When a local browser can be opened, Wisp binds an ephemeral loopback listener on `127.0.0.1:0` (`http://127.0.0.1:<port>/oauth-callback`), opens the authorization link and finishes automatically once Google redirects back. On headless or SSH machines where no local browser can open, Wisp switches to manual callback mode (`http://127.0.0.1:51121/oauth-callback`) and prompts for the redirect URL from the browser's address bar (`Callback URL`), validating its host, `/oauth-callback` path, PKCE state and percent-decoded authorization code before exchanging tokens.
 
