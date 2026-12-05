@@ -1,0 +1,11 @@
+{
+  "type": "receipt",
+  "data": {
+    "request": 4294967296,
+    "selection": {
+      "endpoint": "direct",
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
+    }
+  }
+}

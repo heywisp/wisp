@@ -7,7 +7,9 @@ use wisp_protocol::{
 use super::*;
 use crate::provider::anthropic::capabilities;
 use crate::session::{rebuild, rebuild_checked};
-use crate::test_guard::{BLUE_PIXEL as BLUE, GREEN_PIXEL as GREEN, RED_PIXEL as RED, text};
+use crate::test_guard::{
+    BLUE_PIXEL as BLUE, GREEN_PIXEL as GREEN, RED_PIXEL as RED, logged_rejections, text,
+};
 
 struct Harness {
     agent: Agent,
@@ -322,6 +324,7 @@ async fn a_steer_with_an_image_sends_the_image_before_its_text() {
         rejected_kinds(&events),
         [(Some(id("broken")), Some(RejectKind::Image))]
     );
+    assert!(logged_rejections(&log_events(&h.store)).ends_with(&rejected_kinds(&events)));
     let accepted = events
         .iter()
         .find_map(|e| match e {
@@ -797,18 +800,33 @@ async fn held_messages_are_sent_with_the_next_message_or_alone_by_release() {
         held(&first),
         [(ids(&["q1", "q2"]), WithdrawnBy::TurnStopped)]
     );
+    let broken = ClientCommand::Send {
+        id: id("q2b"),
+        text: "q2 edited".into(),
+        images: vec![ImageData {
+            data: "not an image".into(),
+        }],
+        mode: DeliveryMode::Queue,
+        turn: None,
+        replaces: Some(id("q2")),
+    };
     let idle = h
         .idle(vec![
             edit("q1b", "q1 edited", DeliveryMode::Queue, "q1"),
             edit("q2s", "q2", DeliveryMode::Steer, "q2"),
+            broken,
         ])
         .await;
     assert!(started(&idle).is_empty());
     assert!(events_have_held_accept(&idle, "q1b"));
     assert_eq!(
         rejected_kinds(&idle),
-        [(Some(id("q2s")), Some(RejectKind::NothingRunning))]
+        [
+            (Some(id("q2s")), Some(RejectKind::NothingRunning)),
+            (Some(id("q2b")), Some(RejectKind::Image)),
+        ]
     );
+    assert!(logged_rejections(&log_events(&h.store)).ends_with(&rejected_kinds(&idle)));
     let events = h.run(vec![steer("new")], 1).await;
     assert_eq!(delivered(&events), [(ids(&["q1b", "q2", "new"]), 1)]);
     let requests = h.requests();
@@ -855,6 +873,7 @@ async fn release_sends_held_messages_alone_and_held_ones_can_be_removed() {
             ClientCommand::Withdraw {
                 ids: ids(&["nobody"]),
             },
+            edit("ghost", "x", DeliveryMode::Queue, "nobody"),
         ])
         .await;
     assert_eq!(
@@ -863,8 +882,10 @@ async fn release_sends_held_messages_alone_and_held_ones_can_be_removed() {
             (Some(id("q2")), Some(RejectKind::Withdrawn)),
             (Some(id("q2c")), Some(RejectKind::Withdrawn)),
             (Some(id("nobody")), Some(RejectKind::UnknownId)),
+            (Some(id("ghost")), Some(RejectKind::UnknownId)),
         ]
     );
+    assert!(logged_rejections(&log_events(&h.store)).ends_with(&rejected_kinds(&again)));
     let events = h.run(vec![ClientCommand::Release], 1).await;
     assert_eq!(delivered(&events), [(ids(&["q1", "q3"]), 1)]);
     let requests = h.requests();
@@ -952,7 +973,10 @@ async fn withdraw_works_before_delivery_and_is_refused_after() {
             ],
             |e| {
                 if matches!(e, AgentEvent::InputDelivered { step: 2, .. }) {
-                    vec![ClientCommand::Withdraw { ids: ids(&["s2"]) }]
+                    vec![
+                        ClientCommand::Withdraw { ids: ids(&["s2"]) },
+                        edit("s2b", "s2 edited", DeliveryMode::Queue, "s2"),
+                    ]
                 } else {
                     Vec::new()
                 }
@@ -965,8 +989,12 @@ async fn withdraw_works_before_delivery_and_is_refused_after() {
     assert_eq!(withdrawn(&events), [(ids(&["s1"]), WithdrawnBy::User)]);
     assert_eq!(
         rejected_kinds(&events),
-        [(Some(id("s2")), Some(RejectKind::AlreadyDelivered))]
+        [
+            (Some(id("s2")), Some(RejectKind::AlreadyDelivered)),
+            (Some(id("s2b")), Some(RejectKind::AlreadyDelivered)),
+        ]
     );
+    assert!(logged_rejections(&log_events(&h.store)).ends_with(&rejected_kinds(&events)));
     let requests = h.requests();
     assert_eq!(texts(requests[1].last().unwrap()), ["s2", STEER_NOTE]);
 }
@@ -984,6 +1012,7 @@ async fn a_repeated_id_is_refused_and_delivered_once() {
             (Some(id("go")), Some(RejectKind::Duplicate)),
         ]
     );
+    assert!(logged_rejections(&log_events(&h.store)).ends_with(&rejected_kinds(&events)));
     let requests = h.requests();
     assert_eq!(texts(requests[1].last().unwrap()), ["s", STEER_NOTE]);
     let later = h.idle(vec![steer("s")]).await;
@@ -1006,6 +1035,7 @@ async fn the_thirty_third_waiting_message_is_refused() {
         rejected_kinds(&events),
         [(Some(id(last)), Some(RejectKind::TooMany))]
     );
+    assert!(logged_rejections(&log_events(&h.store)).ends_with(&rejected_kinds(&events)));
     assert_eq!(delivered(&events)[1].0.len(), MAX_WAITING);
 }
 

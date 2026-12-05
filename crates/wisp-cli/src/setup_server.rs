@@ -19,59 +19,11 @@ pub(crate) fn refusal(command: &ClientCommand) -> AgentEvent {
         let event = VoiceEvent::failed(call.clone(), ErrorKind::InvalidRequest, SET_UP_FIRST);
         return AgentEvent::Voice { event };
     }
-    let (id, request) = match command {
-        ClientCommand::SubscriptionAuth { command } => (None, Some(command.request())),
-        ClientCommand::Send { id, .. } => (Some(id.clone()), None),
-        ClientCommand::PlanUsage { request, .. }
-        | ClientCommand::ChangeSettings { request, .. }
-        | ClientCommand::AnswerProviderSwitch { request, .. }
-        | ClientCommand::DescribeSettings { request }
-        | ClientCommand::ContextReport { request, .. }
-        | ClientCommand::SaveEndpoint { request, .. }
-        | ClientCommand::EditEndpoint { request, .. }
-        | ClientCommand::RemoveEndpoint { request, .. }
-        | ClientCommand::Compact { request, .. }
-        | ClientCommand::Retry { request, .. }
-        | ClientCommand::Rewind { request, .. }
-        | ClientCommand::RewindPoints { request }
-        | ClientCommand::SpawnAgent { request, .. }
-        | ClientCommand::RenameAgent { request, .. }
-        | ClientCommand::ListAgents { request }
-        | ClientCommand::DescribeSession { request }
-        | ClientCommand::ListChats { request }
-        | ClientCommand::ListSpend { request }
-        | ClientCommand::StartOn { request, .. }
-        | ClientCommand::RunPluginCommand { request, .. } => (None, Some(*request)),
-        ClientCommand::Child { .. }
-        | ClientCommand::EndAgent { .. }
-        | ClientCommand::WatchAgent { .. }
-        | ClientCommand::GetReady { .. }
-        | ClientCommand::WindowGone
-        | ClientCommand::WindowOpened => (None, None),
-        ClientCommand::SettingsUsed { .. }
-        | ClientCommand::Withdraw { .. }
-        | ClientCommand::Release
-        | ClientCommand::Cancel
-        | ClientCommand::Answer { .. }
-        | ClientCommand::ScreenReport { .. }
-        | ClientCommand::StopProcess { .. }
-        | ClientCommand::CheckProcesses
-        | ClientCommand::Background { .. }
-        | ClientCommand::AttachProcess { .. }
-        | ClientCommand::ProcessInput { .. }
-        | ClientCommand::DetachProcess { .. }
-        | ClientCommand::DeclineAttach { .. }
-        | ClientCommand::AnswerSecret { .. }
-        | ClientCommand::ReturnedTaken { .. }
-        | ClientCommand::SlotsShown { .. }
-        | ClientCommand::Terminal { .. }
-        | ClientCommand::Voice { .. } => (None, None),
-    };
     AgentEvent::Rejected {
         reason: SET_UP_FIRST.to_owned(),
-        id,
+        id: command.input_id().cloned(),
         kind: Some(RejectKind::Endpoint),
-        request,
+        request: command.request(),
     }
 }
 

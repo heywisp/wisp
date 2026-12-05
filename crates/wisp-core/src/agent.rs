@@ -7435,6 +7435,8 @@ pub fn with_scrubbed_link_frames<R>(
 ) -> Option<R> {
     use wisp_protocol::link::ToClient;
 
+    use crate::session::{REDACTED, RedactionKind};
+
     let resolve =
         owners.map(|owners| move |path: Option<&wisp_protocol::AgentPath>| owners.resolve(path));
     let mut replacements: Vec<(usize, Vec<ToClient>)> = Vec::new();
@@ -7446,6 +7448,21 @@ pub fn with_scrubbed_link_frames<R>(
                 .iter()
                 .any(|(suppressed, _)| *suppressed == idx)
             {
+                continue;
+            }
+            if let ToClient::Receipt {
+                selection: Some(selection),
+                ..
+            } = frame
+            {
+                let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
+                for text in [&mut selection.endpoint, &mut selection.model] {
+                    if held.has_match(text, RedactionKind::Held)
+                        || crate::secrets::scan::scrub_field(text, home, held) != *text
+                    {
+                        *text = REDACTED.to_owned();
+                    }
+                }
                 continue;
             }
             let (opened, events) = frame_targets_mut(frame);

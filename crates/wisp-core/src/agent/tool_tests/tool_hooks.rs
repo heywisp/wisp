@@ -2147,6 +2147,7 @@ async fn refused_tool_call_publication_scrubs_secret_registered_after_rejected_d
 
 #[test]
 fn with_scrubbed_link_frames_masks_held_secrets_in_rows_targets_summaries_and_process_texts() {
+    use wisp_protocol::Pair;
     use wisp_protocol::link::ToClient;
     use wisp_protocol::{
         AgentPath, BackgroundReason, CacheEffect, CompactionEngine, CompactionTrigger, Ends,
@@ -2154,7 +2155,7 @@ fn with_scrubbed_link_frames_masks_held_secrets_in_rows_targets_summaries_and_pr
     };
 
     use crate::agent::with_scrubbed_link_frames;
-    use crate::session::{REDACTED, register_secrets};
+    use crate::session::{REDACTED, register_secrets, secrets_write_blocked};
 
     let canary = "CANARYOpaqueLinkFrameRowSecret";
     register_secrets([canary.to_owned()]);
@@ -2268,6 +2269,49 @@ fn with_scrubbed_link_frames_masks_held_secrets_in_rows_targets_summaries_and_pr
     assert!(sent.contains("run benign"), "{sent}");
     assert!(sent.contains("So far: [redacted]"), "{sent}");
     assert_eq!(sent.matches("\"summary\"").count(), 1, "{sent}");
+
+    let endpoint_canary = "CANARYOpaqueLinkFrameEndpointSecret";
+    let short = "CANARY7";
+    register_secrets([endpoint_canary.to_owned(), short.to_owned()]);
+    let embedded = format!("nightly{short}build");
+    let key = "AIzaCANARY_gemini_key_with_underscre_1";
+    let url = "https://demo:CANARYLinkPassword@localhost";
+    let receipt = |pair: Option<(&str, &str)>| ToClient::Receipt {
+        id: None,
+        request: Some(wisp_protocol::RequestId(42)),
+        selection: pair.map(|(endpoint, model)| Pair {
+            endpoint: endpoint.into(),
+            model: model.into(),
+            effort: wisp_protocol::Effort::High,
+        }),
+        refused: None,
+    };
+    for (given, expected) in [
+        (Some(("direct", canary)), Some(("direct", REDACTED))),
+        (
+            Some(("direct", embedded.as_str())),
+            Some(("direct", REDACTED)),
+        ),
+        (Some(("direct", key)), Some(("direct", REDACTED))),
+        (Some(("direct", url)), Some(("direct", REDACTED))),
+        (
+            Some((endpoint_canary, "sonnet")),
+            Some((REDACTED, "sonnet")),
+        ),
+        (Some(("direct", "sonnet")), Some(("direct", "sonnet"))),
+        (None, None),
+    ] {
+        with_scrubbed_link_frames(&mut [receipt(given)], None, None, |out| {
+            if given.is_some() {
+                assert!(
+                    secrets_write_blocked(),
+                    "receipt published without holding off a writer"
+                );
+            }
+            assert_eq!(out, &[receipt(expected)]);
+        })
+        .unwrap();
+    }
 }
 
 #[test]

@@ -14,10 +14,13 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
-use wisp_protocol::link::{self, CONTRACT, HOST_FIRST, REQUEST_RANGE, ToClient, ToHost, Welcome};
+use wisp_protocol::Pair;
+use wisp_protocol::link::{
+    self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost, Welcome,
+};
 use wisp_protocol::{
     AgentEvent, ClientCommand, InputId, Opening, RejectKind, RequestId, RestartState, SessionView,
-    jsonl,
+    jsonl, shown_model, shown_text,
 };
 
 pub use socket::{Admission, Socket, admit, bind, runs_inside, same_user};
@@ -26,6 +29,7 @@ use store::Store;
 pub const WAITING: usize = 64 << 20;
 const BACKLOG: usize = 128;
 const BUSY: &str = "the chat is busy; send that command again";
+const SETTINGS: &str = "settings";
 const WRITE_WAIT: Duration = Duration::from_secs(1);
 
 pub struct Session {
@@ -178,6 +182,7 @@ pub struct Host {
     handle: Handle,
     queued: VecDeque<ClientCommand>,
     sending: BTreeMap<InputId, (u64, String)>,
+    changing: BTreeMap<RequestId, (u64, RequestId)>,
     errors: PathBuf,
 }
 
@@ -202,6 +207,7 @@ impl Host {
             handle: Handle(sent),
             queued: VecDeque::from([ClientCommand::WindowGone]),
             sending: BTreeMap::new(),
+            changing: BTreeMap::new(),
             errors: PathBuf::new(),
         }
     }
@@ -259,7 +265,7 @@ impl Host {
                 },
                 Some(received) = self.received.recv() => match received {
                     Received::Joined { peer, reply } => {
-                        if next.checked_mul(REQUEST_RANGE).is_some_and(|n| n < (1 << 63)) {
+                        if next.checked_mul(REQUEST_RANGE).is_some_and(|n| n < HOST_LAST.0) {
                             self.peers.insert(next, peer);
                             if reply.send(next).is_err() {
                                 self.gone(next);
@@ -377,32 +383,72 @@ impl Host {
         }
     }
 
-    fn forward(&mut self, peer: u64, command: ClientCommand) -> bool {
-        let send = match &command {
-            ClientCommand::Send { id, text, .. } => Some((id, text)),
-            _ => None,
-        };
-        if self.queued.len() >= BACKLOG || send.is_some_and(|(id, _)| self.sending.contains_key(id))
+    fn own(&mut self) -> RequestId {
+        let request = self.request;
+        self.request.0 -= 1;
+        request
+    }
+
+    fn forward(&mut self, peer: u64, mut command: ClientCommand) -> bool {
+        let windowless = self.window != Some(peer);
+        let request = command.request();
+        if self.queued.len() >= BACKLOG
+            || command
+                .input_id()
+                .is_some_and(|id| self.sending.contains_key(id))
+            || (windowless
+                && request.is_some_and(|request| {
+                    self.changing.values().any(|held| *held == (peer, request))
+                }))
         {
             let kind = Some(RejectKind::Other("busy".into()));
-            let id = send.map(|(id, _)| id.clone());
-            let frame = match id {
-                Some(id) if self.window != Some(peer) => ToClient::Receipt { id, refused: kind },
-                id => ToClient::event(AgentEvent::Rejected {
+            let id = command.input_id().cloned();
+            let frame = if windowless {
+                ToClient::Receipt {
+                    id,
+                    request,
+                    selection: None,
+                    refused: kind,
+                }
+            } else {
+                ToClient::event(AgentEvent::Rejected {
                     reason: BUSY.into(),
                     id,
                     kind,
                     request: None,
-                }),
+                })
             };
             self.send(peer, vec![frame]);
             return false;
         }
-        if let Some((id, text)) = send {
+        if let ClientCommand::Send { id, text, .. } = &command {
             self.sending.insert(id.clone(), (peer, text.clone()));
+        }
+        if windowless && let ClientCommand::ChangeSettings { request, .. } = &mut command {
+            let own = self.own();
+            self.changing.insert(own, (peer, *request));
+            *request = own;
         }
         self.queued.push_back(command);
         true
+    }
+
+    fn windowless(command: &ClientCommand) -> bool {
+        match command {
+            ClientCommand::Send {
+                replaces: None,
+                images,
+                ..
+            } => images.is_empty(),
+            ClientCommand::Release => true,
+            _ => command.changes_only_the_pair(),
+        }
+    }
+
+    fn reserved(command: &ClientCommand) -> bool {
+        command
+            .request()
+            .is_some_and(|request| request >= HOST_LAST)
     }
 
     fn frame(&mut self, id: u64, frame: Option<ToHost>) {
@@ -434,7 +480,10 @@ impl Host {
             Some(ToHost::Open) if self.accepted(id) => self.open(id),
             Some(ToHost::OpenLive) if self.accepted(id) => self.open_live(id),
             Some(ToHost::Command(command))
-                if self.window == Some(id) && self.live && self.accepted(id) =>
+                if self.window == Some(id)
+                    && self.live
+                    && self.accepted(id)
+                    && !Self::reserved(&command) =>
             {
                 let host_only = match command {
                     ClientCommand::GetReady { .. } => {
@@ -454,10 +503,23 @@ impl Host {
             Some(ToHost::Command(command))
                 if self.window != Some(id)
                     && self.accepted(id)
-                    && matches!(&command, ClientCommand::Send { replaces: None, images, .. } if images.is_empty()) =>
+                    && Self::windowless(&command)
+                    && !Self::reserved(&command) =>
             {
+                let release = matches!(command, ClientCommand::Release);
                 if !self.refuse_unchecked(id) && self.forward(id, command) {
                     drop(self.startup());
+                    if release {
+                        self.send(
+                            id,
+                            vec![ToClient::Receipt {
+                                id: None,
+                                request: None,
+                                selection: None,
+                                refused: None,
+                            }],
+                        );
+                    }
                 }
             }
             Some(ToHost::End { .. }) => {}
@@ -524,8 +586,7 @@ impl Host {
             );
             self.open_with(id, frames);
         } else {
-            let request = self.request;
-            self.request.0 -= 1;
+            let request = self.own();
             self.pending.insert(request, id);
             self.queued
                 .push_back(ClientCommand::DescribeSession { request });
@@ -561,7 +622,9 @@ impl Host {
             (
                 peer,
                 ToClient::Receipt {
-                    id,
+                    id: Some(id),
+                    request: None,
+                    selection: None,
                     refused: refused.cloned(),
                 },
             )
@@ -598,6 +661,40 @@ impl Host {
                 self.store.trim();
             }
             return;
+        }
+        let changed = match &event {
+            AgentEvent::SettingsChanged { answers, .. } => *answers,
+            AgentEvent::Rejected { request, .. } => *request,
+            _ => None,
+        };
+        if let Some((peer, request)) = changed.and_then(|request| self.changing.remove(&request)) {
+            let selection = match &event {
+                AgentEvent::SettingsChanged {
+                    endpoint,
+                    model,
+                    effort,
+                    ..
+                } => Some(Pair {
+                    endpoint: shown_text(endpoint).to_owned(),
+                    model: shown_model(model).to_owned(),
+                    effort: *effort,
+                }),
+                _ => None,
+            };
+            let rejected = matches!(event, AgentEvent::Rejected { .. });
+            let refused = rejected.then(|| RejectKind::Other(SETTINGS.into()));
+            self.send(
+                peer,
+                vec![ToClient::Receipt {
+                    id: None,
+                    request: Some(request),
+                    selection,
+                    refused,
+                }],
+            );
+            if rejected {
+                return;
+            }
         }
         if let Some(request) = event.private_auth_request()
             && self.window != Some(request.0 / REQUEST_RANGE)

@@ -16,14 +16,24 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use script::duplicate;
-use script::{Raw, Script, WAIT, accepted, end, event, hello, receipt, reopening, text};
+use script::{
+    Raw, Script, WAIT, accepted, change, changed, end, event, hello, receipt, receipt_of,
+    refused_change, reopening, text,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 use wisp_client::link::{self as client, LinkEnd};
-use wisp_protocol::link::{self, CONTRACT, HOST_FIRST, REQUEST_RANGE, ToClient, ToHost};
-use wisp_protocol::{AgentEvent, ClientCommand, InputId, RejectKind, SessionView};
+use wisp_protocol::Pair;
+use wisp_protocol::link::{self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost};
+use wisp_protocol::settings::{SettingChange, SettingValue, names};
+use wisp_protocol::{AgentEvent, ClientCommand, InputId, RejectKind, RequestId, SessionView};
 use wispd::Host;
+
+const UNRECOGNIZED: &str = concat!(
+    r#"{"type":"event","data":{"type":"rejected","reason":"this chat does not recognize that command"}}"#,
+    "\n"
+);
 
 #[tokio::test]
 async fn opening_orders_view_state_since_cut_and_live_and_preserves_an_input_before_its_turn() {
@@ -35,10 +45,40 @@ async fn opening_orders_view_state_since_cut_and_live_and_preserves_an_input_bef
     assert_eq!(first.view.returned[0].id, Some(InputId("input-1".into())));
     drop(first);
     assert_eq!(script.command().await, ClientCommand::WindowGone);
+    let (sender, host) = tokio::io::duplex(128);
+    let serving = tokio::spawn(wispd::serve(host, script.handle.clone()));
+    let mut sender = Raw(BufReader::new(sender));
+    let n = hello(&mut sender).await.first_request;
+    sender.send(&ToHost::Command(change(n))).await;
+    let own = script.changing().await;
+    let refused = refused_change(n);
     let accepted = accepted("input-2", "hello");
-    for event in [accepted.clone(), AgentEvent::turn_started(2), text("since")] {
+    for event in [
+        refused.clone(),
+        refused_change(own),
+        accepted.clone(),
+        AgentEvent::turn_started(2),
+        text("since"),
+    ] {
         script.events.send(event).await.unwrap();
     }
+    assert_eq!(
+        sender.text().await,
+        receipt_of(
+            None,
+            Some(n),
+            None,
+            Some(RejectKind::Other("settings".into()))
+        )
+    );
+    hello(&mut sender).await;
+    sender.send(&ToHost::Command(change(n))).await;
+    let resent = script.changing().await;
+    assert_ne!(resent, own);
+    drop(sender);
+    tokio::time::timeout(WAIT, serving).await.unwrap().unwrap();
+    drop(script.hello().await);
+    script.events.send(refused_change(resent)).await.unwrap();
     let (opening, _) = reopening(&script).await;
     let request = script.describe().await;
     let state = AgentEvent::AgentsSnapshot {
@@ -51,7 +91,13 @@ async fn opening_orders_view_state_since_cut_and_live_and_preserves_an_input_bef
     let mut link = opening.await.unwrap();
     assert!(link.opening.start.is_none());
     assert!(link.now.is_some());
-    for expected in [state, accepted, AgentEvent::turn_started(2), text("since")] {
+    for expected in [
+        state,
+        refused,
+        accepted,
+        AgentEvent::turn_started(2),
+        text("since"),
+    ] {
         assert_eq!(event(&mut link).await, expected);
     }
     script.events.send(text("live")).await.unwrap();
@@ -135,33 +181,33 @@ async fn a_second_connection_sends_an_input_and_the_window_keeps_the_chat() {
     let mut sender = script.hello().await;
     sender
         .line(concat!(
-            r#"{"type":"command","data":{"type":"send","mode":"queue","id":"box-1","text":"first"}}"#,
+            r#"{"type":"command","data":{"type":"send","mode":"queue","id":"in-1","text":"first"}}"#,
             "\n"
         ))
         .await;
     assert_eq!(
         script.command().await,
-        ClientCommand::queue("box-1", "first")
+        ClientCommand::queue("in-1", "first")
     );
-    let other = accepted("box-1", "another input");
+    let other = accepted("in-1", "another input");
     script.events.send(other.clone()).await.unwrap();
     assert_eq!(event(&mut window).await, other);
     hello(&mut sender).await;
-    let answer = accepted("box-1", "first");
+    let answer = accepted("in-1", "first");
     script.events.send(answer.clone()).await.unwrap();
     assert_eq!(event(&mut window).await, answer);
     assert_eq!(
         sender.text().await,
-        "{\"type\":\"receipt\",\"data\":{\"id\":\"box-1\"}}\n"
+        "{\"type\":\"receipt\",\"data\":{\"id\":\"in-1\"}}\n"
     );
     script.events.send(text("unrelated")).await.unwrap();
     assert_eq!(event(&mut window).await, text("unrelated"));
-    let second = ClientCommand::queue("box-2", "second");
+    let second = ClientCommand::queue("in-2", "second");
     sender.send(&ToHost::Command(second.clone())).await;
     assert_eq!(script.command().await, second);
     let refused = AgentEvent::Rejected {
         reason: "too many inputs for <child>/task".into(),
-        id: Some(InputId("box-2".into())),
+        id: Some(InputId("in-2".into())),
         kind: Some(RejectKind::TooMany),
         request: None,
     };
@@ -169,7 +215,7 @@ async fn a_second_connection_sends_an_input_and_the_window_keeps_the_chat() {
     assert_eq!(event(&mut window).await, refused);
     assert_eq!(
         sender.text().await,
-        "{\"type\":\"receipt\",\"data\":{\"id\":\"box-2\",\"refused\":\"too_many\"}}\n"
+        "{\"type\":\"receipt\",\"data\":{\"id\":\"in-2\",\"refused\":\"too_many\"}}\n"
     );
     window
         .channels
@@ -182,57 +228,272 @@ async fn a_second_connection_sends_an_input_and_the_window_keeps_the_chat() {
     script.close(&mut window, false).await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn an_input_sent_with_no_window_is_answered_and_an_edit_is_not_taken() {
+async fn a_second_connection_changes_settings_and_releases_and_the_window_keeps_the_chat() {
     let mut script = Script::new().await;
-    let mut sender = script.hello().await;
+    let mut window = script.window().await;
+    assert_eq!(heard(&mut script).await, ClientCommand::WindowGone);
+    assert_eq!(heard(&mut script).await, ClientCommand::WindowOpened);
+    let mut sender = Raw::connect(&script.path).await;
+    let first = hello(&mut sender).await.first_request;
+
+    window.send(&ToHost::Command(change(first))).await;
+    assert_eq!(script.command().await, change(first));
+    let line = format!(
+        concat!(
+            r#"{{"type":"command","data":{{"type":"change_settings","request":{},"changes":[{{"target":{{"name":"effort"}},"value":{{"kind":"text","text":"high"}}}},{{"target":{{"name":"endpoint"}},"value":{{"kind":"text","text":"direct"}}}},{{"target":{{"name":"model"}},"value":{{"kind":"text","text":"claude-sonnet-5-5"}}}}]}}}}"#,
+            "\n"
+        ),
+        first.0
+    );
+    sender.line(&line).await;
+    let own = script.changing().await;
+    sender.line(&line).await;
+    assert_eq!(
+        sender.text().await,
+        format!(
+            "{{\"type\":\"receipt\",\"data\":{{\"request\":{},\"refused\":\"busy\"}}}}\n",
+            first.0
+        )
+    );
+    let refused = refused_change(first);
+    script.events.send(refused.clone()).await.unwrap();
+    assert_eq!(window.next::<ToClient>().await, ToClient::event(refused));
+    hello(&mut sender).await;
+    let answer = changed(own);
+    script.events.send(answer.clone()).await.unwrap();
+    assert_eq!(window.next::<ToClient>().await, ToClient::event(answer));
+    assert_eq!(
+        sender.text().await,
+        format!(
+            concat!(
+                r#"{{"type":"receipt","data":{{"request":{},"selection":{{"endpoint":"env","model":"claude-sonnet-5-5","effort":"high"}}}}}}"#,
+                "\n"
+            ),
+            first.0
+        )
+    );
+
+    let second = RequestId(first.0 + 1);
+    sender.send(&ToHost::Command(change(second))).await;
+    let own = script.changing().await;
+    window.send(&ToHost::Command(change(second))).await;
+    assert_eq!(script.command().await, change(second));
+    let answer = changed(second);
+    script.events.send(refused_change(own)).await.unwrap();
+    script.events.send(answer.clone()).await.unwrap();
+    assert_eq!(window.next::<ToClient>().await, ToClient::event(answer));
+    assert_eq!(
+        sender.text().await,
+        format!(
+            "{{\"type\":\"receipt\",\"data\":{{\"request\":{},\"refused\":\"settings\"}}}}\n",
+            second.0
+        )
+    );
+
+    let third = RequestId(second.0 + 1);
+    sender.send(&ToHost::Command(change(third))).await;
+    let mut answer = changed(script.changing().await);
+    let AgentEvent::SettingsChanged {
+        endpoint,
+        model,
+        effort,
+        ..
+    } = &mut answer
+    else {
+        unreachable!()
+    };
+    *endpoint = "sk-ant-api03-canCANARYer01".into();
+    *model = "sk-ant-api03-CANARYMODEL0000".into();
+    *effort = wisp_protocol::Effort::Low;
+    script.events.send(answer.clone()).await.unwrap();
+    assert_eq!(window.next::<ToClient>().await, ToClient::event(answer));
+    let masked = "(looks like a key, not shown)";
+    assert_eq!(
+        sender.next::<ToClient>().await,
+        ToClient::Receipt {
+            id: None,
+            request: Some(third),
+            selection: Some(Pair {
+                endpoint: masked.into(),
+                model: masked.into(),
+                effort: wisp_protocol::Effort::Low,
+            }),
+            refused: None,
+        }
+    );
+
+    sender
+        .line("{\"type\":\"command\",\"data\":{\"type\":\"release\"}}\n")
+        .await;
+    assert_eq!(sender.text().await, "{\"type\":\"receipt\",\"data\":{}}\n");
+    assert_eq!(script.command().await, ClientCommand::Release);
+    let unheld = AgentEvent::InputUnheld {
+        ids: vec![InputId("in-1".into())],
+        front: false,
+    };
+    script.events.send(unheld.clone()).await.unwrap();
+    assert_eq!(window.next::<ToClient>().await, ToClient::event(unheld));
+
+    for command in [
+        ClientCommand::Child {
+            agent: wisp_protocol::AgentPath::root(),
+            command: Box::new(ClientCommand::DescribeSettings {
+                request: HOST_FIRST,
+            }),
+        },
+        change(HOST_LAST),
+    ] {
+        window.send(&ToHost::Command(command)).await;
+        assert_eq!(window.text().await, UNRECOGNIZED);
+    }
+    window
+        .send(&ToHost::Command(ClientCommand::CheckProcesses))
+        .await;
+    assert_eq!(script.command().await, ClientCommand::CheckProcesses);
+    assert!(script.window.try_recv().is_err());
+    hello(&mut sender).await;
+    script.ended(&mut window).await;
+}
+
+#[tokio::test]
+async fn commands_sent_with_no_window_are_answered_and_others_are_not_taken() {
+    let mut script = Script::new().await;
+    let mut sender = Raw::connect(&script.path).await;
+    let first = hello(&mut sender).await.first_request;
     sender
         .line(concat!(
-            r#"{"type":"command","data":{"type":"send","mode":"queue","id":"box-1","text":"edit","replaces":"input-1"}}"#,
+            r#"{"type":"command","data":{"type":"send","mode":"queue","id":"in-1","text":"edit","replaces":"input-1"}}"#,
             "\n"
         ))
         .await;
-    let unrecognized = concat!(
-        r#"{"type":"event","data":{"type":"rejected","reason":"this chat does not recognize that command"}}"#,
-        "\n"
-    );
-    assert_eq!(sender.text().await, unrecognized);
+    assert_eq!(sender.text().await, UNRECOGNIZED);
     let images = serde_json::from_str(include_str!(
         "../../wisp-protocol/tests/fixtures/command_send_images.json"
     ))
     .unwrap();
     sender.send(&ToHost::Command(images)).await;
-    assert_eq!(sender.text().await, unrecognized);
-    let plain = ClientCommand::queue("box-2", "plain");
+    assert_eq!(sender.text().await, UNRECOGNIZED);
+    let ClientCommand::ChangeSettings { changes, .. } = change(first) else {
+        unreachable!()
+    };
+    for command in [
+        ClientCommand::ChangeSettings {
+            request: first,
+            changes,
+            save: true,
+        },
+        ClientCommand::ChangeSettings {
+            request: first,
+            changes: vec![
+                SettingChange::named(names::CACHE_TTL, SettingValue::Text("5m".into())).unwrap(),
+            ],
+            save: false,
+        },
+        ClientCommand::AnswerProviderSwitch {
+            request: first,
+            changes: vec![],
+            follow: vec![],
+            accept_api: false,
+        },
+        change(HOST_FIRST),
+        change(HOST_LAST),
+    ] {
+        sender.send(&ToHost::Command(command)).await;
+        assert_eq!(sender.text().await, UNRECOGNIZED);
+    }
+    let plain = ClientCommand::queue("in-2", "plain");
     sender.send(&ToHost::Command(plain.clone())).await;
     assert_eq!(script.command().await, plain);
-    script
-        .events
-        .send(accepted("box-2", "plain"))
-        .await
-        .unwrap();
-    assert_eq!(sender.text().await, receipt("box-2", None));
+    script.events.send(accepted("in-2", "plain")).await.unwrap();
+    assert_eq!(sender.text().await, receipt("in-2", None));
+    sender.send(&ToHost::Command(change(first))).await;
+    let own = script.changing().await;
+    sender.send(&ToHost::Command(ClientCommand::Release)).await;
+    assert_eq!(sender.text().await, receipt_of(None, None, None, None));
+    assert_eq!(script.command().await, ClientCommand::Release);
     sender.send(&ToHost::Open).await;
-    assert_eq!(script.describe().await, HOST_FIRST);
+    let request = script.describe().await;
+    assert_eq!(request, RequestId(own.0 - 1));
+    script
+        .snapshot(request, SessionView::default(), vec![])
+        .await;
+    assert!(matches!(
+        sender.next::<ToClient>().await,
+        ToClient::Opened { .. }
+    ));
+    assert_eq!(
+        sender.next::<ToClient>().await,
+        ToClient::event(accepted("in-2", "plain"))
+    );
+    sender.send(&ToHost::Command(change(first))).await;
+    assert_eq!(script.command().await, change(first));
+    let refused = refused_change(first);
+    script.events.send(refused.clone()).await.unwrap();
+    assert_eq!(sender.next::<ToClient>().await, ToClient::event(refused));
+    script.events.send(refused_change(own)).await.unwrap();
+    script.events.send(text("after")).await.unwrap();
+    assert_eq!(
+        sender.text().await,
+        receipt_of(
+            None,
+            Some(first),
+            None,
+            Some(RejectKind::Other("settings".into()))
+        )
+    );
+    assert_eq!(
+        sender.next::<ToClient>().await,
+        ToClient::event(text("after"))
+    );
 }
 
 #[tokio::test]
 async fn an_input_past_the_backlog_is_refused_with_its_id() {
     let script = Script::new().await;
-    let mut sender = script.hello().await;
-    let ids: Vec<_> = (1..=200).map(|n| format!("box-{n}")).collect();
+    let mut sender = Raw::connect(&script.path).await;
+    let first = hello(&mut sender).await.first_request;
+    let ids: Vec<_> = (1..=200).map(|n| format!("in-{n}")).collect();
     for id in &ids {
         sender
             .send(&ToHost::Command(ClientCommand::queue(id, "waiting")))
             .await;
     }
     let line = sender.text().await;
-    let Some(ToClient::Receipt { id, .. }) = link::read(&line) else {
+    let Some(ToClient::Receipt { id: Some(id), .. }) = link::read(&line) else {
         panic!("expected a receipt, got {line:?}");
     };
     assert!(ids.contains(&id.0));
     let expected = receipt(id.as_str(), Some(RejectKind::Other("busy".into())));
     assert_eq!(line, expected);
+    sender.send(&ToHost::Command(ClientCommand::Release)).await;
+    sender.send(&ToHost::Command(change(first))).await;
+    let keyless = "{\"type\":\"receipt\",\"data\":{\"refused\":\"busy\"}}\n";
+    for _ in 1..ids.len() {
+        let line = sender.text().await;
+        if line == keyless {
+            assert_eq!(
+                sender.text().await,
+                receipt_of(
+                    None,
+                    Some(first),
+                    None,
+                    Some(RejectKind::Other("busy".into()))
+                )
+            );
+            return;
+        }
+        let Some(ToClient::Receipt { id: Some(id), .. }) = link::read(&line) else {
+            panic!("expected a send or release receipt, got {line:?}");
+        };
+        assert!(ids.contains(&id.0));
+        assert_eq!(
+            line,
+            receipt(id.as_str(), Some(RejectKind::Other("busy".into())))
+        );
+    }
+    panic!("expected a keyless busy receipt");
 }
 
 #[cfg(target_os = "linux")]
@@ -242,14 +503,14 @@ async fn an_input_id_is_held_for_its_first_sender_until_the_chat_answers() {
     let mut window = script.open().await;
     let mut first = script.hello().await;
     let mut second = script.hello().await;
-    let a = ClientCommand::queue("box-1", "first");
-    let b = ClientCommand::queue("box-1", "second");
+    let a = ClientCommand::queue("in-1", "first");
+    let b = ClientCommand::queue("in-1", "second");
     first.send(&ToHost::Command(a.clone())).await;
     assert_eq!(script.command().await, a);
     let busy = RejectKind::Other("busy".into());
-    let box_1_busy = receipt("box-1", Some(busy.clone()));
+    let in_1_busy = receipt("in-1", Some(busy.clone()));
     second.send(&ToHost::Command(b.clone())).await;
-    assert_eq!(second.text().await, box_1_busy);
+    assert_eq!(second.text().await, in_1_busy);
     first.0.shutdown().await.unwrap();
     assert!(
         tokio::time::timeout(WAIT, first.0.fill_buf())
@@ -260,42 +521,42 @@ async fn an_input_id_is_held_for_its_first_sender_until_the_chat_answers() {
     );
     drop(first);
     second.send(&ToHost::Command(b.clone())).await;
-    assert_eq!(second.text().await, box_1_busy);
-    let answer = accepted("box-1", "first");
+    assert_eq!(second.text().await, in_1_busy);
+    let answer = accepted("in-1", "first");
     script.events.send(answer.clone()).await.unwrap();
     assert_eq!(event(&mut window).await, answer);
     second.send(&ToHost::Command(b.clone())).await;
     assert_eq!(script.command().await, b);
-    let duplicate = duplicate("box-1");
+    let duplicate = duplicate("in-1");
     script.events.send(duplicate.clone()).await.unwrap();
     assert_eq!(event(&mut window).await, duplicate);
     assert_eq!(
         second.text().await,
-        receipt("box-1", Some(RejectKind::Duplicate))
+        receipt("in-1", Some(RejectKind::Duplicate))
     );
 
     let mut third = script.hello().await;
-    let b = ClientCommand::queue("box-2", "from the second sender");
+    let b = ClientCommand::queue("in-2", "from the second sender");
     second.send(&ToHost::Command(b.clone())).await;
     assert_eq!(script.command().await, b);
     third
         .send(&ToHost::Command(ClientCommand::queue(
-            "box-2",
+            "in-2",
             "from the third sender",
         )))
         .await;
-    assert_eq!(third.text().await, receipt("box-2", Some(busy)));
-    let answer = accepted("box-2", "from the second sender");
+    assert_eq!(third.text().await, receipt("in-2", Some(busy)));
+    let answer = accepted("in-2", "from the second sender");
     script.events.send(answer.clone()).await.unwrap();
     assert_eq!(event(&mut window).await, answer);
-    assert_eq!(second.text().await, receipt("box-2", None));
-    let c = ClientCommand::queue("box-3", "third");
+    assert_eq!(second.text().await, receipt("in-2", None));
+    let c = ClientCommand::queue("in-3", "third");
     third.send(&ToHost::Command(c.clone())).await;
     assert_eq!(script.command().await, c);
-    let answer = accepted("box-3", "third");
+    let answer = accepted("in-3", "third");
     script.events.send(answer.clone()).await.unwrap();
     assert_eq!(event(&mut window).await, answer);
-    assert_eq!(third.text().await, receipt("box-3", None));
+    assert_eq!(third.text().await, receipt("in-3", None));
     hello(&mut second).await;
 }
 
@@ -305,10 +566,10 @@ async fn a_window_send_holds_its_id_and_is_answered_once() {
     let mut script = Script::new().await;
     let mut window = script.window().await;
     let mut sender = script.hello().await;
-    let command = ClientCommand::queue("box-1", "window");
+    let command = ClientCommand::queue("in-1", "window");
     window.send(&ToHost::Command(command.clone())).await;
     window
-        .send(&ToHost::Command(ClientCommand::queue("box-1", "again")))
+        .send(&ToHost::Command(ClientCommand::queue("in-1", "again")))
         .await;
     assert_eq!(script.command().await, command);
     let busy = RejectKind::Other("busy".into());
@@ -316,26 +577,26 @@ async fn a_window_send_holds_its_id_and_is_answered_once() {
         window.next::<ToClient>().await,
         ToClient::event(AgentEvent::Rejected {
             reason: "the chat is busy; send that command again".into(),
-            id: Some(InputId("box-1".into())),
+            id: Some(InputId("in-1".into())),
             kind: Some(busy.clone()),
             request: None,
         })
     );
-    let other = ClientCommand::queue("box-1", "other");
+    let other = ClientCommand::queue("in-1", "other");
     sender.send(&ToHost::Command(other.clone())).await;
-    assert_eq!(sender.text().await, receipt("box-1", Some(busy)));
-    for answer in [accepted("box-1", "window"), text("after")] {
+    assert_eq!(sender.text().await, receipt("in-1", Some(busy)));
+    for answer in [accepted("in-1", "window"), text("after")] {
         script.events.send(answer.clone()).await.unwrap();
         assert_eq!(window.next::<ToClient>().await, ToClient::event(answer));
     }
     sender.send(&ToHost::Command(other.clone())).await;
     assert_eq!(script.command().await, other);
-    let duplicate = duplicate("box-1");
+    let duplicate = duplicate("in-1");
     script.events.send(duplicate.clone()).await.unwrap();
     assert_eq!(window.next::<ToClient>().await, ToClient::event(duplicate));
     assert_eq!(
         sender.text().await,
-        receipt("box-1", Some(RejectKind::Duplicate))
+        receipt("in-1", Some(RejectKind::Duplicate))
     );
 }
 
@@ -428,9 +689,22 @@ async fn an_external_quit_cannot_end_a_window_opened_after_hello() {
 async fn a_restart_relays_its_rows_then_announces_the_restart_before_the_saved_end() {
     for restart in [false, true] {
         let mut script = Script::new().await;
-        let mut window = script.window().await;
         let mut peer = script.connection(8).await;
         assert!(peer.welcome.restart);
+        let mut sender = Raw::connect(&script.path).await;
+        let first = hello(&mut sender).await.first_request;
+        sender.send(&ToHost::Command(change(first))).await;
+        let own = script.changing().await;
+        let mut window = script.hello().await;
+        window.send(&ToHost::Open).await;
+        let request = script.describe().await;
+        script
+            .snapshot(request, SessionView::default(), vec![])
+            .await;
+        assert!(matches!(
+            window.next::<ToClient>().await,
+            ToClient::Opened { .. }
+        ));
         if restart {
             peer.restart(true).await.unwrap();
             assert_eq!(script.command().await, ClientCommand::GetReady { on: true });
@@ -464,13 +738,31 @@ async fn a_restart_relays_its_rows_then_announces_the_restart_before_the_saved_e
         tokio::task::yield_now().await;
         let queued = withdrawn("tui-3");
         script.events.send(queued.clone()).await.unwrap();
+        let selection = changed(own);
+        script.events.send(selection.clone()).await.unwrap();
         script.saved.take().unwrap().send(true).unwrap();
-        if restart {
-            for event in [early, queued] {
+        let terminal = if restart {
+            let AgentEvent::SettingsChanged {
+                endpoint,
+                model,
+                effort,
+                ..
+            } = &selection
+            else {
+                unreachable!()
+            };
+            let pair = Pair {
+                endpoint: endpoint.clone(),
+                model: model.clone(),
+                effort: *effort,
+            };
+            for event in [early, queued, selection] {
                 assert_eq!(window.next::<ToClient>().await, ToClient::event(event));
             }
-        }
-        let terminal = if restart {
+            assert_eq!(
+                sender.text().await,
+                receipt_of(None, Some(first), Some(pair), None)
+            );
             vec![ToClient::Restarting, ToClient::Ended { saved: true }]
         } else {
             vec![ToClient::Ended { saved: true }]
@@ -484,6 +776,7 @@ async fn a_restart_relays_its_rows_then_announces_the_restart_before_the_saved_e
                 expected
             );
             assert_eq!(window.next::<ToClient>().await, expected);
+            assert_eq!(sender.next::<ToClient>().await, expected);
         }
         assert!(!script.path.exists());
         assert!((&mut script.host).await.unwrap());
@@ -850,11 +1143,9 @@ async fn an_unknown_line_is_rejected_without_its_text_and_the_connection_stays_u
     let mut raw = Raw::connect(&script.path).await;
     raw.line("{\"type\":\"future\",\"secret\":\"CANARY-UNKNOWN\"}\n")
         .await;
-    let rejected = raw.next::<ToClient>().await;
-    assert!(
-        matches!(&rejected, ToClient::Event(event) if matches!(event.as_ref(), AgentEvent::Rejected { .. }))
-    );
-    assert!(!format!("{rejected:?}").contains("CANARY"));
+    let rejected = raw.text().await;
+    assert_eq!(rejected, UNRECOGNIZED);
+    assert!(!rejected.contains("CANARY"));
     raw.send(&ToHost::Hello {
         contract: CONTRACT,
         build: 7,
@@ -1183,10 +1474,19 @@ async fn unchecked_preconnected_clients_cannot_replace_the_window() {
     let (second, host) = tokio::io::duplex(128);
     tokio::spawn(wispd::serve(host, script.handle.clone()));
     let second = client::handshake(second, 7).await.unwrap();
-    let (third, host) = tokio::io::duplex(128);
-    tokio::spawn(wispd::serve(host, script.handle.clone()));
-    let mut third = Raw(BufReader::new(third));
-    hello(&mut third).await;
+    let mut others = Vec::new();
+    let commands: [fn(RequestId) -> ClientCommand; 3] = [
+        |_| ClientCommand::queue("in-1", "unchecked"),
+        |_| ClientCommand::Release,
+        change,
+    ];
+    for command in commands {
+        let (peer, host) = tokio::io::duplex(128);
+        tokio::spawn(wispd::serve(host, script.handle.clone()));
+        let mut peer = Raw(BufReader::new(peer));
+        let welcome = hello(&mut peer).await;
+        others.push((peer, command(welcome.first_request)));
+    }
     assert!(!first.welcome.window && !second.welcome.window);
     let mut first = client::open(first).await.unwrap();
     assert!(
@@ -1195,17 +1495,17 @@ async fn unchecked_preconnected_clients_cannot_replace_the_window() {
             .unwrap()
             .is_err()
     );
-    third
-        .send(&ToHost::Command(ClientCommand::queue("box-1", "unchecked")))
-        .await;
-    let mut line = String::new();
-    assert_eq!(
-        tokio::time::timeout(WAIT, third.0.read_line(&mut line))
-            .await
-            .unwrap()
-            .unwrap(),
-        0
-    );
+    for (mut peer, command) in others {
+        peer.send(&ToHost::Command(command)).await;
+        let mut line = String::new();
+        assert_eq!(
+            tokio::time::timeout(WAIT, peer.0.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    }
     first
         .channels
         .commands

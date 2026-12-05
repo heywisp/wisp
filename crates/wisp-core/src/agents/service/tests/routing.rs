@@ -1,7 +1,10 @@
 use super::limits::{SUMMARY, priced};
 use super::*;
+use crate::test_guard::logged_rejections;
+use wisp_protocol::InputId;
 use wisp_protocol::agents::SEND_MESSAGE;
 use wisp_protocol::settings::{SettingChange, SettingValue};
+use wisp_protocol::subscription_auth::AuthCommand;
 
 #[tokio::test(start_paused = true)]
 async fn a_send_to_an_idle_child_starts_its_turn_and_only_the_sessions_commands_are_refused() {
@@ -97,7 +100,7 @@ async fn a_send_to_an_idle_child_starts_its_turn_and_only_the_sessions_commands_
     let settings =
         "an agent's settings change only for this session, and only its account, model and effort";
     type Command = fn(RequestId) -> ClientCommand;
-    let refused: [(Command, &str); 8] = [
+    let refused: [(Command, &str); 9] = [
         (
             |request| ClientCommand::DescribeSession { request },
             "this is the session's; send it to main",
@@ -127,6 +130,15 @@ async fn a_send_to_an_idle_child_starts_its_turn_and_only_the_sessions_commands_
                 request,
                 endpoint: ENV.into(),
                 action: wisp_protocol::plan_usage::UsageAction::Refresh,
+            },
+            "accounts are the session's; send it to main",
+        ),
+        (
+            |request| ClientCommand::SubscriptionAuth {
+                command: AuthCommand::Status {
+                    request,
+                    alias: None,
+                },
             },
             "accounts are the session's; send it to main",
         ),
@@ -174,6 +186,24 @@ async fn a_send_to_an_idle_child_starts_its_turn_and_only_the_sessions_commands_
     };
     assert_eq!(kind, Some(RejectKind::Other(NO_SUCH_AGENT.into())));
     assert_eq!(reason, "there is no agent /nobody");
+    let mut expected = Vec::new();
+    for (agent, id, kind) in [
+        ("/nobody", "missing", NO_SUCH_AGENT),
+        ("/", "self", NOT_FOR_AGENTS),
+    ] {
+        let id = InputId(id.into());
+        run.send(child(agent, ClientCommand::send(id.as_str(), "hello")))
+            .await;
+        let refused = run.until("the routed input is refused", |event| {
+            matches!(event, AgentEvent::Rejected { id: Some(answer), .. } if answer == &id)
+        }).await;
+        let kind = Some(RejectKind::Other(kind.into()));
+        assert!(
+            matches!(refused, AgentEvent::Rejected { kind: answer, request: None, .. } if answer == kind)
+        );
+        expected.push((Some(id), kind));
+    }
+    assert!(logged_rejections(&run.records("/")).ends_with(&expected));
     let run = run.quit().await;
     let reported = run
         .mail_to("/")

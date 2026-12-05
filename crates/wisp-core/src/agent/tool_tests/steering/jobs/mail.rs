@@ -901,6 +901,7 @@ async fn mail_is_not_yours_to_withdraw_or_edit() {
             (Some(id("e1")), Some(RejectKind::Other(NOT_YOURS.into())))
         ]
     );
+    assert!(logged_rejections(&log_events(&h.store)).ends_with(&rejected_kinds(&events)));
     assert_eq!(h.agent.inbox.mail_ids(), [mid("m1")]);
     untouched(&events, &records(&h.store), &[mid("m1")]);
 }

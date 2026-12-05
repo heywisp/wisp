@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::view::Pair;
 use crate::{
     AgentEvent, ClientCommand, InputId, Now, Opening, RejectKind, RequestId, SessionView, valid_id,
 };
@@ -11,6 +12,7 @@ const SOCKET_EXTENSION: &str = "sock";
 
 pub const CONTRACT: u32 = 1;
 pub const HOST_FIRST: RequestId = RequestId(u64::MAX);
+pub const HOST_LAST: RequestId = RequestId(1 << 63);
 pub const REQUEST_RANGE: u64 = 1 << 32;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,7 +56,12 @@ pub enum ToClient {
     OpenedLive,
     Event(Box<AgentEvent>),
     Receipt {
-        id: InputId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<InputId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<RequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<Pair>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<RejectKind>,
     },
@@ -195,12 +202,38 @@ mod tests {
             },
             ToClient::event(AgentEvent::turn_started(1)),
             ToClient::Receipt {
-                id: InputId("box-1".into()),
+                id: Some(InputId("in-1".into())),
+                request: None,
+                selection: None,
                 refused: None,
             },
             ToClient::Receipt {
-                id: InputId("box-2".into()),
+                id: Some(InputId("in-2".into())),
+                request: None,
+                selection: None,
                 refused: Some(RejectKind::TooMany),
+            },
+            ToClient::Receipt {
+                id: None,
+                request: Some(RequestId(1)),
+                selection: Some(Pair {
+                    endpoint: "direct".into(),
+                    model: "claude-sonnet-5-5".into(),
+                    effort: crate::Effort::High,
+                }),
+                refused: None,
+            },
+            ToClient::Receipt {
+                id: None,
+                request: Some(RequestId(1)),
+                selection: None,
+                refused: Some(RejectKind::Other("settings".into())),
+            },
+            ToClient::Receipt {
+                id: None,
+                request: None,
+                selection: None,
+                refused: None,
             },
             ToClient::Taken,
             ToClient::WindowOpen,

@@ -919,6 +919,72 @@ pub enum ClientCommand {
 }
 
 impl ClientCommand {
+    pub fn changes_only_the_pair(&self) -> bool {
+        matches!(
+            self,
+            Self::ChangeSettings { changes, save: false, .. }
+                if changes.iter().all(|change| settings::names::PAIR.contains(&change.target.spec().name))
+        )
+    }
+
+    pub fn request(&self) -> Option<RequestId> {
+        match self {
+            Self::SubscriptionAuth { command } => Some(command.request()),
+            Self::Child { command, .. } => command.request(),
+            Self::PlanUsage { request, .. }
+            | Self::ChangeSettings { request, .. }
+            | Self::AnswerProviderSwitch { request, .. }
+            | Self::DescribeSettings { request }
+            | Self::ContextReport { request, .. }
+            | Self::SaveEndpoint { request, .. }
+            | Self::EditEndpoint { request, .. }
+            | Self::RemoveEndpoint { request, .. }
+            | Self::Compact { request, .. }
+            | Self::Retry { request, .. }
+            | Self::RewindPoints { request }
+            | Self::ListChats { request }
+            | Self::ListSpend { request }
+            | Self::StartOn { request, .. }
+            | Self::Rewind { request, .. }
+            | Self::SpawnAgent { request, .. }
+            | Self::ListAgents { request }
+            | Self::DescribeSession { request }
+            | Self::RenameAgent { request, .. }
+            | Self::RunPluginCommand { request, .. } => Some(*request),
+            Self::Send { .. }
+            | Self::Withdraw { .. }
+            | Self::Release
+            | Self::Cancel
+            | Self::Answer { .. }
+            | Self::ScreenReport { .. }
+            | Self::SettingsUsed { .. }
+            | Self::StopProcess { .. }
+            | Self::CheckProcesses
+            | Self::Background { .. }
+            | Self::AttachProcess { .. }
+            | Self::ProcessInput { .. }
+            | Self::DetachProcess { .. }
+            | Self::DeclineAttach { .. }
+            | Self::AnswerSecret { .. }
+            | Self::ReturnedTaken { .. }
+            | Self::WindowGone
+            | Self::WindowOpened
+            | Self::GetReady { .. }
+            | Self::EndAgent { .. }
+            | Self::WatchAgent { .. }
+            | Self::SlotsShown { .. }
+            | Self::Terminal { .. }
+            | Self::Voice { .. } => None,
+        }
+    }
+
+    pub fn input_id(&self) -> Option<&InputId> {
+        match self {
+            Self::Send { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn shortcut(
         request: RequestId,
         endpoint: Option<String>,
