@@ -12,6 +12,9 @@ mod table;
 pub mod wait;
 pub mod write;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use wisp_plugin_api::host::{self, JobEnd};
 use wisp_protocol::{LostReason, ProcessEnd, StoppedBy};
 
@@ -72,9 +75,30 @@ pub(crate) fn private_command(
     command
 }
 
+#[derive(Clone)]
+pub(crate) struct GroupKill(Arc<AtomicI32>);
+
+impl GroupKill {
+    pub(crate) fn kill(&self) {
+        let raw = self.0.swap(0, Ordering::AcqRel);
+        #[cfg(unix)]
+        if let Some(pid) = rustix::process::Pid::from_raw(raw) {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        #[cfg(not(unix))]
+        let _ = raw;
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn pgid(&self) -> Option<i32> {
+        let raw = self.0.load(Ordering::Acquire);
+        (raw > 1).then_some(raw)
+    }
+}
+
 pub(crate) struct ProcessGroup {
     pub(crate) child: tokio::process::Child,
-    pgid: Option<i32>,
+    kill: GroupKill,
 }
 
 impl ProcessGroup {
@@ -82,18 +106,20 @@ impl ProcessGroup {
         let pgid = child
             .id()
             .and_then(|id| i32::try_from(id).ok())
-            .filter(|id| *id > 1);
-        Self { child, pgid }
+            .filter(|id| *id > 1)
+            .unwrap_or(0);
+        Self {
+            child,
+            kill: GroupKill(Arc::new(AtomicI32::new(pgid))),
+        }
+    }
+
+    pub(crate) fn killer(&self) -> GroupKill {
+        self.kill.clone()
     }
 
     pub(crate) fn kill(&mut self) {
-        let pgid = self.pgid.take();
-        #[cfg(unix)]
-        if let Some(pid) = pgid.and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        #[cfg(not(unix))]
-        let _ = pgid;
+        self.kill.kill();
     }
 }
 

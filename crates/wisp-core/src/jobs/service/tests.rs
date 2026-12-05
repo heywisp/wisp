@@ -737,9 +737,10 @@ async fn a_process_group_signals_its_id_once() {
         .spawn()
         .unwrap();
     let mut group = super::super::ProcessGroup::new(child);
-    assert!(group.pgid.is_some());
+    let killer = group.killer();
+    assert!(killer.pgid().is_some());
     group.kill();
-    assert!(group.pgid.is_none());
+    assert!(killer.pgid().is_none());
     assert!(group.child.wait().await.is_ok());
     group.kill();
 }
