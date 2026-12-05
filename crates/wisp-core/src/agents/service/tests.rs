@@ -1203,8 +1203,16 @@ impl Run {
     }
 
     async fn describe(&mut self) -> (SessionView, Vec<AgentEvent>, wisp_protocol::Now) {
+        self.describe_with_tail(false).await
+    }
+
+    async fn describe_with_tail(
+        &mut self,
+        tail: bool,
+    ) -> (SessionView, Vec<AgentEvent>, wisp_protocol::Now) {
         let request = self.request();
-        self.send(ClientCommand::DescribeSession { request }).await;
+        self.send(ClientCommand::DescribeSession { request, tail })
+            .await;
         let AgentEvent::SessionSnapshot {
             view, state, now, ..
         } = self

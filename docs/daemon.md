@@ -237,7 +237,9 @@ cancels getting ready. Restart rows go only to that peer and the window, never
 to the replay. A window opened with `Open` while finishing gets the latest row,
 aged since it was observed. These additive frames leave `CONTRACT` and `DAEMON` at 1.
 
-`Hello { contract, build }` changes nothing. `Open` takes the chat from its
+`Hello { contract, build, tail }` changes nothing about the chat. `tail` is an
+optional capability (default false) for a window that can show `view.earlier`.
+`Open` takes the chat from its
 previous window, which gets `Taken`. On a screen-to-screen takeover the kernel
 hears `WindowOpened`, not `WindowGone`. The new window's description carries
 each of the main agent's open requests. An attach request for the process the
@@ -425,6 +427,34 @@ absent when they stay at `cache_ttl`. A `cache_ttl` setting a `keep_warm` hold
 overrides shows only in the settings. A rejected description closes that
 opening without sending the host's internal answer to the window.
 
+Every window opened by `DescribeSession` may ask for a tail with `Hello.tail`.
+The start view, when still available, stays full, as do chats run by an
+external agent, which cannot be rewound. A tail starts after a
+completed turn with no open question and with the waiting inputs accounted
+for. The host looks back from the last completed turn, up to ten turns and
+8 MiB to the cut, not before the applicable compaction. The first candidate
+is allowed even past the byte or compaction limit. The running turn is replayed
+separately. Without a cut, a usable boundary or a proven exact range read,
+the host uses the full view or the usual refusal if that read also fails.
+
+A tail is built from the same log records as the full view and exposes no name
+the full view does not. It seeds replay with crossing input acceptances, rewrite
+notes, boundary settings, feature states for the current and next model and
+account, and renames of live agents and their ancestors. It also includes the
+current checklist. The read cost is the suffix and those lookups, not the size
+of omitted turns. Rename lookups grow with how often a live agent or its
+ancestor was renamed. Extra native-search model and reset lookups over 8 MiB
+fall back to a full read.
+
+`view.earlier` is the turn immediately before the suffix, absent in a full
+view. The TUI marks it with “Earlier history is on disk.” A tail's input IDs
+come from the records read, pending inbox inputs, and the highest TUI input
+number in the log or inbox. Reconnecting with unconfirmed messages asks
+for a full view to check exact membership. `/rewind` still lists every point.
+The host refuses a root rewind to `earlier` or before in that window:
+“Not rewound: that message is in the earlier history on disk.” A full-view
+window and child-agent rewinds have no tail limit.
+
 A mail `InputAccepted` may come again with the same `id` while the letter
 waits, carrying its masked text; a client shows the latest text of a letter it
 hasn't shown yet.
@@ -448,9 +478,8 @@ reader. The kernel scans the description for secrets on a blocking thread, then
 scans again on the sending task (the agent's, or the root relay's) only after a
 new secret or for a brief revision. The root relay also scans each description
 on a blocking thread. A description's events stop at the cut, while its input
-IDs cover every ID the agent holds when asked, including accepted inputs not yet
-logged.
-The input IDs also cover messages passed to the chat's agents this run.
+IDs include accepted inputs not yet logged. A full description's IDs also
+cover messages passed to the chat's agents this run.
 The host keeps all events while any description is pending. On its answer it
 omits main-agent events through the last turn already in the view, sends the
 rest, then trims each agent back to its own last turn end. A turn ending during

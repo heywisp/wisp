@@ -2,13 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 
 use wisp_protocol::log::{FeatureState, LogEvent, LogRecord};
-use wisp_protocol::{AgentPath, Feature, HookChange, InputId, TurnOutcome, WINDOW_INPUT_ID_PREFIX};
+use wisp_protocol::{AgentPath, Feature, InputId, TurnOutcome, WINDOW_INPUT_ID_PREFIX};
 
 use super::SessionLog;
 use crate::agent::view::visit_input_ids;
-use crate::plugin::hooks::points::USER_INPUT;
 use crate::resume::{
-    FeatureFact, ModelRow, feature_state, input_rows, model_row, visit_delivered_ids,
+    FeatureFact, ModelRow, feature_state, input_rewrite, input_rows, model_row, visit_delivered_ids,
 };
 
 const TURNS: u64 = 10;
@@ -100,6 +99,9 @@ impl Marks {
             }
         });
         self.feature(seq, event);
+        if let Some(id) = input_rewrite(event) {
+            self.rewrites.insert(id.clone(), seq);
+        }
         match event {
             LogEvent::InputAccepted { id, .. } => {
                 self.inputs.insert(
@@ -167,14 +169,6 @@ impl Marks {
                             .or(end.compacted)
                     });
                 }
-            }
-            LogEvent::HookApplied {
-                point,
-                input_id: Some(id),
-                change: HookChange::Text { .. },
-                ..
-            } if point == USER_INPUT => {
-                self.rewrites.insert(id.clone(), seq);
             }
             _ => {}
         }

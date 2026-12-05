@@ -529,7 +529,7 @@ fn an_open_window_follows_its_chat_through_a_restart_without_losing_its_draft() 
         } else {
             runtime().block_on(async {
                 assert!(
-                    wisp_client::link::connect(&path, 0)
+                    wisp_client::link::connect(&path, 0, false)
                         .await
                         .unwrap()
                         .end(false)
@@ -820,6 +820,7 @@ fn a_key_shaped_model_never_reaches_the_opening_or_the_settings_snapshot() {
         let hello = ToHost::Hello {
             contract: link::CONTRACT,
             build: 0,
+            tail: false,
         };
         stream
             .write_all(jsonl::line(&hello).unwrap().as_bytes())
@@ -891,7 +892,7 @@ fn a_client_that_is_not_the_tui_starts_and_runs_a_chat() {
     let server = serve();
     let (mut child, path) = headless(&home, &server, WISP, &[], &Start::default());
     runtime().block_on(async {
-        let mut client = wisp_client::link::open(wisp_client::link::connect(&path, 0).await.unwrap()).await.unwrap();
+        let mut client = wisp_client::link::open(wisp_client::link::connect(&path, 0, false).await.unwrap()).await.unwrap();
         client.channels.commands.send(ClientCommand::send("test-client-1", "a local client turn")).await.unwrap();
         let mut events = Vec::new();
         while let Some(event) = client.channels.events.recv().await {
@@ -930,7 +931,7 @@ fn a_chat_restarts_from_its_original_path_after_the_program_is_replaced_by_renam
         .unwrap();
     fs::rename(&replacement, &program).unwrap();
     runtime().block_on(async {
-        let mut peer = wisp_client::link::connect(&path, 0).await.unwrap();
+        let mut peer = wisp_client::link::connect(&path, 0, false).await.unwrap();
         let previous = peer.welcome.build;
         peer.restart(true).await.unwrap();
         let mut restarting = false;
@@ -950,7 +951,7 @@ fn a_chat_restarts_from_its_original_path_after_the_program_is_replaced_by_renam
         }
         let next = tokio::time::timeout(PATIENCE, async {
             loop {
-                if let Ok(peer) = wisp_client::link::connect(&path, 0).await {
+                if let Ok(peer) = wisp_client::link::connect(&path, 0, false).await {
                     break peer;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1053,6 +1054,7 @@ fn fake_chat(
     let sent = home.file("fake-host-sent");
     let knows = home.file("fake-host-knows");
     let other = home.file("fake-host-other");
+    let opens = home.file("fake-host-opens");
     fs::create_dir_all(link::run_dir(&data)).unwrap();
     let listener = UnixListener::bind(link::socket(&data, ID)).unwrap();
     std::thread::spawn(move || {
@@ -1064,7 +1066,9 @@ fn fake_chat(
             if reader.read_line(&mut line).unwrap() == 0 {
                 continue;
             }
-            assert!(matches!(link::read(&line), Some(ToHost::Hello { .. })));
+            let Some(ToHost::Hello { tail, .. }) = link::read(&line) else {
+                panic!("expected a hello")
+            };
             if silent.exists() {
                 assert!(wait_until(PATIENCE, || release.exists()));
                 return;
@@ -1102,6 +1106,15 @@ fn fake_chat(
                     .unwrap();
                 match link::read(&line) {
                     Some(ToHost::Open) => {
+                        writeln!(
+                            fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&opens)
+                                .unwrap(),
+                            "{tail}"
+                        )
+                        .unwrap();
                         let mut opening: wisp_protocol::Opening = serde_json::from_str(
                             include_str!("../../../wisp-protocol/tests/fixtures/opening.json"),
                         )
@@ -1297,6 +1310,10 @@ fn interrupting_a_restart_resend_reopens_the_window_with_its_unsent_text() {
     assert!(wait_for_exit(&mut window.pty.child).success());
     window.ending.send(true).unwrap();
     window.host.join().unwrap();
+    assert_eq!(
+        fs::read_to_string(home.file("fake-host-opens")).unwrap(),
+        "true\nfalse\n"
+    );
     assert!(requests(&server).is_empty());
 }
 
@@ -1499,7 +1516,7 @@ fn a_window_that_loses_its_chat_says_what_became_of_it() {
         assert!(wait_for_exit(&mut pty.child).success());
         runtime().block_on(async {
             let path = link::socket(&home.file(".local/share/wisp"), ID);
-            let mut connection = wisp_client::link::connect(&path, 0).await.unwrap();
+            let mut connection = wisp_client::link::connect(&path, 0, false).await.unwrap();
             assert!(connection.end(false).await.unwrap());
         });
         host.join().unwrap();
@@ -1608,6 +1625,7 @@ fn refuse_once(home: &Home) -> std::thread::JoinHandle<()> {
             jsonl::line(&ToHost::Hello {
                 contract: link::CONTRACT + 1,
                 build,
+                tail: false,
             })
             .unwrap()
             .as_bytes(),
@@ -1910,6 +1928,7 @@ fn secret_commands_and_an_undecodable_line_never_reach_host_files_or_window_outp
                     jsonl::line(&ToHost::Hello {
                         contract: link::CONTRACT,
                         build: 0,
+                        tail: false,
                     })
                     .unwrap()
                     .as_bytes(),
@@ -2022,6 +2041,187 @@ fn secret_commands_and_an_undecodable_line_never_reach_host_files_or_window_outp
 }
 
 #[test]
+fn a_hosted_tail_replays_the_running_turn_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wisp_protocol::AgentEvent;
+    if !daemon::outside_job("hosted::a_hosted_tail_replays_the_running_turn_once") || !usable() {
+        return;
+    }
+    let home = Home::new("host-tail-cut");
+    let (started, running) = mpsc::channel();
+    let (release, allowed) = mpsc::channel();
+    let allowed = Mutex::new(allowed);
+    let calls = AtomicUsize::new(0);
+    let server = Server::start(move |request| {
+        if request.head.contains("count_tokens") {
+            return counted();
+        }
+        if calls.fetch_add(1, Ordering::SeqCst) == 11 {
+            started.send(()).unwrap();
+            allowed.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        }
+        text_reply("message", MODEL, DONE, (1, 5))
+    });
+    let mut first = start(&home, &server, &[]);
+    for _ in 0..11 {
+        turn(&mut first, &home);
+    }
+    first.send(b"CANARY running turn\r");
+    running.recv_timeout(PATIENCE).unwrap();
+    let path = socket(&home).unwrap();
+    runtime().block_on(async {
+        use wisp_client::link::{connect, open};
+        let mut tail = open(connect(&path, 0, true).await.unwrap()).await.unwrap();
+        assert_eq!(tail.view.earlier, Some(1));
+        assert_eq!(
+            tail.view
+                .events
+                .iter()
+                .filter(|e| matches!(e, AgentEvent::TurnStarted { .. }))
+                .count(),
+            10
+        );
+        release.send(()).unwrap();
+        let mut openings = 0;
+        let mut inputs = 0;
+        loop {
+            let event = tokio::time::timeout(PATIENCE, tail.channels.events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match event {
+                AgentEvent::TurnStarted { turn: 12, .. } => openings += 1,
+                AgentEvent::InputAccepted { text, .. } if text == "CANARY running turn" => {
+                    inputs += 1
+                }
+                AgentEvent::TurnEnded { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!((openings, inputs), (1, 1));
+        assert!(tail.end(false).await.unwrap());
+    });
+    assert_eq!(requests(&server).len(), 12);
+    assert!(wait_for_exit(&mut first.child).success());
+    assert_tail_screen_agreement(&home, &server, link::session_of(&path).unwrap());
+}
+
+fn assert_tail_screen_agreement(home: &Home, server: &Server, id: &str) {
+    use wisp_protocol::{AgentEvent, SessionView, TodoItem};
+    use wisp_render::transcript::copy::EARLIER_HISTORY;
+
+    let original = home.records();
+    let endpoint = original[0]["endpoint_name"].clone();
+    let items = json!([
+        {"text":"CANARY kept checklist item","status":"in_progress"},
+        {"text":"CANARY finished checklist item","status":"completed"},
+    ]);
+    let mail = "CANARY crossing letter";
+    let mut rows = Vec::new();
+    for mut row in original {
+        let is = |row: &Value, kind, turn| row["type"] == kind && row["turn"] == turn;
+        let end_boundary = is(&row, "turn_ended", 2);
+        let first_shown = is(&row, "turn_started", 3);
+        if end_boundary {
+            rows.push(json!({"type":"todos_updated","turn":2,"call_id":"earlier-checklist","items":items}));
+            rows.push(json!({"type":"input_accepted","turn":2,"id":"mail-crossing","mode":"steer","text":mail,
+                "from":{"agent":"/old-worker","kind":"message","mail":"crossing","wake":false}}));
+        }
+        if first_shown {
+            rows.push(json!({"type":"settings_changed","endpoint_name":endpoint,"model":MODEL,"effort":"low",
+                "cache":{"type":"rebuilt","reason":"effort_change"}}));
+        }
+        if is(&row, "turn_ended", 3) {
+            row["outcome"] =
+                json!({"status":"error","kind":"server","message":"CANARY retryable response"});
+        }
+        if is(&row, "turn_started", 4) {
+            row["retry_of"] = 3.into();
+            row["model"] = MODEL.into();
+            row["effort"] = "low".into();
+            row["endpoint_name"] = endpoint.clone();
+        }
+        rows.push(row);
+        if first_shown {
+            rows.push(json!({"type":"input_delivered","turn":3,"step":1,"ids":["mail-crossing"]}));
+            rows.push(
+                json!({"type":"agent_renamed","turn":3,"agent":"/old-worker","to":"/new-worker"}),
+            );
+        }
+    }
+    let mut wire = String::new();
+    for (seq, mut row) in rows.into_iter().enumerate() {
+        row["seq"] = seq.into();
+        if row.get("schema_version").is_none() {
+            row["schema_version"] = wisp_protocol::log::LOG_SCHEMA_VERSION.into();
+            row["at"] = "2026-10-23T12:00:00Z".into();
+        }
+        wire.push_str(&jsonl::line(&row).unwrap());
+    }
+    home.write(&format!("{SESSIONS}/{id}.jsonl"), &wire);
+    let show = || {
+        Pty::start(
+            &mut window_command(home, server, &["--resume", id]),
+            130,
+            120,
+            Stdout::Tty,
+        )
+    };
+    let mut full = show();
+    let full_rows = full.wait_shown("CANARY running turn");
+    let path = socket(home).unwrap();
+    runtime().block_on(async {
+        use wisp_client::link::{connect, open};
+        let full = open(connect(&path, 0, false).await.unwrap()).await.unwrap();
+        let tail = open(connect(&path, 0, true).await.unwrap()).await.unwrap();
+        assert_eq!((full.view.earlier, tail.view.earlier), (None, Some(2)));
+        let fates = |view: &SessionView| {
+            let mut events = view.events.iter().skip_while(|event| !matches!(event, AgentEvent::TurnStarted { turn: 3, .. }));
+            events.by_ref().filter(|event| matches!(event, AgentEvent::InputDelivered { .. } | AgentEvent::InputWithdrawn { .. })).cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(fates(&full.view), fates(&tail.view));
+        let want: Vec<TodoItem> = serde_json::from_value(items).unwrap();
+        for view in [full.view, tail.view] {
+            assert!(view.events.iter().any(|event| matches!(event, AgentEvent::TurnStarted { turn: 4, retry_of: Some(3), .. })));
+            assert_eq!(view.events.iter().rev().find_map(|event| match event {
+                AgentEvent::TodosUpdated { items, .. } => Some(items), _ => None,
+            }), Some(&want));
+            assert!(view.events.iter().any(|event| matches!(event, AgentEvent::AgentRenamed { to, .. } if to.as_str() == "/new-worker")));
+        }
+    });
+    let mut tail = show();
+    let tail_rows = tail.wait_shown("CANARY running turn");
+    for rows in [&full_rows, &tail_rows] {
+        assert_eq!(rows.matches(mail).count(), 1, "{rows}");
+    }
+    let suffix = |text: &str| {
+        text.lines()
+            .skip_while(|row| !row.contains(mail))
+            .take_while(|row| !row.contains("CANARY running turn"))
+            .map(|row| row.trim_end().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let recent = suffix(&tail_rows);
+    assert!(
+        recent.iter().any(|row| row.contains(mail))
+            && recent
+                .iter()
+                .any(|row| row.contains("Retrying your message"))
+            && recent
+                .iter()
+                .any(|row| row.contains("Effort") && row.contains("low")),
+        "{tail_rows}"
+    );
+    assert_eq!(recent, suffix(&full_rows));
+    let before = tail_rows.split_once(EARLIER_HISTORY).unwrap();
+    assert!(!before.0.contains(DONE));
+    assert!(before.1.contains("CANARY crossing letter"));
+    tail.send(b"/quit\r");
+    assert!(wait_for_exit(&mut tail.child).success());
+    assert!(wait_for_exit(&mut full.child).success());
+}
+
+#[test]
 fn reopening_mid_turn_describing_and_taking_over_preserve_every_request_prefix() {
     if !daemon::outside_job(
         "hosted::reopening_mid_turn_describing_and_taking_over_preserve_every_request_prefix",
@@ -2081,9 +2281,10 @@ fn reopening_mid_turn_describing_and_taking_over_preserve_every_request_prefix()
     assert!(wait_until(PATIENCE, || completed(&home) >= 2));
     second.wait_idle();
     runtime().block_on(async {
-        let link = wisp_client::link::open(wisp_client::link::connect(&path, 0).await.unwrap())
-            .await
-            .unwrap();
+        let link =
+            wisp_client::link::open(wisp_client::link::connect(&path, 0, false).await.unwrap())
+                .await
+                .unwrap();
         assert!(
             link.view
                 .events
@@ -2139,7 +2340,7 @@ fn reopening_mid_turn_describing_and_taking_over_preserve_every_request_prefix()
     assert!(wait_for_exit(&mut wider.child).success());
     runtime().block_on(async {
         assert!(
-            wisp_client::link::connect(&path, 0)
+            wisp_client::link::connect(&path, 0, false)
                 .await
                 .unwrap()
                 .end(false)
@@ -2261,7 +2462,7 @@ fn chats_restart_one_at_a_time_and_ctrl_c_leaves_only_the_busy_chat_untouched() 
         let rt = runtime();
         let mut client = rt.block_on(async {
             let mut client =
-                wisp_client::link::open(wisp_client::link::connect(&busy, 0).await.unwrap())
+                wisp_client::link::open(wisp_client::link::connect(&busy, 0, false).await.unwrap())
                     .await
                     .unwrap();
             client
@@ -2328,7 +2529,7 @@ fn chats_restart_one_at_a_time_and_ctrl_c_leaves_only_the_busy_chat_untouched() 
         assert!(wait_for_exit(&mut first).success());
         rt.block_on(async {
             for path in [&idle, &busy] {
-                let connection = wisp_client::link::connect(path, 0).await.unwrap();
+                let connection = wisp_client::link::connect(path, 0, false).await.unwrap();
                 if cancel && path == &busy {
                     assert!(
                         tokio::time::timeout(PATIENCE, async {
@@ -2392,7 +2593,7 @@ fn an_older_chat_is_untouched_before_yes_and_starts_even_after_the_terminal_clos
         let previous = link::session_of(&path).unwrap().to_owned();
         runtime().block_on(async {
             assert!(
-                wisp_client::link::connect(&path, 0)
+                wisp_client::link::connect(&path, 0, false)
                     .await
                     .unwrap()
                     .end(false)
@@ -2436,7 +2637,8 @@ fn an_older_chat_is_untouched_before_yes_and_starts_even_after_the_terminal_clos
                 assert!(
                     wisp_client::link::connect(
                         &link::socket(&home.file(".local/share/wisp"), ID),
-                        0
+                        0,
+                        false,
                     )
                     .await
                     .unwrap()
@@ -2467,7 +2669,8 @@ fn an_older_chat_is_untouched_before_yes_and_starts_even_after_the_terminal_clos
                 assert!(
                     wisp_client::link::connect(
                         &link::socket(&home.file(".local/share/wisp"), ID),
-                        0
+                        0,
+                        false,
                     )
                     .await
                     .unwrap()
@@ -2604,7 +2807,7 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
         let hosts = pids();
         runtime().block_on(async {
             let mut client =
-                wisp_client::link::open(wisp_client::link::connect(&path, 0).await.unwrap())
+                wisp_client::link::open(wisp_client::link::connect(&path, 0, false).await.unwrap())
                     .await
                     .unwrap();
             client
@@ -2625,7 +2828,7 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
             assert_eq!(pids(), hosts);
             assert!(client.end(false).await.unwrap());
             assert!(
-                wisp_client::link::connect(&beside, 0)
+                wisp_client::link::connect(&beside, 0, false)
                     .await
                     .unwrap()
                     .end(false)

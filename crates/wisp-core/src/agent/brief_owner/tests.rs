@@ -95,6 +95,7 @@ async fn accepted_but_uncommitted_briefs_suppress_delayed_relays_and_refuse_snap
     assert!(relayed.try_recv().is_err());
     send.send(ClientCommand::DescribeSession {
         request: RequestId(63),
+        tail: false,
     })
     .await
     .unwrap();

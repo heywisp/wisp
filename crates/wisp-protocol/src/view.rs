@@ -13,6 +13,8 @@ pub struct SessionView {
     pub input_ids: Vec<String>,
     pub started: Option<Pair>,
     pub retried_on: BTreeMap<u64, Pair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

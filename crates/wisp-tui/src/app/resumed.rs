@@ -147,6 +147,10 @@ impl History {
         self
     }
 
+    pub(super) fn after_earlier(&mut self) {
+        self.turns = 1;
+    }
+
     pub fn mail_drawn(&self) -> impl Iterator<Item = InputId> + '_ {
         self.mail.drawn()
     }

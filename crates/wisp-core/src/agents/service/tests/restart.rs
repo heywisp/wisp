@@ -829,6 +829,7 @@ async fn preparation_hooks_park_before_requests_and_cancel_preserves_their_bytes
             let description = run.request();
             run.send(ClientCommand::DescribeSession {
                 request: description,
+                tail: false,
             })
             .await;
             if ready {

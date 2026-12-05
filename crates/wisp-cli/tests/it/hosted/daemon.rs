@@ -408,7 +408,7 @@ async fn open(home: &Home, id: &str) -> wisp_client::link::Link {
     let connection = wisp_client::link::daemon(&daemon_socket(home))
         .await
         .unwrap()
-        .open(id.to_owned(), 0)
+        .open(id.to_owned(), 0, false)
         .await
         .unwrap();
     wisp_client::link::open(connection).await.unwrap()
@@ -417,7 +417,7 @@ async fn open(home: &Home, id: &str) -> wisp_client::link::Link {
 async fn wait_unwindowed(path: &std::path::Path) {
     tokio::time::timeout(PATIENCE, async {
         loop {
-            if !wisp_client::link::connect(path, 0)
+            if !wisp_client::link::connect(path, 0, false)
                 .await
                 .unwrap()
                 .welcome
@@ -469,7 +469,7 @@ fn a_terminal_chat_can_be_opened_through_the_daemon_and_quit_from_outside() {
         let connection = wisp_client::link::daemon(&daemon_socket(&home))
             .await
             .unwrap()
-            .open(id.clone(), 0)
+            .open(id.clone(), 0, false)
             .await
             .unwrap();
         assert!(connection.welcome.window);
@@ -620,7 +620,7 @@ fn naming_a_chat_restarts_only_it_and_leaves_the_daemon_alone() {
     assert_eq!(daemon_pid(&home), daemon);
     runtime().block_on(async {
         for path in [&named, &other] {
-            let mut connection = wisp_client::link::connect(path, 0).await.unwrap();
+            let mut connection = wisp_client::link::connect(path, 0, false).await.unwrap();
             assert!(connection.end(false).await.unwrap());
         }
     });

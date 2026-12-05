@@ -193,6 +193,7 @@ async fn open_forwards_buffered_hello_and_closes_in_both_directions() {
         let hello = jsonl::line(&ToHost::Hello {
             contract: 71,
             build: 9,
+            tail: false,
         })
         .unwrap();
         raw.0
@@ -249,7 +250,7 @@ async fn open_never_treats_a_request_as_a_path() {
     let script = Script::new(vec![], |_| false).await;
     for session in ["", "../aa-11", "not-a-chat", "aa-11", "/tmp/aa-11"] {
         assert!(matches!(
-            script.connect().await.open(session.into(), 0).await,
+            script.connect().await.open(session.into(), 0, false).await,
             Err(LinkError::NotRunning)
         ));
     }

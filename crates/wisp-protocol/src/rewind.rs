@@ -5,6 +5,7 @@ use crate::{Effort, ImageData, InputId};
 pub const REWIND_WHILE_RUNNING: &str = "/rewind works between turns. Stop the turn first.";
 pub const REWIND_WHILE_COMPACTING: &str =
     "/rewind waits for the compaction. Send it again when it ends.";
+pub const REWIND_EARLIER: &str = "that message is in the earlier history on disk";
 pub const NOTHING_TO_REWIND: &str = "there is nothing earlier to go back to";
 pub const SENT_BEFORE_REWIND: &str = "a message was sent before the rewind";
 pub const REWIND_CANCELLED: &str = "the rewind was cancelled before it ran";

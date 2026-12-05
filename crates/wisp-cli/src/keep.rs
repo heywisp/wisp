@@ -114,9 +114,13 @@ impl Back {
             ) {
                 eprintln!("{line}");
             }
+            let tail = !self
+                .unsent
+                .as_ref()
+                .is_some_and(wisp_tui::app::Unsent::has_unconfirmed);
             let reconnect = async {
                 if self.restarting {
-                    let connected = match dial(path).await {
+                    let connected = match dial(path, tail).await {
                         Ok(connection) => client::open(connection)
                             .await
                             .map_err(|error| error.to_string()),
@@ -134,7 +138,7 @@ impl Back {
                 }
                 loop {
                     tokio::time::sleep(self.wait).await;
-                    match attach(path, Some(BACK_MAX)).await {
+                    match attach(path, Some(BACK_MAX), tail).await {
                         Ok(link) => return Ok(Opened::Link(Box::new(link))),
                         Err(error) if error.is_gone() => {
                             return Ok(self.gone());
@@ -321,7 +325,7 @@ pub(super) async fn open(
         let id = by_id(&data, prefix).ok().map(|(_, id)| id);
         if let Some(id) = id {
             let socket = link::socket(&data, &id);
-            match attach(&socket, None).await {
+            match attach(&socket, None, true).await {
                 Ok(link) => return Ok(Opened::Link(Box::new(link))),
                 Err(error) if error.is_gone() => {}
                 Err(error @ LinkError::Refused { .. }) => {
@@ -376,7 +380,7 @@ pub(super) async fn open(
     }
     match ready {
         Some(Ready::Socket { path }) => {
-            return attach(&path, None)
+            return attach(&path, None, true)
                 .await
                 .map(|link| Opened::Link(Box::new(link)))
                 .map_err(link_error);
@@ -519,8 +523,8 @@ fn restart(
     }
 }
 
-async fn attach(path: &Path, wait: Option<Duration>) -> Result<Link, LinkError> {
-    let connecting = client::connect(path, crate::host::build());
+async fn attach(path: &Path, wait: Option<Duration>, tail: bool) -> Result<Link, LinkError> {
+    let connecting = client::connect(path, crate::host::build(), tail);
     let connection = match wait {
         Some(wait) => tokio::time::timeout(wait, connecting)
             .await
@@ -532,11 +536,12 @@ async fn attach(path: &Path, wait: Option<Duration>) -> Result<Link, LinkError> 
 
 pub(super) async fn dial(
     path: &Path,
+    tail: bool,
 ) -> Result<client::Connection<tokio::net::UnixStream>, String> {
     let by = Instant::now() + STARTS_WITHIN;
     loop {
         let failed = link::error_file(path).exists();
-        match tokio::time::timeout_at(by, client::connect(path, crate::host::build())).await {
+        match tokio::time::timeout_at(by, client::connect(path, crate::host::build(), tail)).await {
             Ok(Ok(connection)) => return Ok(connection),
             Ok(Err(error)) if error.is_gone() => {
                 if failed {
@@ -643,7 +648,7 @@ async fn quit_one(data: &Path, prefix: &str) -> Result<String, String> {
         .await
         .map_err(|error| unreached(&store, &id, error, WINDOW, ENDED))?;
     let inside = wispd::runs_inside(&stream);
-    let mut connection = client::handshake(stream, crate::host::build())
+    let mut connection = client::handshake(stream, crate::host::build(), false)
         .await
         .map_err(|error| {
             if dropped_itself(inside, &error) {

@@ -444,7 +444,7 @@ async fn the_restart_dial_checks_the_file_before_connecting_and_a_live_host_wins
     let path = scratch.root.join("abcd-1234.sock");
     let task = tokio::spawn({
         let path = path.clone();
-        async move { dial(&path).await }
+        async move { dial(&path, false).await }
     });
     tokio::task::yield_now().await;
     assert!(!task.is_finished());
@@ -454,7 +454,7 @@ async fn the_restart_dial_checks_the_file_before_connecting_and_a_live_host_wins
     let listener = tokio::net::UnixListener::bind(&path).unwrap();
     let task = tokio::spawn({
         let path = path.clone();
-        async move { dial(&path).await }
+        async move { dial(&path, false).await }
     });
     let (stream, _) = listener.accept().await.unwrap();
     let mut stream = BufReader::new(stream);

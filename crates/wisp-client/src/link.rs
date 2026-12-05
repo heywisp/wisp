@@ -138,12 +138,14 @@ pub async fn dial(path: &Path) -> Result<UnixStream, LinkError> {
 pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     build: u64,
+    tail: bool,
 ) -> Result<Connection<S>, LinkError> {
     write(
         &mut stream,
         &ToHost::Hello {
             contract: CONTRACT,
             build,
+            tail,
         },
     )
     .await?;
@@ -163,8 +165,12 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-pub async fn connect(path: &Path, build: u64) -> Result<Connection<UnixStream>, LinkError> {
-    let mut connection = handshake(dial(path).await?, build).await?;
+pub async fn connect(
+    path: &Path,
+    build: u64,
+    tail: bool,
+) -> Result<Connection<UnixStream>, LinkError> {
+    let mut connection = handshake(dial(path).await?, build, tail).await?;
     connection.at = Some((path.to_owned(), build));
     Ok(connection)
 }
@@ -286,7 +292,7 @@ async fn lost(at: Option<(PathBuf, u64)>) -> LinkEnd {
         Ok(Err(error)) if error.is_gone() => return LinkEnd::Lost,
         _ => return LinkEnd::Cut,
     };
-    match tokio::time::timeout(PROBE_WAIT, handshake(stream, build)).await {
+    match tokio::time::timeout(PROBE_WAIT, handshake(stream, build, false)).await {
         Ok(Ok(connection)) if connection.welcome.window => LinkEnd::Taken,
         _ => LinkEnd::Cut,
     }
@@ -406,10 +412,11 @@ impl Daemon {
         mut self,
         session: String,
         build: u64,
+        tail: bool,
     ) -> Result<Connection<BufReader<UnixStream>>, LinkError> {
         write(&mut self.stream, &link::ToDaemon::Open { session }).await?;
         match read(&mut self.stream).await? {
-            link::FromDaemon::Linked => handshake(self.stream, build).await,
+            link::FromDaemon::Linked => handshake(self.stream, build, tail).await,
             link::FromDaemon::NotRunning => Err(LinkError::NotRunning),
             _ => Err(LinkError::Unexpected),
         }
@@ -490,7 +497,9 @@ mod tests {
                         .unwrap();
                 }
             });
-            let mut client = open(handshake(client, 0).await.unwrap()).await.unwrap();
+            let mut client = open(handshake(client, 0, false).await.unwrap())
+                .await
+                .unwrap();
             while client.ended.borrow().is_none() {
                 client.ended.changed().await.unwrap();
             }

@@ -545,6 +545,7 @@ async fn a_takeover_keeps_the_box_open_and_the_snapshot_resends_it() {
             ClientCommand::WindowOpened,
             ClientCommand::DescribeSession {
                 request: RequestId(9),
+                tail: false,
             },
         ],
         _ => Vec::new(),

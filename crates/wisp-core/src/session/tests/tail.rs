@@ -490,7 +490,7 @@ fn old_search_model_record_cost_is_bounded() {
 }
 
 fn search_model_case(model_bytes: usize, reset_bytes: usize) -> Option<ReadCount> {
-    use crate::resume::transcript;
+    use crate::resume::{latest_mail, transcript_with_latest};
     use wisp_protocol::{AgentEvent, Feature};
 
     let dir = tempfile::tempdir().unwrap();
@@ -558,11 +558,11 @@ fn search_model_case(model_bytes: usize, reset_bytes: usize) -> Option<ReadCount
     assert_eq!(find(&log, &[]).unwrap().before, 2);
     let tail = find(&log, &pairs)?;
     assert_eq!(tail.before, 2);
-    let replay = |rows: &[LogRecord]| {
-        pick!(transcript(rows, &crate::tool::Toolbox::default(), None),
+    let replay = |rows: &[LogRecord], first, tail| {
+        pick!(transcript_with_latest(rows, &latest_mail(rows), &crate::tool::Toolbox::default(), None, None, first, tail),
             AgentEvent::FeatureStateChanged { feature: Feature::NativeWebSearch, state: FeatureState::FallenBack, endpoint, model } => (endpoint, model))
     };
-    let expected = replay(&log.store.read(ID).unwrap());
+    let expected = replay(&log.store.read(ID).unwrap(), 0, None);
     assert_eq!(
         expected,
         [
@@ -574,7 +574,7 @@ fn search_model_case(model_bytes: usize, reset_bytes: usize) -> Option<ReadCount
         assert!(tail.ranges.contains(&(seq..seq + 1)));
     }
     let (rows, count) = count_log_reads(|| log.store.ranges(ID, &tail.ranges).unwrap()().unwrap());
-    assert_eq!(replay(&rows), expected);
+    assert_eq!(replay(&rows, tail.ranges.len() - 1, Some(&tail)), expected);
     Some(count)
 }
 
