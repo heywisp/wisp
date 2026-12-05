@@ -1,0 +1,173 @@
+mod link;
+mod peer;
+pub mod wire;
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use link::{AcpError, Control, Link, OpenResult, OpenSource, extra_fields, update_of};
+
+type EnvReader = (&'static str, fn() -> Option<OsString>);
+
+const ENV_READERS: [EnvReader; 13] = [
+    ("PATH", || std::env::var_os("PATH")),
+    ("HOME", || std::env::var_os("HOME")),
+    ("USER", || std::env::var_os("USER")),
+    ("LOGNAME", || std::env::var_os("LOGNAME")),
+    ("SHELL", || std::env::var_os("SHELL")),
+    ("LANG", || std::env::var_os("LANG")),
+    ("LC_ALL", || std::env::var_os("LC_ALL")),
+    ("LC_CTYPE", || std::env::var_os("LC_CTYPE")),
+    ("TERM", || std::env::var_os("TERM")),
+    ("TMPDIR", || std::env::var_os("TMPDIR")),
+    ("TZ", || std::env::var_os("TZ")),
+    ("XDG_RUNTIME_DIR", || std::env::var_os("XDG_RUNTIME_DIR")),
+    ("DBUS_SESSION_BUS_ADDRESS", || {
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
+    }),
+];
+
+pub const REFUSED_METHODS: [&str; 7] = [
+    "fs/read_text_file",
+    "fs/write_text_file",
+    "terminal/create",
+    "terminal/output",
+    "terminal/wait_for_exit",
+    "terminal/kill",
+    "terminal/release",
+];
+
+pub const START_LIMIT: Duration = Duration::from_secs(30);
+pub const CLOSE_LIMIT: Duration = Duration::from_secs(2);
+
+pub const NOT_SIGNED_IN: &str = "Antigravity isn't signed in. Sign in with the Antigravity app, or run agy in a terminal, then send again.";
+pub const AGY_NOT_FOUND: &str =
+    "Wisp couldn't find agy on PATH. Install Antigravity, then send again.";
+pub const SLOW_START: &str = "Antigravity didn't start within 30 s.";
+pub const FRESH_SESSION: &str =
+    "Antigravity couldn't reopen this chat, so it starts without the earlier turns.";
+
+pub fn env_allow_list() -> impl Iterator<Item = &'static str> {
+    ENV_READERS.iter().map(|&(name, _)| name)
+}
+
+#[must_use]
+pub fn process_env(name: &str) -> Option<OsString> {
+    ENV_READERS
+        .iter()
+        .find_map(|&(entry, read)| (entry == name).then(read))
+        .flatten()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub program: Option<PathBuf>,
+    pub cwd: PathBuf,
+    pub start_limit: Duration,
+    pub close_limit: Duration,
+}
+
+impl Launch {
+    #[must_use]
+    pub fn agy(cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            program: None,
+            cwd: cwd.into(),
+            start_limit: START_LIMIT,
+            close_limit: CLOSE_LIMIT,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownKind {
+    UnknownUpdate,
+    UnknownMethod,
+    UnknownField,
+    UnknownContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JsonType {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownRecord {
+    pub kind: UnknownKind,
+    pub request: bool,
+    pub count: usize,
+    pub types: Vec<JsonType>,
+    pub replay: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Update {
+        update: wire::SessionUpdate,
+        replay: bool,
+    },
+    Permission {
+        id: Value,
+        request: Box<wire::PermissionRequest>,
+    },
+    Unknown {
+        kind: UnknownKind,
+        request: bool,
+        replay: bool,
+        known_method: Option<&'static str>,
+        raw: Value,
+    },
+    Ended(AcpError),
+}
+
+#[must_use]
+pub fn unknown_record(
+    kind: UnknownKind,
+    request: bool,
+    replay: bool,
+    raw: &Value,
+) -> UnknownRecord {
+    let (mut count, mut types) = (0, BTreeSet::new());
+    let mut add = |value: &Value| {
+        count += 1;
+        types.insert(match value {
+            Value::Null => JsonType::Null,
+            Value::Bool(_) => JsonType::Bool,
+            Value::Number(_) => JsonType::Number,
+            Value::String(_) => JsonType::String,
+            Value::Array(_) => JsonType::Array,
+            Value::Object(_) => JsonType::Object,
+        });
+    };
+    match raw {
+        Value::Null => {}
+        Value::Object(map) => map.values().for_each(add),
+        Value::Array(items) => items.iter().for_each(add),
+        other => add(other),
+    }
+    UnknownRecord {
+        kind,
+        request,
+        count,
+        types: types.into_iter().collect(),
+        replay,
+    }
+}

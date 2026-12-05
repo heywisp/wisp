@@ -25,19 +25,28 @@ use crate::provider::{ProviderError, ProviderEvent};
 use crate::session::{MemoryStore, Redactions, SessionLog, SessionStore, new_session_id};
 use crate::workspace::Workspace;
 
-pub(crate) fn mcp_server() -> String {
+fn test_bin(name: &str) -> String {
     let path = std::env::current_exe()
         .unwrap()
         .parent()
         .unwrap()
         .parent()
         .unwrap()
-        .join("mcp-test-server");
+        .join(name);
     assert!(
         path.exists(),
-        "mcp-test-server isn't built: a `--lib` run skips it, so run this test without `--lib`"
+        "{name} isn't built: a `--lib` run skips it, so run this test without `--lib`"
     );
     path.to_str().unwrap().to_owned()
+}
+
+pub(crate) fn mcp_server() -> String {
+    test_bin("mcp-test-server")
+}
+
+#[allow(dead_code, reason = "used by MR3+ kernel unit tests")]
+pub(crate) fn acp_agent() -> String {
+    test_bin("acp-test-agent")
 }
 
 pub(crate) mod http;

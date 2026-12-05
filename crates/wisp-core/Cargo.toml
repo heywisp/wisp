@@ -10,6 +10,7 @@ publish.workspace = true
 [features]
 test-support = []
 mcp-test-server = []
+acp-test-agent = []
 os-keyring = [
     "dep:keyring-core",
     "dep:zbus",
@@ -73,7 +74,7 @@ workspace = true
 [dev-dependencies]
 serde_json = { workspace = true, features = ["raw_value"] }
 rustix = { workspace = true, features = ["net"] }
-wisp-core = { workspace = true, features = ["test-support", "mcp-test-server"] }
+wisp-core = { workspace = true, features = ["test-support", "mcp-test-server", "acp-test-agent"] }
 fancy-regex.workspace = true
 futures = { workspace = true, features = ["executor"] }
 insta.workspace = true
@@ -107,6 +108,14 @@ wit-parser.workspace = true
 name = "mcp-test-server"
 path = "tests/support/mcp-server.rs"
 required-features = ["mcp-test-server"]
+test = false
+bench = false
+doc = false
+
+[[bin]]
+name = "acp-test-agent"
+path = "tests/support/acp-agent.rs"
+required-features = ["acp-test-agent"]
 test = false
 bench = false
 doc = false
