@@ -285,15 +285,12 @@ fn read_line(looked: &Looked, name: &str, cells: &Cells<'_>, now: i64) -> Option
     config::read_ago(usage.windows.iter().map(|w| w.observed_at), now)
 }
 
-pub(crate) fn panel(
-    accounts: &Accounts,
+fn rows<'a>(
+    accounts: &'a Accounts,
     only: Option<&str>,
-    looked: &Looked,
-    room: usize,
-    glyphs: &Glyphs,
-    marked: bool,
+    looked: &'a Looked,
     now: i64,
-) -> Vec<StyledLine> {
+) -> Vec<AccountRow<'a>> {
     let start = accounts.default.clone().or_else(|| {
         (!accounts.refused_default)
             .then(|| match accounts.list.as_slice() {
@@ -302,7 +299,7 @@ pub(crate) fn panel(
             })
             .flatten()
     });
-    let rows: Vec<AccountRow<'_>> = accounts
+    accounts
         .list
         .iter()
         .filter(|account| only.is_none_or(|only| account.name == only))
@@ -331,7 +328,19 @@ pub(crate) fn panel(
                 read,
             }
         })
-        .collect();
+        .collect()
+}
+
+pub(crate) fn panel(
+    accounts: &Accounts,
+    only: Option<&str>,
+    looked: &Looked,
+    room: usize,
+    glyphs: &Glyphs,
+    marked: bool,
+    now: i64,
+) -> Vec<StyledLine> {
+    let rows = rows(accounts, only, looked, now);
     let plain = |line: String| StyledLine::new(vec![StyledSpan::plain(line)]);
     let mut lines = if rows.is_empty() {
         fit_command(
@@ -370,6 +379,7 @@ pub(crate) async fn limits(
     accounts: &Accounts,
     only: Option<&str>,
     claude_usage: bool,
+    explicit: bool,
     cache: PlanUsageCache,
     connect: impl Fn(&str) -> Option<Arc<dyn Provider>>,
     deadline: tokio::time::Instant,
@@ -390,16 +400,20 @@ pub(crate) async fn limits(
                     return (name, None);
                 };
                 provider.configure_plan_usage(true);
-                let lookup = cache.lookup(&name, provider, clock.clone());
-                let state = tokio::time::timeout_at(deadline, lookup)
-                    .await
-                    .ok()
-                    .flatten()
-                    .or_else(|| {
-                        cache
-                            .state(&name, clock.now().as_second())
-                            .filter(|state| state.snapshot.is_some())
-                    });
+                let lookup = cache.lookup(&name, provider, clock.clone(), explicit);
+                let state = if explicit {
+                    lookup.await
+                } else {
+                    tokio::time::timeout_at(deadline, lookup)
+                        .await
+                        .ok()
+                        .flatten()
+                };
+                let state = state.or_else(|| {
+                    cache
+                        .state(&name, clock.now().as_second())
+                        .filter(|state| state.snapshot.is_some())
+                });
                 (name, state)
             }
         })
@@ -422,15 +436,23 @@ pub(crate) fn no_such_account(name: &str, accounts: &Accounts) -> String {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StatusOptions {
+    pub(crate) refresh: bool,
+    pub(crate) json: bool,
+}
+
 pub(crate) fn show(
     ctx: &Context<'_>,
     accounts: &Accounts,
     only: Option<&str>,
     stream: Stream,
+    options: StatusOptions,
 ) -> Result<(), String> {
     let runtime = wisp_core::runtime::build(&mut tokio::runtime::Builder::new_current_thread())
         .map_err(|e| format!("could not look up usage: {e}"))?;
-    let entries = ctx.sources().entries().unwrap_or_default();
+    let sources = ctx.sources();
+    let entries = sources.entries().unwrap_or_default();
     let connect = |name: &str| match entries.iter().find(|(key, _)| key.as_str() == name) {
         Some((_, Availability::Ready(ready))) => {
             ready.provider.connect(ready, ctx.models.as_deref()).ok()
@@ -438,16 +460,29 @@ pub(crate) fn show(
         _ => None,
     };
     let deadline = tokio::time::Instant::now() + LOOKUP_LIMIT;
+    let cache = crate::usage_cache();
     let looked = runtime.block_on(limits(
         accounts,
         only,
         ctx.claude_usage,
-        crate::usage_cache(),
+        options.refresh,
+        cache.clone(),
         connect,
         deadline,
     ));
     let now = SystemClock.now().as_second();
     let written = gather(ctx).and_then(|accounts| {
+        if options.json {
+            let held = super::output_redactions(&sources);
+            let json = json::status_line(
+                &rows(&accounts, only, &looked, now),
+                &looked,
+                &cache,
+                ctx.home.as_deref(),
+                &held,
+            )?;
+            return super::write_json_line(&json);
+        }
         let room = wisp_tui::term::prompt::terminal_columns();
         let glyphs = Glyphs::of(ctx.caps.glyphs.value);
         let marked = ctx.caps.depth_on(stream) != wisp_render::theme::Depth::None;
@@ -459,7 +494,7 @@ pub(crate) fn show(
     written
 }
 
-pub(crate) fn status(ctx: &Context<'_>, name: Option<&str>) -> ExitCode {
+pub(crate) fn status(ctx: &Context<'_>, name: Option<&str>, options: StatusOptions) -> ExitCode {
     if let Some(name) = name
         && let Some(parsed) = EndpointName::parse(name)
         && let Ok((path, shown)) = ctx.target(false)
@@ -474,7 +509,7 @@ pub(crate) fn status(ctx: &Context<'_>, name: Option<&str>) -> ExitCode {
         Some(name) if !accounts.taken(name) => {
             Err(format!("{}.", no_such_account(name, &accounts)))
         }
-        _ => show(ctx, &accounts, name, Stream::Stdout),
+        _ => show(ctx, &accounts, name, Stream::Stdout, options),
     });
     match shown {
         Ok(()) => ExitCode::SUCCESS,
@@ -484,6 +519,8 @@ pub(crate) fn status(ctx: &Context<'_>, name: Option<&str>) -> ExitCode {
         }
     }
 }
+
+mod json;
 
 #[cfg(test)]
 mod tests;

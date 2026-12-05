@@ -162,6 +162,49 @@ fn mockups() -> Vec<(Accounts, Looked)> {
     ]
 }
 
+#[test]
+fn account_json_keeps_the_panels_order_and_usage_without_hosts() {
+    let (mut accounts, mut looked) = mockups().pop().unwrap();
+    let key = "CANARYshorty".to_ascii_lowercase();
+    let mut api = account(
+        &format!("work-{key}"),
+        AccountKind::Gateway,
+        Held::Stored,
+        Health::KeyMissing,
+    );
+    api.host = Some("gateway.example.com".to_owned());
+    accounts.list.insert(0, api);
+    looked.insert(
+        "claude1".to_owned(),
+        failed(PlanUsageError::Throttled {
+            retry_at: Some(NOW),
+        }),
+    );
+    let cache = PlanUsageCache::default();
+    let held = wisp_core::session::Redactions::new([key.clone()]);
+    let line = json::status_line(
+        &rows(&accounts, None, &looked, NOW),
+        &looked,
+        &cache,
+        None,
+        &held,
+    )
+    .unwrap();
+    assert!(
+        !line.contains(&key),
+        "the alias and its fix must mask the saved key"
+    );
+    assert_eq!(
+        line,
+        concat!(
+            r#"{"accounts":[{"name":"claude-personal","kind":"claude_subscription","billing":"subscription","starts_new_chats":false,"needs":null,"fix":null,"usage":{"read_at":0,"stale":false,"error":null,"retry_at":null,"windows":["#,
+            r#"{"key":"five","label":"five","used_percent":87.5,"resets_at":null},{"key":"week","label":"week","used_percent":64.0,"resets_at":null}]}},"#,
+            r#"{"name":"claude1","kind":"claude_subscription","billing":"subscription","starts_new_chats":true,"needs":null,"fix":null,"usage":{"read_at":null,"stale":true,"error":"throttled","retry_at":1893508000,"windows":[]}},"#,
+            r#"{"name":"work-[redacted]","kind":"gateway","billing":"api","starts_new_chats":false,"needs":"key missing","fix":"wisp login work-[redacted]","usage":null}]}"#,
+        )
+    );
+}
+
 fn text(lines: &[StyledLine]) -> String {
     trimmed(lines)
         .iter()
@@ -484,9 +527,10 @@ fn a_locked_key_an_unset_variable_and_a_gateway_each_read_true() {
     assert!(!text.contains("wisp login shell"), "{text}");
 }
 
-struct Never(AtomicUsize);
+#[derive(Default)]
+struct UsageReader(AtomicUsize, Option<PlanUsage>);
 
-impl Provider for Never {
+impl Provider for UsageReader {
     fn stream(
         &self,
         _: &wisp_core::provider::Request<'_>,
@@ -503,7 +547,18 @@ impl Provider for Never {
         &self,
     ) -> futures::future::BoxFuture<'static, Result<Option<PlanUsage>, PlanUsageError>> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(futures::future::pending())
+        let reading = self.1.clone();
+        Box::pin(async move {
+            if let Some(reading) = reading {
+                tokio::time::sleep(LOOKUP_LIMIT + Duration::from_secs(2)).await;
+                Ok(Some(reading))
+            } else {
+                futures::future::pending().await
+            }
+        })
+    }
+    fn billing(&self) -> wisp_protocol::Billing {
+        wisp_protocol::Billing::ChatGptPlan
     }
 }
 
@@ -515,7 +570,7 @@ async fn claude_is_asked_only_with_its_usage_on_and_a_stuck_lookup_ends_at_the_d
         (true, vec!["claude-subscription", "chatgpt"]),
     ] {
         let asked = Mutex::new(Vec::new());
-        let never = Arc::new(Never(AtomicUsize::new(0)));
+        let never = Arc::new(UsageReader::default());
         let connect = |name: &str| {
             asked.lock().unwrap().push(name.to_owned());
             Some(never.clone() as Arc<dyn Provider>)
@@ -525,6 +580,7 @@ async fn claude_is_asked_only_with_its_usage_on_and_a_stuck_lookup_ends_at_the_d
             &accounts,
             None,
             claude_usage,
+            false,
             PlanUsageCache::default(),
             connect,
             deadline,
@@ -549,19 +605,27 @@ async fn claude_is_asked_only_with_its_usage_on_and_a_stuck_lookup_ends_at_the_d
             "{text}"
         );
     }
-    let one = limits(
-        &accounts,
-        Some("claude-api"),
-        true,
-        PlanUsageCache::default(),
-        |_| None,
-        tokio::time::Instant::now(),
-    )
-    .await;
-    assert!(one.is_empty());
+    for (name, claude_usage) in [
+        ("claude-api", true),
+        ("claude-work", true),
+        ("claude-subscription", false),
+    ] {
+        let found = limits(
+            &accounts,
+            Some(name),
+            claude_usage,
+            true,
+            PlanUsageCache::default(),
+            |_| panic!("ineligible accounts have no lookup"),
+            tokio::time::Instant::now(),
+        )
+        .await;
+        assert!(found.is_empty());
+    }
     let unready = limits(
         &accounts,
         Some("chatgpt"),
+        true,
         true,
         PlanUsageCache::default(),
         |_| None,
@@ -584,8 +648,9 @@ async fn claude_is_asked_only_with_its_usage_on_and_a_stuck_lookup_ends_at_the_d
         &accounts,
         Some("chatgpt"),
         true,
+        false,
         PlanUsageCache::shared(folder.path().to_path_buf()),
-        |_| Some(Arc::new(Never(AtomicUsize::new(0))) as Arc<dyn Provider>),
+        |_| Some(Arc::new(UsageReader::default()) as Arc<dyn Provider>),
         deadline,
     )
     .await;
@@ -593,6 +658,34 @@ async fn claude_is_asked_only_with_its_usage_on_and_a_stuck_lookup_ends_at_the_d
     let text = shown(&accounts, None, &stored, 80);
     assert!(text.contains("42%") && text.contains("read "), "{text}");
     assert!(!text.contains("usage unavailable"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn named_refresh_waits_past_the_automatic_deadline_and_shares_its_read() {
+    let accounts = example();
+    let folder = tempfile::tempdir().unwrap();
+    let reading = usage(Some(42.5), None).unwrap().snapshot;
+    for calls in [1, 0] {
+        let reader = Arc::new(UsageReader(AtomicUsize::new(0), reading.clone()));
+        let deadline = tokio::time::Instant::now() + LOOKUP_LIMIT;
+        let found = limits(
+            &accounts,
+            Some("chatgpt"),
+            true,
+            true,
+            PlanUsageCache::shared(folder.path().to_path_buf()),
+            |name| {
+                assert_eq!(name, "chatgpt");
+                Some(reader.clone())
+            },
+            deadline,
+        )
+        .await;
+        assert_eq!(found["chatgpt"].as_ref().unwrap().snapshot, reading);
+        assert_eq!(reader.0.load(std::sync::atomic::Ordering::SeqCst), calls);
+        assert_eq!(tokio::time::Instant::now() > deadline, calls == 1);
+        assert!(folder.path().join("chatgpt.json").is_file());
+    }
 }
 
 #[tokio::test]
@@ -617,7 +710,8 @@ async fn off_provider_accounts_keep_their_rows_and_fix_without_usage_or_sign_in_
         let accounts = listed(vec![subscription, api], None);
         let found = limits(
             &accounts,
-            None,
+            Some("antigravity"),
+            true,
             true,
             PlanUsageCache::default(),
             |_| panic!("off accounts have no lookup"),

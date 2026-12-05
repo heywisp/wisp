@@ -312,7 +312,13 @@ pub(crate) fn command(ctx: &Context<'_>) -> ExitCode {
         return manage::add_asking(ctx, first, &SETUP);
     }
     let stream = wisp_tui::term::print::Stream::Stderr;
-    if let Err(e) = crate::auth::accounts::show(ctx, &accounts, None, stream) {
+    if let Err(e) = crate::auth::accounts::show(
+        ctx,
+        &accounts,
+        None,
+        stream,
+        crate::auth::accounts::StatusOptions::default(),
+    ) {
         eprintln!("wisp: {e}");
         return ExitCode::FAILURE;
     }

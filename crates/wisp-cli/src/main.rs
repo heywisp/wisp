@@ -291,7 +291,17 @@ enum Command {
         default: bool,
     },
     #[command(about = "Show your accounts and what needs you")]
-    Status { name: Option<String> },
+    Status {
+        name: Option<String>,
+        #[arg(
+            long,
+            requires = "name",
+            help = "Look up NAME's subscription usage now"
+        )]
+        refresh: bool,
+        #[arg(long, help = "Print JSON, for scripts")]
+        json: bool,
+    },
     #[command(about = "Sign out of an account")]
     Logout {
         name: Option<String>,
@@ -639,10 +649,21 @@ fn main() -> ExitCode {
                 },
             );
         }
-        Some(Command::Status { name }) => {
+        Some(Command::Status {
+            name,
+            refresh,
+            json,
+        }) => {
             let model = model_of(&args, &setup);
             let ctx = manage_context(&args, &setup, &model, keychain);
-            return auth::accounts::status(&ctx, name.as_deref());
+            return auth::accounts::status(
+                &ctx,
+                name.as_deref(),
+                auth::accounts::StatusOptions {
+                    refresh: *refresh,
+                    json: *json,
+                },
+            );
         }
         Some(Command::Logout { name, yes }) => {
             let model = model_of(&args, &setup);
@@ -3156,6 +3177,12 @@ mod tests {
             "{commands}"
         );
         assert!(Args::try_parse_from(["wisp", "endpoint", "list"]).is_ok());
+        assert!(Args::try_parse_from(["wisp", "status", "--refresh"]).is_err());
+        assert!(matches!(
+            Args::try_parse_from(["wisp", "status", "work", "--refresh", "--json"]).unwrap().command,
+            Some(Command::Status { name: Some(name), refresh: true, json: true }) if name == "work"
+        ));
+        assert!(Args::try_parse_from(["wisp", "account", "list", "--refresh"]).is_err());
         let flag = "Start on this account. WISP_ACCOUNT=NAME does the same";
         assert!(help.contains(flag), "{help}");
         assert!(

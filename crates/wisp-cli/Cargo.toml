@@ -16,6 +16,7 @@ clap.workspace = true
 futures.workspace = true
 jiff.workspace = true
 rustix = { workspace = true, features = ["stdio"] }
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "io-std", "io-util", "process", "time", "net"] }
@@ -53,7 +54,6 @@ wisp-render = { workspace = true, features = ["testing"] }
 wisp-start = { workspace = true, features = ["test-support"] }
 reqwest.workspace = true
 rustix = { workspace = true, features = ["pty", "net"] }
-serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

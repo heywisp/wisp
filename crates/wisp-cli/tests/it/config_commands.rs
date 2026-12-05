@@ -74,18 +74,91 @@ fn latest_on_an_account_without_a_release_says_so_and_sends_nothing() {
             server.url()
         ),
     );
-    let output = home.run_with(
-        &["account", "models", "work", "--latest"],
-        &[("LOCAL_KEY", CANARY_KEY)],
-        "",
-    );
-    assert_eq!(code(&output), 1);
-    assert_eq!(
-        err(&output),
-        "wisp: work has no client release to look up\n"
-    );
-    assert!(out(&output).is_empty());
+    for args in [
+        &["account", "models", "work", "--latest"][..],
+        &["account", "models", "work", "--latest", "--json"][..],
+    ] {
+        let output = home.run_with(args, &[("LOCAL_KEY", CANARY_KEY)], "");
+        assert_eq!(code(&output), 1);
+        assert_eq!(
+            err(&output),
+            "wisp: work has no client release to look up\n"
+        );
+        assert!(out(&output).is_empty());
+    }
     assert!(server.heads().is_empty());
+}
+
+#[test]
+fn accounts_and_models_have_stable_json_and_models_keep_the_live_list() {
+    let key = "CANARYshorty".to_ascii_lowercase();
+    let ids = [
+        "claude-sonnet-4-5-20250929".to_owned(),
+        "gpt-5.1-codex".to_owned(),
+        "models/gemini-2.5-flash".to_owned(),
+        format!("work-{key}"),
+        format!("work-ops{}example.test", '@'),
+        format!("work/org-{}", "q".repeat(20)),
+        format!("work/user-{}", "q".repeat(20)),
+    ];
+    let models: Vec<_> = ids
+        .iter()
+        .map(|id| serde_json::json!({ "id": id }))
+        .collect();
+    let body = serde_json::json!({"data": models}).to_string();
+    let server = Server::with_models(move |_| json("200 OK", &body));
+    let home = Home::configured("account-json");
+    home.write(
+        CONFIG,
+        &format!(
+            "[endpoints.work]\nauth = 'api_key'\nkey_env = 'LOCAL_KEY'\nurl = {:?}\n",
+            server.url()
+        ),
+    );
+    let run = |args: &[&str]| home.run_with(args, &[("LOCAL_KEY", &key)], "");
+    let canonical = concat!(
+        r#"{"accounts":[{"name":"work","kind":"gateway","billing":"api","starts_new_chats":true,"needs":null,"fix":null,"usage":null}]}"#,
+        "\n"
+    );
+    for args in [
+        &["status", "--json"][..],
+        &["status", "work", "--refresh", "--json"][..],
+        &["account", "list", "work", "--json"][..],
+    ] {
+        let output = run(args);
+        assert_eq!(code(&output), 0, "{}", err(&output));
+        assert_eq!(out(&output), canonical);
+    }
+    assert_eq!(server.requests_received(), 0);
+    let list = run(&["account", "models", "work", "--json"]);
+    assert_eq!(code(&list), 0, "{}", err(&list));
+    assert!(
+        !out(&list).contains(&key),
+        "JSON must mask the short saved key"
+    );
+    assert_eq!(
+        out(&list),
+        concat!(
+            r#"{"models":["claude-sonnet-4-5-20250929","gpt-5.1-codex","models/gemini-2.5-flash","work-[redacted]","[redacted]","[redacted]","[redacted]"]}"#,
+            "\n",
+        )
+    );
+    let text = run(&["account", "models", "work"]);
+    assert_eq!(code(&text), 0, "{}", err(&text));
+    assert!(
+        !out(&text).contains(&key),
+        "text must mask the short saved key"
+    );
+    assert_eq!(
+        out(&text),
+        concat!(
+            "claude-sonnet-4-5-20250929\ngpt-5.1-codex\nmodels/gemini-2.5-flash\n",
+            "work-[redacted]\n[redacted]\n[redacted]\n[redacted]\n",
+        )
+    );
+    let heads = server.heads();
+    assert_eq!(heads.len(), 2);
+    assert!(heads.iter().all(|head| head.starts_with("GET /v1/models")));
 }
 
 const COMMENTED: &str =

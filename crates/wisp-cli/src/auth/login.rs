@@ -1105,7 +1105,13 @@ pub(crate) fn login(
         Err(stop) => return finish(stop, &ctx.caps),
     };
     let (provider, name) = match goal {
-        Goal::Status(name) => return super::accounts::status(ctx, name.as_deref()),
+        Goal::Status(name) => {
+            return super::accounts::status(
+                ctx,
+                name.as_deref(),
+                super::accounts::StatusOptions::default(),
+            );
+        }
         Goal::Refuse(message) => return finish(Stop::Failed(message), &ctx.caps),
         Goal::Again(account) => match &account.held {
             Held::Subscription(provider) => (*provider, Some(account.name.clone())),

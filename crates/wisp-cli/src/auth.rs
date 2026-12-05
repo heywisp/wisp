@@ -1,3 +1,4 @@
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -12,9 +13,10 @@ use wisp_core::provider::credential::SubscriptionKind;
 use wisp_core::secrets::Change;
 #[cfg(test)]
 use wisp_core::secrets::Secret;
-use wisp_core::secrets::StoreKind;
 #[cfg(test)]
 use wisp_core::secrets::StoredRecord;
+use wisp_core::secrets::{StoreKind, scrub_field};
+use wisp_core::session::Redactions;
 use wisp_core::subscription_login::{OauthLogin, PendingSubscriptionLogin, SubscriptionLogin};
 use wisp_protocol::settings::ClientVersion;
 
@@ -43,7 +45,23 @@ fn run(future: impl std::future::Future<Output = Result<(), String>>) -> ExitCod
     }
 }
 
-pub(crate) fn models(ctx: &Context<'_>, name: &str, latest: bool) -> ExitCode {
+fn output_redactions(sources: &wisp_start::endpoints::Sources) -> Redactions {
+    sources
+        .held_redactions(None)
+        .union([&wisp_core::session::held()])
+}
+
+fn write_json_line(line: &str) -> Result<(), String> {
+    writeln!(io::stdout().lock(), "{line}")
+        .map_err(|error| format!("could not write JSON: {error}"))
+}
+
+#[derive(serde::Serialize)]
+struct Models {
+    models: Vec<String>,
+}
+
+pub(crate) fn models(ctx: &Context<'_>, name: &str, latest: bool, json: bool) -> ExitCode {
     run(async {
         let sources = ctx.sources_for(Some(name));
         let book = sources.book().map_err(|error| error.to_string())?;
@@ -57,15 +75,26 @@ pub(crate) fn models(ctx: &Context<'_>, name: &str, latest: bool) -> ExitCode {
         } else {
             None
         };
-        for model in list_after_lookup(
+        let models = list_after_lookup(
             lookup,
             active.name.as_str(),
             active.client_version,
             async || provider.model_ids().await,
         )
-        .await?
-        {
-            println!("{model}");
+        .await?;
+        let held = output_redactions(&sources);
+        let models: Vec<_> = models
+            .iter()
+            .map(|id| scrub_field(wisp_protocol::shown_model(id), ctx.home.as_deref(), &held))
+            .collect();
+        if json {
+            let line =
+                serde_json::to_string(&Models { models }).map_err(|error| error.to_string())?;
+            write_json_line(&line)?;
+        } else {
+            for model in models {
+                println!("{model}");
+            }
         }
         Ok(())
     })

@@ -118,7 +118,11 @@ pub(crate) enum EndpointCommand {
     )]
     Add(Box<AddArgs>),
     #[command(about = "List your accounts and what needs you")]
-    List { name: Option<String> },
+    List {
+        name: Option<String>,
+        #[arg(long, help = "Print JSON, for scripts")]
+        json: bool,
+    },
     #[command(
         about = "List models available to a named OpenAI, ChatGPT, Gemini or Antigravity connection"
     )]
@@ -129,6 +133,8 @@ pub(crate) enum EndpointCommand {
             help = "Look up the latest client release now, then list the models with it"
         )]
         latest: bool,
+        #[arg(long, help = "Print JSON, for scripts")]
+        json: bool,
     },
     #[command(about = "Remove an account and delete its stored key")]
     Remove {
@@ -572,9 +578,11 @@ fn parse_name_for(text: &str, env: &str) -> Result<EndpointName, String> {
 
 pub(crate) fn run(command: &EndpointCommand, ctx: &Context<'_>) -> ExitCode {
     match command {
-        EndpointCommand::Models { name, latest } => crate::auth::models(ctx, name, *latest),
+        EndpointCommand::Models { name, latest, json } => {
+            crate::auth::models(ctx, name, *latest, *json)
+        }
         EndpointCommand::Add(args) => add(args, ctx, &ADD),
-        EndpointCommand::List { name } => list(ctx, name.as_deref()),
+        EndpointCommand::List { name, json } => list(ctx, name.as_deref(), *json),
         EndpointCommand::Remove {
             name,
             yes,
@@ -2033,13 +2041,20 @@ fn set_default(name: &str, ctx: &Context<'_>) -> ExitCode {
     report(&applied, ctx, &path)
 }
 
-fn list(ctx: &Context<'_>, name: Option<&str>) -> ExitCode {
+fn list(ctx: &Context<'_>, name: Option<&str>, json: bool) -> ExitCode {
     if ctx.config.is_some()
         && let Err(e) = ctx.target(true)
     {
         return fail(e);
     }
-    crate::auth::accounts::status(ctx, name)
+    crate::auth::accounts::status(
+        ctx,
+        name,
+        crate::auth::accounts::StatusOptions {
+            refresh: false,
+            json,
+        },
+    )
 }
 
 pub(crate) mod edit;

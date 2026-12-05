@@ -582,6 +582,52 @@ with `read 2h10m ago`, or `usage unavailable` with none
 (`docs/endpoints.md`, "Subscription login and status"). `wisp endpoint` is a
 hidden alias of `wisp account`.
 
+`wisp status NAME --refresh` reads usage for just `NAME`. Like `r` in `/usage`,
+it skips the 10-minute spacing and the wait after a failed lookup, but keeps the
+10-second repeat guard and any wait the service requested. It waits for its read
+to finish, up to 90 seconds, instead of the 3-second limit. It does not look up
+API accounts, signed-out accounts, accounts whose provider is off, or Claude
+accounts when `claude_usage` is off.
+
+Add `--json` to `wisp status [NAME]`, `wisp account list [NAME]` or
+`wisp account models NAME [--latest]` to print one JSON object on one line.
+These commands do not send a model request. `account models` still fetches the
+model list. These commands may refresh a sign-in token, so a caller should stop
+waiting after its own time limit and never kill the process. If the command fails
+after parsing its arguments, Wisp writes the error to stderr, exits with status 1
+and prints nothing to stdout.
+
+The JSON is the stable interface. Fields may be added; existing fields keep
+their meaning. The usage files under `~/.local/share/wisp/usage/` are private
+and may change.
+
+Status and list return `{"accounts":[...]}` in panel order. With `NAME`, the
+array holds only that account. Each account has:
+
+- `name`: the account name shown in the panel, masked if it looks like a key or
+  contains a saved credential.
+- `kind`: `claude_subscription`, `chatgpt`, `antigravity`, `claude_api`,
+  `openai_api`, `gemini_api` or `gateway`.
+- `billing`: `subscription` or `api`.
+- `starts_new_chats`: whether new chats start on this account.
+- `needs` and `fix`: the panel's notice and suggested command, each a string
+  or `null`.
+- `usage`: `null` if the panel does not show usage, otherwise an object. `read_at`
+  is the newest window's observation time or `null`. `stale` is true when no
+  reading is available, the current lookup reports an error, the reading or any
+  window is at least 15 minutes old, or a window has reached its reset time.
+  `error` is `null`, `network`, `throttled`, `authentication_required`,
+  `access_denied`, `scope_required` or `invalid_response`; `retry_at` is the
+  service's retry time or `null`.
+- `usage.windows`: the usage windows in panel order, empty for `usage unavailable`.
+  Each has `key` (window identifier), `label` (window name), `used_percent`
+  (number or `null`) and `resets_at` (reset time or `null`). All times are Unix seconds.
+
+Models returns `{"models":[...]}`: the same list of model IDs as the text command,
+with key-like IDs, saved credentials, and recognized email addresses and account
+IDs masked. Masked text reads `(looks like a key, not shown)`,
+`(not a model ID, not shown)` or `[redacted]`.
+
 ## `wisp plugin add MANIFEST WASM`
 
 Installs a WASM plugin from its manifest and its component, from the next
