@@ -791,8 +791,13 @@ async fn a_snapshot_scanned_ahead_is_sent_without_a_rescan_unless_a_secret_arriv
     use wisp_protocol::SessionView;
 
     use crate::agent::testing::{checklist_mail, prime_brief};
-    use crate::agent::{BriefOwners, scrub_ahead, send_scrubbed_from, send_scrubbed_with_owners};
-    use crate::session::{REDACTED, count_held_loads, register_secrets, reset_held_for_test};
+    use crate::agent::{
+        BriefOwners, ResolveOwner, Scrubbed, scrub_ahead, send_scrubbed_from,
+        send_scrubbed_with_owners,
+    };
+    use crate::session::{
+        REDACTED, count_held_loads, held_generation, register_secrets, reset_held_for_test,
+    };
 
     reset_held_for_test();
     let (known, later) = (
@@ -819,16 +824,19 @@ async fn a_snapshot_scanned_ahead_is_sent_without_a_rescan_unless_a_secret_arriv
         now: now.clone(),
     };
     let (tx, mut rx) = mpsc::channel(4);
+    let send_proof = |event, ahead, resolve: ResolveOwner<'_>| {
+        count_held_loads(|| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut fut = Box::pin(send_scrubbed_from(&tx, event, ahead, Some(home), resolve));
+            fut.as_mut().poll(&mut cx)
+        })
+    };
     let send_ahead = |texts: &[&str], arrives: Option<&str>| {
         let mut event = snapshot(texts);
         let ahead = scrub_ahead(&mut event, Some(home), &|_| None);
         assert!(ahead.is_some());
         register_secrets(arrives.map(str::to_owned));
-        count_held_loads(|| {
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            let mut fut = Box::pin(send_scrubbed_from(&tx, event, ahead, Some(home), |_| None));
-            fut.as_mut().poll(&mut cx)
-        })
+        send_proof(event, ahead, &|_| None)
     };
 
     register_secrets([known.to_owned()]);
@@ -851,21 +859,75 @@ async fn a_snapshot_scanned_ahead_is_sent_without_a_rescan_unless_a_secret_arriv
     let mut agent = Agent::new(Fake::new([]), default_session()).with_log(log, log_context());
     let letter = checklist_mail("snapshot-brief", "Task", &[canary]);
     let request = RequestId(2);
-    let snapshot = AgentEvent::SessionSnapshot {
+    let brief_snapshot = |events| AgentEvent::SessionSnapshot {
         answers: request,
         view: SessionView {
-            events: prime_brief(&mut agent, letter).await,
+            events,
             ..SessionView::default()
         },
         state: Vec::new(),
-        now,
+        now: now.clone(),
     };
+    let ready = checklist_mail("ready-brief", canary, &["Write the tests"]);
+    let mut briefs = prime_brief(&mut agent, ready).await;
+    briefs.extend(prime_brief(&mut agent, letter).await);
+    let ownerless = brief_snapshot(briefs);
     register_secrets([canary.to_owned()]);
-    send_scrubbed_with_owners(&tx, snapshot, Some(home), &owners).await;
+    let mut untouched = ownerless.clone();
+    assert!(scrub_ahead(&mut untouched, Some(home), &|_| None).is_none());
+    assert!(
+        untouched == ownerless,
+        "a brief revision must leave the original snapshot untouched"
+    );
+    send_scrubbed_with_owners(&tx, ownerless, Some(home), &owners).await;
     assert!(
         matches!(rx.try_recv(), Ok(AgentEvent::Rejected { request: Some(id), .. }) if id == request),
         "expected a refusal for the ownerless snapshot"
     );
+    assert!(rx.try_recv().is_err());
+
+    let late_brief = "CANARYOpaqueRegisteredDuringBriefProjection";
+    let letter = checklist_mail("late-brief", "Task", &[late_brief]);
+    let brief_only = brief_snapshot(prime_brief(&mut agent, letter).await);
+    let owners = agent.brief_owners();
+    let resolve = |path: Option<&AgentPath>| owners.resolve(path);
+    let expected = held_generation();
+    let mut event = brief_only.clone();
+    let ahead = scrub_ahead(&mut event, Some(home), &resolve);
+    assert!(matches!(ahead, Some(Scrubbed(Some(g))) if g == expected));
+    let (polled, loads, reads) = send_proof(event, ahead, &resolve);
+    assert!(polled.is_ready());
+    assert_eq!((loads, reads), (0, 1));
+    assert!(rx.try_recv().unwrap() == brief_only);
+
+    let mut mixed = brief_only;
+    let AgentEvent::SessionSnapshot { state, .. } = &mut mixed else {
+        unreachable!();
+    };
+    state.push(AgentEvent::TodosUpdated {
+        call_id: None,
+        items: vec![item(late_brief, TodoStatus::InProgress)],
+    });
+    let (ahead, loads, _) = count_held_loads(|| {
+        scrub_ahead(&mut mixed, Some(home), &|path| {
+            register_secrets([late_brief.to_owned()]);
+            resolve(path)
+        })
+    });
+    assert_ne!(held_generation(), expected);
+    assert!(
+        matches!(ahead, Some(Scrubbed(Some(g))) if g == expected),
+        "both stages must prove the generation used by the brief"
+    );
+    assert_eq!(loads, 1);
+    send_scrubbed_from(&tx, mixed, ahead, Some(home), resolve).await;
+    match rx.try_recv().unwrap() {
+        AgentEvent::SessionSnapshot { view, .. } => assert!(view.events.iter().any(|event| {
+            matches!(event, AgentEvent::InputAccepted { text, .. } if text.contains(REDACTED) && !text.contains(late_brief))
+        })),
+        AgentEvent::Rejected { request: Some(id), .. } => assert_eq!(id, request),
+        _ => panic!("expected a redacted or refused snapshot"),
+    }
     assert!(rx.try_recv().is_err());
 }
 

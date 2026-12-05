@@ -7324,13 +7324,45 @@ fn has_sensitive_event(event: &mut AgentEvent) -> bool {
 
 type ResolveOwner<'a> = &'a dyn Fn(Option<&wisp_protocol::AgentPath>) -> Option<BriefOwner>;
 
+enum Briefs<'scan, 'event> {
+    Shown,
+    Owned(
+        ResolveOwner<'scan>,
+        &'scan FrameTarget,
+        &'scan mut Vec<BriefChange<'event>>,
+    ),
+    Staged,
+}
+
+fn brief_change(
+    path: Option<&wisp_protocol::AgentPath>,
+    id: &InputId,
+    text: &mut String,
+    spans: &mut Vec<TextSpan>,
+    home: Option<&Path>,
+    held: &Redactions,
+    resolve: ResolveOwner<'_>,
+) -> ControlFlow<Option<BriefOwner>> {
+    let owner = resolve(path);
+    let revise = match &owner {
+        Some(owner) => matches!(
+            owner.project(id, text, spans, home, held),
+            brief_owner::Projection::Revise
+        ),
+        None => scrub_checklist_spans(text, spans, home, held),
+    };
+    if revise {
+        return ControlFlow::Break(owner);
+    }
+    scrub_shown(text, spans, home, held);
+    ControlFlow::Continue(())
+}
+
 fn collect_sensitive_changes<'a>(
-    target: &FrameTarget,
     event: &'a mut AgentEvent,
     home: Option<&Path>,
     held: &mut Option<(Redactions, u64)>,
-    owners: Option<ResolveOwner<'_>>,
-    changes: &mut Vec<BriefChange<'a>>,
+    mut briefs: Briefs<'_, 'a>,
 ) {
     let _ = visit_sensitive_event(event, None, &mut |field| {
         let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
@@ -7344,44 +7376,27 @@ fn collect_sensitive_changes<'a>(
                 id,
                 text,
                 spans,
-            } => match owners {
-                Some(resolve) => {
-                    if let Some(owner) = resolve(path.as_ref()) {
-                        if matches!(
-                            owner.project(id, text, spans, home, held),
-                            brief_owner::Projection::Revise
-                        ) {
-                            changes.push(BriefChange {
-                                frame: target.frame,
-                                opened: target.opened,
-                                reply: target.reply.clone(),
-                                path,
-                                owner: Some(owner),
-                                id,
-                                text,
-                                spans,
-                            });
-                        } else {
-                            scrub_shown(text, spans, home, held);
-                        }
-                    } else if scrub_checklist_spans(text, spans, home, held) {
+            } => match &mut briefs {
+                Briefs::Shown => {
+                    scrub_shown(text, spans, home, held);
+                }
+                Briefs::Owned(resolve, target, changes) => {
+                    if let ControlFlow::Break(owner) =
+                        brief_change(path.as_ref(), id, text, spans, home, held, resolve)
+                    {
                         changes.push(BriefChange {
                             frame: target.frame,
                             opened: target.opened,
                             reply: target.reply.clone(),
                             path,
-                            owner: None,
+                            owner,
                             id,
                             text,
                             spans,
                         });
-                    } else {
-                        scrub_shown(text, spans, home, held);
                     }
                 }
-                None => {
-                    scrub_shown(text, spans, home, held);
-                }
+                Briefs::Staged => {}
             },
             SensitiveEvent::ToolCall {
                 tool,
@@ -7441,12 +7456,12 @@ pub fn with_scrubbed_link_frames<R>(
                     reply: (!opened).then(|| snapshot_reply(event)).flatten(),
                 };
                 collect_sensitive_changes(
-                    &target,
                     event,
                     home,
                     &mut held,
-                    resolve.as_ref().map(|r| r as &_),
-                    &mut changes,
+                    resolve.as_ref().map_or(Briefs::Shown, |resolve| {
+                        Briefs::Owned(resolve, &target, &mut changes)
+                    }),
                 );
             }
         }
@@ -7549,7 +7564,12 @@ fn sensitive_changes<'a>(
     };
     let mut found = Vec::new();
     let mut held = None;
-    collect_sensitive_changes(&target, event, home, &mut held, Some(resolve), &mut found);
+    collect_sensitive_changes(
+        event,
+        home,
+        &mut held,
+        Briefs::Owned(resolve, &target, &mut found),
+    );
     (found, held.map(|(_, generation)| generation))
 }
 
@@ -7558,8 +7578,42 @@ fn scrub_ahead(
     home: Option<&Path>,
     resolve: ResolveOwner<'_>,
 ) -> Option<Scrubbed> {
-    let (changes, generation) = sensitive_changes(event, home, resolve);
-    changes.is_empty().then_some(Scrubbed(generation))
+    let mut held = None;
+    let mut staged = Vec::new();
+    visit_sensitive_event(event, None, &mut |field| {
+        if let SensitiveEvent::Brief {
+            path,
+            id,
+            text,
+            spans,
+        } = field
+        {
+            let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
+            let (mut projected_text, mut projected_spans) = (text.clone(), spans.clone());
+            if brief_change(
+                path.as_ref(),
+                id,
+                &mut projected_text,
+                &mut projected_spans,
+                home,
+                held,
+                resolve,
+            )
+            .is_break()
+            {
+                return ControlFlow::Break(());
+            }
+            staged.push((text, spans, projected_text, projected_spans));
+        }
+        ControlFlow::Continue(())
+    })
+    .continue_value()?;
+    for (text, spans, projected_text, projected_spans) in staged {
+        *text = projected_text;
+        *spans = projected_spans;
+    }
+    collect_sensitive_changes(event, home, &mut held, Briefs::Staged);
+    Some(Scrubbed(held.map(|(_, generation)| generation)))
 }
 
 pub(crate) async fn send_scrubbed(
@@ -7633,7 +7687,7 @@ async fn send_scrubbed_from(
 
 pub async fn send_scrubbed_with_owners(
     events: &mpsc::Sender<AgentEvent>,
-    event: AgentEvent,
+    mut event: AgentEvent,
     home: Option<&Path>,
     owners: &BriefOwners,
 ) {
@@ -7645,10 +7699,9 @@ pub async fn send_scrubbed_with_owners(
     let answers = *answers;
     let (owned_home, owned) = (home.map(Path::to_path_buf), owners.clone());
     let scanned = tokio::task::spawn_blocking(move || {
-        let mut candidate = event.clone();
         let resolve = |path: Option<&wisp_protocol::AgentPath>| owned.resolve(path);
-        let ahead = scrub_ahead(&mut candidate, owned_home.as_deref(), &resolve);
-        (if ahead.is_some() { candidate } else { event }, ahead)
+        let ahead = scrub_ahead(&mut event, owned_home.as_deref(), &resolve);
+        (event, ahead)
     })
     .await;
     let Ok((event, ahead)) = scanned else {
