@@ -45,6 +45,7 @@ pub(crate) use redaction::Values;
 #[cfg(any(test, feature = "test-support"))]
 pub use redaction::live_redactions;
 pub use redaction::{named_key_values, variable_redactions};
+pub use scan::scrub_field;
 use wisp_protocol::IN_KEYCHAIN;
 pub use wisp_protocol::{CREDENTIALS, LOCK_FILE, VariableName, looks_like_key, shown_variable};
 

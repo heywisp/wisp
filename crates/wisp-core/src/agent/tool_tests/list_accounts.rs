@@ -313,7 +313,12 @@ async fn list_accounts_reads_the_shared_record_and_starts_one_lookup_for_a_stale
     let mut agent = listing_on(work.clone(), chatgpt.clone(), &env, &cache, clock);
     let earlier = ShiftedClock::at("2026-10-21T00:00:00Z".parse().unwrap(), None);
     PlanUsageCache::shared(folder.path().to_path_buf())
-        .lookup("claude-work", Fake::with(knobs, []), Arc::new(earlier))
+        .lookup(
+            "claude-work",
+            Fake::with(knobs, []),
+            Arc::new(earlier),
+            false,
+        )
         .await;
     let claude_usage = wisp_protocol::settings::find("claude_usage").unwrap();
     agent.settings.session = vec![Given {

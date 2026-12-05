@@ -30,7 +30,7 @@ pub(crate) fn contains_secret_or_identity_with(
         || has_home_path(text, home)
 }
 
-pub(crate) fn scrub_field(raw: &str, home: Option<&Path>, held: &session::Redactions) -> String {
+pub fn scrub_field(raw: &str, home: Option<&Path>, held: &session::Redactions) -> String {
     if raw == REDACTED || !crate::tool::display_text_is_safe_with_held(raw, home, held) {
         return REDACTED.to_owned();
     }

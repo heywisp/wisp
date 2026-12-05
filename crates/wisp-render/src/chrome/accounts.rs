@@ -71,7 +71,7 @@ impl Grid {
                 shown
                     .iter()
                     .filter_map(|(_, window)| reset(window))
-                    .chain(supplementary_windows(row, &shown).filter_map(|window| reset(&window)))
+                    .chain(supplementary_windows(row, &shown).filter_map(reset))
                     .max()
             })
             .max()
@@ -167,14 +167,17 @@ fn at(spans: &mut Vec<StyledSpan>, x: usize, more: Vec<StyledSpan>, mode: WidthM
     spans.extend(more);
 }
 
-fn whole(window: &UsageWindow) -> Option<UsageWindow> {
-    let used_percent = window
-        .used_percent
-        .and_then(|used| Percent::try_from(used.value().floor()).ok());
-    (used_percent.is_some() || window.resets_at.is_some()).then(|| UsageWindow {
-        used_percent,
+fn has_reading(window: &UsageWindow) -> bool {
+    window.used_percent.is_some() || window.resets_at.is_some()
+}
+
+fn whole(window: &UsageWindow) -> UsageWindow {
+    UsageWindow {
+        used_percent: window
+            .used_percent
+            .and_then(|used| Percent::try_from(used.value().floor()).ok()),
         ..window.clone()
-    })
+    }
 }
 
 fn is_model_only(row: &AccountRow<'_>) -> bool {
@@ -186,11 +189,11 @@ fn is_model_only(row: &AccountRow<'_>) -> bool {
     )
 }
 
-fn peak_model_window(found: &PlanUsage) -> Option<UsageWindow> {
+fn peak_model_window(found: &PlanUsage) -> Option<&UsageWindow> {
     found
         .windows
         .iter()
-        .filter(|w| w.used_percent.is_some() || w.resets_at.is_some())
+        .filter(|w| has_reading(w))
         .max_by(|a, b| {
             a.used_percent
                 .map(Percent::value)
@@ -198,10 +201,9 @@ fn peak_model_window(found: &PlanUsage) -> Option<UsageWindow> {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| b.key.cmp(&a.key))
         })
-        .and_then(whole)
 }
 
-fn windows(row: &AccountRow<'_>) -> Vec<(usize, UsageWindow)> {
+fn windows<'a>(row: &AccountRow<'a>) -> Vec<(usize, &'a UsageWindow)> {
     let Cells::Usage(found) = row.cells else {
         return Vec::new();
     };
@@ -219,7 +221,7 @@ fn windows(row: &AccountRow<'_>) -> Vec<(usize, UsageWindow)> {
                 .windows
                 .iter()
                 .find(|w| window_names(w).is_some_and(|(name, _)| name == short))
-                .and_then(whole)
+                .filter(|w| has_reading(w))
                 .map(|window| (n, window))
         })
         .collect()
@@ -256,6 +258,7 @@ fn usage(row: &AccountRow<'_>, grid: &Grid, layout: Layout) -> Vec<Vec<StyledSpa
     let mut lines = Vec::new();
     let mut spans = Vec::new();
     for (n, window) in windows(row) {
+        let window = whole(window);
         let cells = window_cells(row, &window, grid, layout);
         if grid.stacked {
             let label = if model_only {
@@ -302,10 +305,10 @@ fn usage(row: &AccountRow<'_>, grid: &Grid, layout: Layout) -> Vec<Vec<StyledSpa
     lines
 }
 
-fn supplementary_windows<'a>(
-    row: &'a AccountRow<'_>,
-    shown: &'a [(usize, UsageWindow)],
-) -> impl Iterator<Item = UsageWindow> + 'a {
+fn supplementary_windows<'a, 'b>(
+    row: &AccountRow<'a>,
+    shown: &'b [(usize, &'a UsageWindow)],
+) -> impl Iterator<Item = &'a UsageWindow> + use<'a, 'b> {
     let windows = match row.cells {
         Cells::Usage(found) => found.windows.as_slice(),
         _ => &[],
@@ -315,14 +318,23 @@ fn supplementary_windows<'a>(
         .iter()
         .filter(move |window| !model_only || window.used_percent.is_none())
         .filter(move |window| !shown.iter().any(|(_, shown)| shown.key == window.key))
-        .filter_map(whole)
+        .filter(|window| has_reading(window))
+}
+
+pub fn visible_windows<'a>(row: &AccountRow<'a>) -> Vec<&'a UsageWindow> {
+    let primary = windows(row);
+    primary
+        .iter()
+        .map(|&(_, window)| window)
+        .chain(supplementary_windows(row, &primary))
+        .collect()
 }
 
 fn supplementary(row: &AccountRow<'_>, grid: &Grid, layout: Layout) -> Vec<Vec<StyledSpan>> {
     let model_only = is_model_only(row);
     let shown = windows(row);
     let mut lines = Vec::new();
-    for window in supplementary_windows(row, &shown) {
+    for window in supplementary_windows(row, &shown).map(whole) {
         let column = WINDOWS
             .iter()
             .position(|(seconds, ..)| window.duration_seconds == Some(*seconds));
@@ -520,6 +532,37 @@ fn row_lines(row: &AccountRow<'_>, grid: &Grid, layout: Layout) -> Vec<Vec<Style
         .collect()
 }
 
+pub struct AccountGroup<'a> {
+    pub billing: AccountState,
+    pub standard: Vec<&'a AccountRow<'a>>,
+    pub model_only: Vec<&'a AccountRow<'a>>,
+}
+
+pub fn grouped_rows<'a>(rows: &'a [AccountRow<'a>]) -> impl Iterator<Item = AccountGroup<'a>> {
+    [AccountState::Subscription, AccountState::Api]
+        .into_iter()
+        .filter_map(|billing| {
+            let mut group: Vec<_> = rows
+                .iter()
+                .filter(|row| row.kind.billing() == billing)
+                .collect();
+            if group.is_empty() {
+                return None;
+            }
+            group.sort_by_key(|row| row.name);
+            let (standard, model_only) = if billing == AccountState::Subscription {
+                group.into_iter().partition(|row| !is_model_only(row))
+            } else {
+                (group, Vec::new())
+            };
+            Some(AccountGroup {
+                billing,
+                standard,
+                model_only,
+            })
+        })
+}
+
 pub fn accounts_panel(
     rows: &[AccountRow<'_>],
     columns: usize,
@@ -535,21 +578,16 @@ pub fn accounts_panel(
         false,
         layout,
     )];
-    for billing in [AccountState::Subscription, AccountState::Api] {
-        let mut group: Vec<_> = rows
-            .iter()
-            .filter(|row| row.kind.billing() == billing)
-            .collect();
-        if group.is_empty() {
-            continue;
-        }
-        group.sort_by_key(|row| row.name);
+    for AccountGroup {
+        billing,
+        standard,
+        model_only,
+    } in grouped_rows(rows)
+    {
         if out.len() > 1 {
             out.push(rule(layout));
         }
         if billing == AccountState::Subscription {
-            let (standard, model_only): (Vec<_>, Vec<_>) =
-                group.into_iter().partition(|row| !is_model_only(row));
             if !standard.is_empty() {
                 let has_limits = standard.iter().any(|row| !windows(row).is_empty());
                 out.extend(
@@ -597,7 +635,10 @@ pub fn accounts_panel(
                 .into_iter()
                 .map(|line| framed(line, false, layout)),
         );
-        for line in group.iter().flat_map(|row| row_lines(row, &grid, layout)) {
+        for line in standard
+            .iter()
+            .flat_map(|row| row_lines(row, &grid, layout))
+        {
             out.push(framed(line, false, layout));
         }
     }

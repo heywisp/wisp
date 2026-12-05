@@ -96,6 +96,12 @@ impl Entry {
     fn bound_to(&self, provider: &Arc<dyn Provider>) -> bool {
         self.valid && Arc::ptr_eq(&self.provider, provider)
     }
+
+    fn lookup_failure(&self) -> Option<PlanUsageError> {
+        self.failure
+            .filter(|failure| Some(failure.at) > self.observed)
+            .map(|failure| failure.error)
+    }
 }
 
 struct HeldWindow {
@@ -208,14 +214,26 @@ impl PlanUsageCache {
         alias: &str,
         provider: Arc<dyn Provider>,
         clock: Arc<dyn Clock>,
+        explicit: bool,
     ) -> Option<UsageState> {
         let generation = self.rebind(alias, provider);
         let (sender, mut inbox) = mpsc::channel(8);
         self.subscribe(alias, generation, "lookup", RequestId(0), &sender, "");
-        self.refresh(alias, generation, clock, false);
-        let state = settled(&mut inbox).await;
+        self.refresh(alias, generation, clock, explicit);
+        let state = tokio::time::timeout(ASK_LIMIT, settled(&mut inbox))
+            .await
+            .ok()
+            .flatten();
         self.release("lookup", Some(alias));
         state
+    }
+
+    pub fn lookup_failure(&self, alias: &str) -> Option<PlanUsageError> {
+        self.table()
+            .entries
+            .get(alias)
+            .filter(|entry| entry.valid)
+            .and_then(Entry::lookup_failure)
     }
 
     pub(crate) fn reset_lookup(&self, alias: &str, now: i64) {
@@ -643,21 +661,20 @@ impl PlanUsageCache {
         if let Some(stored) = stored {
             adopt(entry, stored);
         }
-        let service_wait = entry
-            .failure
-            .filter(|failure| Some(failure.at) > entry.observed)
-            .and_then(|failure| match failure.error {
-                PlanUsageError::Throttled { retry_at } => retry_at,
-                _ => None,
-            });
+        let service_wait = match entry.lookup_failure() {
+            Some(PlanUsageError::Throttled { retry_at }) => retry_at,
+            _ => None,
+        };
         let reset_passed = entry
             .snapshot
             .as_ref()
             .is_some_and(|s| s.windows.iter().any(|w| w.reset_passed(now)));
+        let last_attempt = entry
+            .last_attempt
+            .max((explicit && entry.checked != 0).then_some(entry.checked));
         let blocked = entry.task.is_some()
             || entry.suspended
-            || entry
-                .last_attempt
+            || last_attempt
                 .is_some_and(|last| now.saturating_sub(last) < if explicit { 10 } else { 60 })
             || if explicit {
                 service_wait.is_some_and(|at| at > now)
@@ -1836,7 +1853,7 @@ mod tests {
         let provider = fake(now);
         let cache = PlanUsageCache::default();
         let state = cache
-            .lookup("alias", provider.clone(), clock.clone())
+            .lookup("alias", provider.clone(), clock.clone(), false)
             .await
             .unwrap();
         assert!(!state.loading);
@@ -1851,12 +1868,15 @@ mod tests {
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         *provider.result.lock().unwrap() = Ok(None);
         let none = cache
-            .lookup("none", provider.clone(), clock.clone())
+            .lookup("none", provider.clone(), clock.clone(), false)
             .await
             .unwrap();
         assert_eq!(none.error, Some(PlanUsageError::Unsupported));
         clock.set(Timestamp::from_second(now + 100).unwrap());
-        cache.lookup("none", provider.clone(), clock).await.unwrap();
+        cache
+            .lookup("none", provider.clone(), clock, false)
+            .await
+            .unwrap();
         assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
         let table = cache.table();
         assert!(
@@ -2149,6 +2169,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_lookups_in_separate_caches_skip_backoff_but_keep_repeat_and_service_waits() {
+        let now = 1_800_000_000;
+        let clock = Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None));
+        let folder = tempfile::tempdir().unwrap();
+        let throttled = PlanUsageError::Throttled {
+            retry_at: Some(now + 90),
+        };
+        for (second, explicit, error, calls, failure) in [
+            (0, false, None, 1, None),
+            (9, true, None, 0, None),
+            (
+                10,
+                true,
+                Some(PlanUsageError::Network),
+                1,
+                Some(PlanUsageError::Network),
+            ),
+            (19, true, None, 0, Some(PlanUsageError::Network)),
+            (20, true, Some(throttled), 1, Some(throttled)),
+            (30, true, None, 0, Some(throttled)),
+            (90, false, None, 0, Some(throttled)),
+            (90, true, None, 1, None),
+        ] {
+            let at = now + second;
+            clock.set(Timestamp::from_second(at).unwrap());
+            let cache = PlanUsageCache::shared(folder.path().to_path_buf());
+            let provider = fake(at);
+            if let Some(error) = error {
+                *provider.result.lock().unwrap() = Err(error);
+            }
+            let state = cache
+                .lookup("alias", provider.clone(), clock.clone(), explicit)
+                .await
+                .unwrap();
+            assert!(state.snapshot.is_some(), "second {second}: {state:?}");
+            assert_eq!(
+                provider.calls.load(Ordering::SeqCst),
+                calls,
+                "second {second}"
+            );
+            assert_eq!(cache.lookup_failure("alias"), failure, "second {second}");
+        }
+    }
+
+    #[tokio::test]
     async fn two_sessions_share_one_record_one_lookup_and_its_wait() {
         let now = 1_800_000_000;
         let clock = Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None));
@@ -2243,7 +2308,7 @@ mod tests {
         );
         let quick = fake(now);
         let looked = PlanUsageCache::shared(folder.path().to_path_buf())
-            .lookup("alias", quick.clone(), clock.clone())
+            .lookup("alias", quick.clone(), clock.clone(), false)
             .await
             .unwrap();
         assert!(looked.snapshot.is_some());
@@ -2317,7 +2382,7 @@ mod tests {
         });
         let state = within(
             "the lookup",
-            PlanUsageCache::default().lookup("alias", refused, clock),
+            PlanUsageCache::default().lookup("alias", refused, clock, false),
         )
         .await
         .unwrap();
