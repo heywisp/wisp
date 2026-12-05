@@ -260,6 +260,35 @@ ignored, as from any window, so a client that wants the history reconnects and
 sends `Open`. An older host answers `OpenLive` with `Rejected`, and the client
 may send `Open` on the same connection.
 
+A connection that holds no window may send `Command(Send)` after `Hello`,
+unless the `Send` has `replaces` or `images`. The host queues it for the
+kernel as it does a window's, under the same backlog, without taking the
+window. The connection gets no events. It gets one `Receipt` for that input:
+its `id` alone once the kernel has accepted it, or its `id` and `refused`,
+the refusal's kind. The window gets the kernel's event as it gets every
+event.
+
+The host holds each `Send` it queues, a window's included, until the kernel
+answers it, also after the sender has left: with an `InputAccepted` of that
+`id` and text, or a `Rejected` of that `id` with a kind. The host refuses a
+`Send` whose `id` is held, or a command it would queue when the backlog is
+full, at once with kind `busy`. It sends a `Receipt` to a connection without
+the window or a `Rejected` event to the window. Both carry the input's `id`
+for a `Send`; other window commands, such as `CheckProcesses`, get a
+`Rejected` with kind `busy` and no `id`. A `Send` with `replaces` or `images`,
+or any other command, from a connection without the window gets the
+`Rejected` event without an `id` and is not queued; that is also an older
+host's answer to the `Send`.
+
+A sender that leaves before its receipt leaves its input in the chat. During
+a restart the receipts for what the kernel answered before stopping are
+sent, then `Restarting` and `Ended`; an ordinary end sends only `Ended`.
+`Ended` or a closed connection before the receipt says nothing about the
+input. Ids stay unique per input across clients: a `Rejected` that names a
+held `id` without answering its `Send`, such as a refused `Withdraw`, ends
+the hold and gives the receipt its kind. `Receipt` is pinned with the
+permanent frames and leaves `CONTRACT` at 1.
+
 `CONTRACT` identifies the link's meanings, separately from Wisp's version and
 its executable's modification-time `build`. An incompatible contract gets
 `Refused`, but `End` still works, even without `Open`. Unknown lines are skipped
@@ -339,8 +368,8 @@ use `EndpointSummary`; credentials are kinds, never values. `wisp` fills
 and a `Continued` account change; the TUI words that change from its facts.
 Every chat window maps the opening through `wisp_render::chrome::Facts::from`.
 
-The first window opened with `Open`, unless an `OpenLive` came first, gets the
-start's `SessionView` once, including returned composer inputs. Each returned input carries its original id when known; a
+The first window opened with `Open`, unless an `OpenLive` or such a `Send`
+came first, gets the start's `SessionView` once, including returned composer inputs. Each returned input carries its original id when known; a
 window that already holds it skips it. A client must not reuse the id of a
 returned message that no window has taken. Later windows get `DescribeSession`'s
 view, including returned messages no window took, current `Now`, then the state
@@ -425,7 +454,8 @@ before the first frame, and the client checks the host's uid too. On Linux,
 host itself and its ancestors. This lets a job's client open the chat it starts.
 Where the ancestry check cannot run, another connection is refused while a
 window has the chat.
-That fallback is checked again at `Open`, including for preconnected clients.
+That fallback is checked again at `Open` and at such a `Send`, including for
+preconnected clients.
 Generic `serve` streams use this fallback too, since they have no process
 ancestry check. Checked local connections retain ordinary take-over. This is
 a seatbelt, not a sandbox: a process that clears its job mark can pass it.

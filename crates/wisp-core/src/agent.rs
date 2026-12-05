@@ -7404,6 +7404,7 @@ fn frame_targets_mut(frame: &mut wisp_protocol::link::ToClient) -> (bool, &mut [
         ToClient::Welcome(_)
         | ToClient::Refused { .. }
         | ToClient::OpenedLive
+        | ToClient::Receipt { .. }
         | ToClient::Taken
         | ToClient::WindowOpen
         | ToClient::Restarting

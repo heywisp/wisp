@@ -32,6 +32,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Raw<S> {
     }
 
     pub(crate) async fn next<T: DeserializeOwned>(&mut self) -> T {
+        link::read(&self.text().await).unwrap()
+    }
+
+    pub(crate) async fn text(&mut self) -> String {
         let mut line = String::new();
         assert!(
             tokio::time::timeout(WAIT, self.0.read_line(&mut line))
@@ -40,6 +44,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Raw<S> {
                 .unwrap()
                 > 0
         );
-        link::read(&line).unwrap()
+        line
     }
 }

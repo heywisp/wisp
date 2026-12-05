@@ -11,7 +11,7 @@ use support::golden;
 use wisp_protocol::slot::{SlotSpan, SlotTone};
 use wisp_protocol::{
     AgentEvent, ClientCommand, CommandLine, CommandOutcome, CommandRefusal, CommandWait, InputId,
-    RequestId,
+    RejectKind, RequestId,
 };
 
 fn refused(kind: CommandRefusal, hint: &str) -> CommandOutcome {
@@ -231,6 +231,20 @@ fn the_permanent_link_and_daemon_frames_match_their_fixtures() {
     golden("link_end", &ToHost::End { forced: false });
     golden("link_restart", &ToHost::Restart { wait: true });
     golden("link_restarting", &ToClient::Restarting);
+    golden(
+        "link_receipt",
+        &ToClient::Receipt {
+            id: InputId("box-1".into()),
+            refused: None,
+        },
+    );
+    golden(
+        "link_receipt_refused",
+        &ToClient::Receipt {
+            id: InputId("box-2".into()),
+            refused: Some(RejectKind::TooMany),
+        },
+    );
     golden(
         "link_welcome",
         &ToClient::Welcome(Welcome {

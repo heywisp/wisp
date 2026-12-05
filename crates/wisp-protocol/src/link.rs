@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentEvent, ClientCommand, Now, Opening, RequestId, SessionView, valid_id};
+use crate::{
+    AgentEvent, ClientCommand, InputId, Now, Opening, RejectKind, RequestId, SessionView, valid_id,
+};
 
 const SOCKET_EXTENSION: &str = "sock";
 
@@ -51,6 +53,11 @@ pub enum ToClient {
     },
     OpenedLive,
     Event(Box<AgentEvent>),
+    Receipt {
+        id: InputId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<RejectKind>,
+    },
     Taken,
     WindowOpen,
     Restarting,
@@ -187,6 +194,14 @@ mod tests {
                 wisp: "test".into(),
             },
             ToClient::event(AgentEvent::turn_started(1)),
+            ToClient::Receipt {
+                id: InputId("box-1".into()),
+                refused: None,
+            },
+            ToClient::Receipt {
+                id: InputId("box-2".into()),
+                refused: Some(RejectKind::TooMany),
+            },
             ToClient::Taken,
             ToClient::WindowOpen,
             ToClient::Restarting,
