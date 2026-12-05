@@ -36,6 +36,18 @@ macro_rules! place_model {
 }
 
 impl Place {
+    pub fn endpoint(&self) -> Option<&str> {
+        match self {
+            Self::Endpoint(endpoint) | Self::EndpointModel { endpoint, .. } => Some(endpoint),
+            Self::Global
+            | Self::Model(_)
+            | Self::Agent(_)
+            | Self::PluginHook { .. }
+            | Self::PluginSlot { .. }
+            | Self::Plugin(_) => None,
+        }
+    }
+
     pub fn model(&self) -> Option<&str> {
         place_model!(self).map(String::as_str)
     }

@@ -112,7 +112,7 @@ history and agent loop across all three providers:
 | `openai` | `chatgpt_subscription` | Fixed ChatGPT Codex Responses endpoint, Manifest-compatible Codex profile; browser `wisp login` |
 | `gemini` | `api_key` | Native Gemini API, `x-goog-api-key`; `wisp account add --provider gemini` |
 | `gemini` | `bearer` | Native Gemini API, `Authorization: Bearer`, including gateways |
-| `gemini` | `antigravity_subscription` | Direct mode (Cloud Code PA, `daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed): locked off (`ANTIGRAVITY_DIRECT = false`) until Google's terms allow it (an Antigravity app route is coming later); existing tables stay untouched in `config.toml`, are not loaded, keep their names reserved and never touch stored credentials |
+| `gemini` | `antigravity_subscription` | Direct mode (Cloud Code PA, `daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed): locked off (`ANTIGRAVITY_DIRECT = false`) until Google's terms allow it (an Antigravity app route is coming later); existing tables stay untouched in `config.toml`, are not loaded and keep their names reserved; their stored records stay in Wisp's store and move with the others through the ordinary write path, and nothing signs in, refreshes, sends or shows them |
 
 These subscription profiles deliberately send the reference client's identity.
 They use no official CLI subprocess. Live login acceptance, account entitlement,

@@ -418,18 +418,13 @@ impl Plan<'_> {
                 }
             }
             Change::Remove { name, keep_key, .. } => {
-                if self.config.is_refused(name) {
-                    return Err(ChangeError::NoSuchEndpoint(name.clone()));
-                }
                 if !self.config.endpoints.contains_key(name) {
                     return self.leftover(name).map(|_| ());
                 }
                 self.remove_shape(name, *keep_key)?;
             }
             Change::SetDefault { name } => {
-                if self.config.is_refused(name)
-                    || (!name.names_keys_file() && !self.config.endpoints.contains_key(name))
-                {
+                if !name.names_keys_file() && !self.config.endpoints.contains_key(name) {
                     return Err(ChangeError::NoSuchEndpoint(name.clone()));
                 }
                 if self.needs_detach(&self.stored_names(), None) {
@@ -867,9 +862,6 @@ impl Plan<'_> {
         keep_key: bool,
         chat: Option<EndpointName>,
     ) -> Result<Applied, ChangeError> {
-        if self.config.is_refused(&name) {
-            return Err(ChangeError::NoSuchEndpoint(name));
-        }
         let Some(endpoint) = self.config.endpoints.get(&name) else {
             return self.remove_leftover(name);
         };
@@ -970,9 +962,7 @@ impl Plan<'_> {
     }
 
     fn set_default(mut self, name: EndpointName) -> Result<Applied, ChangeError> {
-        if self.config.is_refused(&name)
-            || (!name.names_keys_file() && !self.config.endpoints.contains_key(&name))
-        {
+        if !name.names_keys_file() && !self.config.endpoints.contains_key(&name) {
             return Err(ChangeError::NoSuchEndpoint(name));
         }
         let mut notes = self.lock_notes();

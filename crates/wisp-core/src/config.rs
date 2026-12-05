@@ -46,13 +46,6 @@ pub struct SavedSettings {
     named: BTreeSet<String>,
 }
 
-fn place_endpoint(place: &Place) -> Option<&str> {
-    match place {
-        Place::Endpoint(endpoint) | Place::EndpointModel { endpoint, .. } => Some(endpoint),
-        _ => None,
-    }
-}
-
 fn on_endpoint(path: &SitePath, name: &str) -> SitePath {
     let place = match &path.place {
         Place::Endpoint(_) => Place::Endpoint(name.to_owned()),
@@ -68,7 +61,7 @@ fn on_endpoint(path: &SitePath, name: &str) -> SitePath {
 pub fn shown_for_keys_file(saved: &mut [SavedValue], keys_file: Option<&str>) {
     let env = crate::endpoints::ENV;
     for value in saved {
-        if place_endpoint(&value.path.place) == Some(env) {
+        if value.path.place.endpoint() == Some(env) {
             value.path = on_endpoint(&value.path, keys_file.unwrap_or(wisp_protocol::CLAUDE_API));
         }
         if let (Place::Global, true, SavedEntry::Value { value }) = (
@@ -101,7 +94,7 @@ pub fn shown_endpoint(value: &mut SettingValue, keys_file: Option<&str>) {
 }
 
 pub fn table_path(path: &SitePath, named: impl Fn(&str) -> bool) -> Option<SitePath> {
-    let endpoint = place_endpoint(&path.place)?;
+    let endpoint = path.place.endpoint()?;
     crate::endpoints::keys_file_table(endpoint, named)
         .then(|| on_endpoint(path, crate::endpoints::ENV))
 }

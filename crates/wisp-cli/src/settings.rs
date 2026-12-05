@@ -10,7 +10,7 @@ use wisp_core::config_file::{EditRefused, SaveError, SaveOutcome, SiteEdit, save
 use wisp_core::context::{
     CompactAt, background_point_warning, compact_point, group, low_point_warning,
 };
-use wisp_core::endpoints::{ConfigFile, ENV, EndpointName, GIVEN_CONFIG, PathShown, ProviderKind};
+use wisp_core::endpoints::{ConfigFile, ENV, GIVEN_CONFIG, PathShown, ProviderKind};
 use wisp_core::models::ModelTable;
 use wisp_core::secrets::LOCK_WAIT;
 use wisp_core::settings::{
@@ -541,16 +541,6 @@ fn plain_path(target: &Target, cx: &Command<'_>) -> Result<SitePath, Refusal> {
     Ok(path)
 }
 
-fn locked_endpoint(config: Option<&ConfigFile>, path: &SitePath) -> Option<EndpointName> {
-    let name = match &path.place {
-        Place::Endpoint(endpoint) | Place::EndpointModel { endpoint, .. } => {
-            EndpointName::parse(endpoint)?
-        }
-        _ => return None,
-    };
-    config?.is_refused(&name).then_some(name)
-}
-
 fn save_failure(error: &SaveError, home: Option<&str>) -> ExitCode {
     match error {
         SaveError::Busy(notes) | SaveError::Lock(_, notes) => {
@@ -657,7 +647,7 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
         None
     };
     let home = cx.manage.home.as_ref().map(|h| h.display().to_string());
-    if let Some(name) = locked_endpoint(before.as_ref(), &path) {
+    if let Some(name) = before.as_ref().and_then(|c| c.locked_place(&path.place)) {
         return save_failure(
             &SaveError::Refused(EditRefused::LockedEndpoint(name)),
             home.as_deref(),
@@ -752,7 +742,7 @@ fn unset(name: &str, cx: &Command<'_>) -> ExitCode {
     };
     let shown_path = path_text(&path);
     let home = cx.manage.home.as_ref().map(|h| h.display().to_string());
-    if let Some(name) = locked_endpoint(config.as_ref(), &path) {
+    if let Some(name) = config.as_ref().and_then(|c| c.locked_place(&path.place)) {
         return save_failure(
             &SaveError::Refused(EditRefused::LockedEndpoint(name)),
             home.as_deref(),

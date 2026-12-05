@@ -49,11 +49,18 @@ pub trait PendingSubscriptionLogin: Send {
 }
 
 pub trait Approved: Send {
+    fn has_account(&self) -> bool {
+        true
+    }
     fn held_by(&self, config: &Path, own: Option<&Path>, candidates: &[PathBuf]) -> Vec<PathBuf>;
     fn persist(self: Box<Self>, config: &Path, store: StoreKind) -> Result<Secret, AuthError>;
 }
 
 impl Approved for oauth::Exchanged {
+    fn has_account(&self) -> bool {
+        oauth::Exchanged::has_account(self)
+    }
+
     fn held_by(&self, config: &Path, own: Option<&Path>, candidates: &[PathBuf]) -> Vec<PathBuf> {
         oauth::Exchanged::held_by(self, config, own, candidates)
     }
@@ -352,6 +359,9 @@ pub fn same_account(
     approved: &dyn Approved,
     keychain: &dyn KeyringAccess,
 ) -> Option<EndpointName> {
+    if !approved.has_account() {
+        return None;
+    }
     let candidates: Vec<(EndpointName, PathBuf)> = config
         .endpoints
         .iter()
