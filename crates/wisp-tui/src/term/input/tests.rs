@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::cell::RefCell;
 
 use crossterm::event::{KeyEventState, MediaKeyCode};
 
@@ -260,16 +260,7 @@ fn a_paste_is_one_input_and_split_bytes_wait_for_the_rest() {
     );
 }
 
-fn settled(parts: &[(u64, &[u8])]) -> Vec<Input> {
-    let (ours, mut theirs) = UnixStream::pair().unwrap();
-    let (winch, _) = UnixStream::pair().unwrap();
-    let mut watch = Watch {
-        tty: OwnedFd::from(ours),
-        winch,
-        sender: None,
-        registered: None,
-        pending: false,
-    };
+fn settled(reads: &[&[u8]]) -> Vec<Input> {
     let plan = ProbePlan {
         deadline: Duration::ZERO,
         sync_query: false,
@@ -277,43 +268,50 @@ fn settled(parts: &[(u64, &[u8])]) -> Vec<Input> {
         width_test: false,
         pictures: false,
     };
-    let start = Instant::now();
-    let grace_ends_soon = start.checked_sub(Duration::from_millis(800)).unwrap();
-    let mut late = LateReplies::after(&ProbeReport::new(plan), grace_ends_soon);
-    let parts: Vec<(u64, Vec<u8>)> = parts.iter().map(|(at, b)| (*at, b.to_vec())).collect();
-    let writer = std::thread::spawn(move || {
-        for (at, bytes) in parts {
-            std::thread::sleep(
-                (start + Duration::from_millis(at)).saturating_duration_since(Instant::now()),
-            );
-            theirs.write_all(&bytes).unwrap();
-        }
-        theirs
-    });
-    let sent = Mutex::new(vec![]);
-    drop(watch.settle(&control(), &mut late, &|input| {
-        sent.lock().unwrap().push(input);
-        true
-    }));
-    drop(writer.join());
-    sent.into_inner().unwrap()
+    let now = Cell::new(Instant::now());
+    let grace_end = now.get() + probe::LATE_GRACE;
+    let mut late = LateReplies::after(&ProbeReport::new(plan), now.get());
+    let mut reads = reads.iter().copied();
+    let sent = RefCell::new(vec![]);
+    let finished = Watch::settle_input(
+        &control(),
+        &mut late,
+        &|input| {
+            sent.borrow_mut().push(input);
+            true
+        },
+        |buf, _| {
+            let bytes = reads.next().expect("unexpected read after scripted input");
+            if bytes.is_empty() {
+                now.set(grace_end);
+            }
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        },
+        || false,
+        || now.get(),
+    )
+    .expect("settle scripted input");
+    assert!(finished, "settle stopped before finishing scripted input");
+    sent.into_inner()
 }
 
 #[test]
 fn the_grace_drain_keeps_read_boundaries_and_finishes_an_open_paste() {
     let esc = Input::Key(Key::plain(KeyCode::Esc));
     let x = Input::Key(Key::plain(KeyCode::Char('x')));
-    assert_eq!(settled(&[(20, b"\x1b"), (80, b"x")]), [esc.clone(), x]);
+    let grace_timeout = b"";
+    assert_eq!(settled(&[b"\x1b", b"x", grace_timeout]), [esc.clone(), x]);
     assert_eq!(
-        settled(&[(20, b"\x1bx")]),
+        settled(&[b"\x1bx", grace_timeout]),
         [Input::Key(Key::alt(KeyCode::Char('x')))]
     );
     assert_eq!(
-        settled(&[(20, b"\x1b"), (80, b"\x1b[A")]),
+        settled(&[b"\x1b", b"\x1b[A", grace_timeout]),
         [esc, Input::Key(Key::plain(KeyCode::Up))]
     );
     assert_eq!(
-        settled(&[(20, b"\x1b[200~hello"), (300, b"\rworld\x1b[201~")]),
+        settled(&[b"\x1b[200~hello", grace_timeout, b"\rworld\x1b[201~"]),
         [Input::Paste("hello\rworld".to_owned())]
     );
 }

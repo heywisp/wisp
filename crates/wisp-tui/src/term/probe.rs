@@ -473,14 +473,23 @@ pub const LATE_GRACE: Duration = Duration::from_secs(1);
 const LATE_POLL: Duration = Duration::from_millis(20);
 
 pub fn drain(
+    receive: impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
+    late: &mut LateReplies,
+    each: impl FnMut(Vec<u8>) -> bool,
+) -> io::Result<()> {
+    drain_with_clock(receive, late, each, Instant::now)
+}
+
+pub(super) fn drain_with_clock(
     mut receive: impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
     late: &mut LateReplies,
     mut each: impl FnMut(Vec<u8>) -> bool,
+    now: impl Fn() -> Instant,
 ) -> io::Result<()> {
     let mut buf = [0u8; 1024];
-    while late.active(Instant::now()) {
+    while late.active(now()) {
         let n = receive(&mut buf, LATE_POLL)?;
-        if !each(late.filter(&buf[..n], Instant::now())) {
+        if !each(late.filter(&buf[..n], now())) {
             return Ok(());
         }
     }

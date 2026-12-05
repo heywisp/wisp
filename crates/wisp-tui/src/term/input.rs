@@ -622,12 +622,42 @@ impl Watch {
         send: &dyn Fn(Input) -> bool,
     ) -> io::Result<()> {
         let size = crossterm::terminal::size().ok();
+        if !Self::settle_input(
+            shared,
+            late,
+            send,
+            |buf, wait| read_ready(&self.tty, buf, wait),
+            || has_hung_up(&self.tty),
+            Instant::now,
+        )? {
+            return Ok(());
+        }
+        event::poll(Duration::ZERO)?;
+        if let Some(sender) = self.sender.take() {
+            self.registered = Some(signal_hook::low_level::pipe::register(SIGWINCH, sender)?);
+        }
+        if let Ok((width, height)) = crossterm::terminal::size()
+            && size != Some((width, height))
+        {
+            send(Input::Resize(Size { width, height }));
+        }
+        Ok(())
+    }
+
+    fn settle_input(
+        shared: &Shared,
+        late: &mut LateReplies,
+        send: &dyn Fn(Input) -> bool,
+        mut receive: impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
+        hung_up: impl Fn() -> bool,
+        now: impl Fn() -> Instant,
+    ) -> io::Result<bool> {
         let mut held = vec![];
         let read_ended_on_esc = Cell::new(false);
         let esc_ended_last_read = Cell::new(false);
-        probe::drain(
+        probe::drain_with_clock(
             |buf, wait| {
-                let n = read_ready(&self.tty, buf, wait)?;
+                let n = receive(buf, wait)?;
                 if n > 0 {
                     esc_ended_last_read.set(read_ended_on_esc.replace(buf[..n].ends_with(b"\x1b")));
                 }
@@ -648,17 +678,18 @@ impl Watch {
                 held.drain(..used);
                 inputs.into_iter().all(send) && gate(shared)
             },
+            now,
         )?;
         if !gate(shared) {
-            return Ok(());
+            return Ok(false);
         }
         let mut buf = [0u8; 1024];
         while held.starts_with(PASTE_START)
             && probe::find(&held, PASTE_END).is_none()
             && gate(shared)
         {
-            let n = read_ready(&self.tty, &mut buf, POLL)?;
-            if n == 0 && has_hung_up(&self.tty) {
+            let n = receive(&mut buf, POLL)?;
+            if n == 0 && hung_up() {
                 break;
             }
             held.extend(&buf[..n]);
@@ -666,16 +697,7 @@ impl Watch {
         for input in keys(&held, End::Final).0 {
             send(input);
         }
-        event::poll(Duration::ZERO)?;
-        if let Some(sender) = self.sender.take() {
-            self.registered = Some(signal_hook::low_level::pipe::register(SIGWINCH, sender)?);
-        }
-        if let Ok((width, height)) = crossterm::terminal::size()
-            && size != Some((width, height))
-        {
-            send(Input::Resize(Size { width, height }));
-        }
-        Ok(())
+        Ok(true)
     }
 
     fn read(&mut self) -> io::Result<Option<Event>> {
