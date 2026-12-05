@@ -634,6 +634,18 @@ fn same_account_names_the_first_other_holder_and_reads_nothing_without_a_match()
             Ok(Secret::new(HANDLE))
         }
     }
+    struct NoAccount;
+    impl Approved for NoAccount {
+        fn has_account(&self) -> bool {
+            false
+        }
+        fn held_by(&self, _: &Path, _: Option<&Path>, candidates: &[PathBuf]) -> Vec<PathBuf> {
+            candidates.to_vec()
+        }
+        fn persist(self: Box<Self>, _: &Path, _: StoreKind) -> Result<Secret, AuthError> {
+            Ok(Secret::new(HANDLE))
+        }
+    }
     let counting = Counting(&fixture.keys, AtomicUsize::new(0));
     let empty = Matching(&[]);
     let all_matches = Matching(&all);
@@ -647,6 +659,17 @@ fn same_account_names_the_first_other_holder_and_reads_nothing_without_a_match()
         &counting,
     );
     assert_eq!(none_other, None);
+    assert_eq!(counting.1.load(Ordering::SeqCst), 0);
+    let no_account = same_account(
+        &fixture.path,
+        &config,
+        &new,
+        auth,
+        None,
+        &NoAccount,
+        &counting,
+    );
+    assert_eq!(no_account, None);
     assert_eq!(counting.1.load(Ordering::SeqCst), 0);
     let none_empty = same_account(
         &fixture.path,

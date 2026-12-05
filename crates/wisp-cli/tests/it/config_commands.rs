@@ -2650,9 +2650,25 @@ fn locked_antigravity_cli_paths_emit_notices_and_protect_toml() {
 
     let ag = home.run(&["login", "antigravity"]);
     assert!(!ag.status.success() && err(&ag).contains(off));
-    let set = home.run(&["config", "set", "endpoints.old-demo.pricing", "list"]);
-    assert!(!set.status.success());
+    for args in [
+        &["config", "set", "endpoints.old-demo.pricing", "list"][..],
+        &[
+            "config",
+            "set",
+            "endpoints.old-demo.models.\"gemini-4-carbon\".compact_at",
+            "80%",
+        ],
+        &["config", "unset", "endpoints.old-demo.pricing"],
+        &[
+            "config",
+            "unset",
+            "endpoints.old-demo.models.\"gemini-4-carbon\".compact_at",
+        ],
+    ] {
+        let out = home.run(args);
+        assert!(!out.status.success() && err(&out).contains(&notice));
+        clean(&out, &home);
+    }
     assert_eq!(home.read(CONFIG), locked_only);
     assert_eq!(home.read(CREDENTIALS), creds);
-    clean(&set, &home);
 }

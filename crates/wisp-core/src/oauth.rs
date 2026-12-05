@@ -126,6 +126,10 @@ impl fmt::Debug for Exchanged {
 }
 
 impl Exchanged {
+    pub fn has_account(&self) -> bool {
+        self.account.is_some()
+    }
+
     pub fn held_by(
         &self,
         config: &Path,

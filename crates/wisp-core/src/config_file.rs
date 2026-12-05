@@ -654,18 +654,6 @@ pub enum EditRefused {
     NotAModelId,
 }
 
-fn place_endpoint(place: &Place) -> Option<&str> {
-    match place {
-        Place::Endpoint(endpoint) | Place::EndpointModel { endpoint, .. } => Some(endpoint),
-        Place::Global
-        | Place::Model(_)
-        | Place::Agent(_)
-        | Place::PluginHook { .. }
-        | Place::PluginSlot { .. }
-        | Place::Plugin(_) => None,
-    }
-}
-
 fn model_table(place: &Place) -> Vec<&str> {
     match place {
         Place::Model(model) => vec!["models", model],
@@ -952,10 +940,7 @@ impl ConfigText {
 
     fn refused(&self, edit: &SiteEdit) -> Option<EditRefused> {
         let path = edit.path();
-        if let Some(endpoint) = place_endpoint(&path.place)
-            && let Some(name) = EndpointName::parse(endpoint)
-            && self.refused.contains(&name)
-        {
+        if let Some(name) = crate::endpoints::locked_place(&self.refused, &path.place) {
             return Some(EditRefused::LockedEndpoint(name));
         }
         if let SiteEdit::Set(path, value) = edit

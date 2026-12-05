@@ -804,6 +804,10 @@ impl ConfigFile {
         self.refused.contains(name)
     }
 
+    pub fn locked_place(&self, place: &Place) -> Option<EndpointName> {
+        locked_place(&self.refused, place)
+    }
+
     pub fn occupied(&self, name: &EndpointName) -> bool {
         self.endpoints.contains_key(name) || self.is_refused(name)
     }
@@ -814,6 +818,11 @@ impl ConfigFile {
             .and_then(EndpointConfig::store)
             .or_else(|| self.refused_stores.get(name).copied())
     }
+}
+
+pub(crate) fn locked_place(refused: &[EndpointName], place: &Place) -> Option<EndpointName> {
+    let name = EndpointName::parse(place.endpoint()?)?;
+    refused.contains(&name).then_some(name)
 }
 
 #[derive(Clone, PartialEq, Eq)]
