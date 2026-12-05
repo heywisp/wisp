@@ -112,13 +112,7 @@ fn sample_records() -> Vec<LogRecord> {
                 message: tricky_message().into(),
             },
         ),
-        record(
-            3,
-            LogEvent::SessionEnded {
-                turns: 1,
-                interrupted: None,
-            },
-        ),
+        record(3, crate::test_guard::ended_event(1)),
     ]
 }
 
@@ -5388,3 +5382,6 @@ fn withheld_models_are_masked_on_write_and_on_read() {
         );
     }
 }
+
+#[cfg(unix)]
+mod tail;

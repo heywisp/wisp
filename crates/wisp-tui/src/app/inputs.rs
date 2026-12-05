@@ -12,7 +12,7 @@ use wisp_render::transcript::{Transcript, UserPart, UserTag, copy};
 use super::mail::MailBook;
 use crate::widgets::composer::Saved;
 
-pub const ID_PREFIX: &str = "tui-";
+pub use wisp_protocol::WINDOW_INPUT_ID_PREFIX as ID_PREFIX;
 pub const KEPT_INPUTS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -750,6 +750,10 @@ impl Agent {
         );
         self.repair = Some(self.plan_repair(&logged, records, &turns, &recovered.dropped_inputs));
         self.restore_mail(&logged);
+        if let Some((log, _)) = &self.log {
+            log.lock()
+                .seed(records, self.inbox.waiting_mail().map(|input| &input.id));
+        }
         if let Some(posted) = &mut self.posted
             && let PostedState::Ending(Some(id)) = &posted.state
             && !self.inbox.waiting_mail().any(|input| input.id == *id)

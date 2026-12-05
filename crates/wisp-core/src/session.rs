@@ -2,6 +2,7 @@ use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -58,6 +59,12 @@ pub trait SessionStore: Send {
     fn list(&self) -> io::Result<Vec<String>>;
     fn read(&self, session: &str) -> io::Result<Vec<LogRecord>>;
     fn reader(&self, _session: &str, _before: u64) -> Option<LogReader> {
+        None
+    }
+    fn ranges(&self, _session: &str, _ranges: &[Range<u64>]) -> Option<LogReader> {
+        None
+    }
+    fn bytes(&self, _session: &str, _range: Range<u64>) -> Option<u64> {
         None
     }
     fn put_blob(&mut self, sha256: &str, media_type: &Mime, bytes: &[u8]) -> io::Result<()>;
@@ -350,11 +357,17 @@ pub fn parse_jsonl(bytes: impl AsRef<[u8]>) -> io::Result<Vec<LogRecord>> {
 }
 
 pub fn parse_counted(bytes: &[u8]) -> io::Result<Parsed> {
+    parse_counted_from(bytes, 0)
+}
+
+fn parse_counted_from(bytes: &[u8], first: u64) -> io::Result<Parsed> {
     let lines: Vec<(usize, &[u8])> = complete_lines(bytes).collect();
     let mut records = Vec::new();
     let mut newer_lines = 0;
     for (i, &(n, line)) in lines.iter().enumerate() {
-        let next_seq = u64::try_from(i).unwrap_or(u64::MAX);
+        #[cfg(test)]
+        count_read(|count| count.lines += 1);
+        let next_seq = first.saturating_add(u64::try_from(i).unwrap_or(u64::MAX));
         let read = read_line(line).map_err(|e| corrupt(n, e))?;
         if read.seq != Some(next_seq) {
             return Err(corrupt(
@@ -600,11 +613,10 @@ pub struct FreshLog {
 impl FreshLog {
     #[cfg(unix)]
     fn from_created(path: PathBuf, file: &File) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
         let meta = file.metadata().ok()?;
         Some(Self {
             path,
-            identity: (meta.dev(), meta.ino()),
+            identity: file_identity(&meta),
         })
     }
 
@@ -616,14 +628,19 @@ impl FreshLog {
     pub fn discard_empty(self) {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt;
             if fs::symlink_metadata(&self.path).is_ok_and(|meta| {
-                meta.is_file() && meta.len() == 0 && (meta.dev(), meta.ino()) == self.identity
+                meta.is_file() && meta.len() == 0 && file_identity(&meta) == self.identity
             }) {
                 let _ = fs::remove_file(&self.path);
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn file_identity(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
 }
 
 pub fn lock_state(result: Result<(), fs::TryLockError>, session: &str) -> io::Result<LogLock> {
@@ -838,10 +855,13 @@ impl JsonlStore {
     fn hold_session(&mut self, session: &str, file: File) -> io::Result<LogLock> {
         let log = LockedFile::take(file, session)?;
         let lock = log.lock.clone();
+        let len = log.file.metadata().ok().map(|meta| meta.len());
         self.open = Some(OpenLog {
             session: session.to_owned(),
             log,
             cut: None,
+            places: (matches!(lock, LogLock::Held) && len == Some(0)).then(Vec::new),
+            len: len.unwrap_or_default(),
         });
         Ok(lock)
     }
@@ -878,17 +898,24 @@ impl JsonlStore {
         first_error.map_or(Ok(()), Err)
     }
 
-    fn file(&mut self, session: &str) -> io::Result<&mut File> {
+    fn writable(&mut self, session: &str) -> io::Result<&mut OpenLog> {
         self.open_session(session)?;
         let Some(open) = &mut self.open else {
             return Err(io::Error::other("session file not open"));
         };
         if let Some(len) = open.cut {
-            open.log.file.set_len(len)?;
-            open.log.file.sync_data()?;
+            if let Err(error) = open
+                .log
+                .file
+                .set_len(len)
+                .and_then(|()| open.log.file.sync_data())
+            {
+                open.places = None;
+                return Err(error);
+            }
             open.cut = None;
         }
-        Ok(&mut open.log.file)
+        Ok(open)
     }
 }
 
@@ -897,6 +924,23 @@ struct OpenLog {
     session: String,
     log: LockedFile,
     cut: Option<u64>,
+    places: Option<Vec<u64>>,
+    len: u64,
+}
+
+impl OpenLog {
+    fn byte_range(&self, range: Range<u64>) -> Option<Range<u64>> {
+        let places = self.places.as_ref()?;
+        let offset = |seq| {
+            let i = usize::try_from(seq).ok()?;
+            if i == places.len() {
+                Some(self.len)
+            } else {
+                places.get(i).copied()
+            }
+        };
+        (range.start <= range.end).then_some(offset(range.start)?..offset(range.end)?)
+    }
 }
 
 #[derive(Debug)]
@@ -1175,6 +1219,8 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
 
 fn read_records(path: &Path, before: u64) -> io::Result<Vec<LogRecord>> {
     let bytes = fs::read(path)?;
+    #[cfg(test)]
+    count_read(|count| count.bytes += bytes.len());
     let end = if before == u64::MAX {
         bytes.len()
     } else {
@@ -1189,6 +1235,48 @@ fn read_records(path: &Path, before: u64) -> io::Result<Vec<LogRecord>> {
             .sum()
     };
     parse_jsonl(&bytes[..end])
+}
+
+#[cfg(unix)]
+fn read_ranges(
+    path: &Path,
+    file: &File,
+    ranges: &[(Range<u64>, Range<u64>)],
+) -> io::Result<Vec<LogRecord>> {
+    use std::os::unix::fs::FileExt;
+
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "session log range no longer matches",
+        )
+    };
+    let at_path = open_read_nofollow(path)?.metadata()?;
+    if file_identity(&at_path) != file_identity(&file.metadata()?) {
+        return Err(invalid());
+    }
+    let mut records = Vec::new();
+    for (seq, span) in ranges {
+        let preceding = usize::from(span.start != 0);
+        let len = usize::try_from(span.end - span.start).map_err(|_| invalid())?;
+        let mut bytes = vec![0; len.checked_add(preceding).ok_or_else(invalid)?];
+        file.read_exact_at(&mut bytes, span.start.saturating_sub(1))?;
+        #[cfg(test)]
+        count_read(|count| count.bytes += bytes.len());
+        let (boundary, bytes) = bytes.split_at(preceding);
+        if (preceding != 0 && boundary != b"\n") || bytes.last() != Some(&b'\n') {
+            return Err(invalid());
+        }
+        let parsed = parse_counted_from(bytes, seq.start)?;
+        let expected = usize::try_from(seq.end - seq.start).map_err(|_| invalid())?;
+        if parsed.records.len() != expected
+            || bytes.iter().filter(|&&b| b == b'\n').count() != expected
+        {
+            return Err(invalid());
+        }
+        records.extend(parsed.records);
+    }
+    Ok(records)
 }
 
 impl SessionStore for JsonlStore {
@@ -1244,10 +1332,29 @@ impl SessionStore for JsonlStore {
     }
 
     fn append(&mut self, session: &str, record: &LogRecord) -> io::Result<()> {
-        let line = jsonl_line(record)?;
-        let file = self.file(session)?;
-        file.write_all(line.as_bytes())?;
-        file.flush()
+        let line = jsonl_line(record).inspect_err(|_| {
+            if let Some(open) = self.open.as_mut().filter(|open| open.session == session) {
+                open.places = None;
+            }
+        })?;
+        let open = self.writable(session)?;
+        if let Some(places) = &mut open.places {
+            if u64::try_from(places.len()).ok() == Some(record.seq) {
+                places.push(open.len);
+            } else {
+                open.places = None;
+            }
+        }
+        let file = &mut open.log.file;
+        let result = file.write_all(line.as_bytes()).and_then(|()| file.flush());
+        if result.is_err() {
+            open.places = None;
+        } else {
+            open.len = open
+                .len
+                .saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX));
+        }
+        result
     }
 
     fn sync(&mut self, session: &str) -> io::Result<()> {
@@ -1255,7 +1362,12 @@ impl SessionStore for JsonlStore {
         if let Some((_, file)) = &self.spend_open {
             let _ = file.sync_data();
         }
-        self.file(session)?.sync_data()
+        let open = self.writable(session)?;
+        let result = open.log.file.sync_data();
+        if result.is_err() {
+            open.places = None;
+        }
+        result
     }
 
     fn list(&self) -> io::Result<Vec<String>> {
@@ -1278,6 +1390,28 @@ impl SessionStore for JsonlStore {
     fn reader(&self, session: &str, before: u64) -> Option<LogReader> {
         let path = self.read_path(session);
         Some(Box::new(move || read_records(&path?, before)))
+    }
+
+    #[cfg(unix)]
+    fn ranges(&self, session: &str, ranges: &[Range<u64>]) -> Option<LogReader> {
+        let open = self.open.as_ref().filter(|open| open.session == session)?;
+        open.places.as_ref()?;
+        let mut spans = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let bytes = open.byte_range(range.clone())?;
+            if !range.is_empty() {
+                spans.push((range.clone(), bytes));
+            }
+        }
+        let path = self.read_path(session).ok()?;
+        let file = open.log.file.try_clone().ok()?;
+        Some(Box::new(move || read_ranges(&path, &file, &spans)))
+    }
+
+    fn bytes(&self, session: &str, range: Range<u64>) -> Option<u64> {
+        let open = self.open.as_ref().filter(|open| open.session == session)?;
+        let span = open.byte_range(range)?;
+        Some(span.end - span.start)
     }
 
     fn put_blob(&mut self, sha256: &str, media_type: &Mime, bytes: &[u8]) -> io::Result<()> {
@@ -1636,6 +1770,44 @@ pub(crate) fn count_held_loads<R>(run: impl FnOnce() -> R) -> (R, usize, usize) 
         HELD_READ_LOCKS.get().unwrap_or(0),
     )
 }
+
+#[cfg(test)]
+mod read_counts {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct ReadCount {
+        pub(crate) bytes: usize,
+        pub(crate) lines: usize,
+        pub(crate) renames: usize,
+    }
+
+    std::thread_local! {
+        static LOG_READS: std::cell::Cell<Option<ReadCount>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn count_read(update: impl FnOnce(&mut ReadCount)) {
+        if let Some(mut count) = LOG_READS.get() {
+            update(&mut count);
+            LOG_READS.set(Some(count));
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn count_log_reads<R>(run: impl FnOnce() -> R) -> (R, ReadCount) {
+        struct Reset(Option<ReadCount>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                LOG_READS.set(self.0);
+            }
+        }
+        let _reset = Reset(LOG_READS.replace(Some(ReadCount::default())));
+        (run(), LOG_READS.get().unwrap_or_default())
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) use read_counts::count_log_reads;
+#[cfg(test)]
+use read_counts::count_read;
 
 pub(crate) fn read_held() -> std::sync::RwLockReadGuard<'static, Redactions> {
     #[cfg(test)]
@@ -2423,6 +2595,7 @@ std::thread_local! {
     pub(crate) static BEFORE_CHECKED_RECORD: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 pub struct SessionLog {
+    marks: Option<Box<marks::Marks>>,
     store: Box<dyn SessionStore>,
     id: String,
     seq: u64,
@@ -2431,16 +2604,54 @@ pub struct SessionLog {
 
 impl SessionLog {
     pub fn new(store: Box<dyn SessionStore>, id: impl Into<String>) -> Self {
-        Self::continuing(store, id, 0)
+        Self {
+            marks: Some(Box::default()),
+            ..Self::continuing(store, id, 0)
+        }
     }
 
     pub fn continuing(store: Box<dyn SessionStore>, id: impl Into<String>, seq: u64) -> Self {
         Self {
+            marks: None,
             store,
             id: id.into(),
             seq,
             failed: false,
         }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn input_rows_for_test(&self, id: &wisp_protocol::InputId) -> Option<(u64, u64)> {
+        self.marks.as_ref()?.input_rows_for_test(id)
+    }
+
+    pub(crate) fn close_end<'a>(
+        &mut self,
+        waiting: impl Iterator<Item = &'a wisp_protocol::InputId>,
+    ) {
+        if let Some(marks) = &mut self.marks {
+            marks.close_end(waiting);
+        }
+    }
+
+    pub(crate) fn seed<'a>(
+        &mut self,
+        records: &[LogRecord],
+        waiting: impl Iterator<Item = &'a wisp_protocol::InputId>,
+    ) {
+        self.marks = marks::Marks::seed(records, self.seq, waiting).map(Box::new);
+    }
+
+    #[cfg_attr(
+        not(all(test, unix)),
+        expect(
+            dead_code,
+            reason = "tail selection is called by the next attach-view change"
+        )
+    )]
+    pub(crate) fn tail(&self, cut: u64, now: &TailNow<'_>) -> Option<Tail> {
+        self.store.bytes(&self.id, cut..self.seq)?;
+        self.marks.as_ref()?.tail(self, cut, now)
     }
 
     pub fn media(&self, blob: &BlobRef) -> Result<String, String> {
@@ -2532,6 +2743,11 @@ impl SessionLog {
         };
         self.seq += 1;
         let result = self.store.append(&self.id, &record);
+        if result.is_ok()
+            && let Some(marks) = &mut self.marks
+        {
+            marks.see(record.seq, &record.event);
+        }
         self.fail(result)
     }
 
@@ -2576,6 +2792,8 @@ impl SessionLog {
     }
 }
 
+mod marks;
+pub(crate) use marks::{Tail, TailNow};
 pub(crate) mod mirror;
 mod reopen;
 

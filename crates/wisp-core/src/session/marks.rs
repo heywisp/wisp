@@ -1,0 +1,405 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
+
+use wisp_protocol::log::{FeatureState, LogEvent, LogRecord};
+use wisp_protocol::{AgentPath, Feature, HookChange, InputId, TurnOutcome, WINDOW_INPUT_ID_PREFIX};
+
+use super::SessionLog;
+use crate::agent::view::visit_input_ids;
+use crate::plugin::hooks::points::USER_INPUT;
+use crate::resume::{
+    FeatureFact, ModelRow, feature_state, input_rows, model_row, visit_delivered_ids,
+};
+
+const TURNS: u64 = 10;
+const BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InputRows {
+    accepted: u64,
+    latest: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Compaction {
+    seq: u64,
+    turn: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct End {
+    after: u64,
+    turn: u64,
+    eligible: bool,
+    rows: Option<Vec<InputRows>>,
+    settings: Option<u64>,
+    run: Option<u64>,
+    compacted: Option<Compaction>,
+    before_next: Option<Compaction>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SearchMark {
+    seq: u64,
+    model: Option<u64>,
+    reset: Option<u64>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Marks {
+    inputs: BTreeMap<InputId, InputRows>,
+    settings: Option<u64>,
+    features: BTreeMap<(String, String), BTreeMap<Feature, u64>>,
+    search: BTreeMap<String, SearchMark>,
+    settings_model: Option<u64>,
+    turn_model: Option<(u64, bool)>,
+    renames: BTreeMap<AgentPath, Vec<u64>>,
+    run: Option<u64>,
+    compacted: Option<Compaction>,
+    questions: BTreeSet<(u64, String)>,
+    turn_started: bool,
+    ends: VecDeque<End>,
+    window_id: Option<InputId>,
+    rewrites: BTreeMap<InputId, u64>,
+    crossing_rewrites: VecDeque<(u64, u64)>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TailNow<'a> {
+    pub(crate) agents: &'a [&'a AgentPath],
+    pub(crate) pairs: &'a [(&'a str, &'a str)],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Tail {
+    pub(crate) ranges: Vec<Range<u64>>,
+    pub(crate) before: u64,
+    pub(crate) run: Option<u64>,
+    pub(crate) window_id: Option<InputId>,
+}
+
+impl Marks {
+    #[cfg(all(test, unix))]
+    pub(super) fn input_rows_for_test(&self, id: &InputId) -> Option<(u64, u64)> {
+        let rows = self.inputs.get(id)?;
+        Some((rows.accepted, rows.latest))
+    }
+
+    pub(super) fn see(&mut self, seq: u64, event: &LogEvent) {
+        visit_input_ids(event, |id| self.window_id(id));
+        for input in input_rows(event) {
+            if let Some(rows) = self.inputs.get_mut(&input.id) {
+                rows.latest = seq;
+            }
+        }
+        visit_delivered_ids(event, |id| {
+            if let Some(note) = self.rewrites.remove(id)
+                && self.ends.back().is_some_and(|end| note < end.after)
+            {
+                self.crossing_rewrites.push_back((seq, note));
+            }
+        });
+        self.feature(seq, event);
+        match event {
+            LogEvent::InputAccepted { id, .. } => {
+                self.inputs.insert(
+                    id.clone(),
+                    InputRows {
+                        accepted: seq,
+                        latest: seq,
+                    },
+                );
+            }
+            LogEvent::SessionResumed { .. } => self.run = Some(seq),
+            LogEvent::AgentRenamed { agent, to, .. } => self.rename(seq, agent, to),
+            LogEvent::ContextCompacted { turn, .. } => {
+                let turn = turn.unwrap_or_else(|| self.ends.back().map_or(0, |end| end.turn));
+                self.compacted = Some(Compaction { seq, turn });
+                if !self.turn_started
+                    && let Some(end) = self.ends.back_mut()
+                {
+                    end.before_next = self.compacted;
+                }
+            }
+            LogEvent::TurnStarted { .. } => self.turn_started = true,
+            LogEvent::QuestionAsked { turn, call_id, .. } => {
+                self.questions.insert((*turn, call_id.clone()));
+            }
+            LogEvent::QuestionClosed { turn, call_id, .. } => {
+                self.questions.remove(&(*turn, call_id.clone()));
+            }
+            LogEvent::TurnEnded { turn, outcome, .. } => {
+                if self.ends.len() == (2 * TURNS + 1) as usize {
+                    self.ends.pop_front();
+                }
+                self.turn_started = false;
+                self.ends.push_back(End {
+                    after: seq + 1,
+                    turn: *turn,
+                    eligible: matches!(outcome, TurnOutcome::Completed { .. })
+                        && self.questions.is_empty(),
+                    rows: None,
+                    settings: self.settings,
+                    run: self.run,
+                    compacted: self.compacted,
+                    before_next: None,
+                });
+                if let Some(first) = self.ends.front() {
+                    while self
+                        .crossing_rewrites
+                        .front()
+                        .is_some_and(|&(delivery, _)| delivery < first.after)
+                    {
+                        self.crossing_rewrites.pop_front();
+                    }
+                }
+            }
+            LogEvent::Rewound { to, point, .. } => {
+                let dropped = to.saturating_add(1);
+                self.ends
+                    .retain(|end| end.turn < point.turn() && end.after <= dropped);
+                self.questions.retain(|(turn, _)| *turn < point.turn());
+                self.turn_started = false;
+                if self.compacted.is_some_and(|mark| mark.seq >= dropped) {
+                    self.compacted = self.ends.back().and_then(|end| {
+                        end.before_next
+                            .filter(|mark| mark.seq < dropped)
+                            .or(end.compacted)
+                    });
+                }
+            }
+            LogEvent::HookApplied {
+                point,
+                input_id: Some(id),
+                change: HookChange::Text { .. },
+                ..
+            } if point == USER_INPUT => {
+                self.rewrites.insert(id.clone(), seq);
+            }
+            _ => {}
+        }
+    }
+
+    fn window_id(&mut self, id: &InputId) {
+        let number =
+            |id: &InputId| InputId::highest_numbered(WINDOW_INPUT_ID_PREFIX, [id.as_str()]);
+        if number(id) > self.window_id.as_ref().map_or(0, number) {
+            self.window_id = Some(id.clone());
+        }
+    }
+
+    fn feature(&mut self, seq: u64, event: &LogEvent) {
+        match model_row(event) {
+            ModelRow::Settings(_, shown) => {
+                self.settings_model = Some(seq);
+                if shown {
+                    self.settings = Some(seq);
+                }
+            }
+            ModelRow::Turn(model) => self.turn_model = Some((seq, model.is_some())),
+            _ => {}
+        }
+        match feature_state(event) {
+            Some(FeatureFact::Pair {
+                feature,
+                endpoint: Some(endpoint),
+                model,
+                ..
+            }) => {
+                self.features
+                    .entry((endpoint.to_owned(), model.to_owned()))
+                    .or_default()
+                    .insert(feature, seq);
+            }
+            Some(FeatureFact::Search {
+                endpoint,
+                state: FeatureState::FallenBack,
+            }) => {
+                let (model, reset) = match self.turn_model {
+                    Some((turn, true)) => (Some(turn), None),
+                    turn => (self.settings_model, turn.map(|(seq, _)| seq)),
+                };
+                self.search
+                    .insert(endpoint.to_owned(), SearchMark { seq, model, reset });
+            }
+            _ => {}
+        }
+    }
+
+    fn rename(&mut self, seq: u64, from: &AgentPath, to: &AgentPath) {
+        if from != to {
+            let moved: Vec<_> = self
+                .renames
+                .keys()
+                .filter_map(|path| path.moved(from, to).map(|new| (path.clone(), new)))
+                .collect();
+            for (old, new) in moved {
+                if let Some(seqs) = self.renames.remove(&old) {
+                    self.renames.entry(new).or_default().extend(seqs);
+                }
+            }
+        }
+        self.renames.entry(to.clone()).or_default().push(seq);
+    }
+
+    pub(super) fn close_end<'a>(&mut self, waiting: impl Iterator<Item = &'a InputId>) {
+        let mut complete = true;
+        let mut inputs = std::mem::take(&mut self.inputs);
+        self.inputs = waiting
+            .filter_map(|id| match inputs.remove_entry(id) {
+                Some(entry) => Some(entry),
+                None => {
+                    complete = false;
+                    None
+                }
+            })
+            .collect();
+        if complete {
+            self.capture_rows();
+        }
+    }
+
+    fn capture_rows(&mut self) {
+        if let Some(end) = self.ends.back_mut()
+            && end.rows.is_none()
+        {
+            end.rows = Some(self.inputs.values().copied().collect());
+        }
+    }
+
+    pub(super) fn seed<'a>(
+        records: &[LogRecord],
+        next: u64,
+        waiting: impl Iterator<Item = &'a InputId>,
+    ) -> Option<Self> {
+        if u64::try_from(records.len()).ok()? != next
+            || (0..next)
+                .zip(records)
+                .any(|(seq, record)| seq != record.seq)
+        {
+            return None;
+        }
+        let mut last_of = BTreeMap::new();
+        let mut restored = BTreeSet::new();
+        let mut unseen: BTreeSet<&InputId> = waiting.collect();
+        let mut deliveries = BTreeMap::new();
+        for record in records.iter().rev() {
+            match &record.event {
+                LogEvent::SessionResumed { .. } => deliveries.clear(),
+                LogEvent::InputAccepted { id, .. } => {
+                    if let Some(last) = deliveries.remove(id) {
+                        last_of.insert(record.seq, last);
+                    }
+                    if unseen.remove(id) {
+                        restored.insert(record.seq);
+                    }
+                }
+                event => visit_delivered_ids(event, |id| {
+                    deliveries.entry(id.clone()).or_insert(record.seq);
+                }),
+            }
+        }
+        let mut marks = Self::default();
+        for record in records {
+            let seq = record.seq;
+            marks.see(seq, &record.event);
+            match &record.event {
+                LogEvent::InputAccepted { id, .. }
+                    if !last_of.contains_key(&seq) && !restored.contains(&seq) =>
+                {
+                    marks.inputs.remove(id);
+                }
+                LogEvent::TurnEnded { .. } => marks.capture_rows(),
+                LogEvent::SessionResumed { .. } => marks
+                    .inputs
+                    .retain(|_, rows| restored.contains(&rows.accepted)),
+                event => visit_delivered_ids(event, |id| {
+                    if marks.inputs.get(id).is_some_and(|rows| {
+                        last_of.get(&rows.accepted) == Some(&seq)
+                            && !restored.contains(&rows.accepted)
+                    }) {
+                        marks.inputs.remove(id);
+                    }
+                }),
+            }
+        }
+        Some(marks)
+    }
+
+    pub(super) fn tail(&self, log: &SessionLog, cut: u64, now: &TailNow<'_>) -> Option<Tail> {
+        let mut ends = self.ends.iter().rev().filter(|end| end.after <= cut);
+        let mut first_shown = ends.next()?.turn;
+        let mut chosen = None;
+        for i in 0..TURNS {
+            let end = ends.next()?;
+            let bytes = log.store().bytes(log.id(), end.after..cut)?;
+            if i != 0
+                && (bytes > BYTES || self.compacted.is_some_and(|mark| first_shown < mark.turn))
+            {
+                break;
+            }
+            first_shown = end.turn;
+            if end.eligible
+                && let Some(rows) = &end.rows
+            {
+                chosen = Some((end, rows));
+            }
+        }
+        let (end, rows) = chosen?;
+        let start = end.after;
+        let mut lookups = BTreeSet::new();
+        lookups.extend(rows.iter().flat_map(|rows| [rows.accepted, rows.latest]));
+        lookups.extend(end.settings);
+        let first = self
+            .crossing_rewrites
+            .partition_point(|&(delivery, _)| delivery < start);
+        lookups.extend(
+            self.crossing_rewrites
+                .iter()
+                .skip(first)
+                .map(|&(_, note)| note),
+        );
+        let mut search_sources = BTreeSet::new();
+        for &(endpoint, model) in now.pairs {
+            if let Some(search) = self.search.get(endpoint) {
+                lookups.insert(search.seq);
+                search_sources.insert(search.model?);
+                search_sources.extend(search.reset);
+            }
+            if let Some(features) = self.features.get(&(endpoint.to_owned(), model.to_owned())) {
+                lookups.extend(features.values().copied().filter(|&seq| seq < start));
+            }
+        }
+        let mut paths = BTreeSet::new();
+        for &agent in now.agents {
+            let mut path = Some(agent.clone());
+            while let Some(at) = path.filter(|at| paths.insert(at.clone())) {
+                if let Some(renames) = self.renames.get(&at) {
+                    #[cfg(test)]
+                    super::count_read(|count| count.renames += renames.len());
+                    lookups.extend(renames.iter().copied().filter(|&seq| seq < start));
+                }
+                path = at.parent();
+            }
+        }
+        let mut source_bytes_left = BYTES;
+        for seq in search_sources.range(..start).copied() {
+            if lookups.insert(seq) {
+                let bytes = log.store().bytes(log.id(), seq..seq + 1)?;
+                source_bytes_left = source_bytes_left.checked_sub(bytes)?;
+            }
+        }
+        let mut ranges: Vec<_> = lookups
+            .into_iter()
+            .filter(|&seq| seq < start)
+            .map(|seq| seq..seq + 1)
+            .collect();
+        ranges.push(start..log.next_seq());
+        Some(Tail {
+            ranges,
+            before: end.turn,
+            run: end.run,
+            window_id: self.window_id.clone(),
+        })
+    }
+}

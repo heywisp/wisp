@@ -2248,7 +2248,7 @@ pub(super) fn policy() -> RetryPolicy {
     }
 }
 
-async fn with_sections(agent: Agent, sources: Vec<(String, Make)>) -> Agent {
+pub(super) async fn with_sections(agent: Agent, sources: Vec<(String, Make)>) -> Agent {
     let mut all = crate::plugin::testing::turn_line_sources();
     all.extend(sources);
     let (registry, problems) = Registry::from_sources(all, &PluginConfig::default());

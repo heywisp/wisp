@@ -416,6 +416,8 @@ impl ClientCommand {
 #[serde(transparent)]
 pub struct InputId(pub String);
 
+pub const WINDOW_INPUT_ID_PREFIX: &str = "tui-";
+
 impl InputId {
     pub fn as_str(&self) -> &str {
         &self.0

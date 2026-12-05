@@ -1,4 +1,4 @@
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, BTreeSet};
 
 use wisp_protocol::log::{
@@ -49,8 +49,9 @@ pub use repair::{
 };
 pub use transcript::transcript;
 pub(crate) use transcript::{
-    LatestMail, apply_latest_mail, confirmed_prepared_calls, latest_mail, replayed,
-    scrub_replayed_tool_call, transcript_with_home, transcript_with_latest,
+    LatestMail, ModelRow, apply_latest_mail, committed_inputs, confirmed_prepared_calls,
+    input_rows, latest_mail, model_row, replayed, scrub_replayed_tool_call, transcript_with_home,
+    transcript_with_latest, visit_delivered_ids,
 };
 
 pub const STILL_OPEN_MINUTES: i64 = 10;
@@ -295,12 +296,27 @@ pub struct AcceptedInput {
     pub from: Option<wisp_protocol::MailFrom>,
 }
 
-pub(crate) fn opening_of(event: &LogEvent) -> Vec<LoggedInput> {
+pub(crate) fn single_opening_id(event: &LogEvent) -> Option<Cow<'_, InputId>> {
     let LogEvent::TurnStarted {
         turn,
         text,
         images,
         input_id,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    input_id.as_ref().map(Cow::Borrowed).or_else(|| {
+        (!text.is_empty() || !images.is_empty())
+            .then(|| Cow::Owned(InputId(format!("turn-{turn}"))))
+    })
+}
+
+pub(crate) fn opening_of(event: &LogEvent) -> Vec<LoggedInput> {
+    let LogEvent::TurnStarted {
+        text,
+        images,
         inputs,
         ..
     } = event
@@ -310,13 +326,11 @@ pub(crate) fn opening_of(event: &LogEvent) -> Vec<LoggedInput> {
     if !inputs.is_empty() {
         return inputs.clone();
     }
-    if text.is_empty() && images.is_empty() && input_id.is_none() {
+    let Some(id) = single_opening_id(event) else {
         return Vec::new();
-    }
+    };
     vec![LoggedInput {
-        id: input_id
-            .clone()
-            .unwrap_or_else(|| InputId(format!("turn-{turn}"))),
+        id: id.into_owned(),
         text: text.clone(),
         images: images.clone(),
         note: None,

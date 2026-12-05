@@ -52,7 +52,7 @@ impl JsonlStore {
             ));
         }
         let mut bytes = Vec::new();
-        open_read_nofollow(&path)?.read_to_end(&mut bytes)?;
+        (&log.file).read_to_end(&mut bytes)?;
         let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
         let parsed = read_lines_parallel(&bytes[..end]);
         if parsed.newer > 0 {
@@ -70,6 +70,12 @@ impl JsonlStore {
             session: session.to_owned(),
             log,
             cut: (truncated_bytes > 0).then_some(kept),
+            places: if matches!(lock, LogLock::Held) {
+                places(&bytes[..end], &parsed.lines)
+            } else {
+                None
+            },
+            len: kept,
         });
         let next_seq = u64::try_from(parsed.lines.len()).unwrap_or(u64::MAX);
         Ok(Reopened {
@@ -79,4 +85,17 @@ impl JsonlStore {
             lock,
         })
     }
+}
+
+fn places(bytes: &[u8], lines: &[Line]) -> Option<Vec<u64>> {
+    if !lines.iter().all(|line| matches!(line, Line::Record(_))) {
+        return None;
+    }
+    let mut len = 0;
+    let mut places = Vec::with_capacity(lines.len());
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        places.push(len);
+        len += u64::try_from(line.len()).ok()?;
+    }
+    (places.len() == lines.len()).then_some(places)
 }
