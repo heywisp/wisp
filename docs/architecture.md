@@ -998,8 +998,9 @@ An `Open` gives history through the last finished turn, current state, the
 events since that cut and then live events; `OpenLive` owns the window slot for
 commands and live events without history. It does not count as a screen but
 still causes `WindowGone` on departure or takeover (`docs/daemon.md`).
-A connection without a window may send an input without edits or images and
-gets a `Receipt` instead of events.
+A connection without a window may send an input without edits or images,
+change its account, model or effort without saving, or release held inputs.
+It gets a `Receipt` instead of events.
 Replay writes no log record or model request. A lost window leaves the chat
 working; a bound on waiting live lines closes a window that falls too far
 behind. Multi-client observation, approval broadcast and presence remain

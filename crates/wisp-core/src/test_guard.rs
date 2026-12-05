@@ -10,8 +10,8 @@ use wisp_protocol::log::{CredentialSource, LogEvent, LogRecord};
 use wisp_protocol::plan_usage::UsageState;
 use wisp_protocol::settings::SettingValue;
 use wisp_protocol::{
-    Activity, AgentEvent, AgentPath, AgentState, ContentBlock, ErrorKind, FailurePhase, MailId,
-    MailKind, Message, RetryClass, Role,
+    Activity, AgentEvent, AgentPath, AgentState, ContentBlock, ErrorKind, FailurePhase, InputId,
+    MailId, MailKind, Message, RejectKind, RetryClass, Role,
 };
 
 use crate::agent::LogContext;
@@ -479,6 +479,10 @@ pub(crate) fn records(store: &MemoryStore) -> Vec<LogRecord> {
 
 pub(crate) fn log_events(store: &MemoryStore) -> Vec<LogEvent> {
     records(store).into_iter().map(|r| r.event).collect()
+}
+
+pub(crate) fn logged_rejections(events: &[LogEvent]) -> Vec<(Option<InputId>, Option<RejectKind>)> {
+    pick!(events, LogEvent::Rejected { id, kind, .. } => (id.clone(), kind.clone()))
 }
 
 pub(crate) fn streamed(events: &[AgentEvent]) -> String {

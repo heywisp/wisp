@@ -25,10 +25,11 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use wisp_client::link::{self as client, Link, LinkEnd};
-use wisp_protocol::link::{self, CONTRACT, ToClient, ToHost};
+use wisp_protocol::Pair;
+use wisp_protocol::link::{self, CONTRACT, HOST_LAST, ToClient, ToHost, Welcome};
 use wisp_protocol::{
-    AgentEvent, ClientCommand, DeliveryMode, InputId, Opening, RejectKind, RequestId, SessionView,
-    jsonl,
+    AgentEvent, ClientCommand, DeliveryMode, Effort, InputId, Opening, RejectKind, RequestId,
+    SessionView, jsonl,
 };
 use wispd::{Host, Session};
 
@@ -189,6 +190,16 @@ impl Script {
         request
     }
 
+    pub(crate) async fn changing(&mut self) -> RequestId {
+        let command = self.command().await;
+        let ClientCommand::ChangeSettings { request, .. } = command else {
+            panic!("expected a settings change, got {command:?}");
+        };
+        assert!(request >= HOST_LAST);
+        assert_eq!(command, change(request));
+        request
+    }
+
     pub(crate) async fn snapshot(
         &self,
         request: RequestId,
@@ -268,13 +279,16 @@ async fn forward(
     }
 }
 
-pub(crate) async fn hello<S: AsyncRead + AsyncWrite + Unpin>(raw: &mut Raw<S>) {
+pub(crate) async fn hello<S: AsyncRead + AsyncWrite + Unpin>(raw: &mut Raw<S>) -> Welcome {
     raw.send(&ToHost::Hello {
         contract: CONTRACT,
         build: 7,
     })
     .await;
-    assert!(matches!(raw.next::<ToClient>().await, ToClient::Welcome(_)));
+    let ToClient::Welcome(welcome) = raw.next().await else {
+        panic!("expected a welcome");
+    };
+    welcome
 }
 
 impl Drop for Script {
@@ -307,12 +321,54 @@ pub(crate) fn accepted(id: &str, text: &str) -> AgentEvent {
     }
 }
 pub(crate) fn receipt(id: &str, refused: Option<RejectKind>) -> String {
+    receipt_of(Some(id), None, None, refused)
+}
+
+pub(crate) fn receipt_of(
+    id: Option<&str>,
+    request: Option<RequestId>,
+    selection: Option<Pair>,
+    refused: Option<RejectKind>,
+) -> String {
     jsonl::line(&ToClient::Receipt {
-        id: InputId(id.into()),
+        id: id.map(|id| InputId(id.into())),
+        request,
+        selection,
         refused,
     })
     .unwrap()
 }
+
+pub(crate) fn change(request: RequestId) -> ClientCommand {
+    ClientCommand::shortcut(
+        request,
+        Some("direct".into()),
+        Some("claude-sonnet-5-5".into()),
+        Some(Effort::High),
+    )
+}
+
+pub(crate) fn changed(request: RequestId) -> AgentEvent {
+    let mut event = serde_json::from_str(include_str!(
+        "../../../wisp-protocol/tests/fixtures/event_settings_changed_answered.json"
+    ))
+    .unwrap();
+    let AgentEvent::SettingsChanged { answers, .. } = &mut event else {
+        unreachable!()
+    };
+    *answers = Some(request);
+    event
+}
+
+pub(crate) fn refused_change(request: RequestId) -> AgentEvent {
+    AgentEvent::Rejected {
+        reason: "<reason>".into(),
+        id: None,
+        kind: Some(RejectKind::Other("<kind>".into())),
+        request: Some(request),
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn duplicate(id: &str) -> AgentEvent {
     AgentEvent::Rejected {

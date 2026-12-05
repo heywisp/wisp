@@ -16,9 +16,10 @@ use crate::endpoints::ProviderKind;
 use crate::plugin::{KernelHost, Make, PluginConfig, Registry};
 use crate::provider::{gemini, openai};
 use crate::test_guard::{
-    self, log_context, log_events, pick, records, until_event, until_turn_end, within,
+    self, log_context, log_events, logged_rejections, pick, records, until_event, until_turn_end,
+    within,
 };
-use wisp_protocol::{FailurePhase, HookOutcome, RetryClass};
+use wisp_protocol::{FailurePhase, HookOutcome, RejectKind, RetryClass};
 
 pub(super) fn usage(input: u64, read: u64, output: u64) -> Usage {
     Usage {
@@ -1733,11 +1734,23 @@ async fn cancelled_and_failed_turns_log_their_partial_output() {
 async fn rejections_are_logged() {
     let store = MemoryStore::default();
     let mut agent = logged(Fake::new(Vec::new()), &store);
-    let (outcome, _) = try_turn(&mut agent, "  ").await;
+    let (outcome, empty) = try_turn(&mut agent, "  ").await;
     assert!(outcome.is_none());
-    let records = records(&store);
+    agent.binding_fault = Some("account is unavailable".into());
+    let (outcome, unavailable) = try_turn(&mut agent, "hello").await;
+    assert!(outcome.is_none());
+    let events = super::tool_tests::rejected_kinds(&[empty, unavailable].concat());
+    let id = Some(InputId("wisp-turn-1".into()));
+    assert_eq!(
+        events,
+        [
+            (id.clone(), Some(RejectKind::Empty)),
+            (id, Some(RejectKind::Other("endpoint_unavailable".into()))),
+        ]
+    );
+    assert_eq!(logged_rejections(&log_events(&store)), events);
     assert!(matches!(
-        records[1].event,
+        records(&store)[1].event,
         LogEvent::Rejected { turn: None, .. }
     ));
 }

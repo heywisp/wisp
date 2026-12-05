@@ -1,6 +1,8 @@
 use super::*;
 use crate::endpoints::testing::{AuthHost, CANARY};
+use crate::test_guard::logged_rejections;
 use wisp_protocol::subscription_auth::{AuthCommand, AuthEvent, AuthOutcome, SubscriptionProvider};
+use wisp_protocol::{InputId, RejectKind};
 
 pub(super) async fn auth(run: &mut Run, command: AuthCommand) -> AuthOutcome {
     let request = command.request();
@@ -438,12 +440,15 @@ async fn login_adds_an_alias_for_endpoint_selection_explicit_spawn_and_preloaded
         asks.filter(|g| g.0 == name).count()
     };
     for re_added in [true, false] {
-        if re_added {
+        let send_id = if re_added {
             host.elsewhere(&["team"], &[]);
             env.push([uses(&[report_call("r7", "more")])]);
             root.send("explicit", "more".to_owned(), true).unwrap();
             run.child_ended("/explicit").await;
-            run.say("Where now?").await;
+            let id = InputId("where-now".into());
+            run.send(ClientCommand::send(id.as_str(), "Where now?"))
+                .await;
+            Some(id)
         } else {
             team.push([gated(done("Long."), &long)]);
             run.say("A long one.").await;
@@ -458,7 +463,8 @@ async fn login_adds_an_alias_for_endpoint_selection_explicit_spawn_and_preloaded
             assert_eq!(asked(&run, "team"), before);
             long.add_permits(1);
             run.root_ended().await;
-        }
+            None
+        };
         let event = run.until("the rule asks", |e| gone(e).is_some()).await;
         assert_eq!(
             gone(&event),
@@ -473,16 +479,20 @@ async fn login_adds_an_alias_for_endpoint_selection_explicit_spawn_and_preloaded
             matches!(
                 e,
                 AgentEvent::Rejected {
-                    kind: Some(wisp_protocol::RejectKind::AccountGone),
+                    kind: Some(RejectKind::AccountGone),
                     id,
                     ..
-                } if re_added || id.is_none()
+                } if *id == send_id
             )
         })
         .await;
         let sent = team.sent().len();
         assert_eq!(sent, 4 - usize::from(re_added));
         if re_added {
+            assert!(
+                logged_rejections(&run.records("/"))
+                    .contains(&(send_id, Some(RejectKind::AccountGone)))
+            );
             host.elsewhere(&[], &["team"]);
             let stale = auth(&mut run, answer(129)).await;
             assert!(

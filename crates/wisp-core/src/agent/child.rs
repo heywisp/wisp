@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use tokio::sync::mpsc;
-use wisp_protocol::settings::names;
 use wisp_protocol::{
     AccountSpend, AgentAction, AgentEvent, AgentPath, ClientCommand, HoldReason, IdleOutcome,
     InputId, MailKind, ParentLink, QueueReason, RejectKind, ReportOutcome, RequestId, Role,
@@ -64,11 +63,9 @@ const NEVER_ASKS_USER: &str = "an agent never asks the user";
 
 fn route_refusal(command: &ClientCommand) -> Option<&'static str> {
     match command {
-        ClientCommand::ChangeSettings { changes, save, .. } => (*save
-            || !changes
-                .iter()
-                .all(|change| names::PAIR.contains(&change.target.spec().name)))
-        .then_some(SESSION_SETTINGS),
+        ClientCommand::ChangeSettings { .. } => {
+            (!command.changes_only_the_pair()).then_some(SESSION_SETTINGS)
+        }
         ClientCommand::Send { .. }
         | ClientCommand::Withdraw { .. }
         | ClientCommand::Release
@@ -114,39 +111,6 @@ fn route_refusal(command: &ClientCommand) -> Option<&'static str> {
         | ClientCommand::ScreenReport { .. }
         | ClientCommand::DeclineAttach { .. }
         | ClientCommand::AnswerSecret { .. } => Some(NEVER_ASKS_USER),
-    }
-}
-
-fn request_of(command: &ClientCommand) -> Option<RequestId> {
-    match command {
-        ClientCommand::Retry { request, .. }
-        | ClientCommand::SpawnAgent { request, .. }
-        | ClientCommand::RenameAgent { request, .. }
-        | ClientCommand::ListAgents { request }
-        | ClientCommand::DescribeSession { request }
-        | ClientCommand::ChangeSettings { request, .. }
-        | ClientCommand::AnswerProviderSwitch { request, .. }
-        | ClientCommand::DescribeSettings { request }
-        | ClientCommand::ContextReport { request, .. }
-        | ClientCommand::Compact { request, .. }
-        | ClientCommand::RewindPoints { request }
-        | ClientCommand::ListChats { request }
-        | ClientCommand::ListSpend { request }
-        | ClientCommand::Rewind { request, .. }
-        | ClientCommand::SaveEndpoint { request, .. }
-        | ClientCommand::EditEndpoint { request, .. }
-        | ClientCommand::RemoveEndpoint { request, .. }
-        | ClientCommand::PlanUsage { request, .. }
-        | ClientCommand::StartOn { request, .. }
-        | ClientCommand::RunPluginCommand { request, .. } => Some(*request),
-        _ => None,
-    }
-}
-
-fn input_of(command: &ClientCommand) -> Option<InputId> {
-    match command {
-        ClientCommand::Send { id, .. } => Some(id.clone()),
-        _ => None,
     }
 }
 
@@ -391,8 +355,8 @@ impl Agent {
                 }
             }
             AgentsCommand::Child { agent, command } => {
-                let request = request_of(&command);
-                let id = input_of(&command);
+                let request = command.request();
+                let id = command.input_id().cloned();
                 if let Some(reason) = route_refusal(&command) {
                     let kind = RejectKind::Other(NOT_FOR_AGENTS.to_owned());
                     self.reject_command(id, request, kind, reason.to_owned(), events)

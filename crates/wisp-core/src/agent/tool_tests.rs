@@ -3150,7 +3150,7 @@ fn started_ids(events: &[AgentEvent]) -> Vec<String> {
     pick!(events, AgentEvent::ToolCallStarted { call_id, .. } => call_id.clone())
 }
 
-fn rejected_kinds(events: &[AgentEvent]) -> Vec<(Option<InputId>, Option<RejectKind>)> {
+pub(super) fn rejected_kinds(events: &[AgentEvent]) -> Vec<(Option<InputId>, Option<RejectKind>)> {
     pick!(events, AgentEvent::Rejected { id, kind, .. } => (id.clone(), kind.clone()))
 }
 

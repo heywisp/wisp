@@ -8,6 +8,7 @@ mod support;
 
 use serde_json::json;
 use support::golden;
+use wisp_protocol::Pair;
 use wisp_protocol::slot::{SlotSpan, SlotTone};
 use wisp_protocol::{
     AgentEvent, ClientCommand, CommandLine, CommandOutcome, CommandRefusal, CommandWait, InputId,
@@ -234,15 +235,50 @@ fn the_permanent_link_and_daemon_frames_match_their_fixtures() {
     golden(
         "link_receipt",
         &ToClient::Receipt {
-            id: InputId("box-1".into()),
+            id: Some(InputId("in-1".into())),
+            request: None,
+            selection: None,
             refused: None,
         },
     );
     golden(
         "link_receipt_refused",
         &ToClient::Receipt {
-            id: InputId("box-2".into()),
+            id: Some(InputId("in-2".into())),
+            request: None,
+            selection: None,
             refused: Some(RejectKind::TooMany),
+        },
+    );
+    golden(
+        "link_receipt_request",
+        &ToClient::Receipt {
+            id: None,
+            request: Some(RequestId(4294967296)),
+            selection: Some(Pair {
+                endpoint: "direct".into(),
+                model: "claude-sonnet-5-5".into(),
+                effort: wisp_protocol::Effort::High,
+            }),
+            refused: None,
+        },
+    );
+    golden(
+        "link_receipt_request_refused",
+        &ToClient::Receipt {
+            id: None,
+            request: Some(RequestId(4294967297)),
+            selection: None,
+            refused: Some(RejectKind::Other("settings".into())),
+        },
+    );
+    golden(
+        "link_receipt_queued",
+        &ToClient::Receipt {
+            id: None,
+            request: None,
+            selection: None,
+            refused: None,
         },
     );
     golden(
