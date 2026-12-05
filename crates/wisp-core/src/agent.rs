@@ -23,9 +23,9 @@ use wisp_protocol::{
     AccountSpend, AgentEvent, BlockKind, CLOSED_PAUSE_NOTE, CacheTtl, ClientCommand, ContentBlock,
     Cost, DeliveryMode, DetachReason, DiscardReason, Effort, EffortMarker, ErrorDetail, ErrorKind,
     FailureSource, GaveUp, ImageData, InputId, InstructionsSource, InstructionsSummary, Message,
-    MessageTime, MissCause, NotRunReason, PluginRecord, ReportedEnd, RequestId, RetryClass, Role,
-    SessionConfig, StopReason, TextSpan, TodoItem, ToolOutcome, ToolOutputView, TurnOrigin,
-    TurnOutcome, TurnStats, Typed, UnfinishedReason, Usage, WorkspaceChange,
+    MessageTime, MissCause, NotRunReason, PluginRecord, RejectKind, ReportedEnd, RequestId,
+    RetryClass, Role, SessionConfig, StopReason, TextSpan, TodoItem, ToolOutcome, ToolOutputView,
+    TurnOrigin, TurnOutcome, TurnStats, Typed, UnfinishedReason, Usage, WorkspaceChange,
 };
 use wisp_tool_text::output::{Captured, failed_text, invalid_input_text};
 
@@ -140,6 +140,8 @@ pub const DEFAULT_MAX_TOKENS: u32 = 64_000;
 pub const BASE_SYSTEM_PROMPT: &str = "You are Wisp, a helpful assistant running in a terminal. \
 Answer clearly and concisely; use plain text and Markdown sparingly.";
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
+pub const EXTERNAL_COMPACT: &str = "Antigravity manages this chat's context itself.";
+pub const EXTERNAL_REWIND: &str = "Antigravity chats can't be rewound or forked.";
 const FALLBACK_MIN_CACHEABLE: u64 = 4096;
 const NO_ACCOUNT_LEFT: &str = "No account is left; sign in to one first.";
 const OUTPUT_TICK: Duration = Duration::from_millis(50);
@@ -1291,6 +1293,9 @@ impl Agent {
 
     #[cfg(test)]
     fn with_test_turn_lines(self) -> Self {
+        if self.external() {
+            return self;
+        }
         let started = crate::plugin::testing::turn_lines(Vec::new());
         self.with_hooks(started.hooks, started.host)
     }
@@ -1485,6 +1490,10 @@ impl Agent {
 
     fn provider(&self) -> &Arc<dyn Provider> {
         &self.connection().provider
+    }
+
+    pub(super) fn external(&self) -> bool {
+        self.provider().external().is_some()
     }
 
     fn provider_at(&self, index: usize) -> &Arc<dyn Provider> {
@@ -1734,7 +1743,7 @@ impl Agent {
     }
 
     pub fn keeps_warm(&self) -> bool {
-        self.provider().keeps_warm()
+        crate::provider::keeps_warm(self.provider().as_ref())
     }
 
     pub fn priced_on(&self, endpoint: &str) -> Option<bool> {
@@ -2065,6 +2074,9 @@ impl Agent {
                 parent: agent.parent.clone().map(Box::new),
                 headless: agent.parent.is_none() && !agent.user_input,
                 plugins: agent.toolbox.plugins().to_vec(),
+                external: agent
+                    .external()
+                    .then(|| wisp_protocol::log::EXTERNAL_ANTIGRAVITY.to_owned()),
             }
         })
         .await;
@@ -3719,6 +3731,12 @@ impl Agent {
                 };
                 self.enqueue(queued, events).await;
             }
+            ClientCommand::Rewind { request, .. } | ClientCommand::RewindPoints { request }
+                if self.external() =>
+            {
+                self.refuse_rewind(request, RejectKind::NotRewindable, EXTERNAL_REWIND, events)
+                    .await;
+            }
             ClientCommand::Rewind { to, request } => {
                 self.enqueue(Queued::Rewind { request, to }, events).await;
             }
@@ -4166,7 +4184,7 @@ impl Agent {
         TurnOutcome::Completed {
             stop_reason,
             model,
-            usage: track.usage.unwrap_or_default(),
+            usage: Some(track.usage.unwrap_or_default()),
             cost,
             committed,
             steps: track.step,

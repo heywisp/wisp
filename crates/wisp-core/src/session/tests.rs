@@ -45,6 +45,7 @@ fn started() -> LogEvent {
         refusal_fallback: None,
         parent: None,
         headless: false,
+        external: None,
     }
 }
 
@@ -2626,6 +2627,7 @@ fn masked_rule(event: &LogEvent) -> &'static str {
         LogEvent::ToolsChanged { .. } => "kept",
         LogEvent::ContextCompacted { .. } => "epoch",
         LogEvent::CompactionFailed { .. } => "dropped",
+        LogEvent::AcpUnknown(_) | LogEvent::AcpSession { .. } => "dropped",
         LogEvent::Unknown => "dropped",
     }
 }
@@ -3587,6 +3589,16 @@ fn one_of_every_event() -> Vec<LogEvent> {
             turn: None,
             endpoints: Vec::new(),
         },
+        LogEvent::AcpUnknown(wisp_protocol::log::UnknownRecord {
+            kind: wisp_protocol::log::UnknownKind::UnknownUpdate,
+            request: false,
+            count: 1,
+            types: vec![wisp_protocol::log::JsonType::String],
+            replay: false,
+        }),
+        LogEvent::AcpSession {
+            session_id: "sess_1".into(),
+        },
     ]
 }
 
@@ -3624,6 +3636,28 @@ fn every_record_type_written_is_read_back() {
         .map(|r| r.event)
         .collect();
     assert_eq!(back, events);
+
+    let v46_ended = r#"{"schema_version":46,"seq":0,"at":"2026-10-21T19:15:11.241Z","type":"turn_ended","turn":1,"outcome":{"status":"completed","stop_reason":"end_turn","model":"claude-opus-5-5","usage":{"input_tokens":12,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"cost":null,"committed":true,"steps":1,"tool_calls":0},"stats":{"started_at":"2026-10-21T19:15:09.112Z","first_byte_ms":null,"duration_ms":200,"retries":0,"previous_prompt_tokens":null}}"#;
+    let v47_unknown = r#"{"schema_version":47,"seq":1,"at":"2026-10-21T19:15:12.241Z","type":"turn_ended","turn":2,"outcome":{"status":"completed","stop_reason":"end_turn","model":"claude-opus-5-5","usage":null,"cost":null,"committed":true,"steps":1,"tool_calls":0},"stats":{"started_at":"2026-10-21T19:15:11.500Z","first_byte_ms":null,"duration_ms":100,"retries":0,"previous_prompt_tokens":null}}"#;
+    let parsed = parse_jsonl(format!("{v46_ended}\n{v47_unknown}\n")).unwrap();
+    let [
+        LogEvent::TurnEnded { outcome: v46, .. },
+        LogEvent::TurnEnded { outcome: v47, .. },
+    ] = [&parsed[0].event, &parsed[1].event]
+    else {
+        panic!("expected two turn_ended records");
+    };
+    assert_eq!(
+        v46.usage(),
+        Some(&Usage {
+            input_tokens: 12,
+            output_tokens: 3,
+            ..Usage::default()
+        })
+    );
+    assert!(!v46.completed_usage_unknown());
+    assert_eq!(v47.usage(), None);
+    assert!(v47.completed_usage_unknown());
 }
 
 #[test]
@@ -4008,6 +4042,7 @@ fn what_resume_reads_back_is_exempt_from_redaction() {
         refusal_fallback: None,
         parent: None,
         headless: false,
+        external: None,
     };
     let source = SourceInfo {
         scope: Scope::Project,

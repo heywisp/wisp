@@ -178,7 +178,7 @@ fn turn_outcomes() -> Vec<(&'static str, TurnOutcome)> {
             TurnOutcome::Completed {
                 stop_reason: StopReason::EndTurn,
                 model: "claude-opus-5-5".into(),
-                usage: usage(),
+                usage: Some(usage()),
                 cost: Some(cost()),
                 committed: true,
                 steps: 3,
@@ -653,6 +653,7 @@ fn every_new_log_record_matches_its_fixture() {
                     refusal_fallback: None,
                     parent: None,
                     headless: false,
+                    external: None,
                 },
             ),
         ),
@@ -3737,6 +3738,7 @@ fn session_started(credential_source: CredentialSource) -> LogRecord {
             refusal_fallback: None,
             parent: None,
             headless: false,
+            external: None,
         },
     )
 }
@@ -4308,6 +4310,7 @@ fn instructions_events_and_records_match_their_fixtures_from_version_thirteen() 
                 refusal_fallback: None,
                 parent: None,
                 headless: false,
+                external: None,
             },
         ),
     );
@@ -4349,6 +4352,7 @@ fn instructions_events_and_records_match_their_fixtures_from_version_thirteen() 
                 refusal_fallback: None,
                 parent: None,
                 headless: false,
+                external: None,
             },
         ),
     );

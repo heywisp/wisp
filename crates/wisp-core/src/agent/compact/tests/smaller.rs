@@ -129,6 +129,24 @@ async fn a_switch_to_a_smaller_window_under_the_fill_compacts_on_the_old_pair_fi
     assert_eq!(agent.endpoint_name(), "other");
     assert_eq!(order(&store, 2), ["compacted", "started", "ended"]);
     assert_rebuilds(&store, &agent);
+
+    let external_store = MemoryStore::default();
+    let external = scripted(vec![answer("Hello.", 300_000), answer("Second.", 2_000)])
+        .view(|k| k.external = Some(crate::acp::Launch::agy("/workspace/project")));
+    let mut live = Live::start(windows(&external_store, &external, WINDOWS));
+    assert!(completed(&live.turn("u1", "first").await));
+    let quotes = snapshot(&mut live, 2).await.switches;
+    assert!(endpoint_quote(&quotes, "other").is_none(), "{quotes:#?}");
+    change(&mut live, 3, Some("other"), None).await;
+    assert!(completed(&live.turn("u2", "second").await));
+    let (agent, seen) = live.close().await;
+    assert_eq!(change_consequence(&seen, 3, "endpoint"), None);
+    assert_eq!(switch_compactions(&seen), 0);
+    assert!(past_point(&seen).is_empty());
+    let compacted = |e: &AgentEvent| matches!(e, AgentEvent::Compacted { .. });
+    assert!(!seen.iter().any(compacted));
+    assert_eq!(external.sent().len(), 2);
+    assert_eq!(agent.endpoint_name(), "other");
 }
 
 #[tokio::test]

@@ -347,7 +347,7 @@ fn completed_by(stop_reason: StopReason) -> AgentEvent {
     ended(TurnOutcome::Completed {
         stop_reason,
         model: "brain".into(),
-        usage: Usage::default(),
+        usage: Some(Usage::default()),
         cost: None,
         committed: true,
         steps: 1,

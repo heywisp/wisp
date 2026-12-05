@@ -37,6 +37,7 @@ pub fn footer(outcome: &TurnOutcome, stats: &TurnStats, ttl: CacheTtl, glyphs: &
     }
     match outcome.cost() {
         Some(c) => parts.extend(copy::cost_facts(&c).iter().map(Fact::text)),
+        None if outcome.completed_usage_unknown() => {}
         None => parts.push(copy::COST_UNKNOWN.to_owned()),
     }
     match outcome {

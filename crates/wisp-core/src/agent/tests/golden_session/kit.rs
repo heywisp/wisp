@@ -52,10 +52,10 @@ fn options() -> RequestOptions {
     }
 }
 
-fn ready(server: &Server) -> Vec<Connection> {
+fn ready(provider: Arc<dyn crate::provider::Provider>) -> Vec<Connection> {
     vec![Connection {
         name: "env".into(),
-        provider: server.provider(),
+        provider,
         context: log_context(),
         priced: true,
     }]
@@ -77,7 +77,7 @@ fn old_assembly(server: &Server, env: &Env, log: SessionLog) -> Agent {
     let tools = started.toolbox;
     let agent = Agent::new(server.provider(), session)
         .with_request_options(options())
-        .with_connections(ready(server), unavailable(), "env")
+        .with_connections(ready(server.provider()), unavailable(), "env")
         .with_model_settings(ModelSettings::shipped_only())
         .with_retry_budget(Some(1.5))
         .with_count_tokens(true)
@@ -95,9 +95,8 @@ fn old_assembly(server: &Server, env: &Env, log: SessionLog) -> Agent {
     kit::pin_environment(agent)
 }
 
-fn kit_for(server: &Server, env: &Env, store: &MemoryStore) -> Kit {
-    let provider = server.provider();
-    let ready = ready(server);
+fn kit_with(provider: Arc<dyn crate::provider::Provider>, env: &Env, store: &MemoryStore) -> Kit {
+    let ready = ready(provider.clone());
     let paths = paths(env);
     Kit {
         connect: Arc::new(move |path: &str| {
@@ -139,6 +138,10 @@ fn kit_for(server: &Server, env: &Env, store: &MemoryStore) -> Kit {
     }
 }
 
+fn kit_for(server: &Server, env: &Env, store: &MemoryStore) -> Kit {
+    kit_with(server.provider(), env, store)
+}
+
 fn spec(start: kit::Start<'_>) -> kit::Spec<'_> {
     kit::Spec {
         path: kit::ROOT.into(),
@@ -155,25 +158,70 @@ fn spec(start: kit::Start<'_>) -> kit::Spec<'_> {
     }
 }
 
-async fn one_turn(agent: Agent, id: &str) -> Agent {
-    let (commands, mut inbox) = mpsc::channel(64);
-    let (sink, mut events) = mpsc::channel(8_192);
-    let task = tokio::spawn(async move {
-        let mut agent = agent;
-        agent.serve(&mut inbox, &sink).await;
-        agent
-    });
-    commands
-        .send(ClientCommand::send(id, "hello"))
+struct Session {
+    commands: Option<mpsc::Sender<ClientCommand>>,
+    events: mpsc::Receiver<AgentEvent>,
+    task: JoinHandle<Agent>,
+}
+
+impl Session {
+    fn start(agent: Agent) -> Self {
+        let (commands, mut inbox) = mpsc::channel(64);
+        let (sink, events) = mpsc::channel(8_192);
+        let task = tokio::spawn(async move {
+            let mut agent = agent;
+            agent.serve(&mut inbox, &sink).await;
+            agent
+        });
+        Self {
+            commands: Some(commands),
+            events,
+            task,
+        }
+    }
+
+    async fn send(&self, command: ClientCommand) {
+        self.commands.as_ref().unwrap().send(command).await.unwrap();
+    }
+
+    async fn until(&mut self, stop: impl Fn(&AgentEvent) -> bool) -> Vec<AgentEvent> {
+        let mut seen = Vec::new();
+        until_event(&mut self.events, &mut seen, "the event", stop).await;
+        seen
+    }
+
+    async fn turn(&mut self, id: &str, text: &str) -> Vec<AgentEvent> {
+        self.send(ClientCommand::send(id, text)).await;
+        let events = self
+            .until(|e| matches!(e, AgentEvent::TurnEnded { .. }))
+            .await;
+        if let Some(AgentEvent::TurnEnded { outcome, .. }) = events.last() {
+            assert!(completed(outcome), "{outcome:?}");
+        }
+        events
+    }
+
+    async fn finish(mut self) -> (Agent, Vec<AgentEvent>) {
+        self.commands = None;
+        within("the agent's end", async {
+            let mut rest = Vec::new();
+            while let Some(event) = self.events.recv().await {
+                rest.push(event);
+            }
+            (self.task.await.unwrap(), rest)
+        })
         .await
-        .unwrap();
-    let ended = until_turn_end(&mut events, &mut Vec::new()).await;
-    let AgentEvent::TurnEnded { outcome, .. } = ended else {
-        unreachable!()
-    };
-    assert!(completed(&outcome), "{outcome:?}");
-    drop(commands);
-    within("the agent's end", task).await.unwrap()
+    }
+
+    async fn end(self) -> Agent {
+        self.finish().await.0
+    }
+}
+
+async fn one_turn(agent: Agent, id: &str) -> Agent {
+    let mut session = Session::start(agent);
+    session.turn(id, "hello").await;
+    session.end().await
 }
 
 fn events(store: &MemoryStore) -> Vec<String> {
@@ -205,10 +253,9 @@ type Reopened = (
     Option<Box<Rebuilt>>,
 );
 
-fn reopen(store: &MemoryStore, server: &Server) -> Reopened {
+fn reopen_with(store: &MemoryStore, provider: Arc<dyn crate::provider::Provider>) -> Reopened {
     let records = records(store);
     let lines = reread(&records).unwrap();
-    let provider = server.provider();
     let providers = |_: Option<&str>| Some(provider.clone());
     let mut recovered = recover(lines, store, &providers).unwrap();
     let (logged, rebuilt) = recovered.take_checked();
@@ -216,6 +263,10 @@ fn reopen(store: &MemoryStore, server: &Server) -> Reopened {
     let seq = u64::try_from(records.len()).unwrap();
     let log = SessionLog::continuing(Box::new(store.clone()), "s1", seq);
     (log, recovered, logged, rebuilt)
+}
+
+fn reopen(store: &MemoryStore, server: &Server) -> Reopened {
+    reopen_with(store, server.provider())
 }
 
 fn script() -> Vec<Reply> {
@@ -1120,4 +1171,174 @@ async fn an_old_log_naming_a_key_shaped_model_resumes_with_the_placeholder() {
     within("the agent's end", task).await.unwrap();
     let wire = serde_json::to_string(&records(&store)).unwrap();
     assert!(!wire.to_ascii_lowercase().contains("canary"), "{wire}");
+}
+
+#[tokio::test]
+async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compact_and_rewind() {
+    use wisp_protocol::settings::{SettingChange, SettingValue};
+
+    use crate::agent::testing::{B, done};
+    use crate::agent::tool_tests::settings_queue::Host;
+
+    let env = Env::new("kit-external");
+    fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
+    let heavy = Step::from(restamp(done(&[B::Text("one")]).script, |usage, _| {
+        usage.input_tokens = 190_000;
+    }));
+    let reply = |t| done(&[B::Text(t)]);
+    let fake = Fake::with(
+        Knobs {
+            external: Some(crate::acp::Launch::agy(env.work())),
+            keeps_warm: Some(true),
+            ..Knobs::default()
+        },
+        vec![heavy, reply("two"), reply("three"), reply("four")],
+    );
+    let store = MemoryStore::default();
+    let host = Host::new(false);
+    let mut kit = kit_with(fake.clone(), &env, &store);
+    kit.naming = true;
+    kit.settings_host = Some(host.clone());
+    let built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
+    assert!(built.instructions.is_none());
+    assert!(built.agent.toolbox().is_empty());
+    assert!(!built.agent.keeps_warm());
+    assert_eq!(built.agent.session().system, None);
+    assert_eq!(built.agent.session().instructions, None);
+
+    let mut session = Session::start(built.agent.with_keep_warm(2));
+    let mut seen = Vec::new();
+    for (id, text) in [("u1", "first"), ("u2", "second"), ("u3", "third")] {
+        seen.extend(session.turn(id, text).await);
+    }
+    super::keep_warm::an_hour_later().await;
+    tokio::task::yield_now().await;
+    let time = SettingChange::named("time", SettingValue::Text("off".into())).unwrap();
+    session
+        .send(ClientCommand::ChangeSettings {
+            request: RequestId(10),
+            changes: vec![time],
+            save: true,
+        })
+        .await;
+    for (req, cmd, expected_kind, expected) in [
+        (
+            1,
+            ClientCommand::Compact {
+                focus: None,
+                request: RequestId(1),
+            },
+            None,
+            EXTERNAL_COMPACT,
+        ),
+        (
+            2,
+            ClientCommand::RewindPoints {
+                request: RequestId(2),
+            },
+            Some(RejectKind::NotRewindable),
+            EXTERNAL_REWIND,
+        ),
+        (
+            3,
+            ClientCommand::Rewind {
+                to: wisp_protocol::RewindPoint::Turn { turn: 1 },
+                request: RequestId(3),
+            },
+            Some(RejectKind::NotRewindable),
+            EXTERNAL_REWIND,
+        ),
+    ] {
+        session.send(cmd).await;
+        let events = session
+            .until(|event| {
+                matches!(
+                    event,
+                    AgentEvent::Rejected {
+                        request: Some(RequestId(r)),
+                        ..
+                    } if *r == req
+                )
+            })
+            .await;
+        let Some(AgentEvent::Rejected { kind, reason, .. }) = events.last() else {
+            unreachable!()
+        };
+        assert_eq!(kind, &expected_kind);
+        assert_eq!(reason, expected);
+        seen.extend(events);
+    }
+    let saved = |event: &AgentEvent| matches!(event, AgentEvent::SettingsChanged { .. });
+    assert!(!seen.iter().any(saved));
+    host.open();
+    let changed = session
+        .until(|event| {
+            matches!(
+                event,
+                AgentEvent::SettingsChanged {
+                    answers: Some(RequestId(10)),
+                    ..
+                }
+            )
+        })
+        .await;
+    seen.extend(changed);
+    let (_, rest) = session.finish().await;
+    seen.extend(rest);
+
+    assert_eq!(fake.sent().len(), 3);
+    let forbidden = |event: &AgentEvent| {
+        matches!(
+            event,
+            AgentEvent::SessionNamed { .. }
+                | AgentEvent::CacheRefreshed { .. }
+                | AgentEvent::CompactionStarted { .. }
+                | AgentEvent::Compacted { .. }
+                | AgentEvent::RewindPoints { .. }
+        )
+    };
+    assert!(!seen.iter().any(forbidden));
+    let logged = log_events(&store);
+    let LogEvent::SessionStarted {
+        external,
+        system_prompt,
+        tools,
+        tools_sha256,
+        instructions,
+        sections,
+        plugins,
+        cwd,
+        ..
+    } = &logged[0]
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        external.as_deref(),
+        Some(wisp_protocol::log::EXTERNAL_ANTIGRAVITY)
+    );
+    assert!(system_prompt.is_none());
+    assert!(tools.is_empty());
+    assert!(tools_sha256.is_none());
+    assert!(instructions.is_none());
+    assert!(sections.is_empty());
+    assert!(plugins.is_empty());
+    assert!(cwd.is_some());
+
+    let (log, recovered, logged, rebuilt) = reopen_with(&store, fake.clone());
+    assert!(!recovered.fresh());
+    let logged = logged.unwrap();
+    let resumed = kit
+        .build(spec_resumed(log, &recovered, &logged, rebuilt))
+        .await
+        .unwrap();
+    assert_eq!(resumed.log, kit::LogOutcome::Resumed);
+    assert!(resumed.instructions.is_none());
+    assert!(resumed.plugin_problems.is_empty());
+    assert!(resumed.agent.sections.start().is_empty());
+    assert!(resumed.agent.hooks.applied.is_none());
+    assert!(!resumed.agent.keeps_warm());
+    one_turn(resumed.agent, "u4").await;
+    assert_eq!(fake.sent().len(), 4);
+    assert_eq!(start_renders(&store), 0);
 }

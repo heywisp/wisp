@@ -178,9 +178,9 @@ impl Turn {
     }
 
     fn output_tokens(&self) -> u64 {
-        match &self.outcome {
-            TurnOutcome::Completed { usage, .. } => usage.output_tokens,
-            other => panic!("the turn didn't complete: {}", scrubbed(other)),
+        match (&self.outcome, self.outcome.usage()) {
+            (TurnOutcome::Completed { .. }, Some(usage)) => usage.output_tokens,
+            (other, _) => panic!("the turn didn't complete: {}", scrubbed(other)),
         }
     }
 

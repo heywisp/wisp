@@ -48,12 +48,12 @@ fn footer_reads_as_one_line() {
 fn reported_openai_cache_write_buckets_keep_their_actual_lifetimes() {
     let mut outcome = completed();
     if let TurnOutcome::Completed { usage, .. } = &mut outcome {
-        *usage = Usage {
+        *usage = Some(Usage {
             cache_creation_input_tokens: 3_500,
             cache_creation_30m_input_tokens: Some(1_500),
             cache_creation_12h_input_tokens: Some(2_000),
             ..Usage::default()
-        };
+        });
     }
     for ttl in [CacheTtl::FiveMinutes, CacheTtl::OneHour] {
         let line = footer(&outcome, &stats(), ttl, &UNICODE);
@@ -118,9 +118,23 @@ fn reused_is_relative_to_the_previous_prompt() {
     assert!(line.ends_with("· m · not kept in history"), "{line}");
     let miss = TurnStats {
         previous_prompt_tokens: Some(9_000),
-        ..first
+        ..stats()
     };
     assert!(footer(&cold, &miss, CacheTtl::OneHour, &UNICODE).contains("reused 0 (0%)"));
+    let unknown = outcome(End {
+        ending: Ending::CompletedUnknownUsage,
+        model: "m".into(),
+        ..End::default()
+    });
+    let line = footer(&unknown, &first, CacheTtl::OneHour, &UNICODE);
+    assert_eq!(line, "✓ end_turn · 2.1s (first token 0.8s) · m");
+    let zero = outcome(End {
+        model: "m".into(),
+        ..End::default()
+    });
+    let line = footer(&zero, &first, CacheTtl::OneHour, &UNICODE);
+    assert!(line.contains("in 0 · out 0"), "{line}");
+    assert!(line.contains("cost unknown"), "{line}");
 }
 
 #[test]

@@ -523,7 +523,7 @@ async fn same_configuration_spawns_wait_for_the_first_request_to_stream() {
                     AgentEvent::TurnEnded {
                         outcome: TurnOutcome::Completed { usage, .. },
                         ..
-                    } => Some(usage.cache_creation_input_tokens),
+                    } => usage.map(|u| u.cache_creation_input_tokens),
                     _ => None,
                 })
                 .sum()
@@ -1474,7 +1474,7 @@ async fn mixed_endpoints_price_each_agent_on_its_own() {
             AgentEvent::TurnEnded {
                 outcome: TurnOutcome::Completed { usage, .. },
                 ..
-            } => Some(*usage),
+            } => *usage,
             _ => None,
         })
         .next()

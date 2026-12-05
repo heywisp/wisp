@@ -157,6 +157,7 @@ impl Agent {
     pub(super) fn start_naming(&mut self) {
         let naming = &self.naming;
         let due = naming.on
+            && !self.external()
             && !naming.named
             && !naming.tried
             && !naming.held

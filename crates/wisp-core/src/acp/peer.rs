@@ -256,7 +256,7 @@ async fn handle_frame(peer: &Peer, frame: Value) -> Result<(), ()> {
             .map(|p| (num, p.method))
     });
     let Some((num, method)) = found else {
-        return Ok(());
+        return Err(());
     };
     let result = match outcome {
         Ok(raw) => match link::decode_response(method, raw) {

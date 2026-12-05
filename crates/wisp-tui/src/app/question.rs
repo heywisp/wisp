@@ -94,18 +94,27 @@ impl Card {
     pub fn new(call_id: String, questions: Vec<Question>) -> Card {
         let pages = questions
             .iter()
-            .map(|q| Page {
-                pick: Pick {
-                    rows: q.options.len() + 1,
-                    held: (0..=q.options.len())
-                        .map(|row| row == q.options.len())
-                        .collect(),
-                    focus: Some(if q.is_typed() { q.options.len() } else { 0 }),
-                },
-                chosen: Vec::new(),
-                own_chosen: false,
-                answered: false,
-                own: Composer::new(),
+            .map(|q| {
+                let has_own = !q.choice_only();
+                let rows = q.options.len() + usize::from(has_own);
+                let focus_row = if has_own && q.is_typed() {
+                    q.options.len()
+                } else {
+                    0
+                };
+                Page {
+                    pick: Pick {
+                        rows,
+                        held: (0..rows)
+                            .map(|row| has_own && row == q.options.len())
+                            .collect(),
+                        focus: (rows > 0).then_some(focus_row),
+                    },
+                    chosen: Vec::new(),
+                    own_chosen: false,
+                    answered: false,
+                    own: Composer::new(),
+                }
             })
             .collect();
         Card {
@@ -171,13 +180,13 @@ impl Card {
             .questions
             .iter()
             .zip(&self.pages)
-            .map(|(q, p)| p.draft(q.multi_select))
+            .map(|(q, p)| p.draft(q.is_multi_select()))
             .collect();
         let cursor = match self.page {
             CardPage::Question(q) => self
                 .pages
                 .get(q)
-                .filter(|p| p.pick.focus == Some(self.own_row(q)))
+                .filter(|p| self.own_row(q).is_some_and(|own| p.pick.focus == Some(own)))
                 .map(|p| p.own.cursor()),
             CardPage::Review => None,
         };
@@ -213,7 +222,7 @@ impl Card {
             .map(|(q, p)| {
                 let own = p.own.text();
                 let has_own = !own.trim().is_empty();
-                if q.multi_select {
+                if q.is_multi_select() {
                     let mut chosen = p.chosen.clone();
                     chosen.sort_unstable();
                     chosen.dedup();
@@ -233,15 +242,23 @@ impl Card {
             .collect()
     }
 
+    fn multi(&self, q: usize) -> bool {
+        let question = self.questions.get(q);
+        question.is_some_and(Question::is_multi_select)
+    }
+
     fn has_answer(&self, q: usize) -> bool {
-        let multi = self.questions.get(q).is_some_and(|q| q.multi_select);
+        let multi = self.multi(q);
         self.pages
             .get(q)
             .is_some_and(|p| p.draft(multi).has_answer())
     }
 
-    fn own_row(&self, q: usize) -> usize {
-        self.questions.get(q).map_or(0, |q| q.options.len())
+    fn own_row(&self, q: usize) -> Option<usize> {
+        self.questions
+            .get(q)
+            .filter(|q| !q.choice_only())
+            .map(|q| q.options.len())
     }
 
     fn several(&self) -> bool {
@@ -326,7 +343,7 @@ impl Card {
     }
 
     fn enter_own(&mut self, q: usize) -> Step {
-        let multi = self.questions.get(q).is_some_and(|q| q.multi_select);
+        let multi = self.multi(q);
         let Some(page) = self.pages.get_mut(q) else {
             return Step::Stay;
         };
@@ -343,8 +360,7 @@ impl Card {
     }
 
     fn choose(&mut self, q: usize, i: usize) -> Step {
-        let multi = self.questions.get(q).is_some_and(|q| q.multi_select);
-        if multi {
+        if self.multi(q) {
             self.toggle(q, i);
             Step::Stay
         } else {
@@ -382,10 +398,9 @@ impl Card {
     }
 
     fn question_key(&mut self, q: usize, key: Key) -> Step {
-        let own = self.own_row(q);
-        let multi = self.questions.get(q).is_some_and(|q| q.multi_select);
+        let multi = self.multi(q);
         let row = self.row();
-        let on_own = row == own;
+        let on_own = self.own_row(q) == Some(row);
         let plain = !key.ctrl && !key.alt;
         if newline_key(key) {
             if on_own && let Some(page) = self.pages.get_mut(q) {
@@ -435,7 +450,9 @@ impl Card {
     }
 
     fn type_into(&mut self, q: usize, key: Key) -> Step {
-        let own = self.own_row(q);
+        let Some(own) = self.own_row(q) else {
+            return Step::Stay;
+        };
         if let Some(page) = self.pages.get_mut(q) {
             page.pick.focus = Some(own);
             page.own.edit(key);
@@ -468,12 +485,12 @@ impl Card {
         if self.sending {
             return;
         }
-        if let CardPage::Question(q) = self.page {
-            let own = self.own_row(q);
-            if let Some(page) = self.pages.get_mut(q) {
-                page.pick.focus = Some(own);
-                page.own.insert(text);
-            }
+        if let CardPage::Question(q) = self.page
+            && let Some(own) = self.own_row(q)
+            && let Some(page) = self.pages.get_mut(q)
+        {
+            page.pick.focus = Some(own);
+            page.own.insert(text);
         }
     }
 
@@ -488,8 +505,9 @@ impl Card {
                 .and_then(|p| p.pick.click(i).took())
                 .map_or(Step::Stay, |i| self.choose(q, i)),
             (CardPage::Question(q), CardHit::Own) => {
-                let own = self.own_row(q);
-                if let Some(page) = self.pages.get_mut(q) {
+                if let Some(own) = self.own_row(q)
+                    && let Some(page) = self.pages.get_mut(q)
+                {
                     page.pick.focus = Some(own);
                 }
                 Step::Stay

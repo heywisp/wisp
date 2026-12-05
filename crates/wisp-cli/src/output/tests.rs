@@ -32,7 +32,7 @@ fn completed() -> AgentEvent {
     ended(TurnOutcome::Completed {
         stop_reason: StopReason::EndTurn,
         model: "test".into(),
-        usage: Default::default(),
+        usage: Some(Default::default()),
         cost: None,
         committed: true,
         steps: 1,

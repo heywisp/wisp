@@ -609,20 +609,21 @@ impl Kit {
             .connect
             .connect(&spec.path)
             .map_err(KitError::Connect)?;
-        let kernel_host = Arc::new(KernelHost::new());
-        kernel_host.set_mcp(self.mcp.clone());
-        let Started {
-            toolbox,
-            problems: plugin_problems,
-            catalog,
-            tool_context,
-            hooks,
-            host,
-        } = self.tools.start(&spec.path, kernel_host).await;
-        host.set_data_dir(self.plugin_data.clone());
-        host.set_mcp(self.mcp.clone());
-        let plugin_records = toolbox.plugins().to_vec();
-        let session = spec.session();
+        let external = connected.provider.external().is_some();
+        let started = if external {
+            None
+        } else {
+            let kernel_host = Arc::new(KernelHost::new());
+            kernel_host.set_mcp(self.mcp.clone());
+            let started = self.tools.start(&spec.path, kernel_host).await;
+            started.host.set_data_dir(self.plugin_data.clone());
+            started.host.set_mcp(self.mcp.clone());
+            Some(started)
+        };
+        let mut session = spec.session();
+        if external {
+            session.system = None;
+        }
         let choice = spec.instructions();
         let extra = spec.extra();
         let price = self.price_on(&connected, &session.model);
@@ -646,41 +647,62 @@ impl Kit {
             .with_retry_budget(self.retry_budget)
             .with_count_tokens(self.count_tokens)
             .with_auto_compact(self.auto_compact)
-            .with_natives(toolbox.natives().to_vec())
-            .with_catalog(catalog)
-            .with_tool_context(tool_context)
-            .with_hooks(hooks, host)
             .with_user_input(self.user_input)
             .with_naming(self.naming);
         if keep_warm_main {
             agent = agent.with_main_keep_warm();
         }
-        let (workspace, note) = self.workspace(spec.logged(), toolbox.is_empty())?;
-        if let Some(workspace) = workspace {
-            agent = if toolbox.is_empty()
-                && toolbox.held_names().is_empty()
-                && !toolbox.has_runners()
-            {
-                agent.with_workspace(workspace)
-            } else {
-                agent.with_tools(toolbox, workspace)
+        let (plugin_problems, note) = match started {
+            Some(Started {
+                toolbox,
+                problems,
+                catalog,
+                tool_context,
+                hooks,
+                host,
+            }) => {
+                let plugin_records = toolbox.plugins().to_vec();
+                agent = agent
+                    .with_natives(toolbox.natives().to_vec())
+                    .with_catalog(catalog)
+                    .with_tool_context(tool_context)
+                    .with_hooks(hooks, host);
+                let (workspace, note) = self.workspace(spec.logged(), toolbox.is_empty())?;
+                if let Some(workspace) = workspace {
+                    agent = if toolbox.is_empty()
+                        && toolbox.held_names().is_empty()
+                        && !toolbox.has_runners()
+                    {
+                        agent.with_workspace(workspace)
+                    } else {
+                        agent.with_tools(toolbox, workspace)
+                    }
+                    .with_instruction_parts(InstructionParts {
+                        source: choice.source,
+                        warn_tokens: choice.warn_tokens,
+                        extra,
+                        preset: self.preset_files(
+                            spec.preset.as_ref(),
+                            choice.warn_tokens,
+                            price.as_ref().map(|info| (session_model.as_str(), info)),
+                            Holder::Main,
+                            fresh,
+                        )?,
+                    });
+                }
+                agent = agent.with_plugin_records(plugin_records);
+                (problems, note)
             }
-            .with_instruction_parts(InstructionParts {
-                source: choice.source,
-                warn_tokens: choice.warn_tokens,
-                extra,
-                preset: self.preset_files(
-                    spec.preset.as_ref(),
-                    choice.warn_tokens,
-                    price.as_ref().map(|info| (session_model.as_str(), info)),
-                    Holder::Main,
-                    fresh,
-                )?,
-            });
-        }
+            None => {
+                let (workspace, note) = self.workspace(spec.logged(), true)?;
+                if let Some(workspace) = workspace {
+                    agent = agent.with_workspace(workspace);
+                }
+                (Vec::new(), note)
+            }
+        };
         #[cfg(test)]
         let mut agent = self.with_test_environment(agent);
-        agent = agent.with_plugin_records(plugin_records);
         agent = agent.with_start_layers(self.start_layers.clone());
         agent = agent.with_config_dir(self.instructions.config_dir.as_deref());
         if let Some(problem) = agent.channel_problem() {

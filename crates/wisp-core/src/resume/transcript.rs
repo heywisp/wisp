@@ -845,6 +845,8 @@ impl<'a> Replay<'a> {
             | LogEvent::EndpointEdited { .. }
             | LogEvent::EndpointRemoved { .. }
             | LogEvent::EndpointsChanged { .. }
+            | LogEvent::AcpUnknown(_)
+            | LogEvent::AcpSession { .. }
             | LogEvent::Unknown => {}
         }
     }

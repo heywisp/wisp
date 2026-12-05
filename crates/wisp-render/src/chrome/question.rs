@@ -195,21 +195,24 @@ fn hints(view: &CardView<'_>, layout: Layout) -> Vec<KeyHint> {
             .flatten()
             .collect();
     };
-    let multi = view.questions.get(q).is_some_and(|q| q.multi_select);
-    let choosing = view.row != own_row(view, q) && !multi;
-    let mut out = if view.row == own_row(view, q) {
+    let question = view.questions.get(q);
+    let choice_only = question.is_some_and(Question::choice_only);
+    let multi = question.is_some_and(Question::is_multi_select);
+    let on_own = !choice_only && view.row == own_row(view, q);
+    let choosing = !on_own && !multi;
+    let mut out = if on_own {
         vec![enter, KeyHint::new(copy::NEW_LINE_KEY, copy::KEY_NEW_LINE)]
     } else if multi {
         vec![KeyHint::new(copy::SPACE_KEY, copy::TOGGLE_WORD), enter]
     } else {
-        let rows = own_row(view, q) + 1;
-        let digits = (rows <= 9).then(|| copy::card_pick(rows, set));
+        let rows = own_row(view, q) + usize::from(!choice_only);
+        let digits = (1..=9).contains(&rows).then(|| copy::card_pick(rows, set));
         [Some(enter), digits].into_iter().flatten().collect()
     };
     if several(view) {
         out.push(KeyHint::new(copy::TAB_KEY, copy::NEXT_QUESTION));
     }
-    let typed = view.questions.get(q).is_some_and(Question::is_typed);
+    let typed = question.is_some_and(Question::is_typed);
     if typed {
         out.push(copy::arrows(set));
     }
@@ -313,7 +316,7 @@ fn question_spans(question: &Question) -> Vec<StyledSpan> {
         sanitize(&question.question).replace('\t', " "),
         Token::Text,
     )];
-    if question.multi_select {
+    if question.is_multi_select() {
         spans.push(StyledSpan::new(
             format!(" {}", copy::CHOOSE_ANY),
             Token::TextMuted,
@@ -387,7 +390,7 @@ pub(super) fn option_rows(
     let index = u32::try_from(i).unwrap_or(u32::MAX);
     let chosen = draft.is_some_and(|d| d.chosen.contains(&index));
     let mut spans = lead(focused, view, layout);
-    if question.multi_select {
+    if question.is_multi_select() {
         let look = if chosen {
             Look::fg(Token::Accent)
         } else {
@@ -406,7 +409,7 @@ pub(super) fn option_rows(
         }
         None => spans.push(StyledSpan::new(label, Token::Text)),
     }
-    if chosen && !question.multi_select {
+    if chosen && !question.is_multi_select() {
         let glyphs = Glyphs::of(layout.glyphs);
         spans.push(StyledSpan::new(format!("  {}", glyphs.done), Token::Ok));
     }
@@ -493,7 +496,7 @@ fn own_rows(view: &CardView<'_>, q: usize, question: &Question, layout: Layout) 
     let text = clean.as_str();
     let typed = !text.is_empty();
     let mut spans = lead(focused, view, layout);
-    if question.multi_select {
+    if question.is_multi_select() {
         let on = !text.trim().is_empty();
         let look = if on {
             Look::fg(Token::Accent)
@@ -541,7 +544,7 @@ fn own_rows(view: &CardView<'_>, q: usize, question: &Question, layout: Layout) 
         };
         line.extend(field(&piece.text, piece.caret, text_look, caret));
         if n == 0
-            && !question.multi_select
+            && !question.is_multi_select()
             && !question.is_typed()
             && draft.is_some_and(|d| d.own_chosen && !d.own.trim().is_empty())
         {
@@ -617,7 +620,8 @@ fn question_page(view: &CardView<'_>, q: usize, room: usize, layout: Layout) -> 
     let lines = question_lines(view, q, layout);
     let mut body = CardRows::default();
     let mut focus = (0, 0);
-    for i in 0..=question.options.len() {
+    let count = question.options.len() + usize::from(!question.choice_only());
+    for i in 0..count {
         let rows = if i == question.options.len() {
             own_rows(view, q, question, layout)
         } else {
@@ -730,15 +734,17 @@ fn compact(view: &CardView<'_>, room: usize, layout: Layout) -> CardRows {
             let Some(question) = view.questions.get(q) else {
                 return out;
             };
-            let rows = if view.row >= question.options.len() {
+            let total = question.options.len() + usize::from(!question.choice_only());
+            let rows = if !question.choice_only() && view.row >= question.options.len() {
                 own_rows(view, q, question, layout)
             } else {
-                option_rows(view, q, view.row, question, None, layout)
+                let row = view.row.min(question.options.len().saturating_sub(1));
+                option_rows(view, q, row, question, None, layout)
             };
             let hit = rows.hits.first().copied().flatten();
             let at = caret_row(&rows.lines);
             let line = rows.lines.into_iter().nth(at).unwrap_or_default();
-            (trimmed(line), question.options.len() + 1, hit)
+            (trimmed(line), total, hit)
         }
         CardPage::Review => {
             let focused = view.row.min(1);

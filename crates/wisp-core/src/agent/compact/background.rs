@@ -254,7 +254,8 @@ impl Agent {
     }
 
     fn background_allowed(&self) -> bool {
-        self.background_setting()
+        !self.external()
+            && self.background_setting()
             && self.next_auto_compact()
             && self.next_window_and_point().1.is_some()
             && self.feature_use(&self.session.model, Feature::NativeCompaction)
@@ -313,6 +314,9 @@ impl Agent {
         outcome: &TurnOutcome,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        if self.external() {
+            return;
+        }
         if matches!(outcome, TurnOutcome::Cancelled { .. }) && self.compaction.background.running()
         {
             self.discard_background(DiscardReason::Cancelled, None, events)
@@ -795,6 +799,9 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        if self.external() {
+            return;
+        }
         self.poll_background(events).await;
         if self.compaction.background.phase.is_none() {
             return;

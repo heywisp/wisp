@@ -112,7 +112,7 @@ async fn a_reply_that_breaks_mid_stream_is_retried_from_the_same_bytes() {
     );
 
     let TurnOutcome::Completed {
-        usage,
+        usage: Some(usage),
         cost: Some(cost),
         steps: 1,
         ..

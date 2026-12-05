@@ -141,7 +141,7 @@ impl Live {
                 AgentEvent::TurnEnded { outcome, .. } => {
                     return match outcome {
                         TurnOutcome::Completed { usage, cost, .. } => Measured {
-                            usage,
+                            usage: usage.unwrap(),
                             cost: cost.map_or(0.0, |c| c.turn_usd),
                             estimate,
                         },

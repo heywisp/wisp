@@ -460,6 +460,9 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Recovery {
+        if self.external() {
+            return Recovery::Second;
+        }
         let turn = self.track().index;
         if self.compaction.overflow.turn == Some(turn) {
             return Recovery::Second;
@@ -489,6 +492,10 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<TurnOutcome> {
+        if self.external() {
+            self.compaction.overflow.cut_off = None;
+            return None;
+        }
         let turn = self.track().index;
         self.compaction.overflow.turn = Some(turn);
         if !self.has_new_content() {
@@ -618,7 +625,10 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<super::auto::Early> {
-        if !std::mem::take(&mut self.compaction.overflow.due) || !self.has_new_content() {
+        if self.external()
+            || !std::mem::take(&mut self.compaction.overflow.due)
+            || !self.has_new_content()
+        {
             return None;
         }
         self.compaction.overflow.turn = Some(turn);

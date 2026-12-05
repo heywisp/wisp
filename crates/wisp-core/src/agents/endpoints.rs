@@ -41,7 +41,7 @@ impl Ready {
     }
 
     pub fn keeps_warm(&self) -> bool {
-        self.provider.keeps_warm()
+        crate::provider::keeps_warm(self.provider.as_ref())
     }
 
     pub fn account_kind(&self) -> &'static str {

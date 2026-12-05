@@ -202,6 +202,36 @@ fn a_printable_key_moves_to_the_own_row_and_starts_typing() {
     press(&mut card, KeyCode::Char('x'));
     assert_eq!(card.row(), 2);
     assert_eq!(card.shown().drafts[0].own, "x");
+    for multi_select in [false, true] {
+        let mut agent = question(
+            "Permission",
+            &["Allow once", "Allow always", "Deny"],
+            multi_select,
+        );
+        agent.source = Some(wisp_protocol::QuestionSource {
+            asked_by: wisp_protocol::AskedBy::Agent {
+                name: "Antigravity".into(),
+            },
+            typed: false,
+        });
+        let mut card = Card::new("p1".into(), vec![agent]);
+        assert_eq!(card.row(), 0);
+        for _ in 0..5 {
+            press(&mut card, KeyCode::Down);
+        }
+        assert_eq!(card.row(), 2);
+        assert_eq!(press(&mut card, KeyCode::Char('4')), Step::Stay);
+        assert_eq!(press(&mut card, KeyCode::Char('x')), Step::Stay);
+        card.paste("mine");
+        assert_eq!(card.click(CardHit::Own), Step::Stay);
+        assert_eq!(card.row(), 2);
+        assert_eq!(card.shown().cursor, None);
+        assert_eq!(card.shown().drafts[0].own, "");
+        assert_eq!(
+            sent(press(&mut card, KeyCode::Char('2'))),
+            vec![Answer::choose(1)]
+        );
+    }
 }
 
 #[test]

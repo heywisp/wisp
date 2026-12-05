@@ -5810,20 +5810,49 @@ fn billed_turn(turn_usd: f64, billing: wisp_protocol::Billing, lower: bool) -> T
 
 #[test]
 fn the_turn_footer_reads_the_approved_line() {
-    let parts = copy::footer_parts(
-        &billed_turn(0.129, wisp_protocol::Billing::AnthropicPlan, false),
-        &stats(14_000),
-        false,
-        None,
-        copy::Counts {
-            requests: 2,
-            tools: 7,
-        },
-    );
-    let line: Vec<String> = parts.iter().map(|(fact, _)| fact.text()).collect();
+    let join = |outcome: &TurnOutcome, counts| {
+        copy::footer_parts(outcome, &stats(14_000), false, None, counts)
+            .into_iter()
+            .map(|(fact, _)| fact.text())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ")
+    };
     assert_eq!(
-        line.join(" \u{b7} "),
+        join(
+            &billed_turn(0.129, wisp_protocol::Billing::AnthropicPlan, false),
+            copy::Counts {
+                requests: 2,
+                tools: 7,
+            },
+        ),
         "14s \u{b7} 2 requests \u{b7} 7 tools \u{b7} ~$0.129 \u{b7} cached 99%"
+    );
+    let plain = copy::Counts {
+        requests: 1,
+        tools: 0,
+    };
+    let unknown = outcome(End {
+        ending: Ending::CompletedUnknownUsage,
+        model: "m".into(),
+        ..End::default()
+    });
+    assert_eq!(join(&unknown, plain), "14s");
+    let zero = outcome(End {
+        model: "m".into(),
+        ..End::default()
+    });
+    assert_eq!(join(&zero, plain), "14s \u{b7} cost unknown");
+    let unpriced = outcome(End {
+        model: "m".into(),
+        usage: Some(Usage {
+            input_tokens: 10,
+            ..Usage::default()
+        }),
+        ..End::default()
+    });
+    assert_eq!(
+        join(&unpriced, plain),
+        "14s \u{b7} cost unknown \u{b7} cached 0%"
     );
 }
 
