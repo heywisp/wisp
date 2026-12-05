@@ -351,6 +351,43 @@ async fn a_marked_main_session_runs_at_1h_under_a_5m_setting() {
     back.run.quit().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_unmarked_resume_lists_the_childs_inherited_lifetime_not_the_mains() {
+    use CacheTtl::{FiveMinutes, OneHour};
+
+    use super::endpoints::spawned_entry;
+    use super::resume::{entry, list, resume};
+
+    let setup = |keep_warm_main| Setup {
+        keep_warm_main,
+        root_ttl: Some(FiveMinutes),
+        ..marked()
+    };
+    let mut run = start(
+        "warm-child-ttl",
+        setup(true),
+        vec![
+            ("/worker", reports()),
+            ("/", vec![done("hello"), done("noted")]),
+        ],
+    )
+    .await;
+    run.say("hello").await;
+    run.root_ended().await;
+    run.spawn(spawn_request("worker", "Look.")).await;
+    run.child_ended("/worker").await;
+    run.root_ended().await;
+    assert_eq!(spawned_entry(&run, "/worker").cache_ttl, Some(OneHour));
+    assert_eq!(run.requests("/worker")[0].session.cache_ttl, OneHour);
+
+    let mut run = resume(run.quit().await, setup(false), vec![]).await.run;
+    let agents = list(&mut run).await;
+    assert_eq!(entry(&agents, "/worker").cache_ttl, Some(OneHour));
+    let (_, _, now) = run.describe().await;
+    assert_eq!(now.cache_ttl, FiveMinutes);
+    run.quit().await;
+}
+
 async fn set_main_ttl(run: &mut Run, ttl: CacheTtl) -> AgentEvent {
     let change =
         SettingChange::named("cache_ttl", SettingValue::Text(ttl.as_str().into())).unwrap();

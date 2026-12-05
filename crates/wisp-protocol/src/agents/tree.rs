@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AgentPath, Choice, HoldReason, Preset};
 use crate::slot::NodeState;
-use crate::{AgentEvent, Effort};
+use crate::{AgentEvent, CacheTtl, Effort};
 
 pub const ROOT_NAME: &str = "main";
 
@@ -348,6 +348,8 @@ pub struct AgentEntry {
     pub preset: Option<String>,
     pub model: String,
     pub effort: Effort,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl: Option<CacheTtl>,
     pub depth: u32,
     pub state: AgentState,
     pub activity: Activity,

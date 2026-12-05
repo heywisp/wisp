@@ -57,6 +57,7 @@ pub fn agent_facts(facts: &Facts, entry: &AgentEntry, listed: Option<&[EndpointF
     Facts {
         model: entry.model.clone(),
         effort: entry.effort.as_str().to_owned(),
+        cache_ttl: entry.cache_ttl.unwrap_or(facts.cache_ttl),
         endpoint_name: entry.endpoint.clone(),
         provider: (entry.provider.clone()).unwrap_or_else(|| facts.provider.clone()),
         endpoints: listed.map_or_else(|| facts.endpoints.clone(), <[EndpointFacts]>::to_vec),

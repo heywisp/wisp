@@ -984,6 +984,7 @@ impl AgentsService {
             let session = child.session();
             entry.model = session.model.clone();
             entry.effort = session.effort;
+            entry.cache_ttl = Some(session.cache_ttl);
             entry.place = Place {
                 endpoint: child.bound_endpoint().map(str::to_owned),
                 provider: Some(child.provider_kind().as_str().to_owned()),
