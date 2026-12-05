@@ -23,7 +23,7 @@ const EDGES: [char; 6] = ['\'', '_', '>', '-', '\u{2018}', '\u{2019}'];
 #[derive(Default)]
 pub(super) struct Naming {
     on: bool,
-    named: bool,
+    pub(super) last_name: Option<String>,
     tried: bool,
     held: bool,
     candidate: Option<(u64, String)>,
@@ -58,7 +58,7 @@ impl Naming {
                 self.opening.retain(kept);
                 self.candidate = self.candidate.take().filter(kept);
             }
-            LogEvent::SessionNamed { name: Some(_), .. } => self.named = true,
+            LogEvent::SessionNamed { name: Some(n), .. } => self.last_name = Some(n.clone()),
             _ => {}
         }
     }
@@ -116,6 +116,30 @@ impl Agent {
         Box::pin(self.renamed_unboxed(events))
     }
 
+    pub(super) async fn name_session(&mut self, name: String, events: &mpsc::Sender<AgentEvent>) {
+        self.log(
+            events,
+            LogEvent::SessionNamed {
+                name: Some(name.clone()),
+                detail: None,
+                usage: None,
+                cost_usd: None,
+                list_usd: None,
+                model: None,
+                lower_bound: false,
+            },
+        )
+        .await;
+        self.publish_event(
+            events,
+            AgentEvent::SessionNamed {
+                name: Some(name),
+                cost: None,
+            },
+        )
+        .await;
+    }
+
     async fn renamed_unboxed(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let names = self
             .hooks
@@ -124,27 +148,7 @@ impl Agent {
             .map(|host| host.take_renames())
             .unwrap_or_default();
         for name in names {
-            self.log(
-                events,
-                LogEvent::SessionNamed {
-                    name: Some(name.clone()),
-                    detail: None,
-                    usage: None,
-                    cost_usd: None,
-                    list_usd: None,
-                    model: None,
-                    lower_bound: false,
-                },
-            )
-            .await;
-            emit(
-                events,
-                AgentEvent::SessionNamed {
-                    name: Some(name),
-                    cost: None,
-                },
-            )
-            .await;
+            self.name_session(name, events).await;
         }
     }
 
@@ -158,7 +162,7 @@ impl Agent {
         let naming = &self.naming;
         let due = naming.on
             && !self.external()
-            && !naming.named
+            && naming.last_name.is_none()
             && !naming.tried
             && !naming.held
             && naming.flight.is_none()
@@ -246,12 +250,12 @@ impl Agent {
         self.refresh_plan_usage();
         let failure = landed.failure();
         let name = match &failure {
-            _ if self.naming.named => None,
+            _ if self.naming.last_name.is_some() => None,
             Some(_) => None,
             None => cleaned(&landed.asm.partial_text()),
         };
         let detail = match failure {
-            _ if self.naming.named => Some("renamed".to_owned()),
+            _ if self.naming.last_name.is_some() => Some("renamed".to_owned()),
             Some(error) => Some(kind_name(error.kind)),
             None if name.is_none() => Some(
                 landed

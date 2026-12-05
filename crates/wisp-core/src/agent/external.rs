@@ -1,17 +1,24 @@
 use std::collections::BTreeMap;
 use std::pin::Pin;
+use std::time::Instant;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
 use wisp_protocol::log::{LogEvent, UnknownKind};
 use wisp_protocol::{
-    AgentEvent, ClientCommand, ContentBlock, ErrorKind, InputId, Message, Role, StopReason,
+    AgentEvent, ClientCommand, ContentBlock, ErrorKind, InputId, Message, OutputKind, Role,
+    StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose,
     TurnOutcome,
 };
 
-use super::{Agent, Durability, LiveTail, LogWrite, Pending, emit, mask_live, translate, withdraw};
+use super::{
+    Agent, Captured, Durability, LiveTail, LogWrite, Pending, emit, mask_live, millis, naming,
+    output_view, todo_provenance, translate, withdraw,
+};
 use crate::acp::{self, AcpError, Control, Link, wire};
 use crate::provider::{Assembler, Delta, MODEL_CANT_TAKE, ProviderEvent};
+
+const ACP_STEP_TOOL: &str = "acp_step";
 
 pub(super) struct Acp {
     link: Link,
@@ -29,12 +36,19 @@ enum ChunkKind {
     Thinking,
 }
 
+struct Card {
+    call_id: String,
+    opened: Instant,
+    finished: bool,
+}
+
 #[derive(Default)]
 struct LiveStream {
     asm: Assembler,
     tails: BTreeMap<usize, LiveTail>,
     open: Option<(usize, ChunkKind)>,
     next_index: usize,
+    cards: BTreeMap<String, Card>,
 }
 
 #[cfg(test)]
@@ -79,6 +93,18 @@ fn error_kind(error: &AcpError) -> ErrorKind {
         AcpError::SlowStart => ErrorKind::Timeout,
         AcpError::Rpc { .. } => ErrorKind::Server,
     }
+}
+
+fn card_outcome(status: Option<&str>) -> Option<ToolOutcome> {
+    let is_error = match status? {
+        "completed" => false,
+        "failed" => true,
+        _ => return None,
+    };
+    Some(ToolOutcome::Completed {
+        is_error,
+        exit: None,
+    })
 }
 
 fn unknown_log(
@@ -174,6 +200,7 @@ impl Agent {
                 if response.stop_reason != wire::StopReason::Cancelled {
                     self.close_block(&mut stream, events).await;
                 }
+                self.settle_cards(&mut stream, events).await;
                 let alive = ended.is_none() && drained.is_none();
                 self.settle_acp(acp, alive, events).await;
                 return self
@@ -191,6 +218,7 @@ impl Agent {
             }
         };
         self.settle_acp(acp, keep, events).await;
+        self.settle_cards(&mut stream, events).await;
         self.restore(&mut pending);
         self.keep_partial(&stream.asm);
         self.end_external_step(events).await;
@@ -348,10 +376,10 @@ impl Agent {
                 update,
                 replay,
                 in_prompt,
-            } => match stream {
-                Some(stream) if in_prompt => self.map_update(update, replay, stream, events).await,
-                _ => self.log_update(&update, replay, events).await,
-            },
+            } => {
+                self.map_update(update, replay, in_prompt, stream, events)
+                    .await;
+            }
             acp::Event::Unknown {
                 kind,
                 request,
@@ -428,24 +456,217 @@ impl Agent {
         &mut self,
         update: wire::SessionUpdate,
         replay: bool,
-        stream: &mut LiveStream,
+        in_prompt: bool,
+        stream: Option<&mut LiveStream>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
         use ChunkKind::{Text, Thinking};
         use wire::{ChunkContent, SessionUpdate, TextBlock};
 
+        let live = stream.filter(|_| in_prompt);
         if replay {
+            if live.is_none() {
+                self.log_update(&update, replay, events).await;
+            }
             return;
         }
-        match update {
-            SessionUpdate::AgentMessageChunk {
-                content: ChunkContent::Text(TextBlock::Text { text }),
-            } => self.push_chunk(stream, Text, text, events).await,
-            SessionUpdate::AgentThoughtChunk {
-                content: ChunkContent::Text(TextBlock::Text { text }),
-            } => self.push_chunk(stream, Thinking, text, events).await,
-            other => self.log_update(&other, replay, events).await,
+        match (update, live) {
+            (
+                SessionUpdate::AgentMessageChunk {
+                    content: ChunkContent::Text(TextBlock::Text { text }),
+                },
+                Some(stream),
+            ) => self.push_chunk(stream, Text, text, events).await,
+            (
+                SessionUpdate::AgentThoughtChunk {
+                    content: ChunkContent::Text(TextBlock::Text { text }),
+                },
+                Some(stream),
+            ) => self.push_chunk(stream, Thinking, text, events).await,
+            (ref update @ SessionUpdate::ToolCall(ref info), Some(stream))
+            | (ref update @ SessionUpdate::ToolCallUpdate(ref info), Some(stream)) => {
+                if !self.handle_card(info, stream, events).await {
+                    self.log_update(update, replay, events).await;
+                }
+            }
+            (SessionUpdate::Plan { entries }, _) => self.apply_plan(entries, events).await,
+            (SessionUpdate::UsageUpdate { used, size, .. }, _) => {
+                self.apply_usage(used, size, events).await;
+            }
+            (ref update @ SessionUpdate::SessionInfoUpdate { ref title, .. }, _) => {
+                if !self.apply_session_info(title.as_deref(), events).await {
+                    self.log_update(update, replay, events).await;
+                }
+            }
+            (other, _) => self.log_update(&other, replay, events).await,
         }
+    }
+
+    fn checked_card(&self, info: &wire::ToolCallUpdate) -> ToolDisplay {
+        let action = match info.kind.as_deref() {
+            Some("read") => ToolAction::Read,
+            Some("edit" | "delete" | "move") => ToolAction::Edit,
+            Some("search") => ToolAction::Search,
+            Some("fetch") => ToolAction::Fetch,
+            _ => ToolAction::Run,
+        };
+        let mut display = ToolDisplay {
+            action,
+            verbs: None,
+            target: String::new(),
+            output: OutputKind::None,
+            view: None,
+            title: info.title.clone().filter(|t| !t.is_empty()),
+            purpose: ToolPurpose::Run,
+        };
+        if !self.rejection_display_is_safe(&display) {
+            display.title = None;
+        }
+        display
+    }
+
+    async fn handle_card(
+        &mut self,
+        info: &wire::ToolCallUpdate,
+        stream: &mut LiveStream,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> bool {
+        match stream.cards.get(&info.tool_call_id) {
+            Some(card) if card.finished => return false,
+            Some(_) => {}
+            None => {
+                self.close_block(stream, events).await;
+                let block = stream.next_index;
+                stream.next_index += 1;
+                let turn = self.track().index;
+                let step = self.track().step;
+                let call_id = format!("acp-{turn}-{}", stream.cards.len() + 1);
+                let display = self.checked_card(info);
+                let opened = Instant::now();
+                self.emit(
+                    events,
+                    AgentEvent::ToolCallRequested {
+                        step,
+                        block,
+                        call_id: call_id.clone(),
+                        tool: ACP_STEP_TOOL.to_owned(),
+                        input: Value::Null,
+                        display,
+                        refused: false,
+                    },
+                )
+                .await;
+                self.emit(
+                    events,
+                    AgentEvent::ToolCallStarted {
+                        call_id: call_id.clone(),
+                        cwd: String::new(),
+                        movable: false,
+                        file: None,
+                    },
+                )
+                .await;
+                stream.cards.insert(
+                    info.tool_call_id.clone(),
+                    Card {
+                        call_id,
+                        opened,
+                        finished: false,
+                    },
+                );
+            }
+        }
+        if let Some(outcome) = card_outcome(info.status.as_deref())
+            && let Some(card) = stream.cards.get_mut(&info.tool_call_id)
+        {
+            card.finished = true;
+            self.finish_card(card.call_id.clone(), outcome, card.opened, events)
+                .await;
+        }
+        true
+    }
+
+    async fn finish_card(
+        &mut self,
+        call_id: String,
+        outcome: ToolOutcome,
+        opened: Instant,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        self.emit(
+            events,
+            AgentEvent::ToolCallFinished {
+                call_id,
+                outcome,
+                output: output_view(&Captured::default()),
+                facts: Vec::new(),
+                state: None,
+                duration_ms: millis(opened.elapsed()),
+                result: None,
+                process: None,
+                attachments: Vec::new(),
+                notes: Vec::new(),
+                typed: None,
+            },
+        )
+        .await;
+    }
+
+    async fn settle_cards(&mut self, stream: &mut LiveStream, events: &mpsc::Sender<AgentEvent>) {
+        for card in stream.cards.values_mut() {
+            if !card.finished {
+                card.finished = true;
+                let call_id = card.call_id.clone();
+                self.finish_card(call_id, ToolOutcome::Cancelled, card.opened, events)
+                    .await;
+            }
+        }
+    }
+
+    async fn apply_plan(
+        &mut self,
+        entries: Vec<wire::PlanEntry>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let items: Vec<TodoItem> = entries
+            .into_iter()
+            .map(|entry| TodoItem {
+                text: entry.content,
+                status: match entry.status.as_str() {
+                    "in_progress" => TodoStatus::InProgress,
+                    "completed" => TodoStatus::Completed,
+                    _ => TodoStatus::Pending,
+                },
+                section: None,
+            })
+            .collect();
+        self.todos_provenance = todo_provenance(&items, None);
+        self.todos = items;
+        self.emit_todos_updated(events, None).await;
+    }
+
+    async fn apply_usage(&mut self, used: u64, size: u64, events: &mpsc::Sender<AgentEvent>) {
+        self.fill.external = Some((used, size));
+        let changed = self.context_changed();
+        emit(events, changed).await;
+    }
+
+    async fn apply_session_info(
+        &mut self,
+        title: Option<&str>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> bool {
+        let Some(name) = title
+            .filter(|raw| self.display_text_is_safe(raw))
+            .and_then(naming::cleaned)
+            .filter(|name| self.display_text_is_safe(name))
+        else {
+            return false;
+        };
+        if self.naming.last_name.as_deref() != Some(name.as_str()) {
+            self.name_session(name, events).await;
+        }
+        true
     }
 
     async fn push_chunk(

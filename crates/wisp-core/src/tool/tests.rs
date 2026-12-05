@@ -1659,6 +1659,14 @@ fn the_kernel_names_no_bundled_tool_outside_its_allow_list() {
             "plugin/host/manage.rs",
             "pub(crate) const SEARCH_PLUGIN: &str = \"search\";".to_owned(),
         ),
+        (
+            "agent/external.rs",
+            "Some(\"search\") => ToolAction::Search,".to_owned(),
+        ),
+        (
+            "agent/external.rs",
+            "Some(\"fetch\") => ToolAction::Fetch,".to_owned(),
+        ),
     ];
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();

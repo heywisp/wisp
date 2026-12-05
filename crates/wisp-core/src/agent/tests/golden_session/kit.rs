@@ -1287,8 +1287,7 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
     let forbidden = |event: &AgentEvent| {
         matches!(
             event,
-            AgentEvent::SessionNamed { .. }
-                | AgentEvent::CacheRefreshed { .. }
+            AgentEvent::CacheRefreshed { .. }
                 | AgentEvent::CompactionStarted { .. }
                 | AgentEvent::Compacted { .. }
                 | AgentEvent::RewindPoints { .. }
@@ -1296,6 +1295,8 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
     };
     assert!(!seen.iter().any(forbidden));
     let logged = log_events(&store);
+    let models = pick!(&logged, LogEvent::SessionNamed { model, .. } => model.as_deref());
+    assert!(models.iter().all(Option::is_none));
     let LogEvent::SessionStarted {
         external,
         system_prompt,

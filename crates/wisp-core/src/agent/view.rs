@@ -57,7 +57,8 @@ impl Agent {
         suffix.push(self.context_now());
         let endpoint = self.endpoint_name().to_owned();
         let home = self.secret_check_home();
-        let checklist = checklist.then(|| self.todos.clone());
+        let live_todos = self.external() && !self.todos.is_empty();
+        let checklist = (checklist || live_todos).then(|| self.todos.clone());
         move |records, latest, tail| {
             let (first, start) = tail.map_or_else(
                 || {
@@ -95,7 +96,7 @@ impl Agent {
                         == Some(&PairState::from(*state))
             });
             events.extend(suffix);
-            if let (Some(_), Some(items)) = (tail, checklist) {
+            if let Some(items) = checklist.filter(|_| tail.is_some() || live_todos) {
                 events.push(AgentEvent::TodosUpdated {
                     call_id: None,
                     items,

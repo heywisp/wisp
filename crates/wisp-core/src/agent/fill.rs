@@ -50,6 +50,7 @@ pub(super) struct FillState {
     counts: Counts,
     pub(super) count_off: bool,
     counting: Vec<AbortHandle>,
+    pub(super) external: Option<(u64, u64)>,
 }
 
 impl FillState {
@@ -543,6 +544,18 @@ impl Agent {
     }
 
     pub(super) fn context_figures(&self) -> AgentEvent {
+        if let Some((used, size)) = self.fill.external.filter(|_| self.external()) {
+            return AgentEvent::ContextChanged {
+                used,
+                used_estimated: false,
+                next: used,
+                window: (size > 0).then_some(size),
+                compact_at: None,
+                meter_limit: None,
+                auto_compact: false,
+                epoch: self.epoch_number(),
+            };
+        }
         let figures = self.meter_figures();
         let next = match &self.last {
             Some(_) => self.next_tokens(&[]),
