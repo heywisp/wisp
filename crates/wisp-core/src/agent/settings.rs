@@ -8,7 +8,8 @@ use wisp_protocol::settings::{
     When, Withdrawal, names,
 };
 use wisp_protocol::{
-    AgentEvent, CacheEffect, Effort, EffortMarker, Message, RebuildReason, RequestId, SessionConfig,
+    AgentEvent, CacheEffect, CacheTtl, Effort, EffortMarker, Message, RebuildReason, RequestId,
+    SessionConfig,
 };
 
 use super::choice::Continuation;
@@ -1054,7 +1055,15 @@ impl Agent {
             .map(|(name, value, cache)| (name, value, cache, Some(Layer::Session)))
             .chain(options)
             .filter_map(|(name, value, cache, layer)| {
-                Self::restated_change(name, value, Some(cache), layer, &layers, &current)
+                Self::restated_change(
+                    name,
+                    value,
+                    Some(cache),
+                    self.next_cache_ttl_in_use(),
+                    layer,
+                    &layers,
+                    &current,
+                )
             })
             .unzip();
         let cache = self.pending_cache(&target);
@@ -1078,6 +1087,7 @@ impl Agent {
         name: &str,
         value: SettingValue,
         cache: Option<CacheEffect>,
+        next_cache_ttl: CacheTtl,
         layer: Option<Layer>,
         layers: &Layers<'_>,
         current: &Current,
@@ -1095,6 +1105,7 @@ impl Agent {
             layer: layer.wire(),
             when: When::NextTurn,
             cache,
+            next_cache_ttl: (name == names::CACHE_TTL).then_some(next_cache_ttl),
             consequence: None,
             saved: None,
             overridden: None,
@@ -1124,6 +1135,7 @@ impl Agent {
                     name,
                     value.clone(),
                     Some(CacheEffect::Kept),
+                    self.next_cache_ttl_in_use(),
                     Some(Layer::Flag),
                     &layers,
                     &current,

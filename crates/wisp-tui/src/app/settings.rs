@@ -1143,6 +1143,10 @@ impl Tracker {
         if change.target.spec().name != names::CACHE_TTL {
             return;
         }
+        if let Some(next) = change.next_cache_ttl {
+            self.pending_ttl = Some(next).filter(|t| *t != self.ttl);
+            return;
+        }
         let shadowed = change
             .overridden
             .as_ref()

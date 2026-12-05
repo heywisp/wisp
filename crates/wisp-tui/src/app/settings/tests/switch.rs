@@ -63,6 +63,7 @@ fn to_sonnet(quote: Consequence) -> AgentEvent {
             cache: Some(CacheEffect::Rebuilt {
                 reason: RebuildReason::ModelSwitch,
             }),
+            next_cache_ttl: None,
             consequence: Some(quote),
             ..change(
                 named("model"),
@@ -487,6 +488,7 @@ fn a_switch_to_a_model_nothing_names_shows_its_warning_first_and_its_full_name()
         },
         changes: vec![AppliedChange {
             warnings: vec![warning.to_owned()],
+            next_cache_ttl: None,
             ..change(
                 named("model"),
                 Some(SettingValue::Text("claude-zzz-9-9".to_owned())),
@@ -518,6 +520,7 @@ fn an_effort_only_change_shows_its_warning_even_when_deferred() {
             effort: Effort::High,
             changes: vec![AppliedChange {
                 warnings: vec![warning.into()],
+                next_cache_ttl: None,
                 ..change(
                     named("effort"),
                     Some(SettingValue::Text("high".into())),

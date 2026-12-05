@@ -133,6 +133,7 @@ fn applied(name: &str, value: Option<SettingValue>) -> AppliedChange {
             line: Some(3),
             notes: vec![],
         }),
+        next_cache_ttl: None,
         ..change(named(name), value, Layer::Session, When::Now)
     }
 }

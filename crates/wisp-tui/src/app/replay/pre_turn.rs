@@ -144,6 +144,7 @@ impl Settings {
                     layer: Layer::Session,
                     when: When::NextTurn,
                     cache: Some(CacheEffect::Kept),
+                    next_cache_ttl: None,
                     consequence: None,
                     saved: None,
                     overridden: None,

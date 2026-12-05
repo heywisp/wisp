@@ -1244,6 +1244,7 @@ fn settings_answers_match_their_fixtures() {
             cache: Some(CacheEffect::Rebuilt {
                 reason: RebuildReason::ModelSwitch,
             }),
+            next_cache_ttl: None,
             consequence: None,
             saved: Some(Saved {
                 path_display: "~/.config/wisp/config.toml".into(),

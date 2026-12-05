@@ -131,7 +131,8 @@ async fn request_options_and_the_cache_lifetime_apply_from_the_next_turn() {
     )
     .await;
     let (cache, changes) = answered(&events, 1);
-    assert_eq!(cache, rebuilt(RebuildReason::CacheTtlChange));
+    assert_eq!(cache, rebuilt(RebuildReason::RequestOptionChange));
+    assert_eq!(changes[0].next_cache_ttl, Some(CacheTtl::FiveMinutes));
     let effects: Vec<(When, Option<CacheEffect>)> = changes
         .iter()
         .map(|c| (c.when.clone(), c.cache.clone()))
@@ -139,7 +140,7 @@ async fn request_options_and_the_cache_lifetime_apply_from_the_next_turn() {
     assert_eq!(
         effects,
         [
-            (When::NextTurn, Some(rebuilt(RebuildReason::CacheTtlChange))),
+            (When::NextTurn, Some(CacheEffect::Kept)),
             (
                 When::NextTurn,
                 Some(rebuilt(RebuildReason::RequestOptionChange))
@@ -1243,7 +1244,7 @@ async fn the_log_records_each_change_and_the_request_settings_of_each_turn() {
         changes,
         [
             json!({
-                "cache": {"type": "rebuilt", "reason": "cache_ttl_change"},
+                "cache": {"type": "kept"},
                 "changes": [{"target": {"name": "cache_ttl"}, "value": {"kind": "text", "text": "5m"}, "layer": "session", "when": "next_turn"}],
             }),
             json!({

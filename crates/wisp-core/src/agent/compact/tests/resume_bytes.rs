@@ -1,7 +1,7 @@
 use wisp_protocol::log::{FeatureState, LEAD_SENT, LogRecord, LoggedBlock, StoredSource, TurnLead};
 use wisp_protocol::settings::{
-    Applies, CACHE_KEPT, Kind, Layer, Percent, Place, SettingSpec, SettingTarget, SettingsSnapshot,
-    site_path,
+    AppliedChange, Applies, CACHE_KEPT, Kind, Layer, Percent, Place, SettingSpec, SettingTarget,
+    SettingsSnapshot, site_path,
 };
 use wisp_protocol::{BlobRef, CacheTtl, Effort, ImageData, MessageTime};
 
@@ -425,7 +425,10 @@ fn with_saving(agent: Agent) -> Agent {
     agent.with_settings_host(host)
 }
 
-async fn save_paths(live: &mut Live, edits: Vec<(&str, Option<SettingValue>)>) {
+async fn save_paths(
+    live: &mut Live,
+    edits: Vec<(&str, Option<SettingValue>)>,
+) -> Vec<AppliedChange> {
     let count = edits.len();
     live.send(ClientCommand::ChangeSettings {
         request: RequestId(9),
@@ -462,6 +465,7 @@ async fn save_paths(live: &mut Live, edits: Vec<(&str, Option<SettingValue>)>) {
             .iter()
             .all(|c| matches!(c.target, SettingTarget::Path(_)))
     );
+    changes
 }
 
 #[tokio::test]
@@ -1863,7 +1867,7 @@ async fn each_next_turn_flag_given_on_resume_is_named_in_order() {
     let agent = flagged_agent(&store, &records, flags);
     let notice = agent.resume_notice_text().unwrap();
     let named = format!(
-        "From your next message: cache TTL 5m (may rebuild the cache), \
+        "From your next message: cache TTL 5m ({CACHE_KEPT}), \
         cache debugging on (may rebuild the cache), refusal fallback off ({CACHE_KEPT}), \
         time stamps utc ({CACHE_KEPT}), context note off ({CACHE_KEPT})."
     );
@@ -1887,6 +1891,9 @@ async fn saved_path_time_survives_an_ordinary_turn_and_resume() {
     let mut live = Live::start(agent);
     let value = SettingValue::Text("utc".into());
     save_paths(&mut live, vec![("time", Some(value.clone()))]).await;
+    let ttl = SettingValue::Text("5m".into());
+    let changes = save_paths(&mut live, vec![("cache_ttl", Some(ttl.clone()))]).await;
+    assert_eq!(changes[0].next_cache_ttl, Some(CacheTtl::FiveMinutes));
     assert!(completed(&live.turn("u1", "first").await));
     let (agent, _) = live.close().await;
     let live_time = (agent.session.message_time, agent.next_message_time());
@@ -1894,16 +1901,18 @@ async fn saved_path_time_survives_an_ordinary_turn_and_resume() {
     assert!(last_stamp_is_utc(provider.body(0)));
 
     let records = records(&store);
-    let target = SettingTarget::Path(site_path("time").unwrap());
-    assert!(records.iter().any(|r| matches!(
-        &r.event,
-        LogEvent::SettingsChanged { changes, .. } if matches!(changes.as_slice(), [path, restated]
-            if path.layer == Layer::Config && path.target.known() == Some(&target)
-                && path.value.as_ref() == Some(&value)
-                && restated.layer == Layer::Config && restated.value == path.value
-                && matches!(restated.target.known(), Some(SettingTarget::Name(name))
-                    if name.as_str() == "time"))
-    )));
+    for (key, saved) in [("time", &value), ("cache_ttl", &ttl)] {
+        let target = SettingTarget::Path(site_path(key).unwrap());
+        assert!(records.iter().any(|r| matches!(
+            &r.event,
+            LogEvent::SettingsChanged { changes, .. } if matches!(changes.as_slice(), [path, restated]
+                if path.layer == Layer::Config && path.target.known() == Some(&target)
+                    && path.value.as_ref() == Some(saved)
+                    && restated.layer == Layer::Config && restated.value == path.value
+                    && matches!(restated.target.known(), Some(SettingTarget::Name(name))
+                        if name.as_str() == key))
+        )), "no restated entry for {key}");
+    }
     let folded = LoggedSession::read(&records).unwrap();
     let folded_time = (folded.current.message_time, folded.later.time);
     let agent = resumed_with(

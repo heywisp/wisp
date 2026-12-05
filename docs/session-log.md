@@ -1137,12 +1137,12 @@ post-cut events or change the stored conversation.
   before the colon and says the earlier reasoning is dropped. Otherwise the
   flags are listed after the notice, each with what it does to the cache when
   the cache is still warm: "From your next message: effort low (cache kept),
-  cache TTL 5m (may rebuild the cache)." (`--cache-ttl` and `--debug-cache`
+  cache TTL 1h (may rebuild the cache)." (`--cache-ttl` and `--debug-cache`
   "may rebuild the cache"; `--no-fallback`, `--time` and `--context-note`
   keep it, and so does a `--cache-ttl` that leaves the next request at the TTL
-  it would have without the flag, as under a `keep_warm` hold, or at the last
-  accepted request's TTL; a flag that keeps the cache sets no `resume` miss
-  expectation). The list carries no class after "The cache has likely expired"
+  it would have without the flag, as under a `keep_warm` hold, or at a TTL no
+  longer than the last accepted request's; a flag that keeps the cache sets no
+  `resume` miss expectation). The list carries no class after "The cache has likely expired"
   or "The cache lifetime changed", the latter when a live entry can't be read
   at the next request's longer TTL. A `--cache-ttl 5m` flag shown while
   `keep_warm` holds this chat at 1h adds `(1h while keep-warm is on)` whether

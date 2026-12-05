@@ -1137,6 +1137,7 @@ pub(super) fn applied(target: SettingTarget, value: SettingValue) -> AgentEvent 
                 line: Some(3),
                 notes: vec![],
             }),
+            next_cache_ttl: None,
             ..change(target, Some(value), Layer::Config, When::Now)
         }],
         ..Changed::default()

@@ -1062,6 +1062,8 @@ impl Agent {
                 layer: choice.layer().wire(),
                 when,
                 cache,
+                next_cache_ttl: (choice.spec.name == names::CACHE_TTL)
+                    .then(|| self.next_cache_ttl_in_use()),
                 consequence: moved,
                 warnings: if choice.spec.settles_on_save() {
                     self.background_point_note(&choice.place)
@@ -1136,6 +1138,7 @@ impl Agent {
                     path.spec().name,
                     value,
                     change.cache.clone(),
+                    self.next_cache_ttl_in_use(),
                     None,
                     &self.layers(),
                     &self.current_at(&Place::Global),

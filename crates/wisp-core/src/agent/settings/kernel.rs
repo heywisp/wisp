@@ -178,6 +178,10 @@ impl Agent {
         crate::context::ttl_span(ttl) > crate::context::ttl_span(previous)
     }
 
+    pub(in crate::agent) fn ttl_change_rebuilds(&self, next: CacheTtl, without: CacheTtl) -> bool {
+        next != without && self.cache_ttl_lengthens(next)
+    }
+
     pub(in crate::agent) fn begin_kernel_turn(&mut self) {
         self.pin_strategy();
         let later = std::mem::take(&mut self.settings.kernel.later);
@@ -259,6 +263,8 @@ impl Agent {
     }
 
     pub(super) fn pending_option_values(&self) -> Vec<(&'static str, SettingValue, CacheEffect)> {
+        let ttl_rebuilds =
+            self.ttl_change_rebuilds(self.next_cache_ttl_in_use(), self.cache_ttl_in_use());
         self.settings
             .kernel
             .later
@@ -269,7 +275,7 @@ impl Agent {
             .into_iter()
             .map(|(name, value)| {
                 let effect = match name {
-                    names::CACHE_TTL if self.next_cache_ttl_moves().is_none() => CacheEffect::Kept,
+                    names::CACHE_TTL if !ttl_rebuilds => CacheEffect::Kept,
                     _ => LaterOptions::reason(name)
                         .map_or(CacheEffect::Kept, |reason| CacheEffect::Rebuilt { reason }),
                 };
