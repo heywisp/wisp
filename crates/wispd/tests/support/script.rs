@@ -20,13 +20,16 @@ use std::path::PathBuf;
 
 pub(crate) use raw::{Raw, WAIT};
 use scratch::ScratchDir;
-use tokio::io::BufReader;
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use wisp_client::link::{self as client, Link, LinkEnd};
 use wisp_protocol::link::{self, CONTRACT, ToClient, ToHost};
-use wisp_protocol::{AgentEvent, ClientCommand, InputId, Opening, RequestId, SessionView};
+use wisp_protocol::{
+    AgentEvent, ClientCommand, DeliveryMode, InputId, Opening, RejectKind, RequestId, SessionView,
+    jsonl,
+};
 use wispd::{Host, Session};
 
 pub(crate) struct Script {
@@ -145,12 +148,7 @@ impl Script {
 
     pub(crate) async fn hello(&self) -> Raw {
         let mut raw = Raw::connect(&self.path).await;
-        raw.send(&ToHost::Hello {
-            contract: CONTRACT,
-            build: 7,
-        })
-        .await;
-        assert!(matches!(raw.next::<ToClient>().await, ToClient::Welcome(_)));
+        hello(&mut raw).await;
         raw
     }
 
@@ -270,6 +268,15 @@ async fn forward(
     }
 }
 
+pub(crate) async fn hello<S: AsyncRead + AsyncWrite + Unpin>(raw: &mut Raw<S>) {
+    raw.send(&ToHost::Hello {
+        contract: CONTRACT,
+        build: 7,
+    })
+    .await;
+    assert!(matches!(raw.next::<ToClient>().await, ToClient::Welcome(_)));
+}
+
 impl Drop for Script {
     fn drop(&mut self) {
         self.host.abort();
@@ -283,6 +290,36 @@ pub(crate) fn text(value: &str) -> AgentEvent {
     AgentEvent::TextDelta {
         index: 0,
         text: value.into(),
+    }
+}
+pub(crate) fn accepted(id: &str, text: &str) -> AgentEvent {
+    AgentEvent::InputAccepted {
+        opening: false,
+        id: InputId(id.into()),
+        mode: DeliveryMode::Queue,
+        text: text.into(),
+        images: vec![],
+        replaces: None,
+        held: false,
+        front: false,
+        from: None,
+        checklist_spans: Vec::new(),
+    }
+}
+pub(crate) fn receipt(id: &str, refused: Option<RejectKind>) -> String {
+    jsonl::line(&ToClient::Receipt {
+        id: InputId(id.into()),
+        refused,
+    })
+    .unwrap()
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn duplicate(id: &str) -> AgentEvent {
+    AgentEvent::Rejected {
+        reason: "already known".into(),
+        id: Some(InputId(id.into())),
+        kind: Some(RejectKind::Duplicate),
+        request: None,
     }
 }
 pub(crate) async fn event(link: &mut Link) -> AgentEvent {
