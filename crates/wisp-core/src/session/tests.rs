@@ -3595,6 +3595,7 @@ fn one_of_every_event() -> Vec<LogEvent> {
             count: 1,
             types: vec![wisp_protocol::log::JsonType::String],
             replay: false,
+            method: None,
         }),
         LogEvent::AcpSession {
             session_id: "sess_1".into(),

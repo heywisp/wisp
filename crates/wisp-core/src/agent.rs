@@ -68,6 +68,7 @@ mod compact;
 mod endpoint;
 mod epoch;
 mod evict;
+mod external;
 mod fill;
 mod forms;
 mod hooks;
@@ -1117,6 +1118,7 @@ pub struct Agent {
     keep_warm: keep_warm::KeepWarm,
     idle_wake: Box<idle_wake::IdleWake>,
     naming: Box<naming::Naming>,
+    acp: Option<external::Acp>,
 }
 
 impl Agent {
@@ -1282,6 +1284,7 @@ impl Agent {
             keep_warm: keep_warm::KeepWarm::default(),
             idle_wake: Box::default(),
             naming: Box::default(),
+            acp: None,
         }
         .with_start_flags()
         .with_test_turn_lines()
@@ -3130,6 +3133,8 @@ impl Agent {
             self.cancelled()
         } else if let Some(early) = early {
             self.end_early(early)
+        } else if self.external() {
+            self.run_external(pending, fresh, commands, events).await
         } else {
             self.run_steps(pending, fresh, commands, events).await
         };
@@ -3445,6 +3450,7 @@ impl Agent {
         self.close_mailbox(events).await;
         self.close_inbox(events).await;
         self.shutdown_processes(events).await;
+        self.close_acp(events).await;
         self.discard_background(DiscardReason::SessionEnded, None, events)
             .await;
         self.end_log(events).await;

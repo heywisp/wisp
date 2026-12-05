@@ -785,7 +785,8 @@ impl Agent {
             held,
             from: None,
             arrival: sent.arrival,
-            note: (self.track.is_some() && !held).then(|| STEER_NOTE.to_owned()),
+            note: (self.track.is_some() && !held && !self.external())
+                .then(|| STEER_NOTE.to_owned()),
             checklist_spans: Vec::new(),
             revision_unlogged: false,
         }
@@ -817,7 +818,7 @@ impl Agent {
             return None;
         }
         let removal_waits = self.removal_waits();
-        if removal_waits {
+        if removal_waits || self.external() {
             sent.mode = DeliveryMode::Queue;
         }
         let next = self.next_endpoint();

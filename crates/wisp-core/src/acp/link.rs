@@ -203,20 +203,33 @@ impl Control {
         Ok(())
     }
 
+    pub fn queue_permission(&self, id: &Value, option_id: Option<&str>) -> Result<(), AcpError> {
+        self.enqueue_permission(id, option_id).map(|_| ())
+    }
+
+    fn enqueue_permission(
+        &self,
+        id: &Value,
+        option_id: Option<&str>,
+    ) -> Result<Option<oneshot::Receiver<Result<(), AcpError>>>, AcpError> {
+        let mut locked = lock(&self.asks);
+        let Some(allowed) = locked.take_open(id) else {
+            return Ok(None);
+        };
+        self.peer
+            .enqueue_replies(vec![(id.clone(), permission_reply(option_id, &allowed))])
+            .map(Some)
+    }
+
     pub async fn answer_permission(
         &self,
         id: &Value,
         option_id: Option<&str>,
     ) -> Result<(), AcpError> {
-        let rx = {
-            let mut locked = lock(&self.asks);
-            let Some(allowed) = locked.take_open(id) else {
-                return Ok(());
-            };
-            self.peer
-                .enqueue_replies(vec![(id.clone(), permission_reply(option_id, &allowed))])?
-        };
-        self.peer.wait_replies(rx).await
+        match self.enqueue_permission(id, option_id)? {
+            Some(rx) => self.peer.wait_replies(rx).await,
+            None => Ok(()),
+        }
     }
 
     pub async fn close(&self) {
@@ -350,9 +363,9 @@ impl Link {
     pub async fn start(
         launch: Launch,
         env: impl FnMut(&str) -> Option<OsString>,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<Event>), AcpError> {
+        events_tx: mpsc::UnboundedSender<Event>,
+    ) -> Result<Self, AcpError> {
         let asks = Arc::new(Mutex::new(AskState::default()));
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
         let start_deadline = Instant::now() + launch.start_limit;
         let (peer, reader) = peer::spawn(&launch, env, events_tx, Arc::clone(&asks))?;
         let mut link = Self {
@@ -388,7 +401,7 @@ impl Link {
         match init {
             Ok(response) => {
                 link.capabilities = response.agent_capabilities;
-                Ok((link, events_rx))
+                Ok(link)
             }
             Err(error) => {
                 link.stop().await;
@@ -540,7 +553,7 @@ pub(super) async fn dispatch_incoming(
 ) {
     let (request, known_method) = match (item.method.as_str(), item.id) {
         ("session/update", None) => {
-            for event in update_of(&item.params, item.replay) {
+            for event in update_events(&item.params, item.replay, item.in_prompt) {
                 let _ = events_tx.send(event);
             }
             return;
@@ -612,6 +625,10 @@ pub(super) async fn dispatch_incoming(
 
 #[must_use]
 pub fn update_of(params: &Value, replay: bool) -> Vec<Event> {
+    update_events(params, replay, false)
+}
+
+fn update_events(params: &Value, replay: bool, in_prompt: bool) -> Vec<Event> {
     let Ok((notification, mut typed)) = project_known::<wire::SessionNotification>(params.clone())
     else {
         let raw = params
@@ -652,7 +669,11 @@ pub fn update_of(params: &Value, replay: bool) -> Vec<Event> {
                 raw,
             }
         }
-        update => Event::Update { update, replay },
+        update => Event::Update {
+            update,
+            replay,
+            in_prompt,
+        },
     };
     let mut events = vec![event];
     events.extend(unknown_field(false, replay, extra_fields(params, &typed)));

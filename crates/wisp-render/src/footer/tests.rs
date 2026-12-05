@@ -128,6 +128,15 @@ fn reused_is_relative_to_the_previous_prompt() {
     });
     let line = footer(&unknown, &first, CacheTtl::OneHour, &UNICODE);
     assert_eq!(line, "✓ end_turn · 2.1s (first token 0.8s) · m");
+    let mixed = outcome(End {
+        ending: Ending::CompletedUnknownUsage,
+        model: "m".into(),
+        cost: Some(cost(0.014, 0.628, false)),
+        ..End::default()
+    });
+    assert_eq!(mixed.cost(), None);
+    let line = footer(&mixed, &first, CacheTtl::OneHour, &UNICODE);
+    assert_eq!(line, "✓ end_turn · 2.1s (first token 0.8s) · m");
     let zero = outcome(End {
         model: "m".into(),
         ..End::default()

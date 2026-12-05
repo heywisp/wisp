@@ -27,6 +27,7 @@ pub(super) struct Incoming {
     pub(super) method: String,
     pub(super) params: Value,
     pub(super) replay: bool,
+    pub(super) in_prompt: bool,
 }
 
 struct Pending {
@@ -207,10 +208,11 @@ async fn handle_frame(peer: &Peer, frame: Value) -> Result<(), ()> {
         }),
     );
     if let Some(method_value) = object.get("method") {
-        let replay = lock(&peer.inner.state)
-            .pending
-            .values()
-            .any(|p| p.method == "session/load");
+        let (replay, in_prompt) = {
+            let locked = lock(&peer.inner.state);
+            let has = |m| locked.pending.values().any(|p| p.method == m);
+            (has("session/load"), has("session/prompt"))
+        };
         let valid_id = match object.get("id") {
             None | Some(Value::Null) => Ok(None),
             Some(id) if id.is_string() || id.is_number() => Ok(Some(id.clone())),
@@ -225,6 +227,7 @@ async fn handle_frame(peer: &Peer, frame: Value) -> Result<(), ()> {
             method: method.to_owned(),
             params: object.get("params").cloned().unwrap_or(Value::Null),
             replay,
+            in_prompt,
         };
         link::dispatch_incoming(peer, &peer.inner.asks, &peer.inner.events_tx, item).await;
         return Ok(());

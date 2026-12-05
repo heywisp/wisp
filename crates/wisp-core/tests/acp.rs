@@ -24,6 +24,10 @@ use wisp_core::acp::{
     extra_fields, process_env, unknown_record, update_of,
 };
 use wisp_protocol::ExitStatus;
+use wisp_protocol::log::JsonType;
+
+#[path = "support/acp_unknowns.rs"]
+mod acp_unknowns;
 
 const BIN: &str = env!("CARGO_BIN_EXE_acp-test-agent");
 
@@ -65,7 +69,8 @@ fn minimal_env(name: &str) -> Option<OsString> {
 
 async fn start_agent(name: &str) -> (TempDir, Link, mpsc::UnboundedReceiver<Event>) {
     let (dir, launch) = scenario(name);
-    let (link, events) = Link::start(launch, minimal_env).await.unwrap();
+    let (tx, events) = mpsc::unbounded_channel();
+    let link = Link::start(launch, minimal_env, tx).await.unwrap();
     (dir, link, events)
 }
 
@@ -322,10 +327,15 @@ fn option_pairs(req: &wire::PermissionRequest) -> Vec<(&str, &str)> {
 async fn handshake_argv_cwd_and_env_allow_list() {
     let (dir, launch) = scenario("env-markers");
     let mut asked = Vec::new();
-    let (link, mut events) = Link::start(launch, |name| {
-        asked.push(name.to_owned());
-        Some(OsString::from(format!("marker-{name}")))
-    })
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let link = Link::start(
+        launch,
+        |name| {
+            asked.push(name.to_owned());
+            Some(OsString::from(format!("marker-{name}")))
+        },
+        tx,
+    )
     .await
     .unwrap();
     assert_eq!(asked, APPROVED_ENV);
@@ -387,7 +397,8 @@ async fn handshake_argv_cwd_and_env_allow_list() {
 #[tokio::test]
 async fn unsupported_version_is_refused_and_stops_process() {
     let (dir, launch) = scenario("version-2");
-    let err = Link::start(launch, minimal_env).await.err().unwrap();
+    let (tx, _events) = mpsc::unbounded_channel();
+    let err = Link::start(launch, minimal_env, tx).await.err().unwrap();
     assert_eq!(err, AcpError::UnsupportedVersion(2));
     assert_eq!(
         err.to_string(),
@@ -417,6 +428,7 @@ async fn prompt_frames_arrive_in_order_with_stop_reason() {
             Event::Update {
                 update,
                 replay: false,
+                in_prompt: true,
             } => Some(serde_json::to_value(update).unwrap()["sessionUpdate"].clone()),
             _ => None,
         })
@@ -441,6 +453,7 @@ async fn prompt_frames_arrive_in_order_with_stop_reason() {
                 content: ChunkContent::Text(TextBlock::Text { text }),
             },
             replay: false,
+            in_prompt: true,
         } if text == "thinking"
     ));
     assert_eq!(
@@ -475,33 +488,13 @@ async fn unknown_kind_nested_field_and_method_are_reported_and_refused() {
             .count(),
         2
     );
-    assert_eq!(
-        unknown_records(&seen),
-        [
-            unk(
-                "unknown_field",
-                false,
-                5,
-                &["bool", "array", "object"],
-                false,
-            ),
-            unk("unknown_field", false, 1, &["number"], false),
-            unk("unknown_field", false, 1, &["string"], false),
-            unk("unknown_update", false, 4, &["string", "array"], false),
-            unk("unknown_field", false, 2, &["null", "object"], false),
-            unk("unknown_content", false, 3, &["string"], false),
-            unk("unknown_field", false, 1, &["string"], false),
-            unk("unknown_content", false, 2, &["string"], false),
-            unk("unknown_field", false, 1, &["array"], false),
-            (
-                Some("fs/read_text_file"),
-                rec("unknown_method", true, 1, &["string"], false),
-            ),
-            unk("unknown_method", true, 2, &["number", "array"], false),
-            unk("unknown_field", false, 1, &["number"], false),
-            unk("unknown_field", false, 1, &["bool"], false),
-        ]
-    );
+    let set_opt = acp_unknowns::record(UnknownKind::UnknownField, 1, &[JsonType::String]);
+    let expected: Vec<(Option<&'static str>, Value)> =
+        acp_unknowns::unknown_and_method(Some(set_opt), None)
+            .into_iter()
+            .map(|(method, record)| (method, serde_json::to_value(record).unwrap()))
+            .collect();
+    assert_eq!(unknown_records(&seen), expected);
     link.close().await;
     let replies: Vec<Value> = received(&dir)
         .into_iter()
@@ -648,7 +641,8 @@ async fn cancel_answers_open_asks_cancelled_and_gets_cancelled_stop_reason() {
 async fn silent_init_is_bounded_and_stops_process() {
     let (dir, mut launch) = scenario("silent-init");
     launch.start_limit = START_LIMIT;
-    let mut start = Box::pin(Link::start(launch, minimal_env));
+    let (tx, _events) = mpsc::unbounded_channel();
+    let mut start = Box::pin(Link::start(launch, minimal_env, tx));
     wait_init(&dir, START_LIMIT, &mut start).await;
     let pid = read_pid(&dir).unwrap();
     assert!(alive(pid));
@@ -663,7 +657,8 @@ async fn silent_init_is_bounded_and_stops_process() {
 async fn silent_open_is_bounded_and_stops_process() {
     let (dir, mut launch) = scenario("silent-open");
     launch.start_limit = START_LIMIT;
-    let (link, _events) = Link::start(launch, minimal_env).await.unwrap();
+    let (tx, _events) = mpsc::unbounded_channel();
+    let link = Link::start(launch, minimal_env, tx).await.unwrap();
     let pid = read_pid(&dir).unwrap();
     assert!(alive(pid));
     let mut open = Box::pin(link.open(None));
@@ -678,7 +673,8 @@ async fn slow_init_and_open_share_one_start_deadline() {
     let (dir, mut launch) = scenario("silent-open");
     launch.start_limit = START_LIMIT;
     let before = tokio::time::Instant::now();
-    let (link, _events) = Link::start(launch, minimal_env).await.unwrap();
+    let (tx, _events) = mpsc::unbounded_channel();
+    let link = Link::start(launch, minimal_env, tx).await.unwrap();
     let pid = read_pid(&dir).unwrap();
     assert!(alive(pid));
     tokio::time::pause();
@@ -696,7 +692,8 @@ async fn silence_and_blocked_teardown_are_bounded_and_stop_process() {
     let drop_start = async {
         let (dir, mut launch) = scenario("silent-init");
         launch.start_limit = START_LIMIT;
-        let mut start = Box::pin(Link::start(launch, minimal_env));
+        let (tx, _events) = mpsc::unbounded_channel();
+        let mut start = Box::pin(Link::start(launch, minimal_env, tx));
         wait_init(&dir, START_LIMIT, &mut start).await;
         let pid = read_pid(&dir).unwrap();
         assert!(alive(pid));
@@ -706,7 +703,8 @@ async fn silence_and_blocked_teardown_are_bounded_and_stop_process() {
     let blocked = |graceful: bool| async move {
         let (dir, mut launch) = scenario("stall-stdin");
         launch.close_limit = Duration::from_millis(250);
-        let (mut link, _events) = Link::start(launch, minimal_env).await.unwrap();
+        let (tx, _events) = mpsc::unbounded_channel();
+        let mut link = Link::start(launch, minimal_env, tx).await.unwrap();
         link.open(None).await.unwrap();
         let pid = read_pid(&dir).unwrap();
         assert!(alive(pid));
@@ -811,6 +809,7 @@ async fn reopen_flags_load_replays_skips_resume_replays_and_falls_back() {
         Event::Update {
             update: SessionUpdate::UserMessageChunk { .. },
             replay: true,
+            in_prompt: false,
         }
     ));
     assert!(no_permissions(&replayed));
@@ -828,7 +827,11 @@ async fn reopen_flags_load_replays_skips_resume_replays_and_falls_back() {
     );
     assert!(matches!(
         events.try_recv().unwrap(),
-        Event::Update { replay: false, .. }
+        Event::Update {
+            replay: false,
+            in_prompt: true,
+            ..
+        }
     ));
     link.close().await;
     assert!(!alive(pid));
@@ -983,6 +986,7 @@ fn acp_v1_contract_fixtures_match_wire_types_and_extra_fields() {
         Event::Update {
             update: SessionUpdate::SessionInfoUpdate { .. },
             replay: false,
+            in_prompt: false,
         }
     ));
     assert_eq!(

@@ -279,7 +279,7 @@ impl Agent {
         else {
             return outcome;
         };
-        let offer = if self.closed {
+        let offer = if self.closed || self.external() {
             None
         } else {
             retry::offer(kind, detail.as_ref(), gave_up, &self.retry_endpoints())
@@ -382,6 +382,10 @@ impl Agent {
     }
 
     pub(super) fn restore_offer(&mut self, restored: Restored) {
+        if self.external() {
+            self.offered = None;
+            return;
+        }
         let Restored {
             turn,
             kind,

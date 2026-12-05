@@ -2115,6 +2115,9 @@ impl TurnOutcome {
     }
 
     pub fn cost(&self) -> Option<Cost> {
+        if self.completed_usage_unknown() {
+            return None;
+        }
         match self {
             TurnOutcome::Completed { cost, .. }
             | TurnOutcome::Cancelled { cost, .. }

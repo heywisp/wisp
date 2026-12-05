@@ -130,9 +130,10 @@ async fn a_switch_to_a_smaller_window_under_the_fill_compacts_on_the_old_pair_fi
     assert_eq!(order(&store, 2), ["compacted", "started", "ended"]);
     assert_rebuilds(&store, &agent);
 
+    let external_dir = crate::test_guard::dir();
+    let launch = crate::test_guard::external_launch(external_dir.path());
     let external_store = MemoryStore::default();
-    let external = scripted(vec![answer("Hello.", 300_000), answer("Second.", 2_000)])
-        .view(|k| k.external = Some(crate::acp::Launch::agy("/workspace/project")));
+    let external = scripted(Vec::new()).view(|k| k.external = Some(launch));
     let mut live = Live::start(windows(&external_store, &external, WINDOWS));
     assert!(completed(&live.turn("u1", "first").await));
     let quotes = snapshot(&mut live, 2).await.switches;
@@ -145,7 +146,7 @@ async fn a_switch_to_a_smaller_window_under_the_fill_compacts_on_the_old_pair_fi
     assert!(past_point(&seen).is_empty());
     let compacted = |e: &AgentEvent| matches!(e, AgentEvent::Compacted { .. });
     assert!(!seen.iter().any(compacted));
-    assert_eq!(external.sent().len(), 2);
+    assert!(external.sent().is_empty());
     assert_eq!(agent.endpoint_name(), "other");
 }
 
