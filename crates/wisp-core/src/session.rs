@@ -4,9 +4,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
+use aho_corasick::AhoCorasick;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1478,8 +1479,74 @@ impl SessionStore for MemoryStore {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Redactions(Vec<Redaction>);
+#[derive(Clone, Default)]
+pub struct Redactions(Vec<Redaction>, Option<Arc<MatcherCache>>);
+
+impl PartialEq for Redactions {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for Redactions {}
+
+#[derive(Clone, Copy)]
+enum Class {
+    LogOnly = 0,
+    Held,
+    Masked,
+    Long,
+    Short,
+}
+
+impl From<RedactionKind> for Class {
+    fn from(kind: RedactionKind) -> Self {
+        match kind {
+            RedactionKind::LogOnly => Self::LogOnly,
+            RedactionKind::Held => Self::Held,
+            RedactionKind::Masked => Self::Masked,
+        }
+    }
+}
+
+struct Compiled {
+    patterns: Vec<Vec<u8>>,
+    automaton: Option<AhoCorasick>,
+}
+
+type MatcherCache = [OnceLock<Compiled>; Class::Short as usize + 1];
+
+enum Entries<'a> {
+    Loop(Vec<&'a [u8]>),
+    Compiled(&'a Compiled),
+}
+
+impl Entries<'_> {
+    fn longest(&self) -> Option<&[u8]> {
+        match self {
+            Self::Loop(values) => values.first().copied(),
+            Self::Compiled(compiled) => compiled.patterns.first().map(Vec::as_slice),
+        }
+    }
+
+    fn automaton(&self) -> Option<&AhoCorasick> {
+        match self {
+            Self::Loop(_) => None,
+            Self::Compiled(compiled) => compiled.automaton.as_ref(),
+        }
+    }
+
+    fn patterns(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        let (loop_values, compiled_values) = match self {
+            Self::Loop(values) => (values.as_slice(), &[][..]),
+            Self::Compiled(compiled) => (&[][..], compiled.patterns.as_slice()),
+        };
+        loop_values
+            .iter()
+            .copied()
+            .chain(compiled_values.iter().map(Vec::as_slice))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct MaskTail {
@@ -1523,8 +1590,9 @@ pub fn register(redactions: &Redactions) {
     let mut secrets = process_secrets()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let updated = secrets.union([redactions]);
+    let mut updated = secrets.union([redactions]);
     if updated != *secrets {
+        updated.1 = Some(Arc::default());
         *secrets = updated;
         SECRETS_GENERATION.fetch_add(1, Ordering::Release);
     }
@@ -1661,18 +1729,35 @@ fn redacted_text(text: &str, bytes: Option<Vec<u8>>) -> String {
 }
 
 fn found(
-    entries: &[&[u8]],
+    entries: &Entries<'_>,
     bytes: &[u8],
     cut: usize,
     mut runs: Vec<std::ops::Range<usize>>,
     pending: bool,
 ) -> (Vec<std::ops::Range<usize>>, usize) {
     let mut boundary = cut;
-    let Some(longest) = entries.first() else {
+    let Some(longest) = entries.longest() else {
         return (runs, boundary);
     };
+    if let Some(automaton) = entries.automaton()
+        && let Ok(hits) = automaton.try_find_overlapping_iter(bytes)
+    {
+        for hit in hits {
+            absorbed(&mut runs, hit.range());
+        }
+        if pending {
+            let from = cut.saturating_sub(longest.len() - 1);
+            if let Some(at) =
+                (from..cut).find(|&at| pending_prefix(entries.patterns(), &bytes[at..cut]))
+            {
+                boundary = at;
+            }
+        }
+        return (runs, boundary);
+    }
+    let patterns = entries.patterns();
     let mut starts = [false; 256];
-    for value in entries {
+    for value in patterns.clone() {
         starts[usize::from(value[0])] = true;
     }
     for at in 0..bytes.len() {
@@ -1684,17 +1769,29 @@ fn found(
         if pending
             && !head.is_empty()
             && head.len() < longest.len()
-            && entries
-                .iter()
-                .any(|value| value.len() > head.len() && value.starts_with(head))
+            && pending_prefix(patterns.clone(), head)
         {
             boundary = boundary.min(at);
         }
-        if let Some(value) = entries.iter().find(|value| rest.starts_with(value)) {
+        if let Some(value) = patterns.clone().find(|value| rest.starts_with(value)) {
             joined(&mut runs, at..at + value.len());
         }
     }
     (runs, boundary)
+}
+
+fn pending_prefix<'a>(mut patterns: impl Iterator<Item = &'a [u8]>, head: &[u8]) -> bool {
+    patterns.any(|value| value.len() > head.len() && value.starts_with(head))
+}
+
+fn absorbed(runs: &mut Vec<std::ops::Range<usize>>, mut run: std::ops::Range<usize>) {
+    while runs.last().is_some_and(|last| run.start <= last.end) {
+        if let Some(last) = runs.pop() {
+            run.start = run.start.min(last.start);
+            run.end = run.end.max(last.end);
+        }
+    }
+    runs.push(run);
 }
 
 fn joined(runs: &mut Vec<std::ops::Range<usize>>, run: std::ops::Range<usize>) {
@@ -1765,7 +1862,7 @@ fn for_each_escape_view(
 }
 
 fn matched(
-    entries: &[&[u8]],
+    entries: &Entries<'_>,
     bytes: &[u8],
     covered: usize,
     pending: bool,
@@ -1809,19 +1906,54 @@ fn is_token_bounded(view: &[u8], start: usize, end: usize) -> bool {
         && (!token_at(end.checked_sub(1)) || !token_at(Some(end)))
 }
 
-fn has_bounded_match(entries: &[&[u8]], bytes: &[u8]) -> bool {
-    if entries.is_empty() {
+fn has_bounded_match(entries: &Entries<'_>, bytes: &[u8]) -> bool {
+    if entries.longest().is_none() {
         return false;
+    }
+    if let Some(hit) = first_match(entries, bytes, is_token_bounded) {
+        return hit;
     }
     let mut hit = false;
     for_each_escape_view(bytes, false, |view, _, _| {
-        hit = entries.iter().any(|value| {
+        hit = entries.patterns().any(|value| {
             (0..view.len()).any(|at| {
-                view.get(at..).is_some_and(|tail| tail.starts_with(value))
-                    && is_token_bounded(view, at, at + value.len())
+                view[at..].starts_with(value) && is_token_bounded(view, at, at + value.len())
             })
         });
         hit
+    });
+    hit
+}
+
+fn has_unbounded_match(entries: Entries<'_>, bytes: &[u8]) -> bool {
+    if entries.longest().is_none() {
+        return false;
+    }
+    if let Some(hit) = first_match(&entries, bytes, |_, _, _| true) {
+        return hit;
+    }
+    let entries = match entries {
+        Entries::Loop(_) => entries,
+        Entries::Compiled(compiled) => {
+            Entries::Loop(compiled.patterns.iter().map(Vec::as_slice).collect())
+        }
+    };
+    !matched(&entries, bytes, 0, false, 0).0.is_empty()
+}
+
+fn first_match(
+    entries: &Entries<'_>,
+    bytes: &[u8],
+    accepts: impl Fn(&[u8], usize, usize) -> bool,
+) -> Option<bool> {
+    let automaton = entries.automaton()?;
+    let mut hit = Some(false);
+    for_each_escape_view(bytes, false, |view, _, _| {
+        hit = automaton
+            .try_find_overlapping_iter(view)
+            .ok()
+            .map(|mut hits| hits.any(|hit| accepts(view, hit.start(), hit.end())));
+        hit != Some(false)
     });
     hit
 }
@@ -1986,7 +2118,7 @@ impl Redactions {
                 .then_with(|| b.kind.cmp(&a.kind))
         });
         items.dedup_by(|a, b| a.value == b.value);
-        Self(items)
+        Self(items, None)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -2011,12 +2143,48 @@ impl Redactions {
             .collect()
     }
 
-    pub(crate) fn has_match(&self, text: &str, min: RedactionKind) -> bool {
-        let entries = self.values(min);
-        !entries.is_empty() && !matched(&entries, text.as_bytes(), 0, false, 0).0.is_empty()
+    fn compiled(&self, class: impl Into<Class>) -> Option<&Compiled> {
+        let cache = self.1.as_ref()?;
+        let class = class.into();
+        Some(cache[class as usize].get_or_init(|| {
+            let patterns: Vec<_> = self
+                .class_values(class)
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect();
+            let automaton = AhoCorasick::new(&patterns).ok();
+            Compiled {
+                patterns,
+                automaton,
+            }
+        }))
     }
 
-    pub(crate) fn has_secret_check_match(&self, text: &str) -> bool {
+    fn class_values(&self, class: Class) -> Vec<&[u8]> {
+        match class {
+            Class::LogOnly => self.values(RedactionKind::LogOnly),
+            Class::Held => self.values(RedactionKind::Held),
+            Class::Masked => self.values(RedactionKind::Masked),
+            Class::Long => self.long_short().0,
+            Class::Short => self.long_short().1,
+        }
+    }
+
+    fn search_entries(&self, min: RedactionKind) -> Entries<'_> {
+        self.compiled(min)
+            .map_or_else(|| Entries::Loop(self.values(min)), Entries::Compiled)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn compiling(&self) -> Self {
+        Self(self.0.clone(), Some(Arc::default()))
+    }
+
+    pub(crate) fn has_match(&self, text: &str, min: RedactionKind) -> bool {
+        has_unbounded_match(self.search_entries(min), text.as_bytes())
+    }
+
+    fn long_short(&self) -> (Vec<&[u8]>, Vec<&[u8]>) {
         let mut long = Vec::new();
         let mut short = Vec::new();
         for entry in self
@@ -2031,9 +2199,22 @@ impl Redactions {
             };
             values.push(entry.value.as_bytes());
         }
+        (long, short)
+    }
+
+    pub(crate) fn has_secret_check_match(&self, text: &str) -> bool {
         let bytes = text.as_bytes();
-        (!long.is_empty() && !matched(&long, bytes, 0, false, 0).0.is_empty())
-            || has_bounded_match(&short, bytes)
+        if let Some(long) = self.compiled(Class::Long) {
+            if has_unbounded_match(Entries::Compiled(long), bytes) {
+                return true;
+            }
+            if let Some(short) = self.compiled(Class::Short) {
+                return has_bounded_match(&Entries::Compiled(short), bytes);
+            }
+        }
+        let (long, short) = self.long_short();
+        has_unbounded_match(Entries::Loop(long), bytes)
+            || has_bounded_match(&Entries::Loop(short), bytes)
     }
 
     pub(crate) fn has_cut_match(&self, text: &str) -> bool {
@@ -2059,8 +2240,8 @@ impl Redactions {
         pending: bool,
         covered: usize,
     ) -> (Option<Vec<u8>>, usize, usize) {
-        let entries = self.values(min);
-        let Some(longest) = entries.first() else {
+        let entries = self.search_entries(min);
+        let Some(longest) = entries.longest() else {
             return (
                 (covered > 0).then(|| bytes[covered..].to_vec()),
                 bytes.len(),

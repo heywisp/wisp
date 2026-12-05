@@ -259,6 +259,8 @@ CI's test step can't finish before its slowest test, so property tests keep a sh
   heavy cargo nextest run -p wisp-render --run-ignored only -E 'test(cell_rows_concatenated_equal_the_whole_transcript_at_every_step_soak)'
   ```
 
+- **Compiled redactions equal the loop** (`wisp-core`, `session::tests::matcher`). Run `heavy cargo nextest run -p wisp-core --run-ignored only -E 'test(compiled_matcher_matches_loop_soak)'` for the longer seeded parity sweep.
+
 - **The TUI's image estimate equals what the kernel sends** (`wisp-cli`, `tui::agreement`). Every capability row sends one small probe (1600×200) through the kernel. The probe is cut to the edge in the standard tier and passes unchanged in the high one, so a row that resolves to the wrong tier fails. The three large photos, which make the token cap bind, run once per distinct tier rather than once per row.
 
 ### Streaming fuzz tests

@@ -148,8 +148,8 @@ impl Redactions {
             return None;
         }
         let bytes = text.as_bytes();
-        let entries = self.values(RedactionKind::LogOnly);
-        if !entries.is_empty() {
+        let entries = self.search_entries(RedactionKind::LogOnly);
+        if entries.longest().is_some() {
             runs.extend(
                 matched(&entries, bytes, 0, false, 0)
                     .0
