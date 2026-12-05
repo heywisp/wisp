@@ -785,6 +785,7 @@ fn described(request: u64) -> AgentEvent {
             max_tokens: 0,
             window: None,
             room: None,
+            cache_ttl: None,
         },
         settings: Vec::new(),
         saved: Vec::new(),

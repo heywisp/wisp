@@ -3846,7 +3846,7 @@ impl Presenter {
         }
         self.card_event(event, at);
         self.settings_card_opened(event);
-        self.settings_turn_ended(event);
+        self.settings_turn_progressed(event);
         let applied = self.inputs.apply(event, &mut self.transcript);
         self.applied(applied, at);
         self.late_accepted(event, at);

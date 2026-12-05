@@ -1,7 +1,7 @@
 use wisp_protocol::context::{CompactPoint, PointSource, compact_at, window_for};
 use wisp_protocol::settings::{
     Dynamic, Kind, Layer, Place, SettingSpec, SettingValue, SettingsSnapshot, Site, SitePath,
-    TokensOrPercent, WindowRoom, find, names, share_point, thousands, usd_shown,
+    TokensOrPercent, TtlPicks, WindowRoom, find, names, share_point, thousands, usd_shown,
 };
 use wisp_protocol::{CONFIG_FILE, looks_like_key};
 use wisp_render::chrome::config_screen::Check;
@@ -596,6 +596,7 @@ pub struct Context {
     pub window: Option<u64>,
     pub room: Option<WindowRoom>,
     pub max_tokens: u32,
+    pub cache_ttl: Option<TtlPicks>,
 }
 
 impl Context {
@@ -604,6 +605,7 @@ impl Context {
             window: snapshot.context.window,
             room: snapshot.context.room,
             max_tokens: snapshot.context.max_tokens,
+            cache_ttl: snapshot.context.cache_ttl,
         }
     }
 
@@ -704,7 +706,7 @@ pub fn can_reset(row: &Row) -> bool {
             .any(|f| f.set == Set::Layer(Layer::Session))
 }
 
-pub fn after_reset(row: &Row) -> Option<&Found> {
+pub(super) fn after_reset(row: &Row) -> Option<&Found> {
     row.winner
         .iter()
         .chain(&row.shadowed)

@@ -22,6 +22,7 @@ fn snapshot() -> SettingsSnapshot {
             max_tokens: 0,
             window: None,
             room: None,
+            cache_ttl: None,
         },
         settings: vec![ResolvedSetting {
             name: SettingName::of(model),

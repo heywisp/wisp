@@ -234,6 +234,7 @@ fn a_snapshot_round_trips() {
             max_tokens: 64_000,
             window: None,
             room: None,
+            cache_ttl: None,
         },
         settings: vec![ResolvedSetting {
             name: name("effort"),

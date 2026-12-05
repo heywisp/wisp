@@ -44,6 +44,7 @@ fn snapshot(
             max_tokens: 64_000,
             window: None,
             room: None,
+            cache_ttl: None,
         },
         settings,
         saved,

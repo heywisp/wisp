@@ -1,6 +1,6 @@
 use super::*;
 use wisp_protocol::CacheEffect;
-use wisp_protocol::settings::{SettingChange, SettingValue};
+use wisp_protocol::settings::{SettingChange, SettingValue, TtlPicks};
 
 use crate::agent::testing::{flag, restamp, set_logged_cache_ttl, writable_settings_host};
 use crate::provider::anthropic::{prefix_bytes, wire_print};
@@ -283,6 +283,7 @@ async fn a_marked_main_session_runs_at_1h_under_a_5m_setting() {
     tokio::time::sleep(IDLE).await;
     assert_eq!(main_ttl(&run), OneHour);
     assert_eq!(refreshes(&run, "/"), 1);
+    assert_eq!(described_ttl(&mut run).await, Some(TtlPicks::Held));
     let records = run.records("/");
     assert_eq!(
         pick!(&records, LogEvent::SessionStarted { cache_ttl, cache_ttl_setting, .. } => (*cache_ttl, *cache_ttl_setting)),
@@ -295,9 +296,14 @@ async fn a_marked_main_session_runs_at_1h_under_a_5m_setting() {
 
     let old = run.quit().await;
     let mut back = super::resume::resume(old, setup(false), vec![("/", vec![done("back")])]).await;
+    assert_eq!(described_ttl(&mut back.run).await, Some(TtlPicks::Kept));
     back.run.say("again").await;
     back.run.root_ended().await;
     assert_eq!(main_ttl(&back.run), FiveMinutes);
+    assert_eq!(
+        described_ttl(&mut back.run).await,
+        Some(TtlPicks::RebuildsAt(OneHour))
+    );
     let requests = back.run.requests("/");
     let resumed = requests.last().unwrap();
     assert_eq!(
@@ -386,6 +392,21 @@ async fn an_unmarked_resume_lists_the_childs_inherited_lifetime_not_the_mains() 
     let (_, _, now) = run.describe().await;
     assert_eq!(now.cache_ttl, FiveMinutes);
     run.quit().await;
+}
+
+async fn described_ttl(run: &mut Run) -> Option<TtlPicks> {
+    let request = run.request();
+    run.send(ClientCommand::DescribeSettings { request }).await;
+    let AgentEvent::SettingsSnapshot(snapshot) = run
+        .until(
+            "the cache lifetime picks",
+            |e| matches!(e, AgentEvent::SettingsSnapshot(s) if s.answers == request),
+        )
+        .await
+    else {
+        panic!("not a settings snapshot");
+    };
+    snapshot.context.cache_ttl
 }
 
 async fn set_main_ttl(run: &mut Run, ttl: CacheTtl) -> AgentEvent {

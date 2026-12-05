@@ -26,6 +26,7 @@ mod edit;
 mod entries;
 mod rows;
 
+pub(crate) use detail::reset_destination;
 pub use detail::{
     CHECK_KEYS, CHECK_LABEL, CHOICE_KEYS, CHOOSE_KEY, EDIT_KEY, FIXED_CHECK_KEYS, Keys,
     NOT_USED_HERE, Quote, ResetCost, TEXT_KEYS, View, changed_words, chat_line, chat_only, detail,
@@ -34,8 +35,8 @@ pub use detail::{
 };
 pub use edit::{
     ALL_MODELS, Context, Edit, Field, NOT_SET, PRICING_PER_ENDPOINT, Pick, SiteChoice, THE_DEFAULT,
-    Widget, after_reset, can_reset, check, found_words, key_shaped, locked, preview, sites,
-    toggled, told, told_at, unnested, widget,
+    Widget, can_reset, check, found_words, key_shaped, locked, preview, sites, toggled, told,
+    told_at, unnested, widget,
 };
 pub use entries::{
     ADD_ENDPOINT_HELP, ADD_KEY, ADD_MODEL, ADD_MODEL_HELP, ALL_ENDPOINTS, ASK_KEYS, Item,
@@ -1134,6 +1135,7 @@ impl Screen {
                 window: None,
                 room: None,
                 max_tokens: 0,
+                cache_ttl: None,
             },
             Context::of,
         )

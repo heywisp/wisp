@@ -378,6 +378,14 @@ pub struct WindowRoom {
     pub max: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TtlPicks {
+    Held,
+    Kept,
+    RebuildsAt(CacheTtl),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotContext {
     pub endpoint: String,
@@ -389,6 +397,8 @@ pub struct SnapshotContext {
     pub window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<WindowRoom>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl: Option<TtlPicks>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

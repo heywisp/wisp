@@ -523,6 +523,35 @@ fn a_cache_lifetime_change_is_priced_at_its_own_lifetime_and_follows_at_the_next
 }
 
 #[test]
+fn the_cache_lifetime_panel_prices_the_one_hour_pick_like_its_answer() {
+    use CacheTtl::{FiveMinutes, OneHour};
+
+    let f = facts(Endpoint::Official, FiveMinutes);
+    let mut t = Tracker::new(&f);
+    warm(&mut t, &f);
+    let cost = t
+        .settings_rebuild(&f, s(2), Some(TtlPicks::RebuildsAt(OneHour)))
+        .amount(UNI);
+    assert!(cost.starts_with("up to "));
+    assert_ne!(cost, t.settings_rebuild(&f, s(2), None).amount(UNI));
+    t.asked_settings(RequestId(1), None, None, None);
+    let mut change = applied(
+        names::CACHE_TTL,
+        Some(SettingValue::Text("1h".into())),
+        When::NextTurn,
+        Some(ttl_rebuild()),
+    );
+    change.next_cache_ttl = Some(OneHour);
+    let all = notes(t.apply(
+        &answer(RequestId(1), vec![change], ttl_rebuild()),
+        &f,
+        s(2),
+        UNI,
+    ));
+    assert!(all[0].contains(&cost), "{all:?} didn't quote {cost}");
+}
+
+#[test]
 fn the_hosts_next_cache_lifetime_is_followed_even_when_the_cache_is_kept() {
     use CacheTtl::{FiveMinutes, OneHour};
 
@@ -779,6 +808,7 @@ fn a_snapshot_pops_its_describe_request() {
             max_tokens: 64_000,
             window: None,
             room: None,
+            cache_ttl: None,
         },
         settings: Vec::new(),
         saved: Vec::new(),

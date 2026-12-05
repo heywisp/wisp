@@ -1566,6 +1566,7 @@ impl Agent {
                 max_tokens: self.max_tokens_on(pair.endpoint, &pair.model),
                 window: self.next_window_and_point().0,
                 room: self.next_window_room(),
+                cache_ttl: Some(self.ttl_picks()),
             },
             settings,
             saved,
