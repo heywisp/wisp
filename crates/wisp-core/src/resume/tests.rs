@@ -135,6 +135,21 @@ fn the_fold_reads_the_current_pair_the_cost_and_the_last_reply() {
     assert!(logged.open_inputs.is_empty());
     assert!(!logged.ended);
     assert_eq!(logged.short_id(), "019a0f3c-5e2a");
+
+    let mut external_ended = ended(1, 0.0);
+    external_ended["outcome"]["usage"] = Value::Null;
+    external_ended["outcome"]["cost"] = Value::Null;
+    let external_logged = LoggedSession::read(&log(&[
+        started(),
+        turn(1),
+        said(1, "user"),
+        said(1, "assistant"),
+        external_ended,
+    ]))
+    .unwrap();
+    assert_eq!(external_logged.session_usd, 0.0);
+    assert!(!external_logged.lower_bound);
+    assert!(external_logged.accounts.is_empty());
 }
 
 #[test]

@@ -99,9 +99,9 @@ struct Turn {
 
 impl Turn {
     fn usage(&self) -> Usage {
-        match &self.outcome {
-            TurnOutcome::Completed { usage, .. } => *usage,
-            other => panic!(
+        match (&self.outcome, self.outcome.usage()) {
+            (TurnOutcome::Completed { .. }, Some(usage)) => *usage,
+            (other, _) => panic!(
                 "the turn didn't complete: {}",
                 secrets().scrub(&format!("{other:?}"))
             ),

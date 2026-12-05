@@ -1104,6 +1104,24 @@ fn done_names_time_and_cache_then_reads_ready() {
             assert_eq!(say(&s, 2000 + hold, cx), "Ready");
         }
     }
+    let unknown = outcome(End {
+        ending: Ending::CompletedUnknownUsage,
+        model: "m".into(),
+        ..End::default()
+    });
+    let mut s = answered(FULL);
+    s.apply(&ended(unknown, 18_000), d(2000), FULL);
+    assert_eq!(say(&s, 2000, FULL), "Done \u{00B7} 18s");
+    let zero = outcome(End {
+        model: "m".into(),
+        ..End::default()
+    });
+    let mut s = answered(FULL);
+    s.apply(&ended(zero, 18_000), d(2000), FULL);
+    assert_eq!(
+        say(&s, 2000, FULL),
+        "Done \u{00B7} 18s \u{00B7} \u{2193} 0 tokens"
+    );
 }
 
 #[test]
@@ -6335,7 +6353,7 @@ fn plan_usage_survives_context_and_spend_after_a_turn_at_common_widths() {
     let mut outcome = completed(StopReason::EndTurn, true);
     if let TurnOutcome::Completed {
         cost: Some(cost),
-        usage,
+        usage: Some(usage),
         ..
     } = &mut outcome
     {

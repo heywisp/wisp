@@ -655,6 +655,7 @@ async fn searches_are_priced_once_whether_or_not_iterations_report_them() {
         let TurnOutcome::Completed { usage, .. } = &outcome else {
             panic!("{outcome:?}")
         };
+        let usage = usage.unwrap();
         assert_eq!(usage.web_search_requests, top.web_search_requests);
         cost_of(&outcome).unwrap().turn_usd
     };

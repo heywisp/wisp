@@ -30,6 +30,9 @@ impl Agent {
     }
 
     fn retry_window(&self, endpoint: usize, model: &str, size: u64) -> Option<u64> {
+        if self.external() {
+            return None;
+        }
         let (window, _) = self.pair_point(endpoint, model)?;
         (window < size).then_some(window)
     }
@@ -120,7 +123,7 @@ impl Agent {
             }
             self.check_prefix();
             self.log_mark(events).await;
-            if self.head_holds_block() && !self.takes_block(endpoint, &model) {
+            if due.is_some() && self.head_holds_block() && !self.takes_block(endpoint, &model) {
                 if !self.converted_fits(endpoint, &model, pending_tokens) {
                     return self.window_too_small();
                 }

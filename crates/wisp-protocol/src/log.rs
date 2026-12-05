@@ -17,7 +17,7 @@ use crate::{
 };
 use crate::{Dropped, MissCause, RewindPoint, RewindReason, SourceChange};
 
-pub const LOG_SCHEMA_VERSION: u16 = 46;
+pub const LOG_SCHEMA_VERSION: u16 = 47;
 
 pub const PROVISIONAL_SINCE: u16 = 15;
 
@@ -643,6 +643,37 @@ pub enum ProcessBoxKind {
     Attach,
 }
 
+pub const EXTERNAL_ANTIGRAVITY: &str = "antigravity";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownKind {
+    UnknownUpdate,
+    UnknownMethod,
+    UnknownField,
+    UnknownContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JsonType {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownRecord {
+    pub kind: UnknownKind,
+    pub request: bool,
+    pub count: usize,
+    pub types: Vec<JsonType>,
+    pub replay: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LogEvent {
@@ -698,6 +729,8 @@ pub enum LogEvent {
         plugins: Vec<crate::PluginRecord>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sections: Vec<SectionSnapshot>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external: Option<String>,
     },
     TurnStarted {
         turn: u64,
@@ -1578,6 +1611,10 @@ pub enum LogEvent {
         length: u64,
         starts_with: String,
         ends_with: String,
+    },
+    AcpUnknown(UnknownRecord),
+    AcpSession {
+        session_id: String,
     },
     #[serde(other, skip_serializing)]
     Unknown,

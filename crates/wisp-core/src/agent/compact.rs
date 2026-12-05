@@ -26,8 +26,8 @@ use super::retry::{self, AfterFailure};
 use super::search::{holds_thinking_from, open_calls};
 use super::sections::{HeadTexts, Room};
 use super::{
-    Agent, Durability, Failure, Pending, Streamed, TurnTrack, add_usage, check_layout, emit,
-    translate,
+    Agent, Durability, EXTERNAL_COMPACT, Failure, Pending, Streamed, TurnTrack, add_usage,
+    check_layout, emit, translate,
 };
 use crate::clock::millis;
 use crate::context::{Appended, SUMMARY_TOKENS_ESTIMATE, blocks_tokens, fork_request, text_tokens};
@@ -1270,6 +1270,11 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) {
         self.start_log(events).await;
+        if self.external() {
+            let event = AgentEvent::refused(Some(request), EXTERNAL_COMPACT);
+            self.emit(events, event).await;
+            return;
+        }
         let target = self.manual_compaction_endpoint();
         if let Err(reason) = self.check_resume_destination(target) {
             self.emit(events, AgentEvent::refused(Some(request), reason))
@@ -2095,6 +2100,9 @@ impl Agent {
         model: &str,
         (from, pending): (SwitchFrom, Option<u64>),
     ) -> Option<SwitchDue> {
+        if self.external() {
+            return None;
+        }
         if self.bound_endpoint().is_none() {
             return (self.head_holds_block() && !self.takes_block(endpoint, model))
                 .then_some(SwitchDue::Convert);
@@ -2264,9 +2272,11 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) -> PreTurn {
         let from = SwitchFrom::Settled;
-        let due = self.switch_due(endpoint, &model, (from, Some(pending_tokens)));
+        let Some(due) = self.switch_due(endpoint, &model, (from, Some(pending_tokens))) else {
+            return PreTurn::Ready;
+        };
         let mut failed_kept = false;
-        if let Some(due) = due.filter(|d| d.compacts()) {
+        if due.compacts() {
             let run = self
                 .switch_compaction(turn, (from, due.cause()), commands, events)
                 .await;

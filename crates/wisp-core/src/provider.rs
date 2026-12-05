@@ -501,6 +501,10 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    fn external(&self) -> Option<crate::acp::Launch> {
+        None
+    }
+
     fn list_key(&self) -> Option<&str> {
         None
     }
@@ -599,6 +603,10 @@ pub trait Provider: Send + Sync {
     fn voice(&self) -> Option<std::sync::Arc<dyn voice::VoiceRoute>> {
         None
     }
+}
+
+pub fn keeps_warm(provider: &dyn Provider) -> bool {
+    provider.external().is_none() && provider.keeps_warm()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

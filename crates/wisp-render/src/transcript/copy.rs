@@ -2220,6 +2220,7 @@ pub fn footer_parts(
                 .into_iter()
                 .map(|fact| (fact, Token::TextFaint)),
         ),
+        (None, _) if outcome.completed_usage_unknown() => {}
         (None, TurnOutcome::Completed { .. }) => {
             parts.push((Fact::plain(COST_UNKNOWN), Token::TextFaint));
         }
@@ -2962,6 +2963,10 @@ pub fn asked_by(asked_by: &wisp_protocol::AskedBy) -> Option<String> {
             "Asked by {}, one of your servers",
             crate::chrome::one_line(name)
         )),
+        wisp_protocol::AskedBy::Agent { name } => {
+            let name = crate::chrome::one_line(name);
+            Some(format!("Asked by {name}"))
+        }
         wisp_protocol::AskedBy::Unknown => None,
     }
 }

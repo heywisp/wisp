@@ -141,6 +141,10 @@ impl Provider for Guarded {
         self.inner.complete_model_list()
     }
 
+    fn external(&self) -> Option<crate::acp::Launch> {
+        self.inner.external()
+    }
+
     fn list_key(&self) -> Option<&str> {
         self.inner.list_key()
     }

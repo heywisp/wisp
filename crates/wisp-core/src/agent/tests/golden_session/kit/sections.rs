@@ -90,7 +90,7 @@ impl Rules {
 
     fn kit(&self, server: &Server, env: &Env, store: &MemoryStore) -> Kit {
         let provider = server.provider();
-        let ready = ready(server);
+        let ready = ready(provider.clone());
         let mut kit = kit_for(server, env, store);
         kit.connect = Arc::new(move |_: &str| {
             Ok(kit::Connected {

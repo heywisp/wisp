@@ -278,7 +278,8 @@ impl Agent {
 
     pub(super) fn over_new_point(&self, endpoint: usize, model: &str, pending: u64) -> bool {
         let switching = endpoint != self.endpoint || model != self.session.model;
-        switching
+        !self.external()
+            && switching
             && self.has_new_content()
             && self
                 .pair_point(endpoint, model)
@@ -286,6 +287,9 @@ impl Agent {
     }
 
     pub(super) fn auto_due(&self, estimate: u64, before_turn: bool) -> Option<Due> {
+        if self.external() {
+            return None;
+        }
         let on = if before_turn {
             self.next_auto_compact()
         } else {
@@ -417,6 +421,9 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<Early> {
+        if self.external() {
+            return None;
+        }
         let head = self.provisional_head();
         let reserve = blocks_tokens(&head).saturating_add(blocks_tokens(typed));
         if let Some(measure) = self.compaction.auto.measure.as_mut() {
@@ -486,7 +493,7 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<TurnOutcome> {
-        if self.tail_live() {
+        if self.external() || self.tail_live() {
             return None;
         }
         self.poll_background(events).await;

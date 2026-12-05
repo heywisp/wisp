@@ -1,7 +1,6 @@
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -296,14 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "initialize" if scenario == "silent-init" => {}
-            "initialize" => {
-                if scenario == "slow-init-open" {
-                    while !Path::new("acp-go").exists() {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                }
-                send(&mut out, &init_response(&scenario, id)?)?;
-            }
+            "initialize" => send(&mut out, &init_response(&scenario, id)?)?,
             "session/new" | "session/load" | "session/resume" if scenario == "silent-open" => {}
             "session/new" | "session/load" | "session/resume" if scenario == "auth" => {
                 send(
@@ -337,9 +329,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 send(&mut out, &result(id, json!({})))?;
             }
             "session/new" => {
-                if scenario == "slow-init-open" {
-                    std::thread::sleep(Duration::from_millis(1800));
-                }
                 let mut reply = match scenario.as_str() {
                     "load-missing" | "resume-missing" | "neither" => {
                         fixture!("session_new_response")?
@@ -380,6 +369,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &mut out,
                     &result(&json!({"bad": 1}), json!({"stopReason": "end_turn"})),
                 )?;
+            }
+            "session/prompt" if scenario == "unsolicited-id" => {
+                send(&mut out, &result(&json!(999), json!({})))?;
             }
             "session/prompt" if scenario == "end-broken-stdin" => {
                 fs::write("acp-emit-end", id.to_string())?;

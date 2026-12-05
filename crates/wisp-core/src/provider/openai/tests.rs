@@ -1957,7 +1957,7 @@ async fn plan_usage_is_priced_and_keeps_its_billing_provenance() {
     let mut agent = crate::agent::Agent::new(Arc::new(provider), session());
     let (outcome, _) = turn(&mut agent, "hello", &[]).await;
     let wisp_protocol::TurnOutcome::Completed {
-        usage,
+        usage: Some(usage),
         cost: Some(cost),
         ..
     } = outcome
@@ -2144,7 +2144,7 @@ async fn a_plan_midstream_retry_preserves_billing_and_only_unknown_usage_is_lowe
         let (outcome, events) = turn(&mut agent, "hello", &[]).await;
         assert_resent(&server);
         let TurnOutcome::Completed {
-            usage,
+            usage: Some(usage),
             cost: Some(cost),
             ..
         } = outcome

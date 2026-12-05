@@ -5,7 +5,7 @@ use super::super::keep_warm::an_hour_later;
 use super::*;
 use crate::agent::tests::kinds as logged_kinds;
 use crate::provider::anthropic::{COMPACTION_BETA, FALLBACK_BETA, INLINE_TOOLS_BETA};
-use crate::test_guard::{WISP, until_event};
+use crate::test_guard::WISP;
 
 const CAPABLE: &str = "claude-opus-5-5";
 const PLAIN: &str = "claude-opus-4-7";
@@ -118,38 +118,7 @@ fn every_default() -> Vec<String> {
     registry(Tools::Default).default_on().into_iter().collect()
 }
 
-struct Session {
-    commands: Option<mpsc::Sender<ClientCommand>>,
-    events: mpsc::Receiver<AgentEvent>,
-    task: JoinHandle<Agent>,
-}
-
 impl Session {
-    fn start(agent: Agent) -> Self {
-        let (commands, mut inbox) = mpsc::channel(64);
-        let (sink, events) = mpsc::channel(8_192);
-        let task = tokio::spawn(async move {
-            let mut agent = agent;
-            agent.serve(&mut inbox, &sink).await;
-            agent
-        });
-        Self {
-            commands: Some(commands),
-            events,
-            task,
-        }
-    }
-
-    async fn send(&self, command: ClientCommand) {
-        self.commands.as_ref().unwrap().send(command).await.unwrap();
-    }
-
-    async fn until(&mut self, stop: impl Fn(&AgentEvent) -> bool) -> Vec<AgentEvent> {
-        let mut seen = Vec::new();
-        until_event(&mut self.events, &mut seen, "the event", stop).await;
-        seen
-    }
-
     async fn switched(&mut self, request: u64, id: &str, key: &str, on: bool) -> Vec<AgentEvent> {
         self.send(crate::plugin::testing::plugin_switch(request, id, key, on))
             .await;
@@ -165,17 +134,6 @@ impl Session {
             .await;
     }
 
-    async fn turn(&mut self, id: &str, text: &str) -> Vec<AgentEvent> {
-        self.send(ClientCommand::send(id, text)).await;
-        let events = self
-            .until(|e| matches!(e, AgentEvent::TurnEnded { .. }))
-            .await;
-        if let Some(AgentEvent::TurnEnded { outcome, .. }) = events.last() {
-            assert!(completed(outcome), "{outcome:?}");
-        }
-        events
-    }
-
     async fn tools(&mut self, request: u64, names: Vec<String>) -> Vec<AgentEvent> {
         self.send(ClientCommand::ChangeSettings {
             request: RequestId(request),
@@ -189,12 +147,6 @@ impl Session {
             _ => false,
         })
         .await
-    }
-
-    async fn end(mut self) -> Agent {
-        self.commands = None;
-        while self.events.recv().await.is_some() {}
-        within("the agent's end", self.task).await.unwrap()
     }
 }
 
@@ -935,12 +887,7 @@ fn on_a_gateway(server: &Server, env: &Env, store: &MemoryStore) -> Kit {
 }
 
 fn on_provider(kit: Kit, provider: Arc<dyn Provider>) -> Kit {
-    let ready = vec![Connection {
-        name: "env".into(),
-        provider: provider.clone(),
-        context: log_context(),
-        priced: true,
-    }];
+    let ready = ready(provider.clone());
     Kit {
         connect: Arc::new(move |_: &str| {
             Ok(kit::Connected {

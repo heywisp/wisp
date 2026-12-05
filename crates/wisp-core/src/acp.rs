@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use link::{AcpError, Control, Link, OpenResult, OpenSource, extra_fields, update_of};
+pub use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 
 type EnvReader = (&'static str, fn() -> Option<OsString>);
 
@@ -87,35 +87,6 @@ impl Launch {
             close_limit: CLOSE_LIMIT,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UnknownKind {
-    UnknownUpdate,
-    UnknownMethod,
-    UnknownField,
-    UnknownContent,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JsonType {
-    Null,
-    Bool,
-    Number,
-    String,
-    Array,
-    Object,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnknownRecord {
-    pub kind: UnknownKind,
-    pub request: bool,
-    pub count: usize,
-    pub types: Vec<JsonType>,
-    pub replay: bool,
 }
 
 #[derive(Debug, Clone)]

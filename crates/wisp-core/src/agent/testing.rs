@@ -284,6 +284,7 @@ pub(crate) struct Knobs {
     pub(crate) list_gate: Option<(Arc<tokio::sync::Notify>, Arc<Semaphore>)>,
     pub(crate) plan_usage: Option<PlanUsage>,
     pub(crate) voice: Option<Arc<dyn crate::provider::voice::VoiceRoute>>,
+    pub(crate) external: Option<crate::acp::Launch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -682,6 +683,10 @@ impl Provider for Fake {
         (self.kind() == ProviderKind::Gemini)
             .then(|| self.model_list())
             .flatten()
+    }
+
+    fn external(&self) -> Option<crate::acp::Launch> {
+        self.knobs(|k| k.external.clone())
     }
 
     fn list_key(&self) -> Option<&str> {

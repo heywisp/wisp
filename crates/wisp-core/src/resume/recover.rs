@@ -244,6 +244,8 @@ fn place(event: &LogEvent) -> Place<'_> {
         | LogEvent::WakeHeld { .. }
         | LogEvent::CompactionPrepared { .. }
         | LogEvent::ImageLost { .. }
+        | LogEvent::AcpUnknown(_)
+        | LogEvent::AcpSession { .. }
         | LogEvent::Unknown => Place::Outside,
     }
 }

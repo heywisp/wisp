@@ -142,7 +142,7 @@ async fn a_switch_compacts_on_the_old_pair_before_the_turn() {
     };
     let TurnOutcome::Completed {
         cost: Some(cost),
-        usage,
+        usage: Some(usage),
         ..
     } = &outcome
     else {

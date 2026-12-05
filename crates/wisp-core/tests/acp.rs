@@ -92,8 +92,8 @@ fn read_pid(dir: &TempDir) -> Option<i32> {
         .and_then(|text| text.trim().parse().ok())
 }
 
-async fn wait_until<T>(mut check: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(5);
+async fn wait_until<T>(limit: Duration, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + limit;
     loop {
         if let Some(value) = check() {
             return value;
@@ -151,17 +151,26 @@ fn no_permissions(events: &[Event]) -> bool {
         .all(|e| !matches!(e, Event::Permission { .. }))
 }
 
-async fn wait_init<F: Future + Unpin>(dir: &TempDir, start: &mut F) {
+async fn wait_method<F: Future + Unpin>(
+    dir: &TempDir,
+    method: &str,
+    limit: Duration,
+    pending: &mut F,
+) {
     let recorded = tokio::select! {
-        _ = start => false,
-        () = wait_until(|| {
+        _ = pending => false,
+        () = wait_until(limit, || {
             received(dir)
                 .iter()
-                .any(|f| f["method"] == "initialize")
+                .any(|f| f["method"] == method)
                 .then_some(())
         }) => true,
     };
     assert!(recorded);
+}
+
+async fn wait_init<F: Future + Unpin>(dir: &TempDir, limit: Duration, start: &mut F) {
+    wait_method(dir, "initialize", limit, start).await;
 }
 
 fn rec(kind: &str, request: bool, count: usize, types: &[&str], replay: bool) -> Value {
@@ -636,59 +645,63 @@ async fn cancel_answers_open_asks_cancelled_and_gets_cancelled_stop_reason() {
 }
 
 #[tokio::test]
+async fn silent_init_is_bounded_and_stops_process() {
+    let (dir, mut launch) = scenario("silent-init");
+    launch.start_limit = START_LIMIT;
+    let mut start = Box::pin(Link::start(launch, minimal_env));
+    wait_init(&dir, START_LIMIT, &mut start).await;
+    let pid = read_pid(&dir).unwrap();
+    assert!(alive(pid));
+    tokio::time::pause();
+    let err = start.await.err().unwrap();
+    assert_eq!(err, AcpError::SlowStart);
+    assert_eq!(err.to_string(), SLOW_START);
+    assert!(!alive(pid));
+}
+
+#[tokio::test]
+async fn silent_open_is_bounded_and_stops_process() {
+    let (dir, mut launch) = scenario("silent-open");
+    launch.start_limit = START_LIMIT;
+    let (link, _events) = Link::start(launch, minimal_env).await.unwrap();
+    let pid = read_pid(&dir).unwrap();
+    assert!(alive(pid));
+    let mut open = Box::pin(link.open(None));
+    wait_method(&dir, "session/new", START_LIMIT, &mut open).await;
+    tokio::time::pause();
+    assert_eq!(open.await.unwrap_err(), AcpError::SlowStart);
+    assert!(!alive(pid));
+}
+
+#[tokio::test]
+async fn slow_init_and_open_share_one_start_deadline() {
+    let (dir, mut launch) = scenario("silent-open");
+    launch.start_limit = START_LIMIT;
+    let before = tokio::time::Instant::now();
+    let (link, _events) = Link::start(launch, minimal_env).await.unwrap();
+    let pid = read_pid(&dir).unwrap();
+    assert!(alive(pid));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(20)).await;
+    let opened_at = tokio::time::Instant::now();
+    assert_eq!(link.open(None).await.unwrap_err(), AcpError::SlowStart);
+    let ended_at = tokio::time::Instant::now();
+    assert!(ended_at >= before + START_LIMIT);
+    assert!(ended_at < opened_at + START_LIMIT);
+    assert!(!alive(pid));
+}
+
+#[tokio::test]
 async fn silence_and_blocked_teardown_are_bounded_and_stop_process() {
-    let limit = Duration::from_millis(2500);
-    let silent_init = async {
-        let (dir, mut launch) = scenario("silent-init");
-        launch.start_limit = limit;
-        let start = Link::start(launch, minimal_env);
-        tokio::pin!(start);
-        let pid = tokio::select! {
-            _ = &mut start => None,
-            pid = wait_until(|| read_pid(&dir)) => Some(pid),
-        }
-        .unwrap();
-        assert!(alive(pid));
-        let err = start.await.err().unwrap();
-        assert_eq!(err, AcpError::SlowStart);
-        assert_eq!(err.to_string(), SLOW_START);
-        assert!(!alive(pid));
-    };
     let drop_start = async {
         let (dir, mut launch) = scenario("silent-init");
         launch.start_limit = START_LIMIT;
         let mut start = Box::pin(Link::start(launch, minimal_env));
-        wait_init(&dir, &mut start).await;
+        wait_init(&dir, START_LIMIT, &mut start).await;
         let pid = read_pid(&dir).unwrap();
         assert!(alive(pid));
         drop(start);
-        wait_until(|| (!alive(pid)).then_some(())).await;
-    };
-    let silent_open = async {
-        let (dir, mut launch) = scenario("silent-open");
-        launch.start_limit = limit;
-        let (link, _events) = Link::start(launch, minimal_env).await.unwrap();
-        let pid = read_pid(&dir).unwrap();
-        assert!(alive(pid));
-        assert_eq!(link.open(None).await.unwrap_err(), AcpError::SlowStart);
-        assert!(!alive(pid));
-    };
-    let slow_init_open = async {
-        let (dir, mut launch) = scenario("slow-init-open");
-        launch.start_limit = limit;
-        let started = Instant::now();
-        let mut start = Box::pin(Link::start(launch, minimal_env));
-        wait_init(&dir, &mut start).await;
-        let hold = Duration::from_millis(1200).saturating_sub(started.elapsed());
-        if !hold.is_zero() {
-            tokio::time::sleep(hold).await;
-        }
-        fs::write(dir.path().join("acp-go"), "").unwrap();
-        let (link, _events) = start.await.unwrap();
-        let pid = read_pid(&dir).unwrap();
-        assert!(alive(pid));
-        assert_eq!(link.open(None).await.unwrap_err(), AcpError::SlowStart);
-        assert!(!alive(pid));
+        wait_until(START_LIMIT, || (!alive(pid)).then_some(())).await;
     };
     let blocked = |graceful: bool| async move {
         let (dir, mut launch) = scenario("stall-stdin");
@@ -717,14 +730,7 @@ async fn silence_and_blocked_teardown_are_bounded_and_stop_process() {
         assert!(!alive(pid), "graceful={graceful}");
         assert!(matches!(prompt.await, Err(AcpError::Stopped(_))));
     };
-    tokio::join!(
-        silent_init,
-        drop_start,
-        silent_open,
-        slow_init_open,
-        blocked(false),
-        blocked(true)
-    );
+    tokio::join!(drop_start, blocked(false), blocked(true));
 }
 
 #[tokio::test]
@@ -759,6 +765,7 @@ async fn unexpected_exit_and_malformed_frame_end_with_errors_and_no_process() {
         ("malformed-body", AcpError::MalformedFrame, bad),
         ("malformed-id", AcpError::MalformedFrame, bad),
         ("malformed-utf8", AcpError::MalformedFrame, bad),
+        ("unsolicited-id", AcpError::MalformedFrame, bad),
     ] {
         let (dir, mut link, mut events) = ready_agent(name).await;
         let pid = read_pid(&dir).unwrap();

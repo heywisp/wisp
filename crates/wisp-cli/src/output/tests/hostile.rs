@@ -126,7 +126,7 @@ pub(crate) fn hostile_events(h: &str) -> Vec<AgentEvent> {
             outcome: TurnOutcome::Completed {
                 stop_reason: StopReason::Other(h.to_owned()),
                 model: h.to_owned(),
-                usage: Usage::default(),
+                usage: Some(Usage::default()),
                 cost: None,
                 committed: true,
                 steps: 1,

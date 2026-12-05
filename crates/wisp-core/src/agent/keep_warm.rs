@@ -179,7 +179,7 @@ impl Agent {
     }
 
     fn warm_limit(&self) -> Option<u32> {
-        if !self.provider().keeps_warm() {
+        if !self.keeps_warm() {
             return None;
         }
         self.keep_warm

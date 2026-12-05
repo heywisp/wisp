@@ -578,7 +578,7 @@ content!(LogEvent, redactions, {
         message_time: _, tools, tools_sha256: _, whole, cwd: _, output_dir, instructions: _,
         instructions_sha256: _, instructions_source: _, instructions_extra: _, preset: _,
         context_note_enabled: _, debug_cache: _, refusal_fallback: _, parent, headless: _, plugins,
-        sections: _,
+        sections: _, external: _,
     } => [model, system_prompt, endpoint, endpoint_name, tools, whole, output_dir, parent, plugins] models [model],
     Self::TurnStarted {
         turn: _, origin: _, lead: _, ends: _, text: _, model, effort: _, effort_marker: _,
@@ -736,6 +736,8 @@ content!(LogEvent, redactions, {
     Self::Rewound { to: _, point: _, reason: _, messages: _, blocks: _, dropped: _, cache: _ } => [],
     Self::HookRan { hook: _, point: _, turn: _, step: _, call_id: _, outcome, ms: _ } => [outcome],
     Self::HookApplied { hook: _, point: _, turn: _, step: _, call_id: _, input_id: _, change } => [change],
+    Self::AcpUnknown(_) => [],
+    Self::AcpSession { session_id: _ } => [],
     Self::Unknown => [],
 });
 

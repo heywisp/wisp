@@ -49,6 +49,7 @@ pub(crate) fn usage() -> Usage {
 pub(crate) enum Ending {
     #[default]
     Completed,
+    CompletedUnknownUsage,
     Cancelled,
     Error(ErrorKind),
 }
@@ -95,10 +96,14 @@ impl Default for End {
 
 pub(crate) fn outcome(end: End) -> TurnOutcome {
     match end.ending {
-        Ending::Completed => TurnOutcome::Completed {
+        Ending::Completed | Ending::CompletedUnknownUsage => TurnOutcome::Completed {
             stop_reason: end.stop_reason,
             model: end.model,
-            usage: end.usage.unwrap_or_default(),
+            usage: if matches!(end.ending, Ending::CompletedUnknownUsage) {
+                None
+            } else {
+                Some(end.usage.unwrap_or_default())
+            },
             cost: end.cost,
             committed: end.committed,
             steps: end.steps,

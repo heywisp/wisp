@@ -3307,7 +3307,7 @@ async fn a_resumed_child_removes_or_picks_up_web_search_inline_once() {
                 kit.models = models("[models.\"claude-opus-5-5\"]\nweb_search = []\n");
             }
             let provider = server.provider();
-            let ready = ready(&server);
+            let ready = ready(provider.clone());
             kit.connect = Arc::new(move |_: &str| {
                 Ok(kit::Connected {
                     provider: provider.clone(),

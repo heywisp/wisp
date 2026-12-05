@@ -2065,7 +2065,8 @@ pub enum TurnOutcome {
     Completed {
         stop_reason: StopReason,
         model: String,
-        usage: Usage,
+        #[serde(default)]
+        usage: Option<Usage>,
         cost: Option<Cost>,
         committed: bool,
         #[serde(default = "one")]
@@ -2100,11 +2101,14 @@ pub enum TurnOutcome {
 impl TurnOutcome {
     pub fn usage(&self) -> Option<&Usage> {
         match self {
-            TurnOutcome::Completed { usage, .. } => Some(usage),
-            TurnOutcome::Cancelled { usage, .. } | TurnOutcome::Error { usage, .. } => {
-                usage.as_ref()
-            }
+            TurnOutcome::Completed { usage, .. }
+            | TurnOutcome::Cancelled { usage, .. }
+            | TurnOutcome::Error { usage, .. } => usage.as_ref(),
         }
+    }
+
+    pub fn completed_usage_unknown(&self) -> bool {
+        matches!(self, TurnOutcome::Completed { usage: None, .. })
     }
 
     pub fn cost(&self) -> Option<Cost> {

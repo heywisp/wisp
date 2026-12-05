@@ -352,7 +352,7 @@ async fn model_asks_price_the_total_search_count_with_iterations_and_resume_it()
         3
     );
     assert!(
-        matches!(outcome, TurnOutcome::Completed { usage, model, cost: Some(cost), .. } if usage.web_search_requests == 3 && model == DEFAULT_MODEL && (cost.turn_usd - agent.session_usd).abs() < 1e-10)
+        matches!(outcome, TurnOutcome::Completed { usage: Some(usage), model, cost: Some(cost), .. } if usage.web_search_requests == 3 && model == DEFAULT_MODEL && (cost.turn_usd - agent.session_usd).abs() < 1e-10)
     );
     assert!(
         matches!(events.iter().find(|event| matches!(event, AgentEvent::ModelAsked { .. })), Some(AgentEvent::ModelAsked { call_id, cost: Some(_) }) if call_id == "q")

@@ -1909,7 +1909,7 @@ async fn each_request_is_priced_once_and_the_turn_is_their_sum() {
         assert!((prices[1] - long).abs() < 1e-12, "{prices:?}");
         let TurnOutcome::Completed {
             cost: Some(cost),
-            usage,
+            usage: Some(usage),
             ..
         } = outcome
         else {
