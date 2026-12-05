@@ -1,5 +1,5 @@
 use tokio::sync::mpsc;
-use wisp_media::{MAX_IMAGES_PER_MESSAGE, MAX_SESSION_MEDIA_BASE64, MediaError, MediaType};
+use wisp_media::{MAX_IMAGES_PER_MESSAGE, MAX_SESSION_MEDIA_BASE64, MediaError, MediaType, Tier};
 use wisp_plugin_api::types::SliceKind;
 use wisp_protocol::log::ImageRef;
 use wisp_protocol::{
@@ -52,13 +52,13 @@ pub fn no_image_sentence(model: &str) -> String {
     )
 }
 
-fn normalise_all(images: &[ImageData], caps: ImageCaps) -> Result<Vec<PreparedImage>, String> {
+fn normalise_all(images: &[ImageData], tier: Tier) -> Result<Vec<PreparedImage>, String> {
     images
         .iter()
         .enumerate()
         .map(|(i, image)| {
             let prepared = wisp_media::decode_base64(&image.data)
-                .and_then(|bytes| wisp_media::normalise(&bytes, caps.tier))
+                .and_then(|bytes| wisp_media::normalise(&bytes, tier))
                 .map_err(|e: MediaError| format!("Image {}: {e}", i + 1))?;
             Ok(PreparedImage {
                 sha256: sha256_bytes_hex(&prepared.bytes),
@@ -157,6 +157,17 @@ pub(super) fn media_budget_sentence(files: usize) -> String {
     )
 }
 
+fn check_media_bytes(bytes: usize, prepared: &[PreparedImage]) -> Result<(), String> {
+    let added: usize = prepared.iter().map(|p| p.base64.len()).sum();
+    if bytes.saturating_add(added) > MAX_SESSION_MEDIA_BASE64 {
+        return Err(format!(
+            "These images would take this conversation past {} MB of images.",
+            MAX_SESSION_MEDIA_BASE64 / 1_000_000
+        ));
+    }
+    Ok(())
+}
+
 fn base64_len(image: &ImageRef) -> usize {
     usize::try_from(image.bytes)
         .unwrap_or(usize::MAX)
@@ -184,14 +195,21 @@ impl Agent {
         } else {
             self.next_target()
         };
-        let caps = provider
-            .capabilities(&model)
-            .and_then(|row| row.images)
-            .ok_or_else(|| no_image_sentence(&model))?;
-        let prepared = tokio::task::spawn_blocking(move || normalise_all(&images, caps))
+        let caps = provider.capabilities(&model).and_then(|row| row.images);
+        if caps.is_none() && provider.external().is_none() {
+            return Err(no_image_sentence(&model));
+        }
+        let tier = caps.map_or(Tier::STANDARD, |caps| caps.tier);
+        let prepared = tokio::task::spawn_blocking(move || normalise_all(&images, tier))
             .await
             .map_err(|_| "Preparing the images stopped unexpectedly.".to_owned())??;
-        self.check_caps(&model, caps, &prepared, replacing)?;
+        match caps {
+            Some(caps) => self.check_caps(&model, caps, &prepared, replacing)?,
+            None => {
+                let (_, bytes) = self.media_in_use(replacing, &[]);
+                check_media_bytes(bytes, &prepared)?;
+            }
+        }
         Ok(prepared)
     }
 
@@ -226,14 +244,7 @@ impl Agent {
                 caps.many_images, caps.many_image_edge
             ));
         }
-        let added: usize = prepared.iter().map(|p| p.base64.len()).sum();
-        if bytes.saturating_add(added) > MAX_SESSION_MEDIA_BASE64 {
-            return Err(format!(
-                "These images would take this conversation past {} MB of images.",
-                MAX_SESSION_MEDIA_BASE64 / 1_000_000
-            ));
-        }
-        Ok(())
+        check_media_bytes(bytes, prepared)
     }
 
     pub(super) fn media_in_use(

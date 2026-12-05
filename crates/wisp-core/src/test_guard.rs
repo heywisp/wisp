@@ -44,11 +44,19 @@ pub(crate) fn mcp_server() -> String {
     test_bin("mcp-test-server")
 }
 
-#[allow(dead_code, reason = "used by MR3+ kernel unit tests")]
 pub(crate) fn acp_agent() -> String {
     test_bin("acp-test-agent")
 }
 
+pub(crate) fn external_launch(cwd: &Path) -> crate::acp::Launch {
+    crate::acp::Launch {
+        program: Some(acp_agent().into()),
+        ..crate::acp::Launch::agy(cwd)
+    }
+}
+
+#[path = "../tests/support/acp_unknowns.rs"]
+pub(crate) mod acp_unknowns;
 pub(crate) mod http;
 #[path = "../../wisp-tui/tests/support/pick.rs"]
 mod pick;

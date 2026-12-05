@@ -53,11 +53,30 @@ fn canary_update(sid: &str, kind: &str, tag: &str) -> Value {
     )
 }
 
-fn thought(sid: &str, text: &str) -> Value {
+fn chunk(sid: &str, thought: bool, text: &str) -> Value {
+    let kind = if thought {
+        "agent_thought_chunk"
+    } else {
+        "agent_message_chunk"
+    };
     update(
         sid,
-        json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}}),
+        json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
     )
+}
+
+fn prompt_done(id: &Value, stop: Option<&str>) -> Result<Value, serde_json::Error> {
+    let mut done = with_id(fixture!("session_prompt_response")?, id);
+    if let Some(reason) = stop {
+        done["result"]["stopReason"] = json!(reason);
+    }
+    Ok(done)
+}
+
+fn wait_file(name: &str) {
+    while !std::path::Path::new(name).exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn ask(id: Value, allow_only: bool, reverse: bool) -> Result<Value, serde_json::Error> {
@@ -102,10 +121,8 @@ fn maybe_finish(
         && (scenario != "cancel" || saw_cancel)
         && let Some(pid) = pending.take()
     {
-        let mut done = with_id(fixture!("session_prompt_response")?, &pid);
-        if scenario == "cancel" {
-            done["result"]["stopReason"] = json!("cancelled");
-        } else if scenario == "unknown-and-method" {
+        let mut done = prompt_done(&pid, (scenario == "cancel").then_some("cancelled"))?;
+        if scenario == "unknown-and-method" {
             done["envelopeExtra"] = json!(7);
             done["result"]["promptExtra"] = json!(true);
         }
@@ -131,7 +148,7 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
             ask(json!("ask-3"), true, false)?,
             ask(json!("ask-4"), true, false)?,
         ],
-        ("load", _) => vec![thought(sid, "live")],
+        ("load", _) => vec![chunk(sid, true, "live")],
         ("unknown-and-method", _) => vec![
             canary_update(sid, "CANARY_unknown_kind", "kind"),
             update(
@@ -204,7 +221,7 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
             }),
         ],
         _ => vec![
-            thought(sid, "thinking"),
+            chunk(sid, true, "thinking"),
             fixture!("update_agent_message_chunk")?,
             fixture!("update_tool_call")?,
             fixture!("update_tool_call_update")?,
@@ -295,6 +312,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "initialize" if scenario == "silent-init" => {}
+            "initialize" if scenario == "init-error" => {
+                let mut reply = err(id, -32005, "CANARY-init-err");
+                reply["error"]["initExtra"] = json!(9);
+                send(&mut out, &reply)?;
+            }
+            "initialize" if scenario == "gate-init" => {
+                wait_file("acp-release");
+                send(&mut out, &init_response(&scenario, id)?)?;
+            }
             "initialize" => send(&mut out, &init_response(&scenario, id)?)?,
             "session/new" | "session/load" | "session/resume" if scenario == "silent-open" => {}
             "session/new" | "session/load" | "session/resume" if scenario == "auth" => {
@@ -338,8 +364,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if scenario == "unknown-and-method" {
                     reply["result"]["openExtra"] = json!(1);
                 }
+                if scenario == "secret-session" {
+                    reply["result"]["sessionId"] =
+                        json!("sess-CANARY-acp-session-secret-0123456789-tail");
+                } else if scenario == "secret-session-late" {
+                    reply["result"]["sessionId"] =
+                        json!("sess-CANARY-acp-session-late-0123456789-tail");
+                }
                 if let Some(new_id) = reply["result"]["sessionId"].as_str() {
                     sid = new_id.to_owned();
+                }
+                if scenario == "post-turn-exit" {
+                    send(&mut out, &chunk(&sid, false, "stray during open"))?;
                 }
                 send(&mut out, &with_id(reply, id))?;
                 if scenario == "stall-stdin" {
@@ -390,6 +426,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "session/prompt" if scenario == "malformed-utf8" => {
                 out.write_all(b"\xff\xfe\n")?;
                 out.flush()?;
+            }
+            "session/prompt" if scenario == "prompt-rpc-error" && prompts == 0 => {
+                prompts += 1;
+                if std::path::Path::new("acp-gate").exists() {
+                    send(&mut out, &chunk(&sid, false, "before error"))?;
+                    wait_file("acp-release");
+                }
+                send(&mut out, &err(id, -32005, "CANARY-prompt-rpc-error"))?;
+            }
+            "session/prompt" if scenario == "text-then-exit" => {
+                send(&mut out, &chunk(&sid, false, "partial before exit"))?;
+                eprintln!("CANARY-stderr-must-never-show");
+                std::process::exit(7);
+            }
+            "session/prompt" if scenario == "answer-then-exit" => {
+                send(&mut out, &chunk(&sid, false, "done before exit"))?;
+                send(&mut out, &prompt_done(id, None)?)?;
+                send(&mut out, &chunk(&sid, false, "stray after answer"))?;
+                std::process::exit(0);
+            }
+            "session/prompt" if scenario == "idle-between-turns" => {
+                prompts += 1;
+                let reply = if prompts == 1 { "ok" } else { "real" };
+                send(&mut out, &chunk(&sid, false, reply))?;
+                send(&mut out, &prompt_done(id, None)?)?;
+                if prompts == 1 {
+                    wait_file("acp-idle");
+                    send(&mut out, &chunk(&sid, false, "idle leak"))?;
+                }
+            }
+            "session/prompt" if scenario == "post-turn-exit" => {
+                send(&mut out, &chunk(&sid, false, "turn ok"))?;
+                send(&mut out, &prompt_done(id, None)?)?;
+                if !std::path::Path::new("acp-exited-once").exists() {
+                    wait_file("acp-post-turn");
+                    fs::write("acp-exited-once", "1")?;
+                    send(&mut out, &canary_update(&sid, "CANARY_post_turn", "post"))?;
+                    send(&mut out, &chunk(&sid, false, "stray between turns"))?;
+                    std::process::exit(0);
+                }
+            }
+            "session/prompt"
+                if matches!(
+                    scenario.as_str(),
+                    "gate-prompt" | "gate-secret-text" | "gate-secret-thought"
+                ) =>
+            {
+                let (thought, text) = match scenario.as_str() {
+                    "gate-secret-text" => (false, "hello CANARY-acp-stream-"),
+                    "gate-secret-thought" => (true, "hello CANARY-acp-stream-"),
+                    _ => (false, "in flight"),
+                };
+                send(&mut out, &chunk(&sid, thought, text))?;
+                wait_file("acp-release");
+                send(&mut out, &prompt_done(id, None)?)?;
+            }
+            "session/prompt" if scenario == "stall-ask" => {
+                let big = json!("p".repeat(2 * 1024 * 1024));
+                send(&mut out, &ask(big, true, false)?)?;
+                send(&mut out, &chunk(&sid, false, "waiting on ask"))?;
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            "session/prompt" if scenario == "empty-text" || scenario.starts_with("stop-") => {
+                let stop = scenario.strip_prefix("stop-");
+                let text = if stop.is_some() { "reply" } else { "" };
+                send(&mut out, &chunk(&sid, false, text))?;
+                send(&mut out, &prompt_done(id, stop)?)?;
             }
             "session/prompt" => {
                 prompts += 1;

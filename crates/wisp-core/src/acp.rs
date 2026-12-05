@@ -94,6 +94,7 @@ pub enum Event {
     Update {
         update: wire::SessionUpdate,
         replay: bool,
+        in_prompt: bool,
     },
     Permission {
         id: Value,
@@ -140,5 +141,6 @@ pub fn unknown_record(
         count,
         types: types.into_iter().collect(),
         replay,
+        method: None,
     }
 }

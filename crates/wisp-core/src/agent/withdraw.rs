@@ -49,6 +49,17 @@ pub(super) fn end_of(messages: &[Message]) -> BlockPosition {
     }
 }
 
+pub(super) fn pending_end(history: &[Message], pending: &Pending) -> BlockPosition {
+    let Some(user) = &pending.user else {
+        return end_of(history);
+    };
+    let last_user = history.last().filter(|m| m.role == Role::User);
+    BlockPosition {
+        message: history.len() - usize::from(last_user.is_some()),
+        block: last_user.map_or(0, |m| m.content.len()) + user.len(),
+    }
+}
+
 fn start_in(index: usize, message: &Message, from: BlockPosition) -> usize {
     if index == from.message {
         from.block.min(message.content.len())
@@ -455,7 +466,16 @@ impl Agent {
     }
 
     pub(super) async fn accept(&mut self, messages: &[Message], events: &mpsc::Sender<AgentEvent>) {
-        self.accepted = self.to_history(end_of(messages));
+        let end = self.to_history(end_of(messages));
+        self.accept_at(end, events).await;
+    }
+
+    pub(super) async fn accept_at(
+        &mut self,
+        end: BlockPosition,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        self.accepted = end;
         self.track().step_accepted = true;
         let Some(saved) = self.withdrawal.take() else {
             return;

@@ -672,6 +672,8 @@ pub struct UnknownRecord {
     pub count: usize,
     pub types: Vec<JsonType>,
     pub replay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

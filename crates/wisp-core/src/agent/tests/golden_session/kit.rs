@@ -727,6 +727,7 @@ async fn without_extra_instructions_the_session_logs_no_name() {
     assert!(!session_started(&store).contains("instructions_extra"));
 }
 
+mod external;
 mod legacy;
 mod sections;
 mod switches;
@@ -1178,22 +1179,17 @@ async fn an_old_log_naming_a_key_shaped_model_resumes_with_the_placeholder() {
 async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compact_and_rewind() {
     use wisp_protocol::settings::{SettingChange, SettingValue};
 
-    use crate::agent::testing::{B, done};
     use crate::agent::tool_tests::settings_queue::Host;
 
     let env = Env::new("kit-external");
     fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
-    let heavy = Step::from(restamp(done(&[B::Text("one")]).script, |usage, _| {
-        usage.input_tokens = 190_000;
-    }));
-    let reply = |t| done(&[B::Text(t)]);
     let fake = Fake::with(
         Knobs {
-            external: Some(crate::acp::Launch::agy(env.work())),
+            external: Some(crate::test_guard::external_launch(&env.work())),
             keeps_warm: Some(true),
             ..Knobs::default()
         },
-        vec![heavy, reply("two"), reply("three"), reply("four")],
+        Vec::new(),
     );
     let store = MemoryStore::default();
     let host = Host::new(false);
@@ -1287,7 +1283,7 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
     let (_, rest) = session.finish().await;
     seen.extend(rest);
 
-    assert_eq!(fake.sent().len(), 3);
+    assert!(fake.sent().is_empty());
     let forbidden = |event: &AgentEvent| {
         matches!(
             event,
@@ -1340,6 +1336,6 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
     assert!(resumed.agent.hooks.applied.is_none());
     assert!(!resumed.agent.keeps_warm());
     one_turn(resumed.agent, "u4").await;
-    assert_eq!(fake.sent().len(), 4);
+    assert!(fake.sent().is_empty());
     assert_eq!(start_renders(&store), 0);
 }

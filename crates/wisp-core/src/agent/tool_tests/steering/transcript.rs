@@ -801,11 +801,11 @@ mod tail_marks {
     async fn external_chats_keep_the_full_view_and_their_rewind_refusal() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = disk(dir.path(), 11, false);
+        fill(&mut h, 1..=11).await;
         h.agent.connections[h.agent.endpoint].provider = h.provider.view(|knobs| {
-            knobs.external = Some(crate::acp::Launch::agy(dir.path()));
+            knobs.external = Some(crate::test_guard::external_launch(dir.path()));
         });
         assert!(h.agent.external());
-        fill(&mut h, 1..=11).await;
         assert_eq!(tail_of(&h, h.agent.view_cut.seq.unwrap()).0.before, 1);
         let full = view(&mut h, false).await;
         let asked = view(&mut h, true).await;
