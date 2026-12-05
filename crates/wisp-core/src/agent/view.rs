@@ -2,12 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Agent, PairState, send_scrubbed_with_owners};
 use crate::provider::pair_features;
-use crate::resume::{LatestMail, apply_latest_mail, latest_mail, transcript_with_latest};
+use crate::resume::{
+    LatestMail, ModelRow, apply_latest_mail, latest_mail, model_row, transcript_with_latest,
+};
+use crate::session::{Tail, TailNow};
 use tokio::sync::mpsc;
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
     AgentEvent, InputId, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage, SecretRequestEnd,
-    SessionView,
+    SessionView, WINDOW_INPUT_ID_PREFIX,
 };
 
 pub(super) const UNREAD: &str = "couldn't read the session log";
@@ -22,12 +25,13 @@ pub(super) enum Leaving {
 impl Agent {
     pub fn view(&self, records: &[LogRecord]) -> SessionView {
         let latest = latest_mail(records);
-        self.view_builder()(records, &latest)
+        self.view_builder(false)(records, &latest, None)
     }
 
     fn view_builder(
         &self,
-    ) -> impl FnOnce(&[LogRecord], &LatestMail) -> SessionView + Send + 'static {
+        checklist: bool,
+    ) -> impl FnOnce(&[LogRecord], &LatestMail, Option<&Tail>) -> SessionView + Send + 'static {
         let returned = self
             .returned_inputs()
             .iter()
@@ -53,9 +57,29 @@ impl Agent {
         suffix.push(self.context_now());
         let endpoint = self.endpoint_name().to_owned();
         let home = self.secret_check_home();
-        move |records, latest| {
-            let mut events =
-                transcript_with_latest(records, latest, &toolbox, offer, home.as_deref());
+        let checklist = checklist.then(|| self.todos.clone());
+        move |records, latest, tail| {
+            let (first, start) = tail.map_or_else(
+                || {
+                    (
+                        0,
+                        records
+                            .iter()
+                            .find(|record| !crate::resume::carried(&record.event))
+                            .map(|record| &record.event),
+                    )
+                },
+                |tail| tail_start(records, tail),
+            );
+            let mut events = transcript_with_latest(
+                records,
+                latest,
+                &toolbox,
+                offer,
+                home.as_deref(),
+                first,
+                tail,
+            );
             events.retain(|event| {
                 let AgentEvent::FeatureStateChanged {
                     endpoint,
@@ -71,34 +95,87 @@ impl Agent {
                         == Some(&PairState::from(*state))
             });
             events.extend(suffix);
-            let started = records
-                .iter()
-                .find(|record| !crate::resume::carried(&record.event))
-                .and_then(|record| {
-                    let LogEvent::SessionStarted {
-                        endpoint_name,
-                        model,
-                        effort,
-                        ..
-                    } = &record.event
-                    else {
-                        return None;
-                    };
-                    Some(Pair {
-                        endpoint: endpoint_name.clone().unwrap_or(endpoint),
-                        model: model.clone(),
-                        effort: *effort,
-                    })
+            if let (Some(_), Some(items)) = (tail, checklist) {
+                events.push(AgentEvent::TodosUpdated {
+                    call_id: None,
+                    items,
                 });
+            }
+            let started = start.and_then(|event| match event {
+                LogEvent::SessionStarted {
+                    endpoint_name,
+                    model,
+                    effort,
+                    ..
+                } => Some(Pair {
+                    endpoint: endpoint_name.clone().unwrap_or(endpoint),
+                    model: model.clone(),
+                    effort: *effort,
+                }),
+                LogEvent::SettingsChanged {
+                    endpoint_name,
+                    model,
+                    effort,
+                    ..
+                } if tail.is_some() => Some(Pair {
+                    endpoint: endpoint_name.clone().unwrap_or_default(),
+                    model: model.clone(),
+                    effort: *effort,
+                }),
+                _ => None,
+            });
             SessionView {
                 events,
                 returned,
                 input_ids: input_ids(records),
-                retried_on: retried_on(records, started.as_ref()),
+                retried_on: retried_on(&records[first..], started.as_ref()),
                 started,
+                earlier: tail.map(|tail| tail.before),
             }
         }
     }
+}
+
+fn tail_start<'a>(records: &'a [LogRecord], tail: &Tail) -> (usize, Option<&'a LogEvent>) {
+    let first = tail.ranges.last().map_or(0, |range| {
+        records.partition_point(|record| record.seq < range.start)
+    });
+    let start = records[..first]
+        .iter()
+        .map(|record| &record.event)
+        .rfind(|event| matches!(model_row(event), ModelRow::Settings(_, true)));
+    (first, start)
+}
+
+fn tail_supported(records: &[LogRecord], tail: &Tail, cut: u64) -> bool {
+    let (first, start) = tail_start(records, tail);
+    !matches!(
+        start,
+        Some(LogEvent::SessionStarted {
+            endpoint_name: None,
+            ..
+        })
+    ) && !records[first..]
+        .iter()
+        .take_while(|record| record.seq < cut)
+        .any(|record| {
+            matches!(
+                &record.event,
+                LogEvent::TurnStarted {
+                    retry_of: Some(_),
+                    model: None,
+                    ..
+                } | LogEvent::TurnStarted {
+                    retry_of: Some(_),
+                    effort: None,
+                    ..
+                } | LogEvent::TurnStarted {
+                    retry_of: Some(_),
+                    endpoint_name: None,
+                    ..
+                }
+            )
+        })
 }
 
 fn retried_on(records: &[LogRecord], started: Option<&Pair>) -> BTreeMap<u64, Pair> {
@@ -209,20 +286,62 @@ impl Agent {
         self.view_cut.waiting = self.inbox.accepted_at_cut();
     }
 
-    pub(super) async fn describe(&mut self, answers: RequestId, events: &mpsc::Sender<AgentEvent>) {
+    pub(super) async fn describe(
+        &mut self,
+        answers: RequestId,
+        tail: bool,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
         let cut = self.view_cut.seq.unwrap_or(0);
+        let agents = self.agents.snapshot();
         let reader = self.log.as_ref().and_then(|(log, _)| {
             let log = log.lock();
-            log.store().reader(log.id(), log.next_seq())
+            let read = log.store().reader(log.id(), log.next_seq())?;
+            let ranged = self
+                .view_cut
+                .seq
+                .filter(|_| tail && !self.external())
+                .and_then(|cut| {
+                    let agents = agents
+                        .iter()
+                        .filter(|agent| agent.state.is_live())
+                        .map(|agent| &agent.path)
+                        .collect::<Vec<_>>();
+                    let active = (self.endpoint_name(), self.session.model.as_str());
+                    let next = self
+                        .pending_settings()
+                        .map_or(active, |(endpoint, model, _)| (endpoint, model));
+                    let tail = log.tail(
+                        cut,
+                        &TailNow {
+                            agents: &agents,
+                            pairs: &[active, next],
+                        },
+                    )?;
+                    let range = log.store().ranges(log.id(), &tail.ranges)?;
+                    Some((range, tail))
+                });
+            Some((read, ranged))
         });
-        let build = self.view_builder();
+        let build = self.view_builder(reader.as_ref().is_some_and(|(_, ranged)| ranged.is_some()));
         let mut waiting = self.view_cut.waiting.clone();
         let held = self.inbox.ids().map(|id| id.0.clone()).collect::<Vec<_>>();
+        let mut pending = if reader.as_ref().is_some_and(|(_, ranged)| ranged.is_some()) {
+            self.inbox
+                .waiting_at_cut()
+                .map(|input| input.id.0.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let now = self.now();
         let mut state = vec![
             self.spend_snapshot(),
             self.context_now(),
-            self.agents_snapshot(None),
+            AgentEvent::AgentsSnapshot {
+                request: None,
+                agents,
+            },
             self.catalog_now(),
         ];
         state.extend(self.agents.warm_now());
@@ -232,13 +351,28 @@ impl Agent {
         }
         state.extend(self.posted_event());
         state.extend(self.open_box_events());
-        let snapshot = move |mut records: Vec<LogRecord>| {
+        let snapshot = move |mut records: Vec<LogRecord>, tail: Option<&Tail>| {
             let mut ids = input_ids(&records);
             let mut seen = ids.iter().cloned().collect::<BTreeSet<_>>();
-            ids.extend(held.into_iter().filter(|id| seen.insert(id.clone())));
+            let membership = if let Some(tail) = tail {
+                let highest = held
+                    .iter()
+                    .chain(tail.window_id.iter().map(|id| &id.0))
+                    .filter_map(|id| {
+                        let number =
+                            InputId::highest_numbered(WINDOW_INPUT_ID_PREFIX, [id.as_str()]);
+                        (number != 0).then_some((number, id))
+                    })
+                    .max_by_key(|(number, _)| *number);
+                pending.extend(highest.map(|(_, id)| id.clone()));
+                pending
+            } else {
+                held
+            };
+            ids.extend(membership.into_iter().filter(|id| seen.insert(id.clone())));
             let latest = latest_mail(&records);
             records.retain(|record| record.seq < cut);
-            let mut view = build(&records, &latest);
+            let mut view = build(&records, &latest, tail);
             for event in &mut waiting {
                 apply_latest_mail(event, &latest);
             }
@@ -251,10 +385,16 @@ impl Agent {
                 state,
             }
         };
-        if let Some(read) = reader {
+        if let Some((read, ranged)) = reader {
             self.queue.background(async move {
                 let result = tokio::task::spawn_blocking(move || {
-                    read().map(|records| Box::new(snapshot(records)))
+                    if let Some((range, tail)) = ranged
+                        && let Ok(rows) = range()
+                        && tail_supported(&rows, &tail, cut)
+                    {
+                        return Ok(Box::new(snapshot(rows, Some(&tail))));
+                    }
+                    read().map(|records| Box::new(snapshot(records, None)))
                 })
                 .await;
                 let snapshot = result.ok().and_then(Result::ok).ok_or(());
@@ -272,7 +412,7 @@ impl Agent {
                 None => Ok(Vec::new()),
             };
             let event = match records {
-                Ok(records) => snapshot(records),
+                Ok(records) => snapshot(records, None),
                 Err(_) => AgentEvent::refused(answers, UNREAD),
             };
             let home = self.secret_check_home();

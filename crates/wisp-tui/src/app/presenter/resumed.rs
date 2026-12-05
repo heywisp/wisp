@@ -75,6 +75,10 @@ impl Presenter {
             .seed_ids(view.input_ids.iter().map(String::as_str));
         let mut history =
             History::new(self.glyphs, view.started.clone()).retried_on(view.retried_on.clone());
+        if view.earlier.is_some() {
+            self.transcript.ephemeral_notice(copy::EARLIER_HISTORY);
+            history.after_earlier();
+        }
         for event in &view.events {
             if let AgentEvent::FeatureStateChanged {
                 endpoint,

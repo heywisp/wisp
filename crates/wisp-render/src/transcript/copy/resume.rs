@@ -25,6 +25,7 @@ pub const CHAT_TAKEN: &str = "Opened in another window.";
 pub const BRING_CHAT_BACK: &str = "Bring it back here with:";
 pub const WINDOW_RECONNECTING: &str =
     "Reconnecting to the chat. Press ctrl-c to close this window.";
+pub const EARLIER_HISTORY: &str = "Earlier history is on disk.";
 pub const WINDOW_REOPENED: &str = "Reconnected to the chat.";
 pub const CHAT_LOST: &str = "The chat ended unexpectedly.";
 pub const OPEN_CHAT_AGAIN: &str = "Open it again with:";

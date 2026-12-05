@@ -5,8 +5,8 @@ use serde_json::Value;
 use wisp_protocol::log::{Letters, LogEvent, LogRecord, LoggedBlock, LoggedInput, LoggedMessage};
 use wisp_protocol::settings::{Layer, LoggedChange, Owner, SettingTarget, When};
 use wisp_protocol::{
-    AgentEvent, BlockKind, CacheEffect, ContentBlock, DeliveryMode, ErrorKind, Feature, InputId,
-    RebuildReason, RetryOffer, Role, TextSpan, TodoItem, TurnOutcome,
+    AgentEvent, BlockKind, CacheEffect, ContentBlock, DeliveryMode, ErrorKind, Feature, HookChange,
+    InputId, RebuildReason, RetryOffer, Role, TextSpan, TodoItem, TurnOutcome,
 };
 
 use super::{FeatureFact, feature_state, opening_of};
@@ -15,7 +15,7 @@ use crate::provider::{forms, quiet_end};
 use crate::secrets::scan::{os_detection_home, scrub_shown, scrub_todos};
 use crate::session::mirror::live_event;
 use crate::session::{
-    REDACTED, Redactions, compaction_terminal_message, held, hook_compaction_error_kind,
+    REDACTED, Redactions, Tail, compaction_terminal_message, held, hook_compaction_error_kind,
 };
 use crate::tool::Toolbox;
 
@@ -70,6 +70,18 @@ pub(crate) fn apply_latest_mail(event: &mut AgentEvent, latest: &LatestMail) {
     {
         text.clone_from(latest_text);
         checklist_spans.clone_from(latest_spans);
+    }
+}
+
+pub(crate) fn input_rewrite(event: &LogEvent) -> Option<&InputId> {
+    match event {
+        LogEvent::HookApplied {
+            point,
+            input_id: Some(id),
+            change: HookChange::Text { .. },
+            ..
+        } if point == crate::plugin::hooks::points::USER_INPUT => Some(id),
+        _ => None,
     }
 }
 
@@ -417,7 +429,7 @@ impl<'a> Replay<'a> {
         }
     }
 
-    fn event(&mut self, record_index: usize, schema_version: u16, event: &'a LogEvent) {
+    fn event(&mut self, record_index: usize, schema_version: u16, event: &'a LogEvent, seed: bool) {
         let shown = match model_row(event) {
             ModelRow::Restatement => return,
             ModelRow::Settings(model, shown) => {
@@ -430,6 +442,16 @@ impl<'a> Replay<'a> {
             }
             ModelRow::Other => false,
         };
+        if seed
+            && !matches!(
+                event,
+                LogEvent::InputAccepted { .. } | LogEvent::AgentRenamed { .. }
+            )
+            && feature_state(event).is_none()
+            && input_rewrite(event).is_none()
+        {
+            return;
+        }
         if let LogEvent::CompactionFailed {
             turn: Some(turn),
             kind,
@@ -851,10 +873,17 @@ impl<'a> Replay<'a> {
         }
     }
 
-    fn run(mut self) -> Vec<AgentEvent> {
+    fn run(mut self, first: usize, run: Option<u64>) -> Vec<AgentEvent> {
         let records = self.records;
         for (index, record) in records.iter().enumerate() {
-            if matches!(record.event, LogEvent::SessionResumed { .. }) {
+            let seed = index < first;
+            if seed
+                && run.is_some_and(|run| record.seq < run)
+                && matches!(record.event, LogEvent::InputAccepted { .. })
+            {
+                continue;
+            }
+            if !seed && matches!(record.event, LogEvent::SessionResumed { .. }) {
                 self.flush_end();
                 self.inputs = Inputs::read(run_of(records, index));
                 self.accepted.clear();
@@ -866,7 +895,7 @@ impl<'a> Replay<'a> {
                     stay: Vec::new(),
                 });
             }
-            self.event(index, record.schema_version, &record.event);
+            self.event(index, record.schema_version, &record.event, seed);
         }
         self.flush_end();
         if !self.todos.is_empty() && self.toolbox.provider_of(crate::tool::TODOS).is_none() {
@@ -1090,7 +1119,7 @@ pub(crate) fn transcript_with_home(
     home: Option<&Path>,
 ) -> Vec<AgentEvent> {
     let latest = latest_mail(records);
-    transcript_with_latest(records, &latest, toolbox, offer, home)
+    transcript_with_latest(records, &latest, toolbox, offer, home, 0, None)
 }
 
 pub(crate) fn transcript_with_latest(
@@ -1099,13 +1128,19 @@ pub(crate) fn transcript_with_latest(
     toolbox: &Toolbox,
     offer: Option<(u64, RetryOffer)>,
     home: Option<&Path>,
+    first: usize,
+    tail: Option<&Tail>,
 ) -> Vec<AgentEvent> {
+    let run = tail.and_then(|tail| tail.run);
     Replay {
-        inputs: Inputs::read(run_of(records, 0)),
+        inputs: Inputs::read(run_of(
+            records,
+            run.map_or(0, |seq| records.partition_point(|r| r.seq < seq)),
+        )),
         latest_mail: latest,
         offer,
         out: Vec::new(),
-        turn: 0,
+        turn: tail.map_or(0, |tail| tail.before),
         step: 0,
         replied: false,
         accepted: BTreeSet::new(),
@@ -1122,7 +1157,7 @@ pub(crate) fn transcript_with_latest(
         confirmed_prepared: confirmed_prepared_calls(records),
         compaction_failures: BTreeMap::new(),
     }
-    .run()
+    .run(first, run)
 }
 
 #[cfg(test)]

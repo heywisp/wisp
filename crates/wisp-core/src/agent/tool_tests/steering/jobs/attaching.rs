@@ -908,6 +908,7 @@ async fn a_takeover_leaves_a_step_in_request_open_unless_the_user_was_attached()
             if !attached {
                 commands.push(ClientCommand::DescribeSession {
                     request: RequestId(9),
+                    tail: false,
                 });
             }
             commands

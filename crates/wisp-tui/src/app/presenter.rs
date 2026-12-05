@@ -224,6 +224,14 @@ impl Unsent {
         self.unconfirmed.is_empty() && self.composer.is_empty() && self.children.is_empty()
     }
 
+    pub fn has_unconfirmed(&self) -> bool {
+        !self.unconfirmed.is_empty()
+            || self
+                .children
+                .iter()
+                .any(|child| !child.unconfirmed.is_empty())
+    }
+
     pub fn reopened(&mut self, known: &[String]) {
         let pending = |unconfirmed: &mut Vec<(InputId, Saved)>| {
             std::mem::take(unconfirmed)

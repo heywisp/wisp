@@ -1208,6 +1208,7 @@ async fn the_snapshots_state_carries_the_open_posted_question() {
 async fn state_of(live: &mut Live, request: u64) -> Vec<AgentEvent> {
     live.send(ClientCommand::DescribeSession {
         request: RequestId(request),
+        tail: false,
     })
     .await;
     let described = live

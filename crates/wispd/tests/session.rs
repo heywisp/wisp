@@ -613,7 +613,7 @@ async fn hello_and_a_frameless_probe_do_not_take_a_window_or_step_it_out_of_a_te
         script.command().await,
         ClientCommand::AttachProcess { id: 1, .. }
     ));
-    let hello = client::connect(&script.path, 8).await.unwrap();
+    let hello = client::connect(&script.path, 8, false).await.unwrap();
     assert!(hello.welcome.window);
     assert_eq!(hello.welcome.folder, PathBuf::from("/work/project"));
     drop(hello);
@@ -640,7 +640,7 @@ async fn leaving_clears_the_window_and_reopening_uses_a_new_request_range() {
     assert!(!first.welcome.window);
     drop(first);
     assert_eq!(script.command().await, ClientCommand::WindowGone);
-    let probe = client::connect(&script.path, 7).await.unwrap();
+    let probe = client::connect(&script.path, 7, false).await.unwrap();
     assert!(!probe.welcome.window);
     assert!(probe.welcome.first_request.0 >= range + REQUEST_RANGE);
     let (opening, range2) = reopening(&script).await;
@@ -970,7 +970,7 @@ async fn conditional_quit_falls_back_for_an_old_host_without_ending_its_window()
                 0
             );
         });
-        let mut quitter = client::handshake(stream, 8).await.unwrap();
+        let mut quitter = client::handshake(stream, 8, false).await.unwrap();
         assert!(!quitter.welcome.restart);
         assert_eq!(
             tokio::time::timeout(WAIT, quitter.end_if_windowless())
@@ -994,7 +994,12 @@ async fn end_from_a_client_that_never_opened_is_answered_and_another_contract_ca
     ] {
         let mut script = Script::new().await;
         let mut raw = Raw::connect(&script.path).await;
-        raw.send(&ToHost::Hello { contract, build: 8 }).await;
+        raw.send(&ToHost::Hello {
+            contract,
+            build: 8,
+            tail: false,
+        })
+        .await;
         match raw.next::<ToClient>().await {
             ToClient::Welcome(welcome) => assert!(!welcome.window),
             ToClient::Refused {
@@ -1149,6 +1154,7 @@ async fn an_unknown_line_is_rejected_without_its_text_and_the_connection_stays_u
     raw.send(&ToHost::Hello {
         contract: CONTRACT,
         build: 7,
+        tail: false,
     })
     .await;
     assert!(matches!(raw.next::<ToClient>().await, ToClient::Welcome(_)));
@@ -1210,7 +1216,7 @@ async fn a_window_past_the_waiting_bound_is_closed_and_noted_once() {
                 wispd::WAITING >> 20
             )
         );
-        let probe = client::connect(&script.path, 7).await.unwrap();
+        let probe = client::connect(&script.path, 7, false).await.unwrap();
         assert!(!probe.welcome.window);
         drop(probe);
         let mut raw = Raw::connect(&script.path).await;
@@ -1267,6 +1273,90 @@ async fn replay_joins_deltas_and_caps_each_calls_and_processes_output_on_utf8_bo
     assert_eq!(text.len(), 65536);
     assert!(text.ends_with("last") && skipped > 0);
     script.close(&mut link, false).await;
+}
+
+#[tokio::test]
+async fn a_tail_window_refuses_only_older_root_rewinds_until_a_full_takeover() {
+    use wisp_protocol::{AgentPath, REWIND_EARLIER, RewindPoint};
+    let rewind = |turn| ClientCommand::Rewind {
+        to: RewindPoint::Turn { turn },
+        request: RequestId(turn),
+    };
+    for invalidated in [false, true] {
+        let mut script = Script::new().await;
+        if invalidated {
+            let mut windowless = script.hello().await;
+            windowless
+                .send(&ToHost::Command(ClientCommand::Release))
+                .await;
+            assert_eq!(script.command().await, ClientCommand::Release);
+            assert!(matches!(
+                windowless.next::<ToClient>().await,
+                ToClient::Receipt { refused: None, .. }
+            ));
+        }
+        let connection = script.connection_with_tail(7, true).await;
+        let opening = tokio::spawn(client::open(connection));
+        if !invalidated {
+            let mut first = opening.await.unwrap().unwrap();
+            assert!(first.now.is_none());
+            assert_eq!(first.view.earlier, None);
+            assert_eq!(first.view.events, [AgentEvent::turn_started(1), end()]);
+            first.channels.commands.send(rewind(1)).await.unwrap();
+            assert_eq!(script.command().await, rewind(1));
+            script.close(&mut first, false).await;
+            continue;
+        }
+        let ClientCommand::DescribeSession {
+            request,
+            tail: true,
+        } = script.command().await
+        else {
+            panic!("expected a tail request after invalidating the start view")
+        };
+        script
+            .snapshot(
+                request,
+                SessionView {
+                    earlier: Some(4),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+            .await;
+        let mut tail = opening.await.unwrap().unwrap();
+        assert_eq!(tail.view.earlier, Some(4));
+        for turn in [3, 4] {
+            tail.channels.commands.send(rewind(turn)).await.unwrap();
+            assert_eq!(
+                event(&mut tail).await,
+                AgentEvent::Rejected {
+                    id: None,
+                    request: Some(RequestId(turn)),
+                    kind: Some(RejectKind::NotRewindable),
+                    reason: REWIND_EARLIER.into()
+                }
+            );
+            assert!(script.commands.try_recv().is_err());
+        }
+        let child = ClientCommand::Child {
+            agent: AgentPath::new("/child"),
+            command: Box::new(rewind(4)),
+        };
+        for command in [rewind(5), child] {
+            tail.channels.commands.send(command.clone()).await.unwrap();
+            assert_eq!(script.command().await, command);
+        }
+        let (opening, _) = reopening(&script).await;
+        let request = script.describe().await;
+        script
+            .snapshot(request, SessionView::default(), Vec::new())
+            .await;
+        let mut full = opening.await.unwrap();
+        full.channels.commands.send(rewind(4)).await.unwrap();
+        assert_eq!(script.command().await, rewind(4));
+        script.close(&mut full, false).await;
+    }
 }
 
 #[tokio::test]
@@ -1353,7 +1443,7 @@ async fn the_same_link_serves_an_admitted_non_socket_stream() {
     let welcome: ToClient =
         serde_json::from_str(&support::fixture_text("link_welcome.json")).unwrap();
     host.send(&welcome).await;
-    let mut connection = client::handshake(window, 7).await.unwrap();
+    let mut connection = client::handshake(window, 7, false).await.unwrap();
     assert!(matches!(host.next::<ToHost>().await, ToHost::Hello { .. }));
     for frame in [ToClient::Restarting, ToClient::Ended { saved: true }] {
         let encoded = wisp_protocol::jsonl::line(&frame).unwrap();
@@ -1377,7 +1467,7 @@ async fn the_same_link_serves_an_admitted_non_socket_stream() {
     let mut script = Script::new().await;
     let (window, host) = tokio::io::duplex(64);
     tokio::spawn(wispd::serve(host, script.handle.clone()));
-    let connection = client::handshake(window, 7).await.unwrap();
+    let connection = client::handshake(window, 7, false).await.unwrap();
     let mut link = client::open(connection).await.unwrap();
     for n in 0..client::READ_AHEAD {
         script.events.send(text(&n.to_string())).await.unwrap();
@@ -1443,6 +1533,7 @@ async fn an_unrequested_kernel_stop_is_not_reported_as_a_saved_end() {
     raw.send(&ToHost::Hello {
         contract: CONTRACT,
         build: 7,
+        tail: false,
     })
     .await;
     raw.0.read_u8().await.unwrap();
@@ -1470,10 +1561,10 @@ async fn unchecked_preconnected_clients_cannot_replace_the_window() {
     let mut script = Script::new().await;
     let (first, host) = tokio::io::duplex(128);
     tokio::spawn(wispd::serve(host, script.handle.clone()));
-    let first = client::handshake(first, 7).await.unwrap();
+    let first = client::handshake(first, 7, false).await.unwrap();
     let (second, host) = tokio::io::duplex(128);
     tokio::spawn(wispd::serve(host, script.handle.clone()));
-    let second = client::handshake(second, 7).await.unwrap();
+    let second = client::handshake(second, 7, false).await.unwrap();
     let mut others = Vec::new();
     let commands: [fn(RequestId) -> ClientCommand; 3] = [
         |_| ClientCommand::queue("in-1", "unchecked"),
@@ -1528,6 +1619,7 @@ async fn shutdown_waits_until_the_ended_frame_is_written() {
         raw.send(&ToHost::Hello {
             contract: CONTRACT,
             build: 7,
+            tail: false,
         })
         .await;
         assert!(matches!(raw.next::<ToClient>().await, ToClient::Welcome(_)));
@@ -1582,7 +1674,7 @@ async fn hello_is_answered_and_live_events_wait_while_an_opening_is_built() {
         .await
         .unwrap()
         .unwrap();
-    let second = tokio::time::timeout(WAIT, client::connect(&script.path, 8))
+    let second = tokio::time::timeout(WAIT, client::connect(&script.path, 8, false))
         .await
         .unwrap()
         .unwrap();

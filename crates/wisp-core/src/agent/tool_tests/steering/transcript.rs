@@ -99,7 +99,7 @@ async fn a_replayed_log_shows_what_the_live_turns_showed() {
     let (events, mut answers) = mpsc::channel(4);
     h.agent.window_left(&events, Leaving::Closed).await;
     let published_spend = h.agent.published_spend;
-    h.agent.describe(RequestId(8), &events).await;
+    h.agent.describe(RequestId(8), false, &events).await;
     assert_eq!(h.agent.published_spend, published_spend);
     let Some(AgentEvent::SessionSnapshot {
         answers: request,
@@ -129,7 +129,7 @@ async fn a_replayed_log_shows_what_the_live_turns_showed() {
         SessionLog::continuing(Box::new(disk), "aa", seq),
         log_context(),
     );
-    h.agent.describe(RequestId(9), &events).await;
+    h.agent.describe(RequestId(9), false, &events).await;
     let done = h.agent.queue.done().await;
     h.agent.finish(done, &events).await;
     let Some(AgentEvent::SessionSnapshot {
@@ -371,6 +371,7 @@ async fn a_message_waiting_when_wisp_stops_comes_back_and_the_next_one_goes_out(
             }
             commands.push(ClientCommand::DescribeSession {
                 request: RequestId(9),
+                tail: false,
             });
             for command in commands {
                 again.tx.try_send(command).unwrap();
@@ -438,6 +439,7 @@ async fn describing_a_turn_replays_only_the_cut_and_changes_no_next_request_or_r
                 .then(ClientCommand::WindowGone)
                 .then(ClientCommand::DescribeSession {
                     request: RequestId(9),
+                    tail: false,
                 })
         } else {
             two_calls()
@@ -510,7 +512,7 @@ async fn a_large_detached_description_does_not_hold_commands_or_turns_and_keeps_
     let mut h = harness(vec![large, done("next")]);
     h.run(vec![steer("first")], 1).await;
     let (events, mut responses) = mpsc::channel(4);
-    h.agent.describe(RequestId(8), &events).await;
+    h.agent.describe(RequestId(8), false, &events).await;
     let Some(AgentEvent::SessionSnapshot {
         view: expected,
         now,
@@ -544,6 +546,7 @@ async fn a_large_detached_description_does_not_hold_commands_or_turns_and_keeps_
             vec![
                 ClientCommand::DescribeSession {
                     request: RequestId(9),
+                    tail: false,
                 },
                 ClientCommand::ListAgents {
                     request: RequestId(10),
@@ -634,7 +637,7 @@ async fn session_snapshot_applies_post_cut_brief_revisions_to_history_and_waitin
         h.agent.brief_owner.lock().waiting.remove(&opening.id);
         crate::session::reset_held_for_test();
         assert!(crate::session::held().is_empty());
-        h.agent.describe(RequestId(8), &events).await;
+        h.agent.describe(RequestId(8), false, &events).await;
         if disk_backed {
             let done = h.agent.queue.done().await;
             h.agent.finish(done, &events).await;
@@ -675,7 +678,7 @@ async fn a_blocked_snapshot_is_published_only_after_its_first_brief_revision_is_
                 reason: "test capacity".into(),
             })
             .unwrap();
-        let mut snapshot = std::pin::pin!(h.agent.describe(RequestId(48), &events));
+        let mut snapshot = std::pin::pin!(h.agent.describe(RequestId(48), false, &events));
         assert!(futures::poll!(snapshot.as_mut()).is_pending());
         assert_eq!(records(&h.store), before);
         crate::session::register_secrets([canary.clone()]);
@@ -776,6 +779,525 @@ mod tail_marks {
             .unwrap()()
         .unwrap();
         (tail, lookups)
+    }
+
+    async fn describe(h: &mut Harness, tail: bool, after_capture: impl FnOnce()) -> AgentEvent {
+        let (events, mut received) = mpsc::channel(32);
+        h.agent.describe(RequestId(8), tail, &events).await;
+        after_capture();
+        let done = h.agent.queue.done().await;
+        h.agent.finish(done, &events).await;
+        received.recv().await.unwrap()
+    }
+
+    async fn view(h: &mut Harness, tail: bool) -> wisp_protocol::SessionView {
+        let AgentEvent::SessionSnapshot { view, .. } = describe(h, tail, || {}).await else {
+            panic!("missing snapshot")
+        };
+        view
+    }
+
+    #[tokio::test]
+    async fn external_chats_keep_the_full_view_and_their_rewind_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 11, false);
+        h.agent.connections[h.agent.endpoint].provider = h.provider.view(|knobs| {
+            knobs.external = Some(crate::acp::Launch::agy(dir.path()));
+        });
+        assert!(h.agent.external());
+        fill(&mut h, 1..=11).await;
+        assert_eq!(tail_of(&h, h.agent.view_cut.seq.unwrap()).0.before, 1);
+        let full = view(&mut h, false).await;
+        let asked = view(&mut h, true).await;
+        assert_eq!(asked, full);
+        assert_eq!(asked.earlier, None);
+        let request = RequestId(22);
+        let events = h
+            .idle(vec![ClientCommand::Rewind {
+                to: wisp_protocol::RewindPoint::Turn { turn: 1 },
+                request,
+            }])
+            .await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Rejected {
+            request: Some(answer), kind: Some(RejectKind::NotRewindable), reason, ..
+        } if *answer == request && reason == crate::agent::EXTERNAL_REWIND))
+        );
+    }
+
+    fn recorded_setting(endpoint: &str, model: &str) -> LogEvent {
+        serde_json::from_value(json!({
+            "type": "settings_changed", "endpoint_name": endpoint,
+            "model": model, "effort": "medium", "cache": {"type":"kept"},
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_tail_pair_is_scrubbed_after_capture_and_when_opened_is_published() {
+        use wisp_protocol::link::{ToClient, read};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 12, false);
+        fill(&mut h, [1]).await;
+        let model = "CANARY-boundary-model";
+        let endpoint = "CANARY-boundary-endpoint";
+        assert!(log(&h).record(recorded_setting(endpoint, model)).is_none());
+        fill(&mut h, 2..=12).await;
+        let before = view(&mut h, true).await.started.unwrap();
+        assert_eq!((&*before.model, &*before.endpoint), (model, endpoint));
+        crate::session::register_secrets([model.to_owned()]);
+        let (events, mut received) = mpsc::channel(32);
+        h.agent.describe(RequestId(8), true, &events).await;
+        let done = h.agent.queue.done().await;
+        crate::session::register_secrets([endpoint.to_owned()]);
+        h.agent.finish(done, &events).await;
+        let event = received.recv().await.unwrap();
+        let encoded = wisp_protocol::jsonl::line(&ToClient::event(event.clone())).unwrap();
+        assert!(!encoded.contains(model) && !encoded.contains(endpoint));
+        assert!(
+            matches!(read::<ToClient>(&encoded), Some(ToClient::Event(event))
+            if matches!(&*event, AgentEvent::SessionSnapshot { view, .. } if view.started.as_ref().is_some_and(|pair| pair.model == crate::session::REDACTED)))
+        );
+        let AgentEvent::SessionSnapshot { mut view, .. } = event else {
+            panic!("missing snapshot")
+        };
+        assert_eq!(view.earlier, Some(2));
+        let pair = view.started.as_mut().unwrap();
+        assert_eq!(pair.model, crate::session::REDACTED);
+        assert_eq!(pair.endpoint, crate::session::REDACTED);
+        let last = "CANARY-late-open-model";
+        pair.model = last.into();
+        view.retried_on.insert(3, pair.clone());
+        let opening = Box::new(
+            serde_json::from_str(include_str!(
+                "../../../../../wisp-protocol/tests/fixtures/opening.json"
+            ))
+            .unwrap(),
+        );
+        let mut frames = [ToClient::Opened {
+            opening,
+            view,
+            now: None,
+        }];
+        crate::session::register_secrets([last.to_owned()]);
+        crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |frames| {
+            let encoded = wisp_protocol::jsonl::line(&frames[0]).unwrap();
+            assert!(!encoded.contains("CANARY-"));
+            assert!(
+                matches!(read::<ToClient>(&encoded), Some(ToClient::Opened { view, .. })
+                if view.retried_on[&3].model == crate::session::REDACTED)
+            );
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn opaque_delivery_and_returned_ids_survive_full_and_tail_publication() {
+        use wisp_protocol::link::{ToClient, read};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 11, false);
+        fill(&mut h, 1..=10).await;
+        let key = "user-CANARY0123456789ABCDEFGHJK";
+        h.run(vec![ClientCommand::send(key, "CANARY delivered")], 1)
+            .await;
+        let saved = "CANARY-opaque-draft-saved";
+        let late = "CANARY-opaque-draft-after-view";
+        let opening: Box<wisp_protocol::Opening> = serde_json::from_str(include_str!(
+            "../../../../../wisp-protocol/tests/fixtures/opening.json"
+        ))
+        .unwrap();
+        h.agent.returned.push(crate::agent::repair::ReturnedInput {
+            id: id(key),
+            text: format!("draft {saved} and {late}"),
+            images: Vec::new(),
+            missing: Vec::new(),
+        });
+        crate::session::register_secrets([saved.to_owned()]);
+        let mut frames = Vec::new();
+        for tail in [false, true] {
+            let snapshot = describe(&mut h, tail, || {}).await;
+            let encoded = wisp_protocol::jsonl::line(&ToClient::event(snapshot)).unwrap();
+            assert!(!encoded.contains(saved));
+            let Some(ToClient::Event(event)) = read::<ToClient>(&encoded) else {
+                panic!("snapshot frame did not decode")
+            };
+            let AgentEvent::SessionSnapshot { view, now, .. } = *event else {
+                panic!("not a snapshot")
+            };
+            assert_eq!(view.earlier, tail.then_some(1));
+            assert!(view.input_ids.iter().any(|id| id == key));
+            assert!(view.events.iter().any(|event| matches!(event, AgentEvent::InputDelivered { ids, .. } if ids.contains(&id(key)))));
+            assert_eq!(view.returned[0].id, Some(id(key)));
+            assert!(view.returned[0].text.contains(late));
+            frames.push(ToClient::Opened {
+                opening: opening.clone(),
+                view,
+                now: Some(now),
+            });
+        }
+        let ToClient::Opened { view, .. } = &frames[0] else {
+            unreachable!()
+        };
+        frames.push(ToClient::Opened {
+            opening,
+            now: None,
+            view: wisp_protocol::SessionView {
+                returned: view.returned.clone(),
+                ..Default::default()
+            },
+        });
+        crate::session::register_secrets([late.to_owned()]);
+        crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |frames| {
+            for frame in frames {
+                let encoded = wisp_protocol::jsonl::line(frame).unwrap();
+                assert!(!encoded.contains(saved) && !encoded.contains(late));
+                let Some(ToClient::Opened { view, .. }) = read::<ToClient>(&encoded) else {
+                    panic!("opened frame did not decode")
+                };
+                assert_eq!(view.returned[0].id, Some(id(key)));
+                assert!(view.events.is_empty() || view.input_ids.iter().any(|id| id == key));
+            }
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn omitted_consumed_inputs_do_not_change_live_tail_ids_or_bytes() {
+        let mut opened = Vec::new();
+        for count in [1, 24] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = disk(dir.path(), 12, false);
+            let mut inputs = vec![ClientCommand::send("tui-500", "CANARY opening")];
+            inputs.extend(
+                (1..=count)
+                    .map(|n| ClientCommand::queue(format!("CANARY-consumed-{n}"), "omitted")),
+            );
+            h.run(inputs, 2).await;
+            fill(&mut h, 3..=12).await;
+            h.agent.inbox.route(&id("tui-600"));
+            let full = view(&mut h, false).await;
+            let tail = view(&mut h, true).await;
+            assert_eq!(tail.earlier, Some(2));
+            assert_eq!(
+                full.input_ids
+                    .iter()
+                    .filter(|id| id.starts_with("CANARY-consumed"))
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                count
+            );
+            assert!(
+                !tail
+                    .input_ids
+                    .iter()
+                    .any(|id| id.starts_with("CANARY-consumed") || id == "tui-500")
+            );
+            assert!(tail.input_ids.iter().any(|id| id == "tui-600"));
+            let mut tail = tail;
+            for event in &mut tail.events {
+                if let AgentEvent::TurnEnded { stats, .. } = event {
+                    stats.duration_ms = 0;
+                    stats.first_byte_ms = stats.first_byte_ms.map(|_| 0);
+                }
+            }
+            opened.push((
+                wisp_protocol::jsonl::line(&tail).unwrap().len(),
+                tail.input_ids,
+            ));
+        }
+        assert_eq!(opened[0], opened[1]);
+    }
+
+    #[tokio::test]
+    async fn a_legacy_opening_pair_uses_the_full_views_endpoint_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 1, false);
+        fill(&mut h, [1]).await;
+        let mut opening = log(&h)
+            .store()
+            .read(SESSION)
+            .unwrap()
+            .into_iter()
+            .find_map(|row| {
+                matches!(&row.event, LogEvent::SessionStarted { .. }).then_some(row.event)
+            })
+            .unwrap();
+        let LogEvent::SessionStarted {
+            endpoint_name,
+            model,
+            ..
+        } = &mut opening
+        else {
+            unreachable!()
+        };
+        *endpoint_name = None;
+        let model = model.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 11, false);
+        assert!(log(&h).record(opening).is_none());
+        h.agent.log_started = true;
+        fill(&mut h, [1]).await;
+        let endpoint = h.agent.endpoint_name().to_owned();
+        assert!(
+            log(&h)
+                .record(recorded_setting(&endpoint, &model))
+                .is_none()
+        );
+        fill(&mut h, 2..=11).await;
+        assert_eq!(tail_of(&h, h.agent.view_cut.seq.unwrap()).0.before, 1);
+        let full = view(&mut h, false).await;
+        let fallback = view(&mut h, true).await;
+        assert_eq!(fallback, full);
+        assert_eq!(fallback.started.unwrap().endpoint, endpoint);
+    }
+
+    #[tokio::test]
+    async fn tail_replays_a_crossing_queue_and_letter_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let done = done("CANARY finished");
+        let failed = Step::from(vec![
+            Ok(ProviderEvent::Sending),
+            Err(ProviderError::new(ErrorKind::Overloaded, "CANARY retry")),
+        ]);
+        let mut steps = vec![done.clone(), blank(), done.clone(), failed];
+        steps.extend(vec![done; 8]);
+        let mut h = disk_with(dir.path(), steps, false);
+        prime_brief(
+            &mut h.agent,
+            checklist_mail("old", "CANARY omitted letter", &["old"]),
+        )
+        .await;
+        fill(&mut h, [1]).await;
+        prime_brief(
+            &mut h.agent,
+            checklist_mail("crossing", "CANARY crossing letter", &["new"]),
+        )
+        .await;
+        h.run(
+            vec![
+                ClientCommand::send("tui-2", "CANARY boundary"),
+                ClientCommand::queue("tui-3", "CANARY queued"),
+            ],
+            2,
+        )
+        .await;
+        fill(&mut h, [4]).await;
+        h.run(
+            vec![ClientCommand::Retry {
+                turn: 4,
+                endpoint: None,
+                request: RequestId(20),
+            }],
+            1,
+        )
+        .await;
+        fill(&mut h, 6..=12).await;
+        let full = view(&mut h, false).await;
+        let tail = view(&mut h, true).await;
+        assert_eq!(tail.earlier, Some(2));
+        let suffix = |v: &wisp_protocol::SessionView| {
+            let at = v
+                .events
+                .iter()
+                .position(|event| matches!(event, AgentEvent::TurnStarted { turn: 3, .. }))
+                .unwrap();
+            v.events[at..]
+                .iter()
+                .filter(|event| !matches!(event, AgentEvent::TodosUpdated { call_id: None, .. }))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(suffix(&tail), suffix(&full));
+        assert_eq!(tail.retried_on, full.retried_on);
+        assert!(tail.retried_on.contains_key(&5));
+        let letters =
+            pick!(&tail.events, AgentEvent::InputAccepted { id, from: Some(_), .. } => id.as_str());
+        assert_eq!(letters, ["mail-crossing"]);
+        assert_eq!(accepted_texts(&tail.events)[&id("tui-3")], "CANARY queued");
+        assert!(
+            tail.events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::TodosUpdated { call_id: None, .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resumed_tail_uses_durable_mail_revisions_for_waiting_and_delivered_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 11, false);
+        fill(&mut h, 1..=11).await;
+        drop(h);
+        let mut h = disk(dir.path(), 1, true);
+        let (events, _received) = mpsc::channel(32);
+        h.agent.start_log(&events).await;
+        let canary = "CANARYLateTailBriefValue";
+        let note = crate::agent::mail::Mail {
+            text: "CANARY ordinary letter".into(),
+            checklist_spans: Vec::new(),
+            ..checklist_mail("ordinary", "", &[])
+        };
+        prime_brief(&mut h.agent, note).await;
+        prime_brief(
+            &mut h.agent,
+            checklist_mail("brief", "CANARY task", &[canary]),
+        )
+        .await;
+        h.agent.cut_view();
+        crate::session::register_secrets([canary.to_owned()]);
+        brief_announcements(&mut h.agent).await;
+        h.agent.brief_owner.lock().waiting.remove(&id("mail-brief"));
+        crate::session::reset_held_for_test();
+        assert!(log(&h).store().read(SESSION).unwrap().iter().any(|row| {
+            row.seq >= h.agent.view_cut.seq.unwrap()
+                && matches!(&row.event, LogEvent::InputRevised { inputs, .. } if inputs.iter().any(|input| input.id == id("mail-brief")))
+        }));
+        for delivered in [false, true] {
+            if delivered {
+                fill(&mut h, [12]).await;
+            }
+            let full = view(&mut h, false).await;
+            let tail = view(&mut h, true).await;
+            assert!(tail.earlier.is_some());
+            let mail = |v: &wisp_protocol::SessionView| pick!(&v.events, AgentEvent::InputAccepted { id, text, from: Some(from), .. } => (id.clone(), text.clone(), from.clone()));
+            let got = mail(&tail);
+            assert_eq!(got, mail(&full));
+            assert_eq!(got.len(), 2);
+            assert!(got.iter().all(|(id, _, _)| tail.input_ids.contains(&id.0)));
+            assert!(got.iter().any(|(id, text, _)| id.as_str() == "mail-brief" && text.contains("[redacted]")));
+            assert!(!serde_json::to_string(&tail).unwrap().contains(canary));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tail_keeps_the_logged_next_window_number_across_reopen() {
+        use wisp_protocol::WINDOW_INPUT_ID_PREFIX;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 111, false);
+        fill(&mut h, [567]).await;
+        for n in 1..=110 {
+            h.run(
+                vec![ClientCommand::send(
+                    format!("family-{n}-1"),
+                    "CANARY family",
+                )],
+                1,
+            )
+            .await;
+        }
+        for resumed in [false, true] {
+            if resumed {
+                drop(h);
+                h = disk(dir.path(), 0, true);
+                let (events, _) = mpsc::channel(32);
+                h.agent.start_log(&events).await;
+            }
+            let full = view(&mut h, false).await;
+            let tail = view(&mut h, true).await;
+            assert!(tail.earlier.is_some());
+            let logged = crate::agent::view::input_ids(&log(&h).store().read(SESSION).unwrap());
+            assert!(tail.input_ids.iter().all(|id| logged.contains(id)));
+            for view in [full, tail] {
+                let last = InputId::highest_numbered(
+                    WINDOW_INPUT_ID_PREFIX,
+                    view.input_ids.iter().map(String::as_str),
+                );
+                assert_eq!(last + 1, 568);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_range_returns_the_full_description_or_its_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 11, false);
+        fill(&mut h, 1..=11).await;
+        assert_eq!(view(&mut h, true).await.earlier, Some(1));
+        let full = view(&mut h, false).await;
+        let path = log(&h).location().unwrap();
+        let old = dir.path().join("old");
+        let replacement = dir.path().join("replacement");
+        std::fs::copy(&path, &replacement).unwrap();
+        let replaced = describe(&mut h, true, || {
+            std::fs::rename(&path, &old).unwrap();
+            std::fs::rename(&replacement, &path).unwrap();
+        })
+        .await;
+        assert!(matches!(replaced, AgentEvent::SessionSnapshot { view, .. } if view == full));
+        std::fs::rename(&old, &path).unwrap();
+        let absent = describe(&mut h, true, || std::fs::remove_file(&path).unwrap()).await;
+        assert!(
+            matches!(absent, AgentEvent::Rejected { request: Some(RequestId(8)), reason, .. } if reason == crate::agent::view::UNREAD)
+        );
+    }
+
+    #[tokio::test]
+    async fn describing_a_tail_makes_no_request_and_writes_no_bytes() {
+        let mut next = Vec::new();
+        for describe in [None, Some(false), Some(true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = disk(dir.path(), 12, false);
+            fill(&mut h, 1..=11).await;
+            let path = log(&h).location().unwrap();
+            let before = std::fs::read(&path).unwrap();
+            if let Some(tail) = describe {
+                assert_eq!(view(&mut h, tail).await.earlier, tail.then_some(1));
+            }
+            assert_eq!(std::fs::read(path).unwrap(), before);
+            assert_eq!(h.requests().len(), 11);
+            fill(&mut h, [12]).await;
+            next.push(h.requests().pop().unwrap());
+        }
+        assert_eq!(next[0], next[1]);
+        assert_eq!(next[0], next[2]);
+    }
+
+    #[tokio::test]
+    async fn hosted_start_after_a_crash_repairs_the_open_turn_before_taking_the_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = disk(dir.path(), 12, false);
+        fill(&mut h, 1..=12).await;
+        let mut opening = log(&h)
+            .store()
+            .read(SESSION)
+            .unwrap()
+            .into_iter()
+            .find_map(|row| match row.event {
+                event @ LogEvent::TurnStarted { turn: 12, .. } => Some(event),
+                _ => None,
+            })
+            .unwrap();
+        if let LogEvent::TurnStarted {
+            turn,
+            input_id,
+            inputs,
+            ..
+        } = &mut opening
+        {
+            *turn = 13;
+            *input_id = Some(id("tui-13"));
+            for input in inputs {
+                input.id = id("tui-13");
+            }
+        }
+        assert!(log(&h).record(opening).is_none());
+        drop(h);
+        let mut h = disk(dir.path(), 0, true);
+        assert!(h.agent.view_cut.seq.is_none());
+        assert_eq!(view(&mut h, true).await.earlier, None);
+        let (events, _received) = mpsc::channel(64);
+        h.agent.start_log(&events).await;
+        assert_eq!(h.agent.view_cut.seq, Some(log(&h).next_seq()));
+        let full = view(&mut h, false).await;
+        let tail = view(&mut h, true).await;
+        let earlier = tail.earlier.unwrap();
+        assert_eq!(started(&full.events), (1..=13).collect::<Vec<_>>());
+        assert_eq!(
+            started(&tail.events),
+            (earlier + 1..=13).collect::<Vec<_>>()
+        );
+        assert_eq!(terminal(&tail.events), 13 - earlier as usize);
     }
 
     #[tokio::test]
@@ -938,6 +1460,12 @@ mod tail_marks {
             )
             .await;
         assert_eq!(rewrite_lookups(&resumed), [seq]);
+        let tail = view(&mut resumed, true).await;
+        assert!(tail.earlier.is_some());
+        assert_eq!(
+            pick!(&tail.events, AgentEvent::HookApplied { input_id: Some(id), .. } => id.as_str()),
+            ["tui-2"]
+        );
         fill(&mut resumed, 14..=23).await;
         assert!(rewrite_lookups(&resumed).is_empty());
     }

@@ -19,8 +19,8 @@ use wisp_protocol::link::{
     self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost, Welcome,
 };
 use wisp_protocol::{
-    AgentEvent, ClientCommand, InputId, Opening, RejectKind, RequestId, RestartState, SessionView,
-    jsonl, shown_model, shown_text,
+    AgentEvent, ClientCommand, InputId, Opening, REWIND_EARLIER, RejectKind, RequestId,
+    RestartState, SessionView, jsonl, shown_model, shown_text,
 };
 
 pub use socket::{Admission, Socket, admit, bind, runs_inside, same_user};
@@ -91,6 +91,7 @@ struct Peer {
     waiting: Arc<AtomicUsize>,
     stop: watch::Sender<bool>,
     accepted: bool,
+    tail: bool,
     admission: Admission,
     drained: oneshot::Receiver<()>,
 }
@@ -171,6 +172,7 @@ pub struct Host {
     first: bool,
     peers: BTreeMap<u64, Peer>,
     window: Option<u64>,
+    earlier: Option<u64>,
     screen: bool,
     restart: Option<u64>,
     restart_view: Option<(tokio::time::Instant, AgentEvent)>,
@@ -196,6 +198,7 @@ impl Host {
             first: true,
             peers: BTreeMap::new(),
             window: None,
+            earlier: None,
             screen: false,
             restart: None,
             restart_view: None,
@@ -335,6 +338,7 @@ impl Host {
         }
         if self.window == Some(id) {
             self.window = None;
+            self.earlier = None;
             self.live = false;
             self.screen = false;
             self.queued.push_back(ClientCommand::WindowGone);
@@ -453,11 +457,12 @@ impl Host {
 
     fn frame(&mut self, id: u64, frame: Option<ToHost>) {
         match frame {
-            Some(ToHost::Hello { contract, .. }) => {
+            Some(ToHost::Hello { contract, tail, .. }) => {
                 let Some(peer) = self.peers.get_mut(&id) else {
                     return;
                 };
                 peer.accepted = contract == CONTRACT;
+                peer.tail = tail;
                 let frame = if peer.accepted {
                     ToClient::Welcome(Welcome {
                         contract: CONTRACT,
@@ -496,6 +501,18 @@ impl Host {
                 };
                 if let Some(reason) = host_only {
                     self.send(id, vec![ToClient::event(AgentEvent::rejected(reason))]);
+                } else if let ClientCommand::Rewind { to, request } = command
+                    && self.earlier.is_some_and(|earlier| to.turn() <= earlier)
+                {
+                    self.send(
+                        id,
+                        vec![ToClient::event(AgentEvent::Rejected {
+                            id: None,
+                            request: Some(request),
+                            kind: Some(RejectKind::NotRewindable),
+                            reason: REWIND_EARLIER.into(),
+                        })],
+                    );
                 } else {
                     self.forward(id, command);
                 }
@@ -541,6 +558,10 @@ impl Host {
     }
 
     fn open_with(&mut self, id: u64, frames: Vec<ToClient>) {
+        self.earlier = match frames.first() {
+            Some(ToClient::Opened { view, .. }) => view.earlier,
+            _ => None,
+        };
         self.send(id, frames);
         self.live = self.window == Some(id);
     }
@@ -569,6 +590,7 @@ impl Host {
             }
         }
         self.window = Some(id);
+        self.earlier = None;
         self.screen = true;
         self.queued.push_back(ClientCommand::WindowOpened);
         self.live = false;
@@ -588,8 +610,9 @@ impl Host {
         } else {
             let request = self.own();
             self.pending.insert(request, id);
+            let tail = self.peers.get(&id).is_some_and(|peer| peer.tail);
             self.queued
-                .push_back(ClientCommand::DescribeSession { request });
+                .push_back(ClientCommand::DescribeSession { request, tail });
         }
     }
 
@@ -818,6 +841,7 @@ async fn serve_admitted<S: AsyncRead + AsyncWrite + Unpin>(
         waiting: waiting.clone(),
         stop,
         accepted: false,
+        tail: false,
         admission,
         drained,
     };

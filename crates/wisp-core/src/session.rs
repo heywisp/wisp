@@ -2642,13 +2642,6 @@ impl SessionLog {
         self.marks = marks::Marks::seed(records, self.seq, waiting).map(Box::new);
     }
 
-    #[cfg_attr(
-        not(all(test, unix)),
-        expect(
-            dead_code,
-            reason = "tail selection is called by the next attach-view change"
-        )
-    )]
     pub(crate) fn tail(&self, cut: u64, now: &TailNow<'_>) -> Option<Tail> {
         self.store.bytes(&self.id, cut..self.seq)?;
         self.marks.as_ref()?.tail(self, cut, now)

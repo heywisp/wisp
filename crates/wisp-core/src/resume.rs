@@ -50,8 +50,8 @@ pub use repair::{
 pub use transcript::transcript;
 pub(crate) use transcript::{
     LatestMail, ModelRow, apply_latest_mail, committed_inputs, confirmed_prepared_calls,
-    input_rows, latest_mail, model_row, replayed, scrub_replayed_tool_call, transcript_with_home,
-    transcript_with_latest, visit_delivered_ids,
+    input_rewrite, input_rows, latest_mail, model_row, replayed, scrub_replayed_tool_call,
+    transcript_with_home, transcript_with_latest, visit_delivered_ids,
 };
 
 pub const STILL_OPEN_MINUTES: i64 = 10;

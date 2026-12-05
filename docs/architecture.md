@@ -1001,7 +1001,10 @@ still causes `WindowGone` on departure or takeover (`docs/daemon.md`).
 A connection without a window may send an input without edits or images,
 change its account, model or effort without saving, or release held inputs.
 It gets a `Receipt` instead of events.
-Replay writes no log record or model request. A lost window leaves the chat
+A window can ask for only the recent turns on attach; the host keeps older
+history on disk and refuses rewinds before the window's tail. Paging back
+through earlier history is still proposed. Replay writes no log record or
+model request. A lost window leaves the chat
 working; a bound on waiting live lines closes a window that falls too far
 behind. Multi-client observation, approval broadcast and presence remain
 proposed. `docs/daemon.md` specifies the built link.

@@ -339,13 +339,18 @@ async fn tail_reads_the_live_rename_not_the_ended_siblings_history() {
 }
 
 #[cfg(unix)]
-async fn tail_after_sibling_renames(count: usize) -> Vec<std::ops::Range<u64>> {
+async fn tail_after_sibling_renames(
+    count: usize,
+) -> (Vec<std::ops::Range<u64>>, usize, Vec<String>) {
     use crate::session::{JsonlStore, SessionLog, TailNow, count_log_reads};
     use crate::test_guard::ended_event;
     let dir = tempfile::tempdir().unwrap();
     let mut setup = rooted(
         "tail-renames",
-        Setup::default(),
+        Setup {
+            clock: Some(Arc::new(crate::clock::StillClock)),
+            ..Setup::default()
+        },
         vec![
             ("/", (0..11).map(|_| done("CANARY reply")).collect()),
             ("/old", vec![hanging("CANARY old")]),
@@ -418,6 +423,51 @@ async fn tail_after_sibling_renames(count: usize) -> Vec<std::ops::Range<u64>> {
         assert_eq!(count.renames, 1);
         tail.ranges
     };
+    let (mut view, mut state, now) = run.describe_with_tail(true).await;
+    assert_eq!(view.earlier, Some(1));
+    assert_eq!(
+        pick!(&view.events, AgentEvent::AgentRenamed { to, .. } => to.as_str()),
+        ["/live"]
+    );
+    assert!(state.iter().any(
+        |event| matches!(event, AgentEvent::AgentsSnapshot { agents, .. }
+        if agents.iter().any(|agent| agent.path.as_str() == "/ended" && !agent.state.is_live()))
+    ));
+    for event in &mut view.events {
+        if let AgentEvent::TurnEnded { stats, .. } = event {
+            stats.duration_ms = 0;
+            stats.first_byte_ms = stats.first_byte_ms.map(|_| 0);
+        }
+    }
+    for event in &mut state {
+        if let AgentEvent::AgentsSnapshot { agents, .. } = event {
+            for agent in agents {
+                agent.running_ms = agent.running_ms.map(|_| 0);
+                agent.since_ms = agent.since_ms.map(|_| 0);
+            }
+        }
+    }
+    assert!(!view.input_ids.iter().any(|id| id.starts_with("mail-")));
+    let ids = view.input_ids.clone();
+    let snapshot = AgentEvent::SessionSnapshot {
+        answers: RequestId(1),
+        view,
+        now,
+        state,
+    };
+    if count == 1 {
+        rename(&mut run, "/live", "live-next").await;
+        let AgentEvent::InputAccepted { id, .. } = run.until("pending rename notice", |event| {
+            matches!(event, AgentEvent::InputAccepted { text, .. } if text.contains("/live was renamed to /live-next"))
+        }).await else { unreachable!() };
+        let (pending, _, _) = run.describe_with_tail(true).await;
+        assert_eq!(pending.earlier, Some(1));
+        assert!(pending.input_ids.contains(&id.0));
+    }
     let _ = run.quit().await;
-    ranges
+    (
+        ranges,
+        wisp_protocol::jsonl::line(&snapshot).unwrap().len(),
+        ids,
+    )
 }

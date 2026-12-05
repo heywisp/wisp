@@ -18,13 +18,22 @@ pub const REQUEST_RANGE: u64 = 1 << 32;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum ToHost {
-    Hello { contract: u32, build: u64 },
+    Hello {
+        contract: u32,
+        build: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tail: bool,
+    },
     Open,
     OpenLive,
     Command(ClientCommand),
-    End { forced: bool },
+    End {
+        forced: bool,
+    },
     EndIfWindowless,
-    Restart { wait: bool },
+    Restart {
+        wait: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -175,6 +184,7 @@ mod tests {
             ToHost::Hello {
                 contract: CONTRACT,
                 build: 7,
+                tail: false,
             },
             ToHost::Open,
             ToHost::Command(ClientCommand::Cancel),

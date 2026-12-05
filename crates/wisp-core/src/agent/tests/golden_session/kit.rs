@@ -1113,6 +1113,7 @@ async fn an_old_log_naming_a_key_shaped_model_resumes_with_the_placeholder() {
         },
         ClientCommand::DescribeSession {
             request: RequestId(2),
+            tail: false,
         },
         ClientCommand::DescribeSettings {
             request: RequestId(3),

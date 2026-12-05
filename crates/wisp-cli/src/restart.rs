@@ -57,7 +57,7 @@ pub(super) async fn find(data: &Path, ids: Vec<String>) -> Vec<Found> {
             let (connection, state, inside) = match tokio::time::timeout(ANSWERS_WITHIN, async {
                 let stream = client::dial(&link::socket(data, &id)).await?;
                 inside = wispd::runs_inside(&stream);
-                client::handshake(stream, crate::host::build()).await
+                client::handshake(stream, crate::host::build(), false).await
             })
             .await
             {
@@ -404,7 +404,7 @@ async fn chat(
                 },
                 Ok(ToClient::Restarting) => { going = true; found.chat.state = State::Restarting; let _ = updates.send((index, found.chat.clone())).await; }
                 Ok(ToClient::Ended { .. }) => {
-                    break match keep::dial(&path).await {
+                    break match keep::dial(&path, false).await {
                         Ok(next) => { found.chat.kept.older = next.welcome.build < crate::host::build(); State::Restarted(stopped) }
                         Err(reason) => lost(data, &found.chat.kept.id, reason),
                     };
@@ -476,7 +476,7 @@ fn older<'a>(
                     .redactions(None, []),
             )
             .await;
-            match keep::dial(&link::socket(data, &chat.kept.id)).await {
+            match keep::dial(&link::socket(data, &chat.kept.id), false).await {
                 Ok(next) => {
                     chat.kept.older = next.welcome.build < crate::host::build();
                     State::Restarted(waiting)

@@ -102,7 +102,10 @@ async fn a_send_to_an_idle_child_starts_its_turn_and_only_the_sessions_commands_
     type Command = fn(RequestId) -> ClientCommand;
     let refused: [(Command, &str); 9] = [
         (
-            |request| ClientCommand::DescribeSession { request },
+            |request| ClientCommand::DescribeSession {
+                request,
+                tail: false,
+            },
             "this is the session's; send it to main",
         ),
         (

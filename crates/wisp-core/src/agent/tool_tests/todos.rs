@@ -427,7 +427,7 @@ async fn describe_refreshes_checklists_after_waiting_for_snapshot_capacity() {
         reason: "test capacity".into(),
     })
     .unwrap();
-    let mut describe = std::pin::pin!(agent.describe(RequestId(1), &tx));
+    let mut describe = std::pin::pin!(agent.describe(RequestId(1), false, &tx));
     assert!(futures::poll!(describe.as_mut()).is_pending());
     assert_eq!(tx.capacity(), 0);
     register_secrets([canary.to_owned()]);

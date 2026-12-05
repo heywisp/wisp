@@ -23,9 +23,10 @@ use wisp_protocol::{
     AccountSpend, AgentEvent, BlockKind, CLOSED_PAUSE_NOTE, CacheTtl, ClientCommand, ContentBlock,
     Cost, DeliveryMode, DetachReason, DiscardReason, Effort, EffortMarker, ErrorDetail, ErrorKind,
     FailureSource, GaveUp, ImageData, InputId, InstructionsSource, InstructionsSummary, Message,
-    MessageTime, MissCause, NotRunReason, PluginRecord, RejectKind, ReportedEnd, RequestId,
-    RetryClass, Role, SessionConfig, StopReason, TextSpan, TodoItem, ToolOutcome, ToolOutputView,
-    TurnOrigin, TurnOutcome, TurnStats, Typed, UnfinishedReason, Usage, WorkspaceChange,
+    MessageTime, MissCause, NotRunReason, Pair, PluginRecord, RejectKind, ReportedEnd, RequestId,
+    RetryClass, Role, SessionConfig, SessionView, StopReason, TextSpan, TodoItem, ToolOutcome,
+    ToolOutputView, TurnOrigin, TurnOutcome, TurnStats, Typed, UnfinishedReason, Usage,
+    WorkspaceChange,
 };
 use wisp_tool_text::output::{Captured, failed_text, invalid_input_text};
 
@@ -3598,7 +3599,9 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) {
         match command {
-            ClientCommand::DescribeSession { request } => self.describe(request, events).await,
+            ClientCommand::DescribeSession { request, tail } => {
+                self.describe(request, tail, events).await
+            }
             ClientCommand::ReturnedTaken { ids } => self.returned_taken(ids, events).await,
             ClientCommand::WindowGone => self.window_left(events, Leaving::Closed).await,
             ClientCommand::WindowOpened => self.window_opened(events).await,
@@ -7161,6 +7164,50 @@ async fn emit(events: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
     let _ = events.send(event).await;
 }
 
+fn scrub_pair(pair: &mut Pair, home: Option<&Path>, held: &Redactions) {
+    use crate::session::{REDACTED, RedactionKind};
+
+    for text in [&mut pair.endpoint, &mut pair.model] {
+        if held.has_match(text, RedactionKind::Held)
+            || crate::secrets::scan::scrub_field(text, home, held) != *text
+        {
+            *text = REDACTED.to_owned();
+        }
+    }
+}
+
+fn visit_snapshot_views(
+    event: &mut AgentEvent,
+    visit: &mut impl FnMut(&mut SessionView) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    match event {
+        AgentEvent::Agent { event, .. } => visit_snapshot_views(event, visit),
+        AgentEvent::SessionSnapshot { view, state, .. } => {
+            if view_has_metadata(view) {
+                visit(view)?;
+            }
+            view.events
+                .iter_mut()
+                .chain(state)
+                .try_for_each(|event| visit_snapshot_views(event, visit))
+        }
+        _ => ControlFlow::Continue(()),
+    }
+}
+
+fn view_has_metadata(view: &SessionView) -> bool {
+    view.started.is_some() || !view.retried_on.is_empty() || !view.returned.is_empty()
+}
+
+fn scrub_view_metadata(view: &mut SessionView, home: Option<&Path>, held: &Redactions) {
+    for pair in view.started.iter_mut().chain(view.retried_on.values_mut()) {
+        scrub_pair(pair, home, held);
+    }
+    for draft in &mut view.returned {
+        scrub_shown(&mut draft.text, &mut Vec::new(), home, held);
+    }
+}
+
 enum SensitiveEvent<'a> {
     Todos(&'a mut [TodoItem]),
     Hook(crate::session::HookAudit<'a>),
@@ -7337,7 +7384,8 @@ fn failure_text(end: Option<&mut wisp_protocol::ProcessEnd>) -> Option<&mut Stri
 }
 
 fn has_sensitive_event(event: &mut AgentEvent) -> bool {
-    visit_sensitive_event(event, None, &mut |_| ControlFlow::Break(())).is_break()
+    visit_snapshot_views(event, &mut |_| ControlFlow::Break(())).is_break()
+        || visit_sensitive_event(event, None, &mut |_| ControlFlow::Break(())).is_break()
 }
 
 type ResolveOwner<'a> = &'a dyn Fn(Option<&wisp_protocol::AgentPath>) -> Option<BriefOwner>;
@@ -7382,6 +7430,11 @@ fn collect_sensitive_changes<'a>(
     held: &mut Option<(Redactions, u64)>,
     mut briefs: Briefs<'_, 'a>,
 ) {
+    let _ = visit_snapshot_views(event, &mut |view| {
+        let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
+        scrub_view_metadata(view, home, held);
+        ControlFlow::Continue(())
+    });
     let _ = visit_sensitive_event(event, None, &mut |field| {
         let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
         match field {
@@ -7453,8 +7506,6 @@ pub fn with_scrubbed_link_frames<R>(
 ) -> Option<R> {
     use wisp_protocol::link::ToClient;
 
-    use crate::session::{REDACTED, RedactionKind};
-
     let resolve =
         owners.map(|owners| move |path: Option<&wisp_protocol::AgentPath>| owners.resolve(path));
     let mut replacements: Vec<(usize, Vec<ToClient>)> = Vec::new();
@@ -7468,20 +7519,19 @@ pub fn with_scrubbed_link_frames<R>(
             {
                 continue;
             }
-            if let ToClient::Receipt {
-                selection: Some(selection),
-                ..
-            } = frame
-            {
-                let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
-                for text in [&mut selection.endpoint, &mut selection.model] {
-                    if held.has_match(text, RedactionKind::Held)
-                        || crate::secrets::scan::scrub_field(text, home, held) != *text
-                    {
-                        *text = REDACTED.to_owned();
-                    }
+            match frame {
+                ToClient::Receipt {
+                    selection: Some(pair),
+                    ..
+                } => {
+                    let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
+                    scrub_pair(pair, home, held);
                 }
-                continue;
+                ToClient::Opened { view, .. } if view_has_metadata(view) => {
+                    let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
+                    scrub_view_metadata(view, home, held);
+                }
+                _ => {}
             }
             let (opened, events) = frame_targets_mut(frame);
             for event in events {

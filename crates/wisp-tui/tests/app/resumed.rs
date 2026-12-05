@@ -133,6 +133,85 @@ fn resumed_facts() -> SessionFacts {
 }
 
 #[tokio::test(start_paused = true)]
+async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
+    use wisp_render::theme::glyphs::GlyphSet;
+    for width in [40, 80, 120] {
+        for glyphs in [GlyphSet::Unicode, GlyphSet::Ascii] {
+            for earlier in [None, Some(1)] {
+                let mut events = turn(2, "First shown question");
+                events.extend(reply("First shown answer"));
+                events.push(completed());
+                let shown = Resumed {
+                    view: wisp_protocol::SessionView {
+                        events,
+                        earlier,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let options = Options {
+                    glyphs,
+                    ..options(Start::Stalled)
+                };
+                agent_session(
+                    Screen::new(30, width),
+                    options,
+                    facts(),
+                    Some(shown),
+                    super::without_terminal(64),
+                    |mut a| async move {
+                        let lines = a.settle().await;
+                        let marker = row_with(&lines, copy::EARLIER_HISTORY);
+                        assert_eq!(marker.is_some(), earlier.is_some(), "{lines:#?}");
+                        if earlier.is_none() {
+                            return;
+                        }
+                        assert!(
+                            position(&lines, copy::EARLIER_HISTORY)
+                                < position(&lines, "First shown question")
+                        );
+                        a.paste("/rewind").key(KeyCode::Enter);
+                        let request = super::rewind::asked(&mut a).await;
+                        a.emit(AgentEvent::RewindPoints {
+                            answers: request,
+                            points: vec![super::rewind::point(1, "Earlier question")],
+                        })
+                        .await;
+                        a.key(KeyCode::Enter).key(KeyCode::Enter);
+                        let ClientCommand::Rewind { request, .. } = a.next().await else {
+                            panic!("the earlier point was hidden")
+                        };
+                        a.emit(AgentEvent::Rejected {
+                            reason: wisp_protocol::REWIND_EARLIER.into(),
+                            id: None,
+                            kind: Some(wisp_protocol::RejectKind::NotRewindable),
+                            request: Some(request),
+                        })
+                        .await;
+                        let lines = a.settle().await;
+                        let expected = if width == 40 {
+                            "Not rewound: that message is in the"
+                        } else {
+                            "Not rewound: that message is in the earlier history on disk."
+                        };
+                        let at = position(&lines, expected);
+                        if width == 40 {
+                            assert!(
+                                lines[at + 1].contains("earlier history on disk."),
+                                "{lines:#?}"
+                            );
+                        }
+                    },
+                )
+                .await
+                .exit
+                .unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_resumed_session_shows_its_history_under_the_welcome_line() {
     let shown = Resumed {
         view: wisp_protocol::SessionView {

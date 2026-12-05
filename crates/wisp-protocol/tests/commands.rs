@@ -169,6 +169,7 @@ fn session_descriptions_and_window_loss_match_their_fixtures() {
         "command_describe_session",
         &ClientCommand::DescribeSession {
             request: RequestId(9),
+            tail: false,
         },
     );
     golden("command_window_gone", &ClientCommand::WindowGone);
@@ -215,6 +216,48 @@ fn session_descriptions_and_window_loss_match_their_fixtures() {
 }
 
 #[test]
+fn a_tail_request_is_additive_to_the_permanent_link() {
+    use wisp_protocol::link::{ToClient, ToHost};
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", content = "data", rename_all = "snake_case")]
+    enum Legacy {
+        Hello { contract: u32, build: u64 },
+    }
+    let old = include_str!("fixtures/link_hello.json");
+    assert_eq!(
+        wisp_protocol::link::read::<ToHost>(old),
+        Some(ToHost::Hello {
+            contract: 1,
+            build: 7,
+            tail: false
+        })
+    );
+    let hello = ToHost::Hello {
+        contract: 1,
+        build: 7,
+        tail: true,
+    };
+    let wire = wisp_protocol::jsonl::line(&hello).unwrap();
+    assert!(wire.contains(r#""tail":true"#));
+    assert_eq!(wisp_protocol::link::read(&wire), Some(hello));
+    assert!(matches!(
+        wisp_protocol::link::read(&wire),
+        Some(Legacy::Hello {
+            contract: 1,
+            build: 7
+        })
+    ));
+    let opening: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/opening.json")).unwrap();
+    let view = serde_json::json!({"events": [], "returned": [], "input_ids": [], "started": null, "retried_on": {}});
+    let old_opened =
+        serde_json::json!({"type": "opened", "data": {"opening": opening, "view": view}});
+    assert!(
+        matches!(wisp_protocol::link::read(&old_opened.to_string()), Some(ToClient::Opened { view, .. }) if view.earlier.is_none())
+    );
+}
+
+#[test]
 fn the_permanent_link_and_daemon_frames_match_their_fixtures() {
     use wisp_protocol::link::{FromDaemon, ToClient, ToDaemon, ToHost, Welcome};
 
@@ -223,6 +266,7 @@ fn the_permanent_link_and_daemon_frames_match_their_fixtures() {
         &ToHost::Hello {
             contract: 1,
             build: 7,
+            tail: false,
         },
     );
     golden("link_open", &ToHost::Open);

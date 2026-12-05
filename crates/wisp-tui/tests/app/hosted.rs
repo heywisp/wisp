@@ -109,7 +109,7 @@ async fn reopening_mid_turn_agrees_with_the_window_there_from_the_start() {
         let shutdown = host.run(socket, commands, output).await.unwrap();
         shutdown.finish(async { true }).await
     });
-    let mut first = client::open(client::connect(&path, 0).await.unwrap())
+    let mut first = client::open(client::connect(&path, 0, false).await.unwrap())
         .await
         .unwrap();
     let mut history = turn(1, "an earlier turn");
@@ -194,12 +194,16 @@ async fn reopening_mid_turn_agrees_with_the_window_there_from_the_start() {
     }
     let connect_path = path.clone();
     let opening_link = tokio::spawn(async move {
-        client::open(client::connect(&connect_path, 0).await.unwrap())
+        client::open(client::connect(&connect_path, 0, false).await.unwrap())
             .await
             .unwrap()
     });
     assert_eq!(received.recv().await.unwrap(), ClientCommand::WindowOpened);
-    let ClientCommand::DescribeSession { request } = received.recv().await.unwrap() else {
+    let ClientCommand::DescribeSession {
+        request,
+        tail: false,
+    } = received.recv().await.unwrap()
+    else {
         panic!("missing description");
     };
     let now = Now {

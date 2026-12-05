@@ -113,8 +113,9 @@ pub use retry::{RetryFocus, RetryOffer};
 
 pub use rewind::{
     CompactionNote, Dropped, MissingImage, NOTHING_TO_REWIND, PointInfo, REWIND_CANCELLED,
-    REWIND_SESSION_ENDED, REWIND_WHILE_COMPACTING, REWIND_WHILE_RUNNING, ReturnedInput,
-    RewindPoint, RewindQuote, RewindReason, SENT_BEFORE_REWIND, Warmth, not_a_point, rewound_away,
+    REWIND_EARLIER, REWIND_SESSION_ENDED, REWIND_WHILE_COMPACTING, REWIND_WHILE_RUNNING,
+    ReturnedInput, RewindPoint, RewindQuote, RewindReason, SENT_BEFORE_REWIND, Warmth, not_a_point,
+    rewound_away,
 };
 
 pub use search::{
@@ -880,6 +881,8 @@ pub enum ClientCommand {
     },
     DescribeSession {
         request: RequestId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tail: bool,
     },
     ReturnedTaken {
         ids: Vec<InputId>,
@@ -950,7 +953,7 @@ impl ClientCommand {
             | Self::Rewind { request, .. }
             | Self::SpawnAgent { request, .. }
             | Self::ListAgents { request }
-            | Self::DescribeSession { request }
+            | Self::DescribeSession { request, .. }
             | Self::RenameAgent { request, .. }
             | Self::RunPluginCommand { request, .. } => Some(*request),
             Self::Send { .. }

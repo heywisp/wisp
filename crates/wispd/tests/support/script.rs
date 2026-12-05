@@ -110,17 +110,30 @@ impl Script {
     }
 
     pub(crate) async fn connection(&self, build: u64) -> client::Connection<BufReader<UnixStream>> {
+        self.connection_with_tail(build, false).await
+    }
+
+    pub(crate) async fn connection_with_tail(
+        &self,
+        build: u64,
+        tail: bool,
+    ) -> client::Connection<BufReader<UnixStream>> {
         if let Some(path) = &self.daemon {
             client::daemon(path)
                 .await
                 .unwrap()
-                .open(link::session_of(&self.path).unwrap().to_owned(), build)
+                .open(
+                    link::session_of(&self.path).unwrap().to_owned(),
+                    build,
+                    tail,
+                )
                 .await
                 .unwrap()
         } else {
             client::handshake(
                 BufReader::new(client::dial(&self.path).await.unwrap()),
                 build,
+                tail,
             )
             .await
             .unwrap()
@@ -184,7 +197,11 @@ impl Script {
     }
 
     pub(crate) async fn describe(&mut self) -> RequestId {
-        let ClientCommand::DescribeSession { request } = self.command().await else {
+        let ClientCommand::DescribeSession {
+            request,
+            tail: false,
+        } = self.command().await
+        else {
             panic!("expected a description");
         };
         request
@@ -283,6 +300,7 @@ pub(crate) async fn hello<S: AsyncRead + AsyncWrite + Unpin>(raw: &mut Raw<S>) -
     raw.send(&ToHost::Hello {
         contract: CONTRACT,
         build: 7,
+        tail: false,
     })
     .await;
     let ToClient::Welcome(welcome) = raw.next().await else {
