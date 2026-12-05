@@ -165,6 +165,7 @@ pub(crate) fn change(
         layer,
         when,
         cache: None,
+        next_cache_ttl: None,
         consequence: None,
         saved: None,
         overridden: None,

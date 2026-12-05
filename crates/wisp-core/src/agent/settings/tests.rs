@@ -1750,6 +1750,7 @@ async fn spawned_sessions_take_settings_while_idle() {
                 layer: Layer::Session,
                 when: When::NextTurn,
                 cache: Some(CacheEffect::KeptIfPassedOn),
+                next_cache_ttl: None,
                 consequence: None,
                 saved: None,
                 overridden: None,

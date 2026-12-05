@@ -254,8 +254,7 @@ async fn a_cache_ttl_flag_and_back_sends_no_misordered_markers() {
         )
         .await;
         assert!(
-            notice(&agent)
-                .ends_with("From your next message: cache TTL 5m (may rebuild the cache)."),
+            notice(&agent).ends_with("From your next message: cache TTL 5m (cache kept)."),
             "{}",
             notice(&agent)
         );

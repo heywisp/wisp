@@ -767,12 +767,7 @@ async fn a_cancel_keeps_a_pending_cache_lifetime_and_the_replay_agrees() {
     let Some((cache, changes)) = withdrawn else {
         panic!("{events:#?}");
     };
-    assert_eq!(
-        cache,
-        wisp_protocol::CacheEffect::Rebuilt {
-            reason: wisp_protocol::RebuildReason::CacheTtlChange
-        }
-    );
+    assert_eq!(cache, wisp_protocol::CacheEffect::Kept);
     assert!(
         changes.iter().any(|c| c.target.to_string() == "cache_ttl"
             && c.value == Some(SettingValue::Text("5m".to_owned()))),

@@ -325,7 +325,7 @@ async fn a_withdrawal_carries_every_pending_request_option() {
     assert_eq!(
         *cache,
         CacheEffect::Rebuilt {
-            reason: RebuildReason::CacheTtlChange
+            reason: RebuildReason::RequestOptionChange
         }
     );
     assert_eq!(restored.cache_ttl, wisp_protocol::CacheTtl::OneHour);
@@ -346,6 +346,11 @@ async fn a_withdrawal_carries_every_pending_request_option() {
         ("context.auto_compact", Some(SettingValue::Bool(true))),
     ];
     assert_eq!(named(changes), expected);
+    assert_eq!(changes[2].cache, Some(CacheEffect::Kept));
+    assert_eq!(
+        changes[2].next_cache_ttl,
+        Some(wisp_protocol::CacheTtl::FiveMinutes)
+    );
     assert_eq!(changes[4].cache, Some(CacheEffect::Kept));
     assert_eq!(changes[4].layer, Layer::Session);
     let LogEvent::SettingsChanged {

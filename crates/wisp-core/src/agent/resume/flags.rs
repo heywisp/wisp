@@ -187,13 +187,11 @@ impl Agent {
             });
         }
         let (flags, plain) = self.changed_resume_options(logged);
-        let last_ttl = self.last.as_ref().and_then(|l| l.ttl);
         let ttl_moves = flags
             .cache_ttl
             .zip(plain.cache_ttl)
             .is_some_and(|(flag, plain)| {
-                let next = self.held_cache_ttl(flag);
-                next != self.held_cache_ttl(plain) && Some(next) != last_ttl
+                self.ttl_change_rebuilds(self.held_cache_ttl(flag), self.held_cache_ttl(plain))
             });
         let ttl_held = flags
             .cache_ttl

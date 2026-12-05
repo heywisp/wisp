@@ -143,6 +143,7 @@ fn an_applied_change_round_trips_with_and_without_its_optional_parts() {
         layer: Layer::Session,
         when: When::NextTurn,
         cache: None,
+        next_cache_ttl: None,
         consequence: None,
         saved: None,
         overridden: None,
@@ -159,7 +160,10 @@ fn an_applied_change_round_trips_with_and_without_its_optional_parts() {
     );
     round_trip(&bare);
     let full = AppliedChange {
+        target: SettingTarget::Name(name("cache_ttl")),
+        value: Some(SettingValue::Text("5m".into())),
         cache: Some(CacheEffect::Kept),
+        next_cache_ttl: Some(CacheTtl::FiveMinutes),
         consequence: Some(Consequence::CompactsBeforeNextMessage {
             estimate_micros: 290_000,
             head_write_micros: 120_000,
@@ -176,6 +180,10 @@ fn an_applied_change_round_trips_with_and_without_its_optional_parts() {
         warnings: vec!["background compaction rarely runs below about 60,000".into()],
         ..bare
     };
+    assert_eq!(
+        serde_json::to_value(&full).unwrap()["next_cache_ttl"],
+        json!("five_minutes")
+    );
     round_trip(&full);
 }
 

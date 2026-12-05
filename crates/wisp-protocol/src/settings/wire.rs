@@ -233,6 +233,8 @@ pub struct AppliedChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cache_ttl: Option<CacheTtl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consequence: Option<Consequence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved: Option<Saved>,

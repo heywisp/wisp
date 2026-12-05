@@ -451,6 +451,7 @@ async fn enter_on_an_account_saves_it_as_the_default_and_the_mark_moves() {
                         line: Some(1),
                         notes: Vec::new(),
                     }),
+                    next_cache_ttl: None,
                     ..change(
                         named("endpoint"),
                         Some(SettingValue::Text("direct".to_owned())),

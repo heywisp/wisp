@@ -892,6 +892,7 @@ async fn the_model_row_opens_the_picker_whose_enter_saves_and_esc_keeps_the_scre
             cache: Some(CacheEffect::Rebuilt {
                 reason: wisp_protocol::RebuildReason::ModelSwitch,
             }),
+            next_cache_ttl: None,
             ..applied(
                 "model",
                 Some(SettingValue::Text("claude-sonnet-5-5".to_owned())),
@@ -1073,6 +1074,7 @@ fn applied(name: &str, value: Option<SettingValue>, when: When) -> AppliedChange
     AppliedChange {
         cache: Some(CacheEffect::Kept),
         saved: saved_to(),
+        next_cache_ttl: None,
         ..change(named(name), value, Layer::Session, when)
     }
 }

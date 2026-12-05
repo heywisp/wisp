@@ -1,4 +1,5 @@
 use super::*;
+use wisp_protocol::CacheEffect;
 use wisp_protocol::settings::{SettingChange, SettingValue};
 
 use crate::agent::testing::{flag, restamp, set_logged_cache_ttl, writable_settings_host};
@@ -320,6 +321,33 @@ async fn a_marked_main_session_runs_at_1h_under_a_5m_setting() {
     back.run.say("one more").await;
     back.run.root_ended().await;
     assert_eq!(main_ttl(&back.run), OneHour);
+
+    let old = back.run.quit().await;
+    let mut back =
+        super::resume::resume(old, setup(false), vec![("/", vec![done("unmarked")])]).await;
+    let AgentEvent::SettingsChanged { cache, changes, .. } =
+        set_main_ttl(&mut back.run, OneHour).await
+    else {
+        panic!("not a settings change");
+    };
+    assert_eq!(
+        (cache, changes[0].next_cache_ttl),
+        (CacheEffect::Kept, Some(OneHour))
+    );
+    back.run.say("now at 1h").await;
+    back.run.root_ended().await;
+    let requests = back.run.requests("/");
+    assert_eq!(
+        requests.last().unwrap().body()["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h"})
+    );
+    assert!(
+        !back
+            .run
+            .seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::CacheMiss { .. }))
+    );
     back.run.quit().await;
 }
 
@@ -347,7 +375,6 @@ async fn change_main_ttl(run: &mut Run, change: SettingChange, save: bool) -> Ag
 #[tokio::test(start_paused = true)]
 async fn a_cache_ttl_set_under_keep_warm_is_what_an_unmarked_resume_runs_at() {
     use CacheTtl::{FiveMinutes, OneHour};
-    use wisp_protocol::CacheEffect;
     use wisp_protocol::settings::{
         HELD_BY_KEEP_WARM, Layer, Overridden, OverrideScope, SettingTarget, site_path,
     };
@@ -378,6 +405,7 @@ async fn a_cache_ttl_set_under_keep_warm_is_what_an_unmarked_resume_runs_at() {
         };
         assert_eq!(cache, CacheEffect::Kept);
         assert_eq!(changes[0].cache, Some(CacheEffect::Kept));
+        assert_eq!(changes[0].next_cache_ttl, Some(OneHour));
         let note: &[_] = if next == FiveMinutes {
             &[HELD_BY_KEEP_WARM]
         } else {
@@ -563,6 +591,15 @@ async fn a_cache_ttl_flag_keeps_the_cache_unless_it_changes_the_sent_ttl() {
             Some("cache_ttl_change"),
         ),
         ("warm-flag-held-five", OneHour, true, true, held, held, None),
+        (
+            "warm-flag-shorter",
+            OneHour,
+            false,
+            false,
+            "From your next message: cache TTL 5m (cache kept).",
+            "From your next message: cache TTL 5m.",
+            None,
+        ),
         (
             "warm-flag-held-first-resume",
             OneHour,

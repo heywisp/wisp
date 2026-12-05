@@ -39,6 +39,7 @@ fn saved_change(name: &str, value: Option<SettingValue>) -> AppliedChange {
             line: Some(1),
             notes: vec![],
         }),
+        next_cache_ttl: None,
         ..change(named(name), value, Layer::Session, When::Now)
     }
 }

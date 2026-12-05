@@ -506,6 +506,7 @@ fn switched_off() -> AgentEvent {
         model: "test-model".into(),
         changes: vec![AppliedChange {
             cache: Some(wisp_protocol::CacheEffect::Kept),
+            next_cache_ttl: None,
             ..change(
                 SettingTarget::Path(SitePath::plugin_switch("testkit", ENABLED_KEY).unwrap()),
                 Some(SettingValue::Bool(false)),

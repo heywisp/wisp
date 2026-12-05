@@ -17,6 +17,7 @@ fn applied(
 ) -> AppliedChange {
     AppliedChange {
         cache,
+        next_cache_ttl: None,
         ..change(named(name), value, Layer::Session, when)
     }
 }
@@ -519,6 +520,49 @@ fn a_cache_lifetime_change_is_priced_at_its_own_lifetime_and_follows_at_the_next
         assert_eq!(f.cache_ttl, CacheTtl::OneHour);
         assert!((f.write_multipliers.tail - 2.0).abs() < f64::EPSILON);
     }
+}
+
+#[test]
+fn the_hosts_next_cache_lifetime_is_followed_even_when_the_cache_is_kept() {
+    use CacheTtl::{FiveMinutes, OneHour};
+
+    let cases = [
+        (FiveMinutes, None),
+        (OneHour, None),
+        (FiveMinutes, Some(Withdrawal::SwitchCompactionFailed)),
+    ];
+    let actual = cases.map(|(next, withdrawn)| {
+        let f = facts(Endpoint::Official, OneHour);
+        let mut t = Tracker::new(&f);
+        let change = AppliedChange {
+            next_cache_ttl: Some(next),
+            ..applied(
+                "cache_ttl",
+                Some(SettingValue::Text("5m".into())),
+                When::NextTurn,
+                Some(CacheEffect::Kept),
+            )
+        };
+        let event = settings_changed(Changed {
+            endpoint: "claude-api".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            effort: Effort::Medium,
+            answers: withdrawn.is_none().then_some(RequestId(1)),
+            restored: withdrawn.as_ref().map(|_| Restored {
+                effort: Effort::Medium,
+                cache_ttl: OneHour,
+            }),
+            withdrawn,
+            changes: vec![change],
+            ..Changed::default()
+        });
+        t.asked_settings(RequestId(1), None, None, None);
+        t.apply(&event, &f, s(1), UNI);
+        assert_eq!(t.cache_ttl(), OneHour);
+        t.apply(&started(), &f, s(2), UNI);
+        t.cache_ttl()
+    });
+    assert_eq!(actual, [FiveMinutes, OneHour, FiveMinutes]);
 }
 
 #[test]
