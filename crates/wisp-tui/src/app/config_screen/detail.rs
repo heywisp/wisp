@@ -1,6 +1,7 @@
 use wisp_protocol::CONFIG_FILE;
 use wisp_protocol::settings::{
-    Applies, Form, Kind, Layer, NEW_CHATS, Place, Section, SettingValue, TokensOrPercent, names,
+    Applies, Form, HELD_BY_KEEP_WARM, Kind, Layer, NEW_CHATS, Place, Section, SettingValue,
+    TokensOrPercent, TtlPicks, names,
 };
 use wisp_render::chrome::KeyHint;
 use wisp_render::chrome::config_screen::{
@@ -263,7 +264,30 @@ pub fn toggle_key(row: &Row) -> KeyHint {
     KeyHint::new(ENTER_KEY, format!("turn {}", if on { "off" } else { "on" }))
 }
 
-pub fn reset_key(row: &Row, quote: &Quote) -> Option<Vec<KeyHint>> {
+fn pick_applies(row: &Row, context: Context, reset_to: Option<&str>) -> Applies {
+    match context
+        .cache_ttl
+        .filter(|_| row.spec.name == names::CACHE_TTL)
+    {
+        Some(TtlPicks::RebuildsAt(ttl))
+            if reset_to.map_or(row.value != ttl.as_str(), |to| to == ttl.as_str()) =>
+        {
+            Applies::NextTurnMayRebuild
+        }
+        Some(_) => Applies::NextTurnKept,
+        None => row.spec.applies,
+    }
+}
+
+pub(crate) fn reset_destination(row: &Row) -> String {
+    if chat_only(row) {
+        new_chats(row)
+    } else {
+        after_reset(row).map_or_else(|| row.default.clone(), |f| f.value.clone())
+    }
+}
+
+pub fn reset_key(row: &Row, quote: &Quote, context: Context) -> Option<(KeyHint, String)> {
     if !can_reset(row)
         || matches!(row.spec.kind, Kind::Bool)
         || row.winner.as_ref().is_some_and(|w| {
@@ -275,27 +299,27 @@ pub fn reset_key(row: &Row, quote: &Quote) -> Option<Vec<KeyHint>> {
     {
         return None;
     }
-    let to = if chat_only(row) {
-        new_chats(row)
-    } else {
-        after_reset(row).map_or_else(|| row.default.clone(), |f| f.value.clone())
+    let to = reset_destination(row);
+    let cost = match &quote.reset {
+        ResetCost::Applies => when_words(pick_applies(row, context, Some(&to)), quote),
+        ResetCost::Quoted(cost) => cost.clone(),
+        ResetCost::Unknown => String::new(),
     };
-    let to = if to.is_empty() || to == super::edit::NOT_SET {
+    let shown = if to.is_empty() || to == super::edit::NOT_SET {
         WISPS_OWN
     } else {
         &to
     };
-    let reset = KeyHint::new("d", format!("back to {to}"));
-    let cost = match &quote.reset {
-        ResetCost::Applies => when_words(row.spec.applies, quote),
-        ResetCost::Quoted(cost) => cost.clone(),
-        ResetCost::Unknown => return Some(vec![reset]),
-    };
-    Some(std::iter::once(reset).chain(notes(&cost)).collect())
+    Some((KeyHint::new("d", format!("back to {shown}")), cost))
 }
 
-fn keys(row: &Row, edit: Option<&Edit>, view: &View<'_>) -> Vec<KeyHint> {
-    let (quote, locked) = (view.quote, view.locked);
+fn keys(
+    row: &Row,
+    edit: Option<&Edit>,
+    locked: Option<&str>,
+    enter: &str,
+    reset: Option<&(KeyHint, String)>,
+) -> Vec<KeyHint> {
     match edit.map(|e| &e.field) {
         Some(Field::Choice { .. }) => return hints(CHOICE_KEYS),
         Some(Field::Text { .. }) => return hints(TEXT_KEYS),
@@ -320,8 +344,11 @@ fn keys(row: &Row, edit: Option<&Edit>, view: &View<'_>) -> Vec<KeyHint> {
         Some(Widget::Text) => hint(EDIT_KEY),
     };
     let mut out = vec![first];
-    out.extend(notes(&when_words(row.spec.applies, quote)));
-    out.extend(reset_key(row, quote).unwrap_or_default());
+    out.extend(notes(enter));
+    if let Some((key, cost)) = reset {
+        out.push(key.clone());
+        out.extend(notes(cost));
+    }
     out
 }
 
@@ -425,6 +452,9 @@ pub fn detail(row: &Row, view: View<'_>) -> Detail {
         });
     }
     let mut notes = vec![];
+    if row.spec.name == names::CACHE_TTL && view.context.cache_ttl == Some(TtlPicks::Held) {
+        notes.push(HELD_BY_KEEP_WARM.to_owned());
+    }
     let item = match edit.map(|e| &e.field) {
         Some(Field::Checklist { items, at, .. }) => items.get(*at),
         _ => None,
@@ -456,6 +486,17 @@ pub fn detail(row: &Row, view: View<'_>) -> Detail {
                 .map(|saved| format!("{SAVED}: {}.", saved.value))
         })
         .flatten();
+    let mut applies = when_words(pick_applies(row, view.context, None), view.quote);
+    let reset = reset_key(row, view.quote, view.context);
+    let keys = keys(row, edit, view.locked, &applies, reset.as_ref());
+    if by_row {
+        applies.clear();
+    } else if row.spec.name == names::CACHE_TTL
+        && applies.is_empty()
+        && let Some((_, cost)) = reset
+    {
+        applies = cost;
+    }
     Detail {
         lead: row.spec.label.to_owned(),
         title: help_title(row.spec.help),
@@ -493,13 +534,9 @@ pub fn detail(row: &Row, view: View<'_>) -> Detail {
         } else {
             row.choices.clone()
         },
-        applies: if by_row {
-            String::new()
-        } else {
-            when_words(row.spec.applies, view.quote)
-        },
+        applies,
         notes,
-        keys: keys(row, edit, &view),
+        keys,
         edit: edit.map(|e| edit_view(row, e, view.context)),
         ask: None,
         label_width: 0,

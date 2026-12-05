@@ -21,7 +21,7 @@ use super::{AppError, Presenter, paint_lines};
 use crate::app::config_screen::{
     ASK_KEYS, Act, BACK_KEY, CANCEL_KEY, CHOOSE_KEYS, CLEAR_KEY, DONE_KEY, EndpointOp, FILTER_KEY,
     HELP_KEY, MOVE_KEYS, Many, Pick, Quote, ResetCost, SAVE_KEY, STOP_KEY, Save, Screen, Sent,
-    Spot, TOGGLE_KEY, Widget, after_reset, can_reset, widget,
+    Spot, TOGGLE_KEY, Widget, can_reset, reset_destination, widget,
 };
 use crate::app::picker::{Picked, Picker};
 use crate::term::{Console, Key, Mouse, MouseKind};
@@ -269,11 +269,7 @@ impl Presenter {
         if !can_reset(row) {
             return ResetCost::Applies;
         }
-        let to = if crate::app::config_screen::chat_only(row) {
-            crate::app::config_screen::new_chats(row)
-        } else {
-            after_reset(row).map_or_else(|| row.default.clone(), |f| f.value.clone())
-        };
+        let to = reset_destination(row);
         let effect = match pick {
             Pick::Model => self.tracker.model_effect(&self.facts, &to, at),
             Pick::Endpoint => {
@@ -301,7 +297,12 @@ impl Presenter {
 
     fn settings_quote(&self, at: Duration) -> Quote {
         let model = self.tracker.wanted().model;
-        let rebuild = self.tracker.rebuild(&self.facts, &model, Scope::UpTo, at);
+        let picks = self.settings_screen.as_ref().and_then(|screen| {
+            (screen.selected()?.spec.name == names::CACHE_TTL)
+                .then(|| screen.snapshot()?.context.cache_ttl)
+                .flatten()
+        });
+        let rebuild = self.tracker.settings_rebuild(&self.facts, at, picks);
         let tools = match self.tracker.rebuild(&self.facts, &model, Scope::Exact, at) {
             Rebuild::Empty | Rebuild::Expired | Rebuild::Unknown => String::new(),
             cost => cost.line(self.glyphs),
@@ -389,12 +390,19 @@ impl Presenter {
         }
     }
 
-    pub(super) fn settings_turn_ended(&mut self, event: &AgentEvent) {
+    pub(super) fn settings_turn_progressed(&mut self, event: &AgentEvent) {
         let open = self
             .settings_screen
             .as_ref()
             .is_some_and(|screen| !screen.loading());
-        if open && matches!(event, AgentEvent::TurnEnded { .. }) {
+        if open
+            && matches!(
+                event,
+                AgentEvent::TurnStarted { .. }
+                    | AgentEvent::StepEnded { .. }
+                    | AgentEvent::TurnEnded { .. }
+            )
+        {
             self.describe_again();
         }
     }

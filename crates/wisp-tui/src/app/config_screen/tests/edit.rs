@@ -1,4 +1,6 @@
-use wisp_protocol::settings::{Applies, Form, Kind, Percent, Place, Site, WindowRoom};
+use wisp_protocol::settings::{
+    Applies, Form, HELD_BY_KEEP_WARM, Kind, Percent, Place, Site, TtlPicks, WindowRoom,
+};
 
 use crate::app::config_screen::edit::CheckItem;
 use wisp_protocol::Effort;
@@ -158,6 +160,7 @@ fn context(window: Option<u64>) -> Context {
         window,
         room: None,
         max_tokens: 64_000,
+        cache_ttl: None,
     }
 }
 
@@ -489,7 +492,10 @@ fn d_returns_a_chat_value_to_new_chats_without_changing_what_is_saved() {
         assert!(chat_only(row), "{name}");
         assert!(!can_reset(row), "{name}");
         assert_eq!(reset_value(row), None, "{name}");
-        assert!(reset_key(row, &Quote::default()).is_none(), "{name}");
+        assert!(
+            reset_key(row, &Quote::default(), context(None)).is_none(),
+            "{name}"
+        );
         if window.is_some() && saved_value.is_none() {
             assert_eq!(new_chats(row), "850,000");
         }
@@ -1692,6 +1698,68 @@ fn a_reset_to_a_rule_default_keeps_its_cost_words_unless_the_cost_is_unknown() {
 }
 
 #[test]
+fn cache_lifetime_shows_the_hold_and_only_quotes_picks_that_rebuild() {
+    use super::super::detail::{View, detail};
+    use wisp_protocol::CacheTtl::OneHour;
+    use wisp_render::chrome::config_screen::detail_block_view;
+    use wisp_render::markdown::Layout;
+
+    let ttl = names::CACHE_TTL;
+    let quote = Quote {
+        rebuild: "up to ~$0.40".to_owned(),
+        ..Quote::default()
+    };
+    let cost = wisp_render::transcript::copy::cache_rebuild(&quote.rebuild);
+    let rebuilds = Some(TtlPicks::RebuildsAt(OneHour));
+    for (now, saved, picks, enter, reset) in [
+        ("5m", "1h", Some(TtlPicks::Held), false, false),
+        ("5m", "1h", Some(TtlPicks::Kept), false, false),
+        ("5m", "1h", rebuilds, true, true),
+        ("1h", "1h", rebuilds, false, true),
+        ("1h", "5m", rebuilds, false, false),
+        ("5m", "1h", None, true, true),
+    ] {
+        let mut rows = defaults();
+        put(&mut rows, ttl, Layer::Config, saved, ttl);
+        put(&mut rows, ttl, Layer::Session, now, "session");
+        let screen = loaded_with(rows, vec![saved_global(ttl, saved)], ok(), ttl);
+        let pane = detail(
+            screen.selected().unwrap(),
+            View {
+                quote: &quote,
+                edit: None,
+                context: Context {
+                    cache_ttl: picks,
+                    ..context(None)
+                },
+                locked: None,
+                sites: false,
+            },
+        );
+        let enter = if enter { cost.as_str() } else { "" };
+        let reset = if reset { cost.as_str() } else { "" };
+        let back = format!("d back to {saved}");
+        let expected = ["enter choose", enter, &back, reset];
+        let keys: Vec<_> = pane.keys.iter().map(KeyHint::text).collect();
+        assert!(
+            keys.iter()
+                .map(String::as_str)
+                .eq(expected.into_iter().filter(|s| !s.is_empty())),
+            "{picks:?}: {keys:?}"
+        );
+        assert_eq!(pane.applies, if enter.is_empty() { reset } else { enter });
+        if enter.is_empty() && !reset.is_empty() {
+            let (lines, _) = detail_block_view(&pane, 3, Layout::new(40, GlyphSet::Unicode));
+            assert_eq!(crate::testing::line_text(&lines[1]).trim(), reset);
+        }
+        assert_eq!(
+            pane.line == HELD_BY_KEEP_WARM,
+            picks == Some(TtlPicks::Held)
+        );
+    }
+}
+
+#[test]
 fn the_mouse_leaves_the_edited_row_selected() {
     let mut screen = loaded("cache_ttl");
     press(&mut screen, KeyCode::Enter);
@@ -2429,7 +2497,7 @@ fn chat_lines_and_marks_distinguish_chat_values_from_other_overrides() {
             layer,
             Layer::Env | Layer::Forced | Layer::Mode | Layer::Agent
         ) {
-            assert!(reset_key(row, &Quote::default()).is_none());
+            assert!(reset_key(row, &Quote::default(), context(None)).is_none());
         }
     }
     let mut settings = defaults();
@@ -2448,7 +2516,7 @@ fn chat_lines_and_marks_distinguish_chat_values_from_other_overrides() {
         Some(SettingValue::Text("medium".to_owned()))
     );
     let mouse = loaded("display.mouse");
-    assert!(reset_key(mouse.selected().unwrap(), &Quote::default()).is_none());
+    assert!(reset_key(mouse.selected().unwrap(), &Quote::default(), context(None)).is_none());
 }
 
 #[test]

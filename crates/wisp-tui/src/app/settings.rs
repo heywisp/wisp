@@ -4,7 +4,7 @@ use std::time::Duration;
 use wisp_protocol::log::FeatureState;
 use wisp_protocol::settings::{
     AppliedChange, OverrideScope, PROVIDER_ANTHROPIC, PROVIDER_GEMINI, PROVIDER_OPENAI, Restored,
-    SettingTarget, SettingValue, SwitchTarget, Withdrawal, names,
+    SettingTarget, SettingValue, SwitchTarget, TtlPicks, Withdrawal, names,
 };
 use wisp_protocol::{
     AgentEvent, BlockKind, CacheEffect, CacheTtl, Effort, Feature, NoSearch, RebuildReason,
@@ -572,13 +572,39 @@ impl Tracker {
         scope: Scope,
         at: Duration,
     ) -> Rebuild {
+        self.rebuild_with(facts, endpoint, model, scope, at, self.next_ttl())
+    }
+
+    pub(super) fn settings_rebuild(
+        &self,
+        facts: &Facts,
+        at: Duration,
+        picks: Option<TtlPicks>,
+    ) -> Rebuild {
+        let pair = self.wanted();
+        let ttl = match picks {
+            Some(TtlPicks::RebuildsAt(ttl)) => ttl,
+            _ => self.next_ttl(),
+        };
+        self.rebuild_with(facts, &pair.endpoint, &pair.model, Scope::UpTo, at, ttl)
+    }
+
+    fn rebuild_with(
+        &self,
+        facts: &Facts,
+        endpoint: &str,
+        model: &str,
+        scope: Scope,
+        at: Duration,
+        ttl: CacheTtl,
+    ) -> Rebuild {
         let rates = facts.rates_on(endpoint, model);
         let rebuild = Rebuild::estimate(
             self.cache_size(),
             scope,
             self.alive(at),
             rates,
-            facts.writes_on(endpoint, model, self.next_ttl()),
+            facts.writes_on(endpoint, model, ttl),
         );
         if priced(facts, endpoint) {
             rebuild.billed(facts.billing_on(endpoint))

@@ -464,6 +464,7 @@ pub(super) fn snapshot_of(request: RequestId) -> SettingsSnapshot {
             max_tokens: 64_000,
             window: Some(1_000_000),
             room: None,
+            cache_ttl: None,
         },
         settings: settings(),
         saved: vec![
@@ -1739,6 +1740,25 @@ async fn a_broken_file_saves_nothing_and_enter_says_why() {
             .until(|r| footer(r).contains("saving is off until it's fixed"))
             .await;
         stage.nothing_sent().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_open_settings_screen_asks_again_when_a_turn_starts_or_a_step_ends() {
+    staged(NARROW, |mut stage| async move {
+        stage.open("/config cache_ttl", snapshot_of).await;
+        stage.emit(AgentEvent::turn_started(1)).await;
+        stage.asked().await;
+        stage
+            .emit(AgentEvent::StepEnded {
+                step: 1,
+                usage: None,
+                cost_usd: None,
+                lower_bound: false,
+            })
+            .await;
+        stage.asked().await;
     })
     .await;
 }

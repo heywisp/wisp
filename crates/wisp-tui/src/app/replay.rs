@@ -302,6 +302,7 @@ impl Settings {
                 max_tokens: self.described.max_tokens,
                 window: None,
                 room: None,
+                cache_ttl: None,
             },
             settings,
             saved: self.described.saved.clone(),

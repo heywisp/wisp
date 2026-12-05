@@ -52,7 +52,7 @@ pub use wire::{
     FileState, KeyVariable, Layer, LoggedChange, LoggedTarget, ModelEntry, Overridden,
     OverrideScope, PlacedValue, ResolvedSetting, Restored, Saved, SavedEntry, SavedValue,
     SecretState, SettingChange, SettingName, SettingTarget, SettingsSnapshot, Shadowed,
-    SnapshotContext, SwitchQuote, SwitchTarget, TargetKind, VoiceUnset, When, WindowRoom,
+    SnapshotContext, SwitchQuote, SwitchTarget, TargetKind, TtlPicks, VoiceUnset, When, WindowRoom,
     Withdrawal, site_path, sorted_changes,
 };
 

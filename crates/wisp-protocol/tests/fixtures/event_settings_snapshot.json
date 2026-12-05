@@ -4,7 +4,10 @@
   "context": {
     "endpoint": "env",
     "model": "claude-opus-5-5",
-    "max_tokens": 64000
+    "max_tokens": 64000,
+    "cache_ttl": {
+      "rebuilds_at": "one_hour"
+    }
   },
   "settings": [
     {

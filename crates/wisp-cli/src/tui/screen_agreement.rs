@@ -870,6 +870,7 @@ fn idle_view(
             window: None,
             room: None,
             max_tokens: 0,
+            cache_ttl: None,
         },
         locked: None,
         sites: false,

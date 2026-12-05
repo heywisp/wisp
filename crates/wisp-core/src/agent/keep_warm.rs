@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use wisp_protocol::log::LogEvent;
+use wisp_protocol::settings::TtlPicks;
 use wisp_protocol::{
     AgentEvent, CacheTtl, RefreshOutcome, RetryClass, Role, StopReason, TurnOutcome, Usage,
 };
@@ -144,11 +145,23 @@ impl Agent {
         self
     }
 
+    pub(super) fn holds_ttl(&self) -> bool {
+        self.agents.marked() || warm_mark(self.keep_warm.main_at_start, self.keeps_warm())
+    }
+
     pub(super) fn held_cache_ttl(&self, setting: CacheTtl) -> CacheTtl {
-        warm_ttl(
-            self.agents.marked() || warm_mark(self.keep_warm.main_at_start, self.keeps_warm()),
-            setting,
-        )
+        warm_ttl(self.holds_ttl(), setting)
+    }
+
+    pub(super) fn ttl_picks(&self) -> TtlPicks {
+        if self.holds_ttl() {
+            return TtlPicks::Held;
+        }
+        let current = self.cache_ttl_in_use();
+        CacheTtl::ALL
+            .into_iter()
+            .find(|&ttl| self.ttl_change_rebuilds(self.held_cache_ttl(ttl), current))
+            .map_or(TtlPicks::Kept, TtlPicks::RebuildsAt)
     }
 
     pub fn cache_ttl_in_use(&self) -> CacheTtl {

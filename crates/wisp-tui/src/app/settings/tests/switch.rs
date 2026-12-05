@@ -38,6 +38,7 @@ pub(crate) fn snapshot_of(switches: Vec<SwitchQuote>) -> AgentEvent {
             max_tokens: 64_000,
             window: None,
             room: None,
+            cache_ttl: None,
         },
         settings: Vec::new(),
         saved: Vec::new(),

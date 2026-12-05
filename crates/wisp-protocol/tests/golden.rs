@@ -20,8 +20,8 @@ use wisp_protocol::log::{
 };
 use wisp_protocol::settings::{
     AppliedChange, FileState, Layer, ModelEntry, ResolvedSetting, Saved, SavedValue, SettingChange,
-    SettingName, SettingTarget, SettingValue, SettingsSnapshot, Shadowed, SnapshotContext, When,
-    site_path, sorted_changes,
+    SettingName, SettingTarget, SettingValue, SettingsSnapshot, Shadowed, SnapshotContext,
+    TtlPicks, When, site_path, sorted_changes,
 };
 use wisp_protocol::slot::{
     NodeState, SlotBlock, SlotContent, SlotDisabled, SlotEntry, SlotFailure, SlotFill, SlotFlow,
@@ -1276,6 +1276,7 @@ fn settings_answers_match_their_fixtures() {
             max_tokens: 64_000,
             window: None,
             room: None,
+            cache_ttl: Some(TtlPicks::RebuildsAt(CacheTtl::OneHour)),
         },
         settings: vec![ResolvedSetting {
             name: SettingName::parse("effort").unwrap(),
