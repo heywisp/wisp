@@ -11,6 +11,8 @@ use crate::test_guard::kind_of;
 use crate::test_guard::shared::{record, temp_dir};
 use crate::tool::snap::mime;
 
+mod matcher;
+
 fn started() -> LogEvent {
     LogEvent::SessionStarted {
         system_base_sha256: None,
@@ -5183,27 +5185,27 @@ fn held_and_model_spans_are_masked_in_both_directions() {
         (TENANT, TOKEN),
     ] {
         let redactions = Redactions::new([held.to_owned()]);
-        assert_eq!(reason(refused(text), &redactions, None), refused(REDACTED));
+        for list in [&redactions, &redactions.compiling()] {
+            assert_eq!(reason(refused(text), list, None), refused(REDACTED));
+        }
     }
     let known = Redactions::log_only([TENANT.to_owned()]);
-    let audit = Some(wisp_protocol::RejectKind::InputBlocked);
-    assert_eq!(
-        reason(
-            format!("Compaction stopped: {TOKEN}"),
-            &known,
-            audit.clone()
-        ),
-        "Compaction stopped: [redacted]"
-    );
     let across_heading = Redactions::log_only([format!("Compaction stopped: {TENANT}")]);
-    assert_eq!(
-        reason(
-            format!("Compaction stopped: {TOKEN}"),
-            &across_heading,
-            audit
-        ),
-        REDACTED
-    );
+    for (list, expected) in [
+        (&known, "Compaction stopped: [redacted]"),
+        (&across_heading, REDACTED),
+    ] {
+        for list in [list, &list.compiling()] {
+            assert_eq!(
+                reason(
+                    format!("Compaction stopped: {TOKEN}"),
+                    list,
+                    Some(wisp_protocol::RejectKind::InputBlocked)
+                ),
+                expected
+            );
+        }
+    }
 }
 
 #[test]

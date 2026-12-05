@@ -649,75 +649,87 @@ async fn split_keys_are_masked_before_the_file_events_and_capture() {
             crate::session::Redactions::typed(values.iter().map(|value| (*value).to_owned()));
         let before = crate::session::Redactions::typed([values[0].to_owned()]);
         let bound = 2 * values.iter().map(|value| value.len()).max().unwrap_or(0);
-        for length in 0..=8 {
-            for bits in 0..1usize << length {
-                let body: String = (0..length)
-                    .map(|bit| if bits & (1 << bit) == 0 { 'a' } else { 'b' })
-                    .collect();
-                let expected = oracle(body.as_bytes(), values, 0);
-                assert_eq!(redactions.mask(&body).as_bytes(), expected);
-                assert_eq!(redactions.scrub(&body).as_bytes(), expected);
-                for first in 0..=length {
-                    for second in first..=length {
-                        let chunks = [
-                            &body.as_bytes()[..first],
-                            &body.as_bytes()[first..second],
-                            &body.as_bytes()[second..],
-                        ];
-                        let mut pending = crate::session::MaskTail::default();
-                        let mut joined = Vec::new();
-                        let mut capped = false;
-                        for chunk in chunks {
-                            joined.extend(feed(
-                                &redactions,
-                                chunk,
-                                &mut pending,
-                                &mut capped,
-                                bound,
-                            ));
-                        }
-                        joined.extend(redactions.release(&mut pending).0);
-                        assert_eq!(
-                            collapsed(&joined),
-                            expected,
-                            "{values:?}, {body:?}, cuts {first}/{second}"
-                        );
-                        if !capped {
-                            assert_eq!(joined, expected);
-                        }
-                        for change in [1, 2] {
+        for (redactions, before) in [
+            (&redactions, &before),
+            (&redactions.compiling(), &before.compiling()),
+        ] {
+            for length in 0..=8 {
+                for bits in 0..1usize << length {
+                    let body: String = (0..length)
+                        .map(|bit| if bits & (1 << bit) == 0 { 'a' } else { 'b' })
+                        .collect();
+                    let expected = oracle(body.as_bytes(), values, 0);
+                    assert_eq!(redactions.mask(&body).as_bytes(), expected);
+                    assert_eq!(redactions.scrub(&body).as_bytes(), expected);
+                    for first in 0..=length {
+                        for second in first..=length {
+                            let chunks = [
+                                &body.as_bytes()[..first],
+                                &body.as_bytes()[first..second],
+                                &body.as_bytes()[second..],
+                            ];
                             let mut pending = crate::session::MaskTail::default();
                             let mut joined = Vec::new();
-                            let mut expected = Vec::new();
                             let mut capped = false;
-                            let mut fed = 0;
-                            for (index, chunk) in chunks.into_iter().enumerate() {
-                                if index == change {
-                                    expected = joined.clone();
-                                    let window = [&pending.bytes, &body.as_bytes()[fed..]].concat();
-                                    expected.extend(oracle(&window, values, pending.covered));
-                                }
-                                let list = if index < change { &before } else { &redactions };
-                                joined.extend(feed(list, chunk, &mut pending, &mut capped, bound));
-                                fed += chunk.len();
+                            for chunk in chunks {
+                                joined.extend(feed(
+                                    redactions,
+                                    chunk,
+                                    &mut pending,
+                                    &mut capped,
+                                    bound,
+                                ));
                             }
                             joined.extend(redactions.release(&mut pending).0);
                             assert_eq!(
                                 collapsed(&joined),
-                                collapsed(&expected),
-                                "growth {values:?}, {body:?}, cuts {first}/{second}, change {change}"
+                                expected,
+                                "{values:?}, {body:?}, cuts {first}/{second}"
                             );
                             if !capped {
                                 assert_eq!(joined, expected);
+                            }
+                            for change in [1, 2] {
+                                let mut pending = crate::session::MaskTail::default();
+                                let mut joined = Vec::new();
+                                let mut expected = Vec::new();
+                                let mut capped = false;
+                                let mut fed = 0;
+                                for (index, chunk) in chunks.into_iter().enumerate() {
+                                    if index == change {
+                                        expected = joined.clone();
+                                        let window =
+                                            [&pending.bytes, &body.as_bytes()[fed..]].concat();
+                                        expected.extend(oracle(&window, values, pending.covered));
+                                    }
+                                    let list = if index < change { before } else { redactions };
+                                    joined.extend(feed(
+                                        list,
+                                        chunk,
+                                        &mut pending,
+                                        &mut capped,
+                                        bound,
+                                    ));
+                                    fed += chunk.len();
+                                }
+                                joined.extend(redactions.release(&mut pending).0);
+                                assert_eq!(
+                                    collapsed(&joined),
+                                    collapsed(&expected),
+                                    "growth {values:?}, {body:?}, cuts {first}/{second}, change {change}"
+                                );
+                                if !capped {
+                                    assert_eq!(joined, expected);
+                                }
                             }
                         }
                     }
                 }
             }
+            let mut pending = crate::session::MaskTail::default();
+            assert_eq!(redactions.mask_chunk(b"!", &mut pending).0, b"!");
+            assert!(pending.bytes.is_empty());
         }
-        let mut pending = crate::session::MaskTail::default();
-        assert_eq!(redactions.mask_chunk(b"!", &mut pending).0, b"!");
-        assert!(pending.bytes.is_empty());
     }
     let redactions = crate::session::Redactions::typed(["AAA".to_owned(), "][r".to_owned()]);
     let mut pending = crate::session::MaskTail::default();

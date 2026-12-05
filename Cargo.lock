@@ -5960,6 +5960,7 @@ version = "0.1.0"
 name = "wisp-core"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "apple-native-keyring-store",
  "async-trait",
  "base64 0.23.1",

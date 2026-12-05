@@ -19,6 +19,7 @@ os-keyring = [
 ]
 
 [dependencies]
+aho-corasick.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 futures.workspace = true

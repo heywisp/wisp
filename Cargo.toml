@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+aho-corasick = "1.1.5"
 learn-web = { path = "apps/learn/web" }
 wisp-client = { path = "crates/wisp-client" }
 wisp-contain = { path = "crates/wisp-contain" }
@@ -177,6 +178,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.fancy-regex]
+opt-level = 2
+
+[profile.dev.package.aho-corasick]
 opt-level = 2
 
 [profile.dev.package.regex-automata]
