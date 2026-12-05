@@ -64,6 +64,7 @@ pub(super) fn entry(path: &str, state: AgentState, spent: f64) -> AgentEntry {
         preset: None,
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
+        cache_ttl: None,
         depth: path.depth(),
         state,
         activity: Activity::Idle,

@@ -32,6 +32,7 @@ fn entry(path: &str, endpoint: &str) -> AgentEntry {
         preset: None,
         model: "gpt-6-sol".to_owned(),
         effort: Effort::High,
+        cache_ttl: None,
         depth: path.depth(),
         state: AgentState::Idle { outcome: None },
         activity: Activity::Idle,
@@ -205,6 +206,22 @@ fn models() -> (super::Models, wisp_render::chrome::Facts) {
     let facts =
         crate::app::fixture::facts(wisp_render::chrome::Endpoint::Official, CacheTtl::OneHour);
     (super::Models::new(config, None), facts)
+}
+
+#[test]
+fn a_child_tracker_uses_its_own_lifetime_or_the_mains_when_absent() {
+    use wisp_protocol::CacheTtl::{FiveMinutes, OneHour};
+
+    let (mut models, mut facts) = models();
+    facts.cache_ttl = FiveMinutes;
+    let mut worker = entry("/worker", "original");
+    worker.cache_ttl = Some(OneHour);
+    let older = entry("/older", "original");
+    models.open(&worker, &facts);
+    models.open(&older, &facts);
+    let ttl = |agent: &AgentEntry| models.get(&agent.path).unwrap().tracker.cache_ttl();
+    assert_eq!(ttl(&worker), OneHour);
+    assert_eq!(ttl(&older), FiveMinutes);
 }
 
 #[test]

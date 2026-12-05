@@ -11,8 +11,8 @@ use support::{fixture_text, golden, record_late};
 use wisp_protocol::agents::Preset;
 use wisp_protocol::log::{LOG_SCHEMA_VERSION, LogEvent, LogRecord};
 use wisp_protocol::{
-    Activity, AgentEntry, AgentEvent, AgentPath, AgentState, ClientCommand, ContextFill, Cost,
-    Effort, HoldReason, IdleOutcome, ParentLink, PresetChange, QueueReason, ReportOutcome,
+    Activity, AgentEntry, AgentEvent, AgentPath, AgentState, CacheTtl, ClientCommand, ContextFill,
+    Cost, Effort, HoldReason, IdleOutcome, ParentLink, PresetChange, QueueReason, ReportOutcome,
     RequestId, SpawnChoices, SpawnRequest, TodoItem, TodoProgress, TodoStatus, TurnOutcome,
     TurnStats,
 };
@@ -56,6 +56,7 @@ fn entry() -> AgentEntry {
         preset: Some("reviewer".into()),
         model: "claude-opus-4-1".into(),
         effort: Effort::High,
+        cache_ttl: None,
         depth: 2,
         state: AgentState::Idle {
             outcome: Some(IdleOutcome::Reported),
@@ -832,13 +833,13 @@ fn an_endpoint_is_logged_only_when_known_and_older_records_read_without_one() {
     assert_eq!((endpoint, provider), (None, None));
     assert_eq!(config.preset_values, None);
     let older = serde_json::to_value(entry()).unwrap();
-    for key in ["endpoint", "provider", "priced"] {
+    for key in ["endpoint", "provider", "priced", "cache_ttl"] {
         assert!(older.get(key).is_none(), "{key}");
     }
     let read: AgentEntry = serde_json::from_value(older).unwrap();
     assert_eq!(
-        (read.endpoint, read.provider, read.priced),
-        (None, None, true)
+        (read.endpoint, read.provider, read.priced, read.cache_ttl),
+        (None, None, true, None)
     );
     let preset: Preset =
         serde_json::from_value(json!({"name": "reviewer", "description": "Reviews"})).unwrap();
@@ -847,6 +848,7 @@ fn an_endpoint_is_logged_only_when_known_and_older_records_read_without_one() {
         serde_json::from_value(json!({"name": "r", "task": "Review."})).unwrap();
     assert_eq!(request.endpoint, None);
     let placed = AgentEntry {
+        cache_ttl: Some(CacheTtl::OneHour),
         endpoint: Some("gpt".into()),
         provider: Some("anthropic".into()),
         priced: false,
@@ -856,6 +858,7 @@ fn an_endpoint_is_logged_only_when_known_and_older_records_read_without_one() {
     assert_eq!(json["endpoint"], json!("gpt"));
     assert_eq!(json["provider"], json!("anthropic"));
     assert_eq!(json["priced"], json!(false));
+    assert_eq!(json["cache_ttl"], json!("one_hour"));
     assert_eq!(serde_json::from_value::<AgentEntry>(json).unwrap(), placed);
     let spawned = LogEvent::AgentSpawned {
         turn: Some(3),
