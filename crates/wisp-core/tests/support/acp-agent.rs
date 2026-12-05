@@ -149,6 +149,110 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
             ask(json!("ask-4"), true, false)?,
         ],
         ("load", _) => vec![chunk(sid, true, "live")],
+        ("cards", _) => vec![
+            chunk(sid, false, "before"),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-a",
+                    "title": "Edit the config",
+                    "kind": "edit",
+                    "status": "pending",
+                    "rawInput": {"path": "/workspace/CANARY-acp-input"},
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call-a",
+                    "status": "in_progress",
+                    "content": [{
+                        "type": "content",
+                        "content": {"type": "text", "text": "CANARY-acp-content"},
+                    }],
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-b",
+                    "title": "Run sk-ant-CANARY0123456789abcdefghijklmn",
+                    "kind": "execute",
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call-b",
+                    "status": "failed",
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call-a",
+                    "status": "completed",
+                    "content": [{
+                        "type": "diff",
+                        "path": "/workspace/config.toml",
+                        "oldText": "CANARY-acp-diff",
+                        "newText": "updated",
+                    }],
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call-a",
+                    "status": "completed",
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-d",
+                    "title": "Fetch spec",
+                    "kind": "fetch",
+                    "status": "completed",
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-c",
+                    "title": "Search the docs",
+                    "kind": "search",
+                    "status": "in_progress",
+                }),
+            ),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "plan",
+                    "entries": [{"content": "Check status", "status": "weird"}],
+                }),
+            ),
+            update(sid, json!({"sessionUpdate": "plan", "entries": []})),
+            update(
+                sid,
+                json!({
+                    "sessionUpdate": "session_info_update",
+                    "title": format!(
+                        "{}https://user:CANARY_acp_pass_012345678@example.invalid/x",
+                        "topic ".repeat(27)
+                    ),
+                }),
+            ),
+            chunk(sid, false, "after"),
+        ],
         ("unknown-and-method", _) => vec![
             canary_update(sid, "CANARY_unknown_kind", "kind"),
             update(
@@ -436,6 +540,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 send(&mut out, &err(id, -32005, "CANARY-prompt-rpc-error"))?;
             }
             "session/prompt" if scenario == "text-then-exit" => {
+                send(
+                    &mut out,
+                    &update(
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "call-exit",
+                            "title": "Run checks",
+                            "kind": "execute",
+                            "status": "pending",
+                        }),
+                    ),
+                )?;
                 send(&mut out, &chunk(&sid, false, "partial before exit"))?;
                 eprintln!("CANARY-stderr-must-never-show");
                 std::process::exit(7);
@@ -454,6 +571,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if prompts == 1 {
                     wait_file("acp-idle");
                     send(&mut out, &chunk(&sid, false, "idle leak"))?;
+                    send(
+                        &mut out,
+                        &update(
+                            &sid,
+                            json!({
+                                "sessionUpdate": "session_info_update",
+                                "title": "Idle title",
+                            }),
+                        ),
+                    )?;
                 }
             }
             "session/prompt" if scenario == "post-turn-exit" => {

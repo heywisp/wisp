@@ -3,6 +3,7 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
+use wisp_protocol::{TodoStatus, ToolAction};
 
 use super::*;
 use crate::acp::SLOW_START;
@@ -162,6 +163,10 @@ fn is_text_delta(event: &AgentEvent) -> bool {
     matches!(event, AgentEvent::TextDelta { .. })
 }
 
+fn is_step_end(event: &AgentEvent) -> bool {
+    matches!(event, AgentEvent::StepEnded { .. })
+}
+
 fn is_delta(event: &AgentEvent) -> bool {
     matches!(
         event,
@@ -275,7 +280,74 @@ async fn external_turn_with_image_commits_note_and_reply_and_logs_session() {
             ..
         }) => ()
     );
-    assert_eq!(updates.len(), 6);
+    assert_eq!(updates.len(), 1);
+    assert!(seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::ContextChanged {
+            used: 53_000,
+            used_estimated: false,
+            next: 53_000,
+            window: Some(200_000),
+            compact_at: None,
+            meter_limit: None,
+            auto_compact: false,
+            ..
+        }
+    )));
+    assert_eq!(
+        pick!(
+            &seen,
+            AgentEvent::SessionNamed { name, cost } => (name.as_deref(), cost.is_some())
+        ),
+        [(Some("Implement user authentication"), false)]
+    );
+    let want_named = LogEvent::SessionNamed {
+        name: Some("Implement user authentication".to_owned()),
+        detail: None,
+        usage: None,
+        cost_usd: None,
+        list_usd: None,
+        model: None,
+        lower_bound: false,
+    };
+    let named = pick!(&logged, event @ LogEvent::SessionNamed { .. } => event);
+    assert_eq!(named, [&want_named]);
+    let want_todos = [
+        "Analyze the existing codebase structure",
+        "Identify components that need refactoring",
+        "Create unit tests for critical functions",
+    ]
+    .map(|text| TodoItem {
+        text: text.to_owned(),
+        status: TodoStatus::Pending,
+        section: None,
+    });
+    assert_eq!(
+        pick!(
+            &seen,
+            AgentEvent::TodosUpdated { call_id, items } => (call_id.as_deref(), items.as_slice())
+        ),
+        [(None, want_todos.as_slice())]
+    );
+    assert!(pick!(&logged, LogEvent::TodosUpdated { .. } => ()).is_empty());
+    let view = agent.view(&records(&store));
+    assert_eq!(
+        pick!(
+            &view.events,
+            AgentEvent::TodosUpdated { call_id, items } => (call_id.as_deref(), items.as_slice())
+        ),
+        [(None, want_todos.as_slice())]
+    );
+    let read_cards = pick!(
+        &seen,
+        AgentEvent::ToolCallRequested { display: d, .. } => (&d.action, d.title.as_deref())
+    );
+    assert_eq!(
+        read_cards,
+        [(&ToolAction::Read, Some("Reading configuration file"))]
+    );
+    let wire = serde_json::to_string(&seen).unwrap();
+    assert!(!wire.contains("0.045"), "{wire}");
 }
 
 #[tokio::test]
@@ -320,6 +392,21 @@ async fn external_errors_before_and_after_updates_commit_nothing_and_end_once() 
             LogEvent::TurnEnded { partial_output, .. } => partial_output
         );
         assert_eq!(partials, [expect_partial.map(str::to_owned)], "{case}");
+        if scenario == "text-then-exit" {
+            let step_at = seen.iter().position(is_step_end).unwrap();
+            let req = pick!(
+                &seen,
+                AgentEvent::ToolCallRequested { call_id, .. } => call_id.as_str()
+            );
+            let all_fin = pick!(&seen, AgentEvent::ToolCallFinished { .. } => ());
+            let fin = pick!(
+                &seen[..step_at],
+                AgentEvent::ToolCallFinished { call_id, outcome, .. } => (call_id.as_str(), outcome)
+            );
+            assert_eq!(req.len(), 1);
+            assert_eq!(all_fin.len(), 1);
+            assert_eq!(fin, [(req[0], &ToolOutcome::Cancelled)]);
+        }
         assert_no_canaries(&store, &seen);
     }
 }
@@ -421,9 +508,7 @@ async fn external_unknown_data_and_permissions_stay_tagged_without_canaries() {
     assert_no_canaries(&store, &seen);
 
     let unknowns = pick!(log_events(&store), LogEvent::AcpUnknown(record) => record);
-    let types = [JsonType::Null, JsonType::String, JsonType::Array];
-    let tool_upd = acp_unknowns::record(UnknownKind::UnknownUpdate, 9, &types);
-    let expected: Vec<UnknownRecord> = acp_unknowns::unknown_and_method(None, Some(tool_upd))
+    let expected: Vec<UnknownRecord> = acp_unknowns::unknown_and_method(None, None)
         .into_iter()
         .map(|(method, mut record)| {
             record.method = method.map(str::to_owned);
@@ -645,7 +730,7 @@ async fn external_idle_updates_before_next_prompt_stay_tagged_never_join_reply()
     ] {
         let (env, store, _, mut session) = start_external(case, scenario, None).await;
         session.turn("u1", "one").await;
-        let gate = arm_gate(slot, 1);
+        let gate = arm_gate(slot, 2);
         session.send(ClientCommand::send("u2", "two")).await;
         gate.wait().await;
         fs::write(env.work().join("acp-idle"), "1").unwrap();
@@ -657,10 +742,132 @@ async fn external_idle_updates_before_next_prompt_stay_tagged_never_join_reply()
         assert_eq!(deltas, ["real"], "{case}");
         assert_eq!(agent.history().len(), 4, "{case}");
         assert_eq!(agent.history()[3].content, [text("real")], "{case}");
-        let updates: Vec<_> = pick!(log_events(&store), LogEvent::AcpUnknown(r) => r)
+        assert_eq!(
+            pick!(
+                &seen,
+                AgentEvent::SessionNamed { name, cost } => (name.as_deref(), cost.is_some())
+            ),
+            [(Some("Idle title"), false)],
+            "{case}"
+        );
+        let logged = log_events(&store);
+        assert_eq!(
+            pick!(&logged, LogEvent::SessionNamed { name, .. } => name.as_deref()),
+            [Some("Idle title")],
+            "{case}"
+        );
+        let updates: Vec<_> = pick!(logged, LogEvent::AcpUnknown(r) => r)
             .into_iter()
             .filter(|r| r.kind == UnknownUpdate)
             .collect();
         assert_eq!(updates, std::slice::from_ref(&stray), "{case}");
     }
+}
+
+#[tokio::test]
+async fn external_cards_render_safely_and_settle_open_cards() {
+    let (env, store, agent, seen) = run_one("ext-cards", "cards", "go").await;
+    assert_completed(&seen, true);
+    assert_no_canaries(&store, &seen);
+    assert_eq!(agent.history()[1].content, [text("before"), text("after")]);
+    assert!(pick!(&seen, AgentEvent::ToolOutput { .. } => ()).is_empty());
+    assert!(pick!(&seen, AgentEvent::SessionNamed { .. } => ()).is_empty());
+
+    let frames = received(&env);
+    let methods: Vec<Option<&str>> = frames.iter().map(|f| f["method"].as_str()).collect();
+    assert_eq!(
+        methods,
+        ["initialize", "session/new", "session/prompt"].map(Some)
+    );
+
+    let reqs = pick!(
+        &seen,
+        AgentEvent::ToolCallRequested {
+            block,
+            call_id,
+            tool,
+            input,
+            display,
+            refused,
+            ..
+        } => (*block, call_id.as_str(), tool.as_str(), input, display, *refused)
+    );
+    let want_cards = [
+        (1, ToolAction::Edit, Some("Edit the config")),
+        (2, ToolAction::Run, None),
+        (3, ToolAction::Fetch, Some("Fetch spec")),
+        (4, ToolAction::Search, Some("Search the docs")),
+    ];
+    assert_eq!(reqs.len(), want_cards.len());
+    let ids: Vec<&str> = reqs.iter().map(|r| r.1).collect();
+    let unique: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    for raw in ["call-a", "call-b", "call-c", "call-d"] {
+        assert!(!unique.contains(raw), "{ids:?}");
+    }
+    for (req, (block, action, title)) in reqs.iter().zip(want_cards) {
+        assert_eq!(
+            (req.0, req.2, req.3, req.5),
+            (block, "acp_step", &Value::Null, false)
+        );
+        assert_eq!((&req.4.action, req.4.title.as_deref()), (&action, title));
+    }
+
+    let started = pick!(&seen, AgentEvent::ToolCallStarted { call_id, .. } => call_id.as_str());
+    assert_eq!(started, ids);
+    let step_at = seen.iter().position(is_step_end).unwrap();
+    let all_fin = pick!(&seen, AgentEvent::ToolCallFinished { .. } => ());
+    assert_eq!(all_fin.len(), ids.len());
+    let finished = pick!(
+        &seen[..step_at],
+        AgentEvent::ToolCallFinished { call_id, outcome, .. } => (call_id.as_str(), outcome)
+    );
+    let ok = ToolOutcome::Completed {
+        is_error: false,
+        exit: None,
+    };
+    let err = ToolOutcome::Completed {
+        is_error: true,
+        exit: None,
+    };
+    let cancelled = ToolOutcome::Cancelled;
+    assert_eq!(
+        finished,
+        [
+            (ids[1], &err),
+            (ids[0], &ok),
+            (ids[2], &ok),
+            (ids[3], &cancelled),
+        ]
+    );
+    let todo = TodoItem {
+        text: "Check status".to_owned(),
+        status: TodoStatus::Pending,
+        section: None,
+    };
+    let plans = pick!(
+        &seen,
+        AgentEvent::TodosUpdated { call_id, items } => (call_id.as_deref(), items.as_slice())
+    );
+    assert_eq!(
+        plans,
+        [(None, std::slice::from_ref(&todo)), (None, &[][..])]
+    );
+
+    let log = log_events(&store);
+    let reqs = pick!(&log, LogEvent::ToolCallRequested { call_id, .. } => call_id.as_str());
+    let starts = pick!(&log, LogEvent::ToolCallStarted { call_id, .. } => call_id.as_str());
+    let fins = pick!(&log, LogEvent::ToolCallFinished { call_id, .. } => call_id.as_str());
+    assert_eq!(reqs, ids);
+    assert_eq!(starts, ids);
+    assert_eq!(fins, [ids[1], ids[0], ids[2], ids[3]]);
+    assert!(pick!(&log, LogEvent::SessionNamed { .. } => ()).is_empty());
+    let unknowns = pick!(
+        &log,
+        LogEvent::AcpUnknown(UnknownRecord {
+            kind: UnknownKind::UnknownUpdate,
+            ..
+        }) => ()
+    );
+    assert_eq!(unknowns.len(), 2);
 }

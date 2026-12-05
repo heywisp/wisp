@@ -7342,6 +7342,9 @@ fn visit_sensitive_event<'a>(
             summary: Some(summary),
             ..
         } => visit(SensitiveEvent::HeldText(summary)),
+        AgentEvent::SessionNamed {
+            name: Some(name), ..
+        } => visit(SensitiveEvent::HeldText(name)),
         AgentEvent::ProcessEnded { end, .. } => failure_text(Some(end))
             .into_iter()
             .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),

@@ -128,7 +128,11 @@ pub mod testing {
             }],
         }))
         .ok();
-        vec![checklist, child, blocked, call]
+        let named = AgentEvent::SessionNamed {
+            name: Some(CANARY.to_owned()),
+            cost: None,
+        };
+        vec![checklist, child, blocked, call, named]
             .into_iter()
             .chain(report)
             .collect()
