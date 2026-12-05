@@ -99,6 +99,13 @@ pub(crate) fn protocol_fixture(name: &str) -> LogRecord {
     serde_json::from_str(&fixture::stored(&fs::read_to_string(path).unwrap())).unwrap()
 }
 
+pub(crate) fn ended_event(turns: u64) -> LogEvent {
+    LogEvent::SessionEnded {
+        turns,
+        interrupted: None,
+    }
+}
+
 pub(crate) fn named_tool(name: &str) -> crate::tool::ToolSpec {
     crate::tool::ToolSpec {
         description: format!("The {name} tool."),

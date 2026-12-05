@@ -328,3 +328,96 @@ async fn an_agent_takes_back_its_own_earlier_name() {
     .await;
     let _ = run.quit().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn tail_reads_the_live_rename_not_the_ended_siblings_history() {
+    assert_eq!(
+        tail_after_sibling_renames(1).await,
+        tail_after_sibling_renames(50).await
+    );
+}
+
+#[cfg(unix)]
+async fn tail_after_sibling_renames(count: usize) -> Vec<std::ops::Range<u64>> {
+    use crate::session::{JsonlStore, SessionLog, TailNow, count_log_reads};
+    use crate::test_guard::ended_event;
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = rooted(
+        "tail-renames",
+        Setup::default(),
+        vec![
+            ("/", (0..11).map(|_| done("CANARY reply")).collect()),
+            ("/old", vec![hanging("CANARY old")]),
+            ("/active", vec![hanging("CANARY active")]),
+        ],
+    )
+    .await;
+    setup.agent = setup.agent.with_log(
+        SessionLog::new(Box::new(JsonlStore::open(dir.path()).unwrap()), "aa"),
+        crate::test_guard::log_context(),
+    );
+    let log = setup.agent.test_log().unwrap();
+    let mut run = serve(setup);
+    run.spawn(spawn_request("old", "CANARY begin")).await;
+    streaming(&mut run, "/old").await;
+    let mut from = "/old".to_owned();
+    for to in (1..count)
+        .map(|at| format!("old-{at}"))
+        .chain(["ended".to_owned()])
+    {
+        rename(&mut run, &from, &to).await;
+        from = format!("/{to}");
+    }
+    end_agent(&mut run, "/ended").await;
+    run.spawn(spawn_request("active", "CANARY stay")).await;
+    {
+        let mut log = log.lock().unwrap();
+        assert!(log.next_seq() < 256);
+        while log.next_seq() < 256 {
+            assert!(log.record(ended_event(0)).is_none());
+        }
+    }
+    rename(&mut run, "/active", "live").await;
+    for turn in 1..=11 {
+        run.send(ClientCommand::send(format!("tui-{turn}"), "CANARY turn"))
+            .await;
+        assert!(matches!(
+            run.root_ended().await,
+            TurnOutcome::Completed { .. }
+        ));
+    }
+    let agents = list(&mut run).await;
+    assert!(
+        agents
+            .iter()
+            .any(|agent| agent.path.as_str() == "/ended" && !agent.state.is_live())
+    );
+    let live: Vec<_> = agents
+        .iter()
+        .filter(|agent| agent.state.is_live())
+        .map(|agent| &agent.path)
+        .collect();
+    let ranges = {
+        let log = log.lock().unwrap();
+        let ((tail, renames), count) = count_log_reads(|| {
+            let tail = log
+                .tail(
+                    log.next_seq(),
+                    &TailNow {
+                        agents: &live,
+                        ..TailNow::default()
+                    },
+                )
+                .unwrap();
+            let records = log.store().ranges(log.id(), &tail.ranges).unwrap()().unwrap();
+            let renames = pick!(records, wisp_protocol::log::LogRecord { event: LogEvent::AgentRenamed { to, .. }, .. } => to.to_string());
+            (tail, renames)
+        });
+        assert_eq!(renames, ["/live"]);
+        assert_eq!(count.renames, 1);
+        tail.ranges
+    };
+    let _ = run.quit().await;
+    ranges
+}

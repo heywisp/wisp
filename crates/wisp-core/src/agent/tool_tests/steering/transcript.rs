@@ -720,3 +720,248 @@ async fn a_blocked_snapshot_is_published_only_after_its_first_brief_revision_is_
         assert!(received.try_recv().is_err());
     }
 }
+
+#[cfg(unix)]
+mod tail_marks {
+    use super::*;
+    use crate::agent::testing::{brief_announcements, checklist_mail, prime_brief};
+    use crate::session::{JsonlStore, ResumeLock, Tail, TailNow};
+    use std::path::Path;
+
+    const SESSION: &str = "aa";
+
+    fn disk(path: &Path, turns: usize, resume: bool) -> Harness {
+        disk_with(path, vec![done("CANARY finished"); turns], resume)
+    }
+
+    fn disk_with(path: &Path, steps: Vec<Step>, resume: bool) -> Harness {
+        let mut h = harness(steps);
+        let mut store = JsonlStore::open(path).unwrap();
+        let log = if resume {
+            let reopened = store.reopen(SESSION, ResumeLock::Required).unwrap();
+            let log = SessionLog::continuing(Box::new(store), SESSION, reopened.next_seq);
+            h.agent = h
+                .agent
+                .with_log(log, log_context())
+                .resume_lines(reopened.lines, reopened.truncated_bytes)
+                .unwrap();
+            return h;
+        } else {
+            SessionLog::new(Box::new(store), SESSION)
+        };
+        h.agent = h.agent.with_log(log, log_context());
+        h
+    }
+
+    async fn fill(h: &mut Harness, numbers: impl IntoIterator<Item = usize>) {
+        for n in numbers {
+            h.run(
+                vec![ClientCommand::send(format!("tui-{n}"), "CANARY filler")],
+                1,
+            )
+            .await;
+        }
+    }
+
+    fn log(h: &Harness) -> std::sync::MutexGuard<'_, SessionLog> {
+        h.agent.log.as_ref().unwrap().0.lock()
+    }
+
+    fn tail_of(h: &Harness, cut: u64) -> (Tail, Vec<LogRecord>) {
+        let log = log(h);
+        let tail = log.tail(cut, &TailNow::default()).unwrap();
+        let lookups = log
+            .store()
+            .ranges(SESSION, &tail.ranges[..tail.ranges.len() - 1])
+            .unwrap()()
+        .unwrap();
+        (tail, lookups)
+    }
+
+    #[tokio::test]
+    async fn seeded_tail_keeps_crossing_inputs_not_old_uses_and_tracks_restored_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = disk(dir.path(), 1, false);
+        prime_brief(
+            &mut first.agent,
+            checklist_mail("old", "CANARY old letter", &["finished"]),
+        )
+        .await;
+        first
+            .run(vec![ClientCommand::send("tui-1", "CANARY old use")], 1)
+            .await;
+        drop(first);
+
+        let mut live = disk(dir.path(), 11, true);
+        live.run(
+            vec![
+                ClientCommand::send("tui-2", "CANARY ahead"),
+                ClientCommand::queue("tui-1", "CANARY crossing"),
+            ],
+            2,
+        )
+        .await;
+        fill(&mut live, 3..=11).await;
+        let cut = live.agent.view_cut.seq.unwrap();
+        let pending = id("mail-pending");
+        let late = "CANARYOpaqueAtTailResume";
+        prime_brief(
+            &mut live.agent,
+            checklist_mail("pending", "CANARY waiting", &[late]),
+        )
+        .await;
+        crate::session::register_secrets([late.to_owned()]);
+        brief_announcements(&mut live.agent).await;
+        let (live_tail, live_lookups) = tail_of(&live, cut);
+        let expected = {
+            let log = log(&live);
+            let (accept, latest) = log.input_rows_for_test(&pending).unwrap();
+            assert!(accept < latest);
+            (accept, latest)
+        };
+        drop(live);
+
+        let resumed = disk(dir.path(), 0, true);
+        let (seeded_tail, seeded_lookups) = tail_of(&resumed, cut);
+        assert_eq!(seeded_tail, live_tail);
+        assert!(
+            seeded_lookups
+                .iter()
+                .all(|record| live_lookups.contains(record))
+        );
+        let crossing = pick!(&seeded_lookups, LogRecord { event: LogEvent::InputAccepted { text, .. }, .. } => text.as_str());
+        assert_eq!(crossing, ["CANARY crossing"]);
+        assert_eq!(log(&resumed).input_rows_for_test(&pending), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn requeued_mail_crosses_an_eligible_end_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut steps = vec![blank()];
+        steps.extend(vec![done("CANARY committed"); 10]);
+        let mut live = disk_with(dir.path(), steps, false);
+        prime_brief(
+            &mut live.agent,
+            checklist_mail("retry", "CANARY requeue", &["wait"]),
+        )
+        .await;
+        let events = live
+            .run(vec![ClientCommand::send("tui-1", "CANARY blank")], 1)
+            .await;
+        assert!(matches!(
+            outcomes(&events)[..],
+            [TurnOutcome::Completed {
+                committed: false,
+                ..
+            }]
+        ));
+        fill(&mut live, 2..=11).await;
+        let cut = live.agent.view_cut.seq.unwrap();
+        let before = tail_of(&live, cut);
+        assert_eq!(before.0.before, 1);
+        assert_eq!(
+            pick!(&before.1, LogRecord { event: LogEvent::InputAccepted { id, from: Some(_), .. }, .. } => id.as_str()),
+            ["mail-retry"]
+        );
+        assert!(
+            before
+                .1
+                .iter()
+                .any(|row| matches!(row.event, LogEvent::TurnStarted { turn: 1, .. }))
+        );
+        drop(live);
+        let resumed = disk(dir.path(), 0, true);
+        assert_eq!(tail_of(&resumed, cut), before);
+    }
+
+    async fn with_rewrite(mut h: Harness) -> Harness {
+        use crate::agent::tests::with_sections;
+        use wisp_plugin_api::hooks::{Event, Reply};
+        use wisp_plugin_testkit::hooks;
+
+        let manifest = hooks::manifest(
+            "aa",
+            "\n[[hooks]]\nname = \"rewrite\"\npoint = \"user-input\"\n",
+        );
+        let make = hooks::instantiate(
+            Arc::new(|_, _, event| {
+                let Event::UserInput(input) = event else {
+                    unreachable!()
+                };
+                Box::pin(async move { Reply::Rewrite(format!("{} changed", input.text)) })
+            }),
+            hooks::Calls::default(),
+        );
+        h.agent = with_sections(h.agent, vec![(manifest, make)]).await;
+        h
+    }
+
+    async fn interrupt_after_rewrite(mut h: Harness, id: &str) -> u64 {
+        let (events, _rx) = mpsc::channel(128);
+        let (_tx, mut commands) = mpsc::channel(4);
+        let inputs = h
+            .agent
+            .idle_command(ClientCommand::send(id, "CANARY orphan"), &events)
+            .await
+            .unwrap();
+        assert!(
+            h.agent
+                .take_inputs(inputs, None, &mut commands, &events)
+                .await
+                .is_some()
+        );
+        let rows = log(&h).store().read(SESSION).unwrap();
+        let row = rows.last().unwrap();
+        assert!(
+            matches!(&row.event, LogEvent::HookApplied { input_id: Some(written), .. } if written.as_str() == id)
+        );
+        row.seq
+    }
+
+    fn rewrite_lookups(h: &Harness) -> Vec<u64> {
+        let (_, rows) = tail_of(h, h.agent.view_cut.seq.unwrap());
+        pick!(rows, LogRecord { seq, event: LogEvent::HookApplied { .. }, .. } => seq)
+    }
+
+    #[tokio::test]
+    async fn a_pre_turn_rewrite_survives_an_interrupted_run_until_the_reused_id_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = with_rewrite(disk(dir.path(), 1, false)).await;
+        fill(&mut first, [1]).await;
+        let seq = interrupt_after_rewrite(first, "tui-2").await;
+        let mut resumed = disk(dir.path(), 22, true);
+        fill(&mut resumed, 3..=13).await;
+        resumed
+            .run(
+                vec![ClientCommand::send("tui-2", "CANARY orphan changed")],
+                1,
+            )
+            .await;
+        assert_eq!(rewrite_lookups(&resumed), [seq]);
+        fill(&mut resumed, 14..=23).await;
+        assert!(rewrite_lookups(&resumed).is_empty());
+    }
+
+    #[tokio::test]
+    async fn more_interrupted_runs_do_not_add_unused_rewrites_to_a_fixed_suffix() {
+        let mut lookup_counts = Vec::new();
+        for runs in [1, 20] {
+            let dir = tempfile::tempdir().unwrap();
+            for n in 0..runs {
+                let h = with_rewrite(disk(dir.path(), 0, n != 0)).await;
+                interrupt_after_rewrite(h, &format!("orphan-{n}")).await;
+            }
+            let mut resumed = disk(dir.path(), 11, true);
+            fill(&mut resumed, 1..=11).await;
+            let (tail, rows) = tail_of(&resumed, resumed.agent.view_cut.seq.unwrap());
+            assert_eq!(tail.before, 1);
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| matches!(row.event, LogEvent::HookApplied { .. }))
+            );
+            lookup_counts.push(rows.len());
+        }
+        assert_eq!(lookup_counts[0], lookup_counts[1]);
+    }
+}

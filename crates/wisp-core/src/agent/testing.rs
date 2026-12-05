@@ -1395,6 +1395,11 @@ pub(crate) async fn brief_announcements(agent: &mut Agent) -> Vec<AgentEvent> {
 }
 
 impl Agent {
+    #[cfg(unix)]
+    pub(crate) fn test_log(&self) -> Option<Arc<Mutex<crate::session::SessionLog>>> {
+        self.log.as_ref()?.0.downgrade().upgrade()
+    }
+
     pub(crate) async fn disable_brief_test_log(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let mut message = Message::user_text("Unrelated test change");
         message.role = Role::System;

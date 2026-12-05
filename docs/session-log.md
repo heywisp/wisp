@@ -150,6 +150,12 @@ Other shapes are `{"type":"seconds","start":30,"end":90}` and
 
 ## Shape
 
+Record byte positions and tail marks are kept in memory while a log is open.
+They are rebuilt on resume only when the complete record sequence is known.
+The on-disk format is unchanged; nothing new is written alongside the log.
+Extra native-search model and reset lookups fall back to a full read above 8 MiB.
+A same-run input ID reused after the 4,096-fate cache rolls over can carry a hook badge to a different cell in a tail after a later resume.
+
 One JSON object per line. Each record is flushed as it is written, and the
 file is fsynced with `sync_data` after every `message_committed` and at the
 end of every turn. A revision (`input_revised`) and a `turn_started`

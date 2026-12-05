@@ -410,10 +410,12 @@ impl Inbox {
         self.waiting.len()
     }
 
+    pub(super) fn waiting_at_cut(&self) -> impl Iterator<Item = &Input> {
+        self.waiting.iter().chain(self.waiting_mail())
+    }
+
     pub(super) fn accepted_at_cut(&self) -> Vec<AgentEvent> {
-        self.waiting
-            .iter()
-            .chain(self.waiting_mail())
+        self.waiting_at_cut()
             .map(|input| {
                 input.accepted(
                     None,

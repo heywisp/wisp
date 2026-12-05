@@ -37,13 +37,10 @@ pub(crate) fn latest_mail(records: &[LogRecord]) -> LatestMail {
     let mut letters = Letters::default();
     for record in records {
         letters.see(&record.event);
-        let inputs = match &record.event {
-            LogEvent::TurnStarted { inputs, .. }
-            | LogEvent::InputRevised { inputs, .. }
-            | LogEvent::InputCommitted { inputs, .. } => inputs,
-            _ => continue,
-        };
-        for input in inputs.iter().filter(|input| letters.holds(&input.id)) {
+        for input in input_rows(&record.event)
+            .iter()
+            .filter(|input| letters.holds(&input.id))
+        {
             latest.insert(
                 input.id.clone(),
                 (input.text.clone(), input.checklist_spans.clone()),
@@ -51,6 +48,15 @@ pub(crate) fn latest_mail(records: &[LogRecord]) -> LatestMail {
         }
     }
     latest
+}
+
+pub(crate) fn input_rows(event: &LogEvent) -> &[LoggedInput] {
+    match event {
+        LogEvent::TurnStarted { inputs, .. }
+        | LogEvent::InputRevised { inputs, .. }
+        | LogEvent::InputCommitted { inputs, .. } => inputs,
+        _ => &[],
+    }
 }
 
 pub(crate) fn apply_latest_mail(event: &mut AgentEvent, latest: &LatestMail) {
@@ -67,6 +73,30 @@ pub(crate) fn apply_latest_mail(event: &mut AgentEvent, latest: &LatestMail) {
     }
 }
 
+pub(crate) fn committed_inputs(inputs: &[LoggedInput]) -> impl Iterator<Item = &LoggedInput> {
+    inputs
+        .iter()
+        .filter(|input| !crate::agent::retry::is_call_note_id(&input.id))
+}
+
+pub(crate) fn visit_delivered_ids(event: &LogEvent, mut visit: impl FnMut(&InputId)) {
+    match event {
+        LogEvent::TurnStarted { inputs, .. } if inputs.is_empty() => {
+            if let Some(id) = super::single_opening_id(event) {
+                visit(&id);
+            }
+        }
+        LogEvent::TurnStarted { inputs, .. } => {
+            inputs.iter().map(|input| &input.id).for_each(visit)
+        }
+        LogEvent::InputDelivered { ids, .. } => ids.iter().for_each(visit),
+        LogEvent::InputCommitted { inputs, .. } => committed_inputs(inputs)
+            .map(|input| &input.id)
+            .for_each(visit),
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 struct Inputs {
     known: BTreeMap<InputId, (DeliveryMode, LoggedInput)>,
@@ -79,10 +109,12 @@ impl Inputs {
     fn read(records: &[LogRecord]) -> Inputs {
         let mut inputs = Inputs::default();
         for record in records {
+            visit_delivered_ids(&record.event, |id| {
+                inputs.delivered.insert(id.clone());
+            });
             match &record.event {
                 event @ LogEvent::TurnStarted { .. } => {
                     for input in opening_of(event) {
-                        inputs.delivered.insert(input.id.clone());
                         inputs
                             .known
                             .entry(input.id.clone())
@@ -110,15 +142,8 @@ impl Inputs {
                         inputs.mail.insert(id.clone(), from.clone());
                     }
                 }
-                LogEvent::InputDelivered { ids, .. } => {
-                    inputs.delivered.extend(ids.iter().cloned());
-                }
                 LogEvent::InputCommitted { inputs: list, .. } => {
-                    for input in list
-                        .iter()
-                        .filter(|i| !crate::agent::retry::is_call_note_id(&i.id))
-                    {
-                        inputs.delivered.insert(input.id.clone());
+                    for input in committed_inputs(list) {
                         inputs
                             .known
                             .entry(input.id.clone())
@@ -173,8 +198,8 @@ struct Replay<'a> {
     delivered: BTreeSet<InputId>,
     step_end: Option<AgentEvent>,
     citations: Vec<AgentEvent>,
-    model: String,
-    turn_model: Option<String>,
+    model: &'a str,
+    turn_model: Option<&'a str>,
     records: &'a [LogRecord],
     toolbox: &'a Toolbox,
     todos: Vec<TodoItem>,
@@ -393,34 +418,30 @@ impl<'a> Replay<'a> {
     }
 
     fn event(&mut self, record_index: usize, schema_version: u16, event: &'a LogEvent) {
-        if let LogEvent::SettingsChanged {
-            withdrawn: None,
-            changes,
+        let shown = match model_row(event) {
+            ModelRow::Restatement => return,
+            ModelRow::Settings(model, shown) => {
+                self.model = model;
+                shown
+            }
+            ModelRow::Turn(model) => {
+                self.turn_model = model;
+                false
+            }
+            ModelRow::Other => false,
+        };
+        if let LogEvent::CompactionFailed {
+            turn: Some(turn),
+            kind,
+            message,
             ..
         } = event
-            && only_flag_restatements(changes)
+            && let Some(kind) = hook_compaction_error_kind(kind)
         {
-            return;
-        }
-        match event {
-            LogEvent::SessionStarted { model, .. } | LogEvent::SettingsChanged { model, .. } => {
-                self.model.clone_from(model);
-            }
-            LogEvent::TurnStarted { model, .. } => self.turn_model.clone_from(model),
-            LogEvent::CompactionFailed {
-                turn: Some(turn),
-                kind,
-                message,
-                ..
-            } => {
-                if let Some(kind) = hook_compaction_error_kind(kind) {
-                    self.compaction_failures
-                        .entry(*turn)
-                        .or_default()
-                        .push((kind, message));
-                }
-            }
-            _ => {}
+            self.compaction_failures
+                .entry(*turn)
+                .or_default()
+                .push((kind, message));
         }
         match event {
             LogEvent::TurnStarted {
@@ -444,7 +465,8 @@ impl<'a> Replay<'a> {
                     ends: ends.clone(),
                 });
                 self.enter_step(1);
-                let ids: Vec<InputId> = opening_of(event).into_iter().map(|i| i.id).collect();
+                let mut ids = Vec::new();
+                visit_delivered_ids(event, |id| ids.push(id.clone()));
                 self.deliver(&ids, 1);
             }
             LogEvent::InputAccepted { id, .. } if self.inputs.delivered.contains(id) => {
@@ -455,11 +477,7 @@ impl<'a> Replay<'a> {
                 self.deliver(ids, *step);
             }
             LogEvent::InputCommitted { step, inputs, .. } => {
-                let ids: Vec<InputId> = inputs
-                    .iter()
-                    .filter(|i| !crate::agent::retry::is_call_note_id(&i.id))
-                    .map(|i| i.id.clone())
-                    .collect();
+                let ids: Vec<InputId> = committed_inputs(inputs).map(|i| i.id.clone()).collect();
                 self.deliver(&ids, *step);
             }
             LogEvent::InputWithdrawn { ids, by, .. } => {
@@ -643,10 +661,8 @@ impl<'a> Replay<'a> {
                 cache,
                 endpoint_name,
                 account_bound,
-                withdrawn: None,
-                changes,
                 ..
-            } if !only_client_owned(changes) => self.out.push(AgentEvent::SettingsChanged {
+            } if shown => self.out.push(AgentEvent::SettingsChanged {
                 answers: None,
                 endpoint: endpoint_name.clone().unwrap_or_default(),
                 model: model.clone(),
@@ -666,7 +682,7 @@ impl<'a> Replay<'a> {
                 } => self.out.push(state_event(feature, endpoint, model, state)),
                 FeatureFact::Pair { endpoint: None, .. } => {}
                 FeatureFact::Search { endpoint, state } => {
-                    let model = self.turn_model.as_deref().unwrap_or(&self.model);
+                    let model = self.turn_model.unwrap_or(self.model);
                     let event = state_event(Feature::NativeWebSearch, endpoint, model, state);
                     self.out.push(event);
                 }
@@ -888,6 +904,33 @@ fn same_compaction_reason(earlier: &str, terminal: &str) -> bool {
     true
 }
 
+pub(crate) enum ModelRow<'a> {
+    Restatement,
+    Settings(&'a str, bool),
+    Turn(Option<&'a str>),
+    Other,
+}
+
+pub(crate) fn model_row(event: &LogEvent) -> ModelRow<'_> {
+    match event {
+        LogEvent::SessionStarted { model, .. } => ModelRow::Settings(model, true),
+        LogEvent::SettingsChanged {
+            model,
+            withdrawn,
+            changes,
+            ..
+        } => {
+            if withdrawn.is_none() && only_flag_restatements(changes) {
+                ModelRow::Restatement
+            } else {
+                ModelRow::Settings(model, withdrawn.is_none() && !only_client_owned(changes))
+            }
+        }
+        LogEvent::TurnStarted { model, .. } => ModelRow::Turn(model.as_deref()),
+        _ => ModelRow::Other,
+    }
+}
+
 fn only_client_owned(changes: &[LoggedChange]) -> bool {
     let mut known = changes.iter().filter_map(|c| c.target.known()).peekable();
     known.peek().is_some() && known.all(|t| t.spec().owner == Owner::Client)
@@ -1067,7 +1110,7 @@ pub(crate) fn transcript_with_latest(
         delivered: BTreeSet::new(),
         step_end: None,
         citations: Vec::new(),
-        model: String::new(),
+        model: "",
         turn_model: None,
         records,
         toolbox,

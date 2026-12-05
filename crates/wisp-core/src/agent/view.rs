@@ -6,7 +6,7 @@ use crate::resume::{LatestMail, apply_latest_mail, latest_mail, transcript_with_
 use tokio::sync::mpsc;
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
-    AgentEvent, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage, SecretRequestEnd,
+    AgentEvent, InputId, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage, SecretRequestEnd,
     SessionView,
 };
 
@@ -135,26 +135,29 @@ fn retried_on(records: &[LogRecord], started: Option<&Pair>) -> BTreeMap<u64, Pa
 pub fn input_ids(records: &[LogRecord]) -> Vec<String> {
     let mut ids = Vec::new();
     for record in records {
-        match &record.event {
-            LogEvent::TurnStarted {
-                input_id, inputs, ..
-            } => {
-                ids.extend(input_id.iter().map(|id| id.0.clone()));
-                ids.extend(inputs.iter().map(|i| i.id.0.clone()));
-            }
-            LogEvent::InputAccepted { id, .. } => ids.push(id.0.clone()),
-            LogEvent::InputCommitted { inputs, .. } => {
-                ids.extend(
-                    inputs
-                        .iter()
-                        .filter(|i| !super::retry::is_call_note_id(&i.id))
-                        .map(|i| i.id.0.clone()),
-                );
-            }
-            _ => {}
-        }
+        visit_input_ids(&record.event, |id| ids.push(id.0.clone()));
     }
     ids
+}
+
+pub(crate) fn visit_input_ids(event: &LogEvent, mut visit: impl FnMut(&InputId)) {
+    match event {
+        LogEvent::TurnStarted {
+            input_id, inputs, ..
+        } => {
+            input_id
+                .iter()
+                .chain(inputs.iter().map(|input| &input.id))
+                .for_each(visit);
+        }
+        LogEvent::InputAccepted { id, .. } => visit(id),
+        LogEvent::InputCommitted { inputs, .. } => {
+            crate::resume::committed_inputs(inputs)
+                .map(|input| &input.id)
+                .for_each(visit);
+        }
+        _ => {}
+    }
 }
 
 #[derive(Default)]
@@ -198,7 +201,11 @@ impl Agent {
     }
 
     pub(super) fn cut_view(&mut self) {
-        self.view_cut.seq = self.log.as_ref().map(|(log, _)| log.lock().next_seq());
+        self.view_cut.seq = self.log.as_ref().map(|(log, _)| {
+            let mut log = log.lock();
+            log.close_end(self.inbox.waiting_at_cut().map(|input| &input.id));
+            log.next_seq()
+        });
         self.view_cut.waiting = self.inbox.accepted_at_cut();
     }
 
