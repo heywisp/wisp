@@ -2705,14 +2705,7 @@ async fn transcript_mode_scrolled_to_a_grown_reply_shows_all_of_it() {
     }
     let bottom = &shots[2].1;
     assert!(bottom.contains("Reply line 129."), "{bottom}");
-    let (shown, total) = bottom
-        .split_whitespace()
-        .find_map(|w| {
-            let (range, total) = w.split_once('/')?;
-            let (_, last) = range.split_once('-')?;
-            Some((last.parse::<usize>().ok()?, total.parse::<usize>().ok()?))
-        })
-        .unwrap();
+    let (_, shown, total) = super::page_range(bottom);
     assert_eq!(shown, total, "{bottom}");
 }
 

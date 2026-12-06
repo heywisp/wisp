@@ -7,6 +7,7 @@ use wisp_render::theme::{Depth, Mode};
 use wisp_render::transcript::{Config, UserPart};
 
 use super::*;
+use crate::app::fixture;
 use crate::code::Code;
 use crate::events::{
     End, Finished, Requested, cost, tool_finished, tool_requested, turn_ended, usage,
@@ -130,6 +131,13 @@ fn fitted(t: &mut Transcript, size: Size) -> Pager {
         render(t, Layout::new(usize::from(w), GlyphSet::Unicode))
     });
     pager
+}
+
+fn sectioned<'a>(
+    transcript: &'a mut Transcript,
+    counts: &'a RowCounts,
+) -> Option<(Vec<Section<'a>>, &'a [StyledLine])> {
+    Some((vec![Section { transcript, counts }], &[]))
 }
 
 fn show(view: &Buffer) -> String {
@@ -448,9 +456,9 @@ fn the_hint_fits_eighty_columns_for_long_transcripts() {
     assert!(running.contains("123434-123456/123456"), "{running}");
 }
 
-fn tool_turn(t: &mut Transcript, calls: usize) {
+fn tool_turn(t: &mut Transcript, turn: u64, calls: usize) {
     use wisp_protocol::{ExitStatus, ToolOutcome, ToolOutputView};
-    t.apply(&AgentEvent::turn_started(1), Duration::ZERO);
+    t.apply(&AgentEvent::turn_started(turn), Duration::ZERO);
     for i in 0..calls {
         let id = format!("c{i}");
         t.apply(
@@ -488,12 +496,8 @@ fn tool_turn(t: &mut Transcript, calls: usize) {
 
 #[test]
 fn a_refresh_rerenders_only_the_cells_that_changed() {
-    let mut t = Transcript::new(Config {
-        provider: "Anthropic".to_owned(),
-        cache_ttl: CacheTtl::OneHour,
-        logging: false,
-    });
-    tool_turn(&mut t, 20);
+    let mut t = fixture::transcript();
+    tool_turn(&mut t, 1, 20);
     let layout = || Layout::new(100, GlyphSet::Unicode);
     let mut counts = RowCounts::default();
     let first = counts.count(&mut t, layout());
@@ -539,11 +543,24 @@ fn a_refresh_rerenders_only_the_cells_that_changed() {
     );
 }
 
+fn serves(page: &mut PageRows<'_>, whole: &[StyledLine]) {
+    use find::Rows as _;
+    assert_eq!(page.total(), whole.len());
+    let mut row = 0;
+    while row < whole.len() {
+        let (first, rows, grown) = page.range(row..row + 1);
+        assert!(grown.is_empty() && first == row && !rows.is_empty());
+        assert_eq!(rows, whole[first..first + rows.len()]);
+        let last = first + rows.len() - 1;
+        assert_eq!(page.chunk(last).unwrap(), (first, rows.as_slice()));
+        row = first + rows.len();
+    }
+}
+
 #[test]
 fn the_counted_page_draws_and_serves_what_the_whole_page_does() {
-    use find::Rows as _;
     let mut t = transcript();
-    tool_turn(&mut t, 20);
+    tool_turn(&mut t, 2, 20);
     let theme = Theme::new(Mode::Dark, Depth::None);
     let welcome = numbered_rows(2);
     for width in [80u16, 61] {
@@ -561,16 +578,7 @@ fn the_counted_page_draws_and_serves_what_the_whole_page_does() {
         });
         assert_eq!(counted.total(), whole.len());
         let mut page = PageRows::new(&mut t, &counts, &welcome, layout, None);
-        assert_eq!(page.total(), whole.len());
-        let mut row = 0;
-        while row < whole.len() {
-            let (first, rows, grown) = page.range(row..row + 1);
-            assert!(grown.is_empty() && first == row && !rows.is_empty());
-            assert_eq!(rows, whole[first..first + rows.len()]);
-            let last = first + rows.len() - 1;
-            assert_eq!(page.chunk(last).unwrap(), (first, rows.as_slice()));
-            row = first + rows.len();
-        }
+        serves(&mut page, &whole);
         for top in 0..whole.len() {
             full.seek_row(top);
             counted.seek_row(top);
@@ -585,6 +593,33 @@ fn the_counted_page_draws_and_serves_what_the_whole_page_does() {
         if width == 61 {
             continue;
         }
+        let (mut first, mut second) = (transcript(), fixture::transcript());
+        tool_turn(&mut second, 2, 20);
+        let hidden = cell_rows(&mut second, 3, &Renderer::new(layout), true);
+        let from = whole
+            .windows(hidden.len())
+            .position(|w| w == hidden)
+            .unwrap();
+        let mut expected = whole.clone();
+        expected.drain(from..from + hidden.len());
+        let (mut older, mut newer) = (RowCounts::default(), RowCounts::default());
+        newer.place(BTreeSet::from([3]), true);
+        older.count(&mut first, layout);
+        newer.count(&mut second, layout);
+        let sections = vec![
+            Section {
+                transcript: &mut first,
+                counts: &older,
+            },
+            Section {
+                transcript: &mut second,
+                counts: &newer,
+            },
+        ];
+        serves(
+            &mut PageRows::over(sections, &welcome, layout, None),
+            &expected,
+        );
         let total = counted.total();
         drop(page);
         let last = t.cells().len() - 1;
@@ -600,7 +635,7 @@ fn the_counted_page_draws_and_serves_what_the_whole_page_does() {
         t.apply(&tool_finished(finished), Duration::ZERO);
         let mut page = PageRows::new(&mut t, &counts, &welcome, layout, None);
         let (_, rows, grown) = page.range(0..total);
-        assert_eq!((grown, rows.len() > total), (vec![last], true));
+        assert_eq!((grown, rows.len() > total), (vec![(0, last)], true));
     }
 }
 
@@ -860,7 +895,7 @@ fn reader_of(rows: usize, size: Size, seek: Seek) -> Pager {
     pager.fit(size, |_| numbered_rows(rows));
     match seek {
         Seek::Bottom => pager.seek_bottom(),
-        Seek::Top | Seek::Cell(_) => pager.seek_row(0),
+        Seek::Top | Seek::Cell(_) | Seek::Part { .. } => pager.seek_row(0),
     }
     pager
 }
@@ -1071,11 +1106,7 @@ fn a_reader_page_that_panics_is_contained_as_an_empty_page() {
 
 #[test]
 fn the_readers_stamp_follows_its_cells_version() {
-    let mut t = Transcript::new(Config {
-        provider: "Anthropic".to_owned(),
-        cache_ttl: CacheTtl::OneHour,
-        logging: false,
-    });
+    let mut t = fixture::transcript();
     t.apply(&AgentEvent::turn_started(1), Duration::ZERO);
     t.apply(
         &AgentEvent::BlockStarted {
@@ -1357,10 +1388,10 @@ fn a_search_that_runs_out_of_time_stays_pending_and_wakes_the_loop_now() {
     for c in "their cause".chars() {
         pager.prompt_key(Key::plain(KeyCode::Char(c)));
     }
-    pager.search_slice(GlyphSet::Unicode, Some((&mut t, &counts, &[])), || false);
+    pager.search_slice(GlyphSet::Unicode, sectioned(&mut t, &counts), || false);
     fit(&mut pager, &mut counts, &mut t, thin);
     while pager.search_pending() {
-        pager.search_slice(GlyphSet::Unicode, Some((&mut t, &counts, &[])), || true);
+        pager.search_slice(GlyphSet::Unicode, sectioned(&mut t, &counts), || true);
     }
     let thin_rows = render(&mut t, Layout::new(20, GlyphSet::Unicode));
     let hits = find::find(
@@ -1386,12 +1417,126 @@ fn a_search_that_runs_out_of_time_stays_pending_and_wakes_the_loop_now() {
         }
         let before = t.work();
         while pager.search_pending() {
-            pager.search_slice(GlyphSet::Unicode, Some((&mut t, &counts, &[])), || true);
+            pager.search_slice(GlyphSet::Unicode, sectioned(&mut t, &counts), || true);
         }
         let spent = t.work().since(before).renders;
         assert!(
             spent >= pass && spent <= pass + extra,
             "{query}: {spent} vs {pass}"
         );
+    }
+}
+
+fn needle_rows(total: usize, at: &[usize]) -> Vec<StyledLine> {
+    let row = |i: usize| {
+        let needle = if at.contains(&i) { " needle" } else { "" };
+        StyledLine::new(vec![StyledSpan::plain(format!("row {i}{needle}"))])
+    };
+    (0..total).map(row).collect()
+}
+
+fn refit(pager: &mut Pager, (total, marks): (usize, Vec<usize>), needles: &[usize]) {
+    let size = Size {
+        width: 40,
+        height: 12,
+    };
+    pager.fit_counted(size, |_| (total, marks));
+    pager.set_rows(0, needle_rows(total, needles));
+    pager.search_slice(GlyphSet::Unicode, None, || false);
+}
+
+fn current_row(pager: &Pager) -> Option<usize> {
+    pager.search().and_then(Search::current).map(|hit| hit.row)
+}
+
+#[test]
+fn a_search_waits_for_the_refit_that_follows_a_refresh() {
+    let mut pager = Pager::new();
+    refit(&mut pager, (100, vec![5, 20, 60]), &[]);
+    pager.start_search(false);
+    for c in "needle".chars() {
+        pager.prompt_key(Key::plain(KeyCode::Char(c)));
+    }
+    assert!(pager.search_pending());
+    pager.refresh();
+    assert!(!pager.search_pending());
+}
+
+#[test]
+fn a_part_landing_above_keeps_the_top_the_prompt_and_the_match() {
+    let (before, after) = (
+        || (100, vec![5, 20, 60]),
+        || (145, vec![5, 30, 45, 60, 100]),
+    );
+    let (old, new) = ([30, 31, 70], [10, 70, 71, 110]);
+    assert_eq!(moved(&[5, 5, 5, 20, 60], &after().1, 145, 3), 3);
+    for (top, landed) in [(2, 42), (25, 65)] {
+        let mut pager = Pager::new();
+        refit(&mut pager, before(), &[]);
+        pager.seek_row(top);
+        pager.landed(2);
+        refit(&mut pager, after(), &[]);
+        assert_eq!(pager.top(), landed, "from {top}");
+        let mut prompted = Pager::new();
+        refit(&mut prompted, before(), &[]);
+        prompted.seek_row(top);
+        prompted.start_search(false);
+        prompted.landed(2);
+        refit(&mut prompted, after(), &[]);
+        prompted.seek_row(0);
+        prompted.prompt_key(Key::plain(KeyCode::Esc));
+        assert_eq!(prompted.top(), landed, "the prompt from {top}");
+    }
+    let mut pager = Pager::new();
+    refit(&mut pager, before(), &old);
+    pager.seek_row(25);
+    pager.start_search(false);
+    typed(&mut pager, "needle");
+    pager.prompt_key(Key::plain(KeyCode::Enter));
+    pager.step_search(true);
+    refit(&mut pager, before(), &old);
+    let parked = pager.clone();
+    assert_eq!(current_row(&pager), Some(31));
+    pager.landed(2);
+    refit(&mut pager, after(), &new);
+    assert_eq!((pager.top(), current_row(&pager)), (65, Some(71)));
+    assert_eq!(pager.search().map(Search::count).as_deref(), Some("3 of 4"));
+    for refreshed in [false, true] {
+        let mut parked = parked.clone();
+        parked.start_search(false);
+        if refreshed {
+            parked.refresh();
+            refit(&mut parked, before(), &old);
+        }
+        parked.landed(2);
+        refit(&mut parked, after(), &new);
+        parked.prompt_key(Key::plain(KeyCode::Esc));
+        parked.search_slice(GlyphSet::Unicode, None, || false);
+        assert_eq!(
+            (parked.top(), current_row(&parked)),
+            (65, Some(71)),
+            "refreshed: {refreshed}"
+        );
+    }
+    let wrapped = |row: StyledLine, line: usize| {
+        let more = StyledLine::new(vec![StyledSpan::plain("more")]);
+        let more = more.continuing(Some(wisp_render::styled::Joined::default()));
+        [Some(row), (line < 25).then_some(more)]
+            .into_iter()
+            .flatten()
+    };
+    let rows = needle_rows(100, &old).into_iter().enumerate();
+    let rows: Vec<_> = rows.flat_map(|(line, row)| wrapped(row, line)).collect();
+    for width in [30, 40] {
+        let mut rewrapped = parked.clone();
+        rewrapped.start_search(false);
+        rewrapped.refresh();
+        refit(&mut rewrapped, before(), &old);
+        rewrapped.refresh();
+        rewrapped.fit_counted(Size::new(width, 12), |_| (rows.len(), vec![5, 45, 85]));
+        rewrapped.set_rows(0, rows.clone());
+        rewrapped.prompt_key(Key::plain(KeyCode::Esc));
+        rewrapped.search_slice(GlyphSet::Unicode, None, || false);
+        assert_eq!(current_row(&rewrapped), Some(56), "width {width}");
     }
 }

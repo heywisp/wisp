@@ -1,5 +1,6 @@
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::{Rect, Size};
+use std::collections::BTreeSet;
 use std::ops::Range;
 use tokio::time::Instant;
 use wisp_render::chrome::{HelpSection, KEY_ROW, KeyHint, key_row};
@@ -10,7 +11,7 @@ use wisp_render::theme::{Theme, Token};
 
 use unicode_segmentation::UnicodeSegmentation;
 use wisp_render::text::{sanitize, width as text_width};
-use wisp_render::transcript::{Detail, Page, RowsVersion, ToolState, Transcript, copy};
+use wisp_render::transcript::{CellRows, Detail, Page, RowsVersion, ToolState, Transcript, copy};
 
 use super::find::{self, MAX_QUERY, Origin, Search, Target, search_key};
 use super::view::{KEEP_SCREENS, first_blank};
@@ -70,11 +71,22 @@ pub enum Scroll {
     Bottom,
 }
 
+impl Scroll {
+    pub fn up(self) -> bool {
+        match self {
+            Scroll::Lines(n) | Scroll::Pages(n) | Scroll::Halves(n) => n < 0,
+            Scroll::Top => true,
+            Scroll::Bottom => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seek {
     Top,
     Bottom,
     Cell(usize),
+    Part { part: usize, cell: usize },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -192,7 +204,37 @@ struct Count {
 pub struct RowCounts {
     cells: Vec<Count>,
     starts: Vec<usize>,
+    hidden: BTreeSet<usize>,
+    seam: bool,
     measured: u64,
+}
+
+pub fn cell_rows(
+    transcript: &mut Transcript,
+    cell: usize,
+    plain: &Renderer<'_>,
+    seam: bool,
+) -> Vec<StyledLine> {
+    let Some(CellRows { mut rows, version }) = transcript.cell_rows(cell, plain, Detail::Full)
+    else {
+        return vec![];
+    };
+    if seam && !version.separated && version.grouped_after.is_none() && !rows.is_empty() {
+        rows.insert(0, StyledLine::default());
+    }
+    rows
+}
+
+fn shown_rows(
+    (hidden, seam): (&BTreeSet<usize>, bool),
+    transcript: &mut Transcript,
+    cell: usize,
+    plain: &Renderer<'_>,
+) -> Vec<StyledLine> {
+    if hidden.contains(&cell) {
+        return vec![];
+    }
+    cell_rows(transcript, cell, plain, seam)
 }
 
 fn finished(transcript: &Transcript, index: usize) -> bool {
@@ -223,6 +265,15 @@ impl RowCounts {
         }
     }
 
+    pub fn place(&mut self, hidden: BTreeSet<usize>, seam: bool) {
+        if self.seam != seam {
+            self.clear();
+        }
+        let changed: Vec<usize> = self.hidden.symmetric_difference(&hidden).copied().collect();
+        self.forget(&changed);
+        (self.hidden, self.seam) = (hidden, seam);
+    }
+
     pub fn count(&mut self, transcript: &mut Transcript, layout: Layout) -> Vec<usize> {
         let width = layout.width;
         let plain = Renderer::new(layout);
@@ -230,6 +281,7 @@ impl RowCounts {
         self.cells.truncate(cells);
         let kept = &mut self.cells;
         let measured = &mut self.measured;
+        let shown = (&self.hidden, self.seam);
         let counted = contain(|| {
             let mut starts = Vec::with_capacity(cells + 1);
             let mut marks = Vec::with_capacity(cells);
@@ -245,10 +297,7 @@ impl RowCounts {
                     .copied();
                 let count = hit.unwrap_or_else(|| {
                     *measured += 1;
-                    let rows = transcript
-                        .cell_rows(index, &plain, Detail::Full)
-                        .map(|c| c.rows)
-                        .unwrap_or_default();
+                    let rows = shown_rows(shown, transcript, index, &plain);
                     Count {
                         version: version.filter(|_| done),
                         width,
@@ -276,11 +325,16 @@ impl RowCounts {
     }
 }
 
+pub struct Section<'a> {
+    pub transcript: &'a mut Transcript,
+    pub counts: &'a RowCounts,
+}
+
 pub struct PageRows<'a> {
-    transcript: &'a mut Transcript,
+    sections: Vec<Section<'a>>,
+    bases: Vec<usize>,
     plain: Renderer<'static>,
-    welcome: &'a [StyledLine],
-    counts: &'a RowCounts,
+    head: &'a [StyledLine],
     slot: Option<(usize, Vec<StyledLine>)>,
 }
 
@@ -292,11 +346,27 @@ impl<'a> PageRows<'a> {
         layout: Layout,
         held: Option<(usize, Vec<StyledLine>)>,
     ) -> PageRows<'a> {
+        PageRows::over(vec![Section { transcript, counts }], welcome, layout, held)
+    }
+
+    pub fn over(
+        sections: Vec<Section<'a>>,
+        head: &'a [StyledLine],
+        layout: Layout,
+        held: Option<(usize, Vec<StyledLine>)>,
+    ) -> PageRows<'a> {
+        let mut base = head.len();
+        let mut bases = Vec::with_capacity(sections.len() + 1);
+        for section in &sections {
+            bases.push(base);
+            base += section.counts.total();
+        }
+        bases.push(base);
         PageRows {
-            transcript,
+            sections,
+            bases,
             plain: Renderer::new(layout),
-            welcome,
-            counts,
+            head,
             slot: held,
         }
     }
@@ -305,55 +375,59 @@ impl<'a> PageRows<'a> {
         self.slot
     }
 
-    fn cell_at(&self, row: usize) -> Option<usize> {
-        let row = row.checked_sub(self.welcome.len())?;
-        let cell = self
-            .counts
-            .starts
-            .partition_point(|&s| s <= row)
+    fn cell_at(&self, row: usize) -> Option<(usize, usize)> {
+        let section = self
+            .bases
+            .partition_point(|&base| base <= row)
             .checked_sub(1)?;
-        (cell + 1 < self.counts.starts.len()).then_some(cell)
+        let starts = &self.sections.get(section)?.counts.starts;
+        let row = row.checked_sub(*self.bases.get(section)?)?;
+        let cell = starts.partition_point(|&s| s <= row).checked_sub(1)?;
+        (cell + 1 < starts.len()).then_some((section, cell))
     }
 
-    fn span(&self, cell: usize) -> Range<usize> {
-        let head = self.welcome.len();
-        let start = self.counts.starts.get(cell).copied().unwrap_or_default();
-        let end = self.counts.starts.get(cell + 1).copied().unwrap_or(start);
-        head + start..head + end
+    fn span(&self, (section, cell): (usize, usize)) -> Range<usize> {
+        let Some(counts) = self.sections.get(section).map(|s| s.counts) else {
+            return 0..0;
+        };
+        let base = self.bases.get(section).copied().unwrap_or_default();
+        let start = counts.starts.get(cell).copied().unwrap_or_default();
+        let end = counts.starts.get(cell + 1).copied().unwrap_or(start);
+        base + start..base + end
     }
 
-    fn draw(&mut self, cell: usize) -> Vec<StyledLine> {
-        let transcript = &mut *self.transcript;
+    fn draw(&mut self, (section, cell): (usize, usize)) -> Vec<StyledLine> {
         let plain = &self.plain;
-        contain(|| transcript.cell_rows(cell, plain, Detail::Full))
-            .ok()
-            .flatten()
-            .map(|c| c.rows)
+        let Some(Section { transcript, counts }) = self.sections.get_mut(section) else {
+            return vec![];
+        };
+        contain(|| shown_rows((&counts.hidden, counts.seam), transcript, cell, plain))
             .unwrap_or_default()
     }
 
-    pub fn range(&mut self, wanted: Range<usize>) -> (usize, Vec<StyledLine>, Vec<usize>) {
-        let head = self.welcome.len();
+    pub fn range(&mut self, wanted: Range<usize>) -> (usize, Vec<StyledLine>, Vec<(usize, usize)>) {
+        let head = self.head.len();
         let end = wanted.end.min(find::Rows::total(self));
         let (mut first, mut rows) = if wanted.start < head {
-            (0, self.welcome.to_vec())
+            (0, self.head.to_vec())
         } else {
             (wanted.start, vec![])
         };
         let mut grown = vec![];
-        let from = self.cell_at(wanted.start.max(head));
-        let to = self.cell_at(end.saturating_sub(1)).filter(|_| end > head);
-        if let (Some(from), Some(to)) = (from, to) {
-            if rows.is_empty() {
-                first = self.span(from).start;
+        let mut row = wanted.start.max(head);
+        while row < end
+            && let Some(at) = self.cell_at(row)
+        {
+            let span = self.span(at);
+            if row == wanted.start {
+                first = span.start;
             }
-            for cell in from..=to {
-                let drawn = self.draw(cell);
-                if drawn.len() != self.span(cell).len() {
-                    grown.push(cell);
-                }
-                rows.extend(drawn);
+            let drawn = self.draw(at);
+            if drawn.len() != span.len() {
+                grown.push(at);
             }
+            rows.extend(drawn);
+            row = span.end.max(row + 1);
         }
         (first, rows, grown)
     }
@@ -361,19 +435,19 @@ impl<'a> PageRows<'a> {
 
 impl find::Rows for PageRows<'_> {
     fn total(&self) -> usize {
-        self.welcome.len() + self.counts.total()
+        self.bases.last().copied().unwrap_or_default()
     }
 
     fn chunk(&mut self, row: usize) -> Option<(usize, &[StyledLine])> {
-        if row < self.welcome.len() {
-            return Some((0, self.welcome));
+        if row < self.head.len() {
+            return Some((0, self.head));
         }
-        let cell = self.cell_at(row)?;
-        if self.slot.as_ref().is_none_or(|(held, _)| *held != cell) {
-            let rows = self.draw(cell);
-            self.slot = Some((cell, rows));
+        let at = self.cell_at(row)?;
+        let start = self.span(at).start;
+        if self.slot.as_ref().is_none_or(|(held, _)| *held != start) {
+            let rows = self.draw(at);
+            self.slot = Some((start, rows));
         }
-        let start = self.span(cell).start;
         self.slot.as_ref().map(|(_, rows)| (start, rows.as_slice()))
     }
 }
@@ -386,6 +460,7 @@ pub struct Stamp {
     pub tools: u64,
     pub cell: Option<u64>,
     pub section: Option<u64>,
+    pub hidden: usize,
 }
 
 impl Stamp {
@@ -401,6 +476,7 @@ impl Stamp {
             tools: transcript.tools_revision(),
             cell,
             section: None,
+            hidden: 0,
         }
     }
 }
@@ -419,6 +495,32 @@ fn first_column(marks: &[usize]) -> usize {
         .windows(2)
         .position(|pair| pair.get(1) < pair.first())
         .map_or(marks.len(), |index| index + 1)
+}
+
+fn moved(was: &[usize], now: &[usize], total: usize, row: usize) -> usize {
+    let Some(index) = was
+        .get(..first_column(was))
+        .and_then(|left| left.iter().rposition(|&mark| mark <= row))
+    else {
+        return row;
+    };
+    let (Some(&before), Some(&start)) = (was.get(index), now.get(index)) else {
+        return row;
+    };
+    let end = now
+        .get(index + 1)
+        .filter(|_| index + 1 != first_column(now))
+        .map_or(total, |next| next.saturating_sub(1));
+    (start + row.saturating_sub(before))
+        .min(end.saturating_sub(1))
+        .max(start)
+}
+
+fn head_top(was: &[usize], now: &[usize], total: usize, top: usize) -> usize {
+    let Some(&first) = was.first() else {
+        return top;
+    };
+    moved(was, now, total, first).saturating_sub(first.saturating_sub(top))
 }
 
 #[derive(Clone, Debug)]
@@ -444,6 +546,7 @@ pub struct Pager {
     live: bool,
     screen_key: bool,
     code_key: bool,
+    landed: bool,
     pub(super) rewrap_at: Option<(u16, Instant)>,
     pub(super) reload_at: Option<Instant>,
     pub(super) stamp: Option<Stamp>,
@@ -458,6 +561,17 @@ struct Prompt {
     previous: Option<Search>,
     top: usize,
     pinned: bool,
+    refitted: bool,
+}
+
+impl Prompt {
+    fn restored(self) -> Option<Search> {
+        let mut previous = self.previous?;
+        if self.refitted {
+            previous.rerun();
+        }
+        Some(previous)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,6 +610,7 @@ impl Pager {
             live: false,
             screen_key: false,
             code_key: false,
+            landed: false,
             rewrap_at: None,
             reload_at: None,
             stamp: None,
@@ -599,6 +714,10 @@ impl Pager {
 
     pub fn is_help(&self) -> bool {
         matches!(self.content, Content::Help(_))
+    }
+
+    pub fn is_transcript(&self) -> bool {
+        matches!(self.content, Content::Transcript)
     }
 
     pub fn wants(&self) -> Option<Seek> {
@@ -715,10 +834,72 @@ impl Pager {
         size: Size,
         count: impl FnOnce(u16) -> (usize, Vec<usize>),
     ) -> bool {
-        self.fit_anchored(size, true, |width| {
+        let was =
+            (self.landed && self.width == Some(size.width)).then(|| (self.marks.clone(), self.top));
+        let fitted = self.fit_anchored(size, true, |width| {
             let (total, marks) = count(width);
             (total, vec![], marks)
-        })
+        });
+        if fitted {
+            self.landed = false;
+            if let Some((was, top)) = was {
+                self.land(&was, top);
+            }
+        }
+        fitted
+    }
+
+    pub fn landing(&self) -> bool {
+        self.landed
+    }
+
+    pub fn landed(&mut self, cells: usize) {
+        let Some(&first) = self.marks.first() else {
+            return;
+        };
+        self.marks.splice(0..0, std::iter::repeat_n(first, cells));
+        self.landed = true;
+        if let Some(search) = &mut self.search {
+            search.landing(self.top);
+        }
+        if let Some(prompt) = &mut self.prompt
+            && let Some(previous) = &mut prompt.previous
+        {
+            previous.landing(prompt.top);
+        }
+        self.refresh();
+    }
+
+    pub fn moved_from(&self, was: &[usize], row: usize) -> usize {
+        moved(was, &self.marks, self.total, row)
+    }
+
+    fn land(&mut self, was: &[usize], top: usize) {
+        let now = std::mem::take(&mut self.marks);
+        let total = self.total;
+        let in_head = |row: usize| was.first().is_some_and(|&first| row < first);
+        let placed = |row: usize| {
+            if in_head(row) {
+                head_top(was, &now, total, row)
+            } else {
+                moved(was, &now, total, row)
+            }
+        };
+        if !self.follows() && in_head(top) {
+            self.top = placed(top);
+        }
+        if let Some(prompt) = &mut self.prompt {
+            prompt.top = placed(prompt.top);
+        }
+        let map = |row| moved(was, &now, total, row);
+        if let Some(search) = &mut self.search {
+            search.moved(map);
+        }
+        if let Some(previous) = self.prompt.as_mut().and_then(|p| p.previous.as_mut()) {
+            previous.moved(map);
+        }
+        self.marks = now;
+        self.top = self.top.min(self.bottom());
     }
 
     pub fn fit_kept_at_width(
@@ -735,19 +916,11 @@ impl Pager {
         across_widths: bool,
         render: impl FnOnce(u16) -> (usize, Vec<StyledLine>, Vec<usize>),
     ) -> bool {
-        let anchor = self
-            .marks
-            .get(..first_column(&self.marks))
-            .and_then(|left| left.iter().rposition(|&mark| mark <= self.top))
-            .filter(|_| {
-                self.width.is_some()
-                    && !self.follows()
-                    && (across_widths || self.width == Some(size.width))
-            })
-            .and_then(|index| {
-                let mark = self.marks.get(index)?;
-                Some((index, self.top.saturating_sub(*mark)))
-            });
+        let top = self.top;
+        let anchored = self.width.is_some()
+            && !self.follows()
+            && (across_widths || self.width == Some(size.width))
+            && self.marks.first().is_some_and(|&first| first <= top);
         let mut marks = None;
         let fitted = self.fit_total(size, |width| {
             let (total, rows, starts) = render(width);
@@ -755,17 +928,8 @@ impl Pager {
             (total, rows)
         });
         if let Some(marks) = marks {
-            if let Some((index, offset)) = anchor
-                && let Some(&start) = marks.get(index)
-            {
-                let end = marks
-                    .get(index + 1)
-                    .filter(|_| index + 1 != first_column(&marks))
-                    .map_or(self.total, |next| next.saturating_sub(1));
-                self.top = (start + offset)
-                    .min(end.saturating_sub(1))
-                    .max(start)
-                    .min(self.bottom());
+            if anchored {
+                self.top = moved(&self.marks, &marks, self.total, top).min(self.bottom());
             }
             self.marks = marks;
         }
@@ -802,12 +966,15 @@ impl Pager {
             let (total, rows) = render(size.width);
             if resized {
                 self.top = self.top.saturating_mul(total) / before;
-                if let Some(prompt) = &mut self.prompt {
-                    prompt.top = prompt.top.saturating_mul(total) / before;
-                }
             }
-            if let Some(previous) = self.prompt.as_mut().and_then(|p| p.previous.as_mut()) {
-                previous.rerun();
+            if let Some(prompt) = &mut self.prompt {
+                prompt.refitted = true;
+                if resized {
+                    prompt.top = prompt.top.saturating_mul(total) / before;
+                    if let Some(previous) = &mut prompt.previous {
+                        previous.rerun();
+                    }
+                }
             }
             self.rows = rows;
             self.first = 0;
@@ -845,6 +1012,7 @@ impl Pager {
             previous,
             top: self.top,
             pinned: self.pinned,
+            refitted: false,
         });
         self.painted = None;
     }
@@ -868,9 +1036,9 @@ impl Pager {
 
     fn cancel_search(&mut self) {
         if let Some(prompt) = self.prompt.take() {
-            self.search = prompt.previous;
             self.top = prompt.top.min(self.bottom());
             self.pinned = prompt.pinned;
+            self.search = prompt.restored();
             self.painted = None;
         }
     }
@@ -878,7 +1046,7 @@ impl Pager {
     fn accept_search(&mut self) {
         if let Some(prompt) = self.prompt.take() {
             if prompt.query.is_empty() {
-                self.search = prompt.previous;
+                self.search = prompt.restored();
             }
             self.painted = None;
         }
@@ -953,13 +1121,21 @@ impl Pager {
     }
 
     pub fn search_pending(&self) -> bool {
-        self.search.as_ref().is_some_and(Search::pending)
+        !self.stale && self.search.as_ref().is_some_and(Search::pending)
+    }
+
+    pub fn set_more(&mut self, more: bool) {
+        if let Some(search) = &mut self.search
+            && search.set_more(more)
+        {
+            self.painted = None;
+        }
     }
 
     pub fn search_slice(
         &mut self,
         glyphs: GlyphSet,
-        page: Option<(&mut Transcript, &RowCounts, &[StyledLine])>,
+        page: Option<(Vec<Section<'_>>, &[StyledLine])>,
         out_of_time: impl FnMut() -> bool,
     ) -> bool {
         let Some(width) = self.width else {
@@ -971,9 +1147,9 @@ impl Pager {
         let layout = Layout::new(usize::from(width), glyphs);
         let (mode, margin) = (layout.width_mode, layout.gutter());
         let sliced = match page {
-            Some((transcript, counts, welcome)) => {
+            Some((sections, head)) => {
                 let held = self.held.take();
-                let mut rows = PageRows::new(transcript, counts, welcome, layout, held);
+                let mut rows = PageRows::over(sections, head, layout, held);
                 let sliced = find::search_of(|| search.slice(&mut rows, mode, margin, out_of_time));
                 self.held = rows.into_held();
                 sliced

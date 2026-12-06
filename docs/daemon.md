@@ -502,6 +502,13 @@ point, loads the parts up to it one by one, then sends the rewind to the main
 agent, and hides the parts' cells from that turn on once `Rewound` arrives. A
 part that cannot be loaded, or a root turn that starts first, ends it.
 
+Transcript mode shows the loaded parts in order between the welcome and the
+recent turns, opens at the part row the chat showed, and asks for the next
+older part when it is scrolled to its first row, keeping the rows on screen.
+A search asks for the rest, one part after another, while it has text; closing
+it with esc (unless an earlier search comes back), closing the pager, or a part
+that cannot be loaded ends that.
+
 A host enables opening replay for its whole agent tree before starting it.
 Only an opted-in session emits `InputAccepted { opening: true }` for a direct
 idle send, before `TurnStarted`, without appending an acceptance log record.

@@ -14,12 +14,14 @@ use wisp_render::transcript::{NoticeId, Transcript, View as TranscriptView, copy
 
 use super::Presenter;
 use super::rewind::running_turn_line;
+use crate::app::pager::{Pager, RowCounts, Section};
 use crate::app::resumed::{EARLIER_UNREAD_REASON, Folded, fold};
 use crate::app::view::Source;
 
 #[derive(Default)]
 pub(super) struct Earlier {
     pub(super) parts: Vec<Transcript>,
+    pub(super) rows: Vec<RowCounts>,
     letters: Vec<BTreeMap<InputId, Option<usize>>>,
     marker: Option<(usize, NoticeId)>,
     cursor: Option<u64>,
@@ -43,7 +45,7 @@ impl Presenter {
         }
     }
 
-    fn marker_item(&self) -> Option<usize> {
+    pub(super) fn marker_item(&self) -> Option<usize> {
         let (cell, _) = self.earlier.marker?;
         self.view.item_of(cell)
     }
@@ -55,7 +57,17 @@ impl Presenter {
     fn set_marker(&mut self, line: &str) {
         if let Some((_, notice)) = &mut self.earlier.marker {
             *notice = self.transcript.replace_notice(Some(*notice), line);
+            if let Some(pager) = self.pager.as_mut().filter(|pager| pager.is_transcript()) {
+                pager.refresh();
+            }
             self.frames.mark();
+        }
+    }
+
+    pub(super) fn pager_asks(&mut self) {
+        let searching = |pager: &Pager| pager.is_transcript() && pager.search().is_some();
+        if self.pager.as_ref().is_some_and(searching) {
+            self.ask_earlier();
         }
     }
 
@@ -172,6 +184,7 @@ impl Presenter {
         let part = self.earlier.parts.len();
         let cells = transcript.cells().len();
         self.earlier.parts.push(transcript);
+        self.earlier.rows.push(RowCounts::default());
         let mut hide = Vec::new();
         for id in letters.keys() {
             for (part, newer) in self.earlier.letters.iter_mut().enumerate() {
@@ -193,7 +206,7 @@ impl Presenter {
         let at = self.at(Instant::now());
         let shift = self.with_main_paint(at, |view, paint| view.land(part, cells, &hide, paint));
         if self.chat.is_none() && self.pager.is_none() {
-            self.select.moved(&shift);
+            self.select.moved(|item| shift.item(item));
         }
         if let Some(opener) = &mut self.opener {
             opener.moved(&shift);
@@ -206,6 +219,10 @@ impl Presenter {
             }
             self.view.set_floor(None);
         }
+        if let Some(pager) = self.pager.as_mut().filter(|pager| pager.is_transcript()) {
+            pager.landed(cells);
+        }
+        self.pager_asks();
         self.rewind_next(at);
     }
 }
@@ -220,6 +237,44 @@ impl Earlier {
 
     pub(super) fn holds(&self, to: &RewindPoint) -> bool {
         self.cursor.is_none_or(|cursor| to.turn() > cursor)
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    pub(super) fn marker_cell(&self) -> Option<usize> {
+        self.marker.map(|(cell, _)| cell)
+    }
+
+    pub(super) fn section(&self, part: Option<usize>) -> Option<usize> {
+        let parts = self.parts.len();
+        part.map_or(Some(parts), |part| parts.checked_sub(part + 1))
+    }
+
+    pub(super) fn pages<'a>(
+        &'a mut self,
+        tail: (&'a mut Transcript, &'a mut RowCounts),
+    ) -> impl Iterator<Item = (&'a mut Transcript, &'a mut RowCounts)> {
+        (self.parts.iter_mut().zip(self.rows.iter_mut()).rev()).chain([tail])
+    }
+
+    pub(super) fn sections<'a>(
+        &'a mut self,
+        tail: (&'a mut Transcript, &'a mut RowCounts),
+    ) -> Vec<Section<'a>> {
+        (self.pages(tail))
+            .map(|(transcript, counts)| Section { transcript, counts })
+            .collect()
+    }
+
+    pub(super) fn mark_of(&self, part: Option<usize>, cell: usize) -> usize {
+        let before = self.section(part).unwrap_or_default();
+        let older = self.parts.iter().rev().take(before);
+        older
+            .map(|transcript| transcript.cells().len())
+            .sum::<usize>()
+            + cell
     }
 }
 
@@ -248,6 +303,29 @@ mod tests {
     use wisp_contain::is_contained;
 
     use super::{Earlier, RequestId, fold_task};
+    use crate::app::fixture::transcript;
+
+    #[test]
+    fn a_cell_follows_every_older_part_and_the_tail_every_part() {
+        let part = |cells: usize| {
+            let mut transcript = transcript();
+            for _ in 0..cells {
+                transcript.replace_notice(None, "note");
+            }
+            transcript
+        };
+        let earlier = Earlier {
+            parts: vec![part(2), part(3)],
+            ..Earlier::default()
+        };
+        assert_eq!(earlier.section(Some(1)), Some(0));
+        assert_eq!(earlier.section(Some(0)), Some(1));
+        assert_eq!(earlier.section(None), Some(2));
+        assert_eq!(earlier.section(Some(2)), None);
+        assert_eq!(earlier.mark_of(Some(1), 1), 1);
+        assert_eq!(earlier.mark_of(Some(0), 1), 3 + 1);
+        assert_eq!(earlier.mark_of(None, 1), 5 + 1);
+    }
 
     #[tokio::test]
     async fn a_panicking_fold_is_contained_and_completes_as_a_failed_page() {

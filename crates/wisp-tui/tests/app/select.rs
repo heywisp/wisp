@@ -532,6 +532,23 @@ async fn a_selection_and_the_opener_keep_their_place_when_a_page_lands() {
             );
             a.key(KeyCode::Esc).key(KeyCode::Home);
             a.nothing_sent().await;
+            a.ctrl('o').key(KeyCode::Up).key(KeyCode::Enter);
+            a.settle().await;
+            select_word(&run, "Earlier").await;
+            assert_eq!(tinted(&a.screen), ["Earlier"]);
+            a.emit(page_of(
+                second,
+                Some(0),
+                finished_turn(1, "Oldest question", "Oldest reply"),
+            ))
+            .await;
+            a.settle().await;
+            assert_eq!(tinted(&a.screen), ["Earlier"]);
+            a.ctrl('c');
+            self::copied(&run, &fake, 2).await;
+            assert_eq!(fake.copies()[1], "Earlier");
+            a.key(KeyCode::Esc).key(KeyCode::Home);
+            let third = history_asked(&mut a, 0).await;
             let before = a.settle().await;
             assert!(before[0].contains(copy::EARLIER_LOADING), "{before:#?}");
             a.ctrl('o');
@@ -541,9 +558,9 @@ async fn a_selection_and_the_opener_keep_their_place_when_a_page_lands() {
                 "{opened:#?}"
             );
             a.emit(page_of(
-                second,
+                third,
                 None,
-                finished_turn(1, "Oldest question", "Oldest reply"),
+                finished_turn(0, "Ancient question", "Ancient reply"),
             ))
             .await;
             a.settle().await;
