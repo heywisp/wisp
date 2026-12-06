@@ -841,8 +841,8 @@ mod tail_marks {
         let dir = tempfile::tempdir().unwrap();
         let mut h = disk(dir.path(), 12, false);
         fill(&mut h, [1]).await;
-        let model = "CANARY-boundary-model";
-        let endpoint = "CANARY-boundary-endpoint";
+        let model = "CANARY-long-boundary-model-name";
+        let endpoint = "BoundaryQ6";
         assert!(log(&h).record(recorded_setting(endpoint, model)).is_none());
         fill(&mut h, 2..=12).await;
         let before = view(&mut h, true).await.started.unwrap();
@@ -860,7 +860,10 @@ mod tail_marks {
             matches!(read::<ToClient>(&encoded), Some(ToClient::Event(event))
             if matches!(&*event, AgentEvent::SessionSnapshot { view, .. } if view.started.as_ref().is_some_and(|pair| pair.model == crate::session::REDACTED)))
         );
-        let AgentEvent::SessionSnapshot { mut view, .. } = event else {
+        let AgentEvent::SessionSnapshot {
+            mut view, mut now, ..
+        } = event
+        else {
             panic!("missing snapshot")
         };
         assert_eq!(view.earlier, Some(2));
@@ -870,27 +873,45 @@ mod tail_marks {
         let last = "CANARY-late-open-model";
         pair.model = last.into();
         view.retried_on.insert(3, pair.clone());
-        let opening = Box::new(
+        let short = "TailQ8";
+        now.model = format!("nightly{short}build");
+        let fixtures = crate::test_guard::protocol_fixtures();
+        let load = |name| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(fixtures.join(name)).unwrap()).unwrap()
+        };
+        let mut finished = load("event_tool_call_finished_result.json");
+        finished["result"] = serde_json::json!(format!("account nightly{short}build"));
+        let mut notice = load("event_input_accepted_mail.json");
+        notice["from"]["kind"] = serde_json::json!("notice");
+        notice["text"] = finished["result"].clone();
+        for row in [finished, notice] {
+            view.events.push(serde_json::from_value(row).unwrap());
+        }
+        let captured = view.clone();
+        let mut opening: Box<wisp_protocol::Opening> = Box::new(
             serde_json::from_str(include_str!(
                 "../../../../../wisp-protocol/tests/fixtures/opening.json"
             ))
             .unwrap(),
         );
+        opening.model = now.model.clone();
         let mut frames = [ToClient::Opened {
             opening,
             view,
-            now: None,
+            now: Some(now),
         }];
-        crate::session::register_secrets([last.to_owned()]);
+        crate::session::register_secrets([last.to_owned(), short.into()]);
         crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |frames| {
             let encoded = wisp_protocol::jsonl::line(&frames[0]).unwrap();
-            assert!(!encoded.contains("CANARY-"));
+            assert!(!encoded.contains("CANARY-") && !encoded.contains(short));
+            assert!(encoded.matches("nightly[redacted]build").count() >= 4);
             assert!(
                 matches!(read::<ToClient>(&encoded), Some(ToClient::Opened { view, .. })
                 if view.retried_on[&3].model == crate::session::REDACTED)
             );
         })
         .unwrap();
+        assert!(serde_json::to_string(&captured).unwrap().contains(short));
     }
 
     #[tokio::test]

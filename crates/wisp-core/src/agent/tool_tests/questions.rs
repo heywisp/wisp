@@ -755,7 +755,7 @@ async fn the_question_is_synced_before_it_reaches_the_client() {
 }
 
 #[tokio::test]
-async fn question_fields_are_logged_verbatim_while_the_rest_is_redacted() {
+async fn question_fields_and_result_are_logged_verbatim_while_the_window_result_is_redacted() {
     let env = Env::new("ask-redact");
     let store = MemoryStore::default();
     let provider = scripted(vec![uses(&[ask("call-plan")]), done("ok")]);
@@ -772,7 +772,10 @@ async fn question_fields_are_logged_verbatim_while_the_rest_is_redacted() {
     )
     .await;
     let live = finished_result(&events, "call-plan").unwrap();
-    assert_eq!(live, "The user answered:\nIn their own words: my plan C");
+    assert_eq!(
+        live,
+        "The user answered:\nIn their own words: my [redacted] C"
+    );
     let mut seen = 0;
     for record in records(&store) {
         match record.event {
@@ -804,7 +807,10 @@ async fn question_fields_are_logged_verbatim_while_the_rest_is_redacted() {
                 call_id, result, ..
             } => {
                 assert_eq!(call_id, "call-plan");
-                assert_eq!(result.as_deref(), Some(live.as_str()));
+                assert_eq!(
+                    result.as_deref(),
+                    Some("The user answered:\nIn their own words: my plan C")
+                );
                 seen += 1;
             }
             _ => {}

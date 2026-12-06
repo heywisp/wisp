@@ -32,7 +32,7 @@ use crate::run::{
     Run, Setup, env_given, keychain_variable, named_preset, preset_place, saved_layers,
     start_layers, start_presets, start_summaries, tree_setup,
 };
-use crate::scrub::Scrub;
+use crate::scrub::{self, Scrub};
 use crate::tools::{self, ToolRule};
 use crate::watch::SourcesWatch;
 use crate::{context, endpoints, instructions, models, settings};
@@ -213,10 +213,13 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
         home_dir(),
         inputs.at.is_some(),
     );
+    wisp_core::session::register(&sources.held_redactions(None));
     let refused = sources.refused_notices();
     match open_loaded(inputs, named, sources, typed).await {
         Ok(opened) => Ok(opened),
-        Err(Stop::Failed(text)) => Err(Stop::Failed(endpoints::prefix_refused(&refused, text))),
+        Err(Stop::Failed(text)) => Err(Stop::Failed(scrub::shown(&endpoints::prefix_refused(
+            &refused, text,
+        )))),
         Err(other) => Err(other),
     }
 }
@@ -764,7 +767,7 @@ pub async fn build(
     let refused = opened.sources.refused_notices();
     build_loaded(opened, host, accounts)
         .await
-        .map_err(|text| endpoints::prefix_refused(&refused, text))
+        .map_err(|text| scrub::shown(&endpoints::prefix_refused(&refused, text)))
 }
 
 async fn build_loaded(

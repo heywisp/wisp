@@ -103,13 +103,27 @@ pub(crate) async fn run(
             crate::tui::run(opening, view, channels, &p.display, p.tui_verbose, scrub).await
         }
         Presenter::Jsonl => {
-            let used = view.map_or(0, |view| {
-                InputId::highest_numbered(JSONL_PREFIX, view.input_ids.iter().map(String::as_str))
-            });
-            let warnings = opening.start.map_or_else(Vec::new, |start| start.warnings);
+            let (warnings, used) = jsonl_opening(opening, view, &scrub);
             let warnings = warnings.into_iter().chain(jsonl_warnings(p));
             piped(warnings, jsonl(channels, used, scrub)).await
         }
+    }
+}
+
+fn jsonl_opening(opening: Opening, view: Option<SessionView>, scrub: &Scrub) -> (Vec<String>, u64) {
+    let used = view.map_or(0, |view| {
+        InputId::highest_numbered(JSONL_PREFIX, view.input_ids.iter().map(String::as_str))
+    });
+    let (opening, _) = scrub.opened(&opening, None);
+    (
+        opening.start.map_or_else(Vec::new, |start| start.warnings),
+        used,
+    )
+}
+
+fn write_warnings(err: &mut impl Write, warnings: impl IntoIterator<Item = String>) {
+    for warning in warnings {
+        drop(writeln!(err, "{}", wisp_render::text::sanitize(&warning)));
     }
 }
 
@@ -118,9 +132,7 @@ async fn piped(
     run: impl Future<Output = Result<Drained, String>>,
 ) -> RunEnd {
     let mut err = std::io::stderr();
-    for warning in warnings {
-        drop(writeln!(err, "{}", wisp_render::text::sanitize(&warning)));
-    }
+    write_warnings(&mut err, warnings);
     match run.await {
         Ok(Drained::Closed) => RunEnd::code(0),
         Ok(Drained::Forced) => RunEnd::forced(),

@@ -131,6 +131,8 @@ async fn list_settings_reads_the_rows_config_reads_and_never_a_secret_or_an_orig
         uses(&[call("s2", NAME, json!({"filter": "stamp"}))]),
         uses(&[call("s3", NAME, json!({"filter": "xyz"}))]),
         done("listed"),
+        uses(&[call("held", NAME, json!({}))]),
+        done("filtered"),
     ]);
     let mut agent = listing(scripted.clone(), &env);
     let (outcome, events) = turn(&mut agent, "what are my settings").await;
@@ -225,6 +227,36 @@ async fn list_settings_reads_the_rows_config_reads_and_never_a_secret_or_an_orig
             .system_lines()
             .is_empty()
     );
+    let model = "nightlysettingscanarybuild";
+    let account = "canary-settings-account-value";
+    agent.session.model = model.into();
+    for (name, value) in [("model", model), ("endpoint", account)] {
+        agent.settings.session.push(Given {
+            target: Target::Name(wisp_protocol::settings::find(name).unwrap()),
+            value: SettingValue::Text(value.into()),
+            origin: "test".into(),
+        });
+    }
+    crate::session::register_secrets([account.into()]);
+    agent = crate::plugin::testing::with_test_hooks(
+        agent,
+        vec![super::list_accounts::hold_after(
+            "held",
+            &["settingscanary"],
+        )],
+    );
+    let (_, events) = turn(&mut agent, "check the values").await;
+    let sent = scripted.sent();
+    for text in [
+        results(&events)[0].as_str(),
+        super::results(sent[5].messages.last().unwrap())[0].1,
+    ] {
+        assert!(
+            text.contains("nightly[redacted]build") && !text.contains(account),
+            "{text}"
+        );
+        assert!(!text.contains("settingscanary"));
+    }
 }
 
 #[test]

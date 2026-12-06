@@ -401,6 +401,7 @@ impl Agent {
                 plugin: plugin.map(str::to_owned),
             };
             scrub_letter(
+                from.kind,
                 &mut mail.text,
                 &mut mail.checklist_spans,
                 home.as_deref(),
@@ -460,7 +461,7 @@ impl Agent {
         };
         let home = self.secret_check_home();
         let turn = self.running_turn();
-        let persisted = self
+        let (persisted, _) = self
             .record_event_fresh(events, turn, |_| {
                 let (held, generation) = crate::session::held_with_generation();
                 scrub_input_brief_at(&mut input, home.as_deref(), &held);
@@ -687,5 +688,13 @@ pub(super) fn scrub_input_brief_at(
     home: Option<&Path>,
     held: &crate::session::Redactions,
 ) -> bool {
-    input.is_mail() && scrub_letter(&mut input.text, &mut input.checklist_spans, home, held)
+    input.from.as_ref().is_some_and(|letter| {
+        scrub_letter(
+            letter.from.kind,
+            &mut input.text,
+            &mut input.checklist_spans,
+            home,
+            held,
+        )
+    })
 }

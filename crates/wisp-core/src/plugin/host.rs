@@ -67,6 +67,10 @@ pub const INSTRUCTIONS_PLUGIN: &str = "instructions";
 
 pub const MENUS_PLUGIN: &str = "menus";
 
+pub(crate) fn names_plugin(id: &str) -> bool {
+    matches!(id, AGENTS_PLUGIN | MENUS_PLUGIN)
+}
+
 const KEPT_CHANGES: usize = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

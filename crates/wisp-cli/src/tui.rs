@@ -40,14 +40,14 @@ pub(crate) fn facts(
 }
 
 pub(crate) fn session(
-    mut opening: ChatOpening,
+    opening: ChatOpening,
     view: Option<SessionView>,
     channels: Channels,
     scrub: Option<Scrub>,
 ) -> (SessionStart, CardSetup) {
-    let view = match (&scrub, view) {
-        (Some(scrub), Some(view)) => Some(scrub.opened_view(&opening, view)),
-        (_, view) => view,
+    let (mut opening, view) = match &scrub {
+        Some(scrub) => scrub.opened(&opening, view),
+        None => (opening, view),
     };
     let card = std::mem::take(&mut opening.card);
     let start = opening.start.take().unwrap_or_default();
@@ -705,6 +705,51 @@ mod tests {
         assert!(!shown.contains(CANARY), "{shown}");
         assert_eq!(shown.matches(REDACTED).count(), 6, "{shown}");
         assert_eq!(view.input_ids, ["tui-7"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_opening_masks_the_pick_and_note_without_creating_a_view() {
+        use wisp_protocol::opening::{Said, StartNote, StartPick, Who};
+        let mut opening: ChatOpening = serde_json::from_str(include_str!(
+            "../../wisp-protocol/tests/fixtures/opening.json"
+        ))
+        .unwrap();
+        let long = "CANARYStartingAccountName";
+        let short = "StartQ2";
+        let said = Said::Lacks(
+            Who::Account(long.into(), None),
+            format!("nightly{short}build"),
+        );
+        opening.start_pick = Some(StartPick {
+            query: format!("nightly{short}build"),
+            head: vec![said.clone()],
+        });
+        opening.start = Some(wisp_protocol::StartSaid {
+            note: Some(StartNote::Said(said)),
+            ..Default::default()
+        });
+        let (commands, _) = tokio::sync::mpsc::channel(1);
+        let (_, events) = tokio::sync::mpsc::channel(1);
+        wisp_core::session::register_secrets([long.into(), short.into()]);
+        let (start, _) = session(
+            opening,
+            None,
+            Channels {
+                commands,
+                events,
+                quit: None,
+            },
+            Some(wisp_start::scrub::testing::scrub()),
+        );
+        let said = Said::Lacks(
+            Who::Account("[redacted]".into(), None),
+            "nightly[redacted]build".into(),
+        );
+        assert_eq!(start.started, Some(StartNote::Said(said.clone())));
+        let pick = start.session.facts.start_pick.unwrap();
+        assert!(pick.query.is_empty());
+        assert_eq!(pick.head, [said]);
+        assert!(start.session.resumed.is_none());
     }
 
     #[tokio::test]

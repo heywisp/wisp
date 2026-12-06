@@ -12,29 +12,31 @@ use wisp_protocol::{
 };
 
 use super::{
-    REDACTED, RedactionKind, Redactions, matched, redacted_text, scrub_json_strings, spliced,
+    REDACTED, RedactionKind, Redactions, matched, redacted_text, scrub_json_strings,
+    scrub_json_strings_stable, spliced,
 };
 use crate::plugin::hooks::BLOCKED_BY;
 use crate::plugin::hooks::strategy::STRATEGY_REFUSED;
 use crate::secrets::scan::{
     matching_tokens, os_detection_home, scrub_checklist_spans, scrub_field, scrub_todo_fields,
 };
-use crate::tool::{scrub_held_in_place, scrub_held_values_in_place};
+use crate::tool::{any_display_spelling, scrub_held_in_place, scrub_held_values_in_place};
 
-struct Scrub<'a> {
+pub(crate) struct Scrub<'a> {
     held: &'a Redactions,
     home: Option<&'a Path>,
     hook_audited: bool,
+    shown: bool,
 }
 
 #[derive(Clone, Copy)]
-enum Mask {
+pub(crate) enum Mask {
     Models,
     Texts,
     Both,
 }
 
-trait Content {
+pub(crate) trait Content {
     fn redact(&mut self, redactions: &Scrub<'_>);
     fn withhold(&mut self, mask: Mask);
 }
@@ -45,6 +47,14 @@ impl Content for String {
     fn redact(&mut self, redactions: &Scrub<'_>) {
         if !redactions.held.is_empty() {
             *self = redactions.held.scrub(self);
+            if redactions.shown
+                && any_display_spelling(self, |text| {
+                    redactions.held.has_match(text, RedactionKind::Held)
+                        || redactions.held.has_cut_match(text)
+                })
+            {
+                REDACTED.clone_into(self);
+            }
         }
     }
 }
@@ -54,7 +64,15 @@ impl Content for Value {
 
     fn redact(&mut self, redactions: &Scrub<'_>) {
         if !redactions.held.is_empty() {
-            redactions.held.scrub_value(self);
+            if redactions.shown {
+                scrub_json_strings_stable(self, &|text| {
+                    let mut text = text.to_owned();
+                    text.redact(redactions);
+                    text
+                });
+            } else {
+                redactions.held.scrub_value(self);
+            }
         }
     }
 }
@@ -195,9 +213,13 @@ impl<T: Text> Text for Option<T> {
 
 struct Diagnostic<'a, T>(&'a mut T);
 
-impl<T: Text> Diagnostic<'_, T> {
+impl<T: Text + Content> Diagnostic<'_, T> {
     fn redact(&mut self, redactions: &Scrub<'_>) {
-        self.0.unkey(redactions.held);
+        if redactions.shown {
+            self.0.redact(redactions);
+        } else {
+            self.0.unkey(redactions.held);
+        }
     }
 }
 
@@ -233,6 +255,8 @@ macro_rules! content {
         }
     };
 }
+
+mod shown;
 
 const COMPACTION_STOPPED: &str = "Compaction stopped: ";
 
@@ -340,19 +364,24 @@ macro_rules! hook_audit {
             $event_type::TurnEnded { outcome, .. } => turn_hook_audit(outcome),
             $event_type::ToolCallFinished {
                 outcome, result, ..
-            } => {
-                let (message, saved) = hook_blocked_tool_fields(outcome, result.as_deref());
-                let (audit_message, audit_result) = (message.is_some(), saved.is_some());
-                let message = match outcome {
-                    ToolOutcome::Failed { message, .. } if audit_message => Some(message),
-                    _ => None,
-                };
-                let result = result.as_mut().filter(|_| audit_result);
-                (audit_message || audit_result).then_some(HookAudit::BlockedTool(message, result))
-            }
+            } => tool_hook_audit(outcome, result),
             _ => None,
         }
     };
+}
+
+fn tool_hook_audit<'a>(
+    outcome: &'a mut ToolOutcome,
+    result: &'a mut Option<String>,
+) -> Option<HookAudit<'a>> {
+    let (message, saved) = hook_blocked_tool_fields(outcome, result.as_deref());
+    let (audit_message, audit_result) = (message.is_some(), saved.is_some());
+    let message = match outcome {
+        ToolOutcome::Failed { message, .. } if audit_message => Some(message),
+        _ => None,
+    };
+    let result = result.as_mut().filter(|_| audit_result);
+    (audit_message || audit_result).then_some(HookAudit::BlockedTool(message, result))
 }
 
 pub(crate) fn agent_hook_audit(event: &mut AgentEvent) -> Option<HookAudit<'_>> {
@@ -500,6 +529,7 @@ pub(super) fn scrub(redactions: &Redactions, mut event: LogEvent, home: Option<&
             held: redactions,
             home,
             hook_audited,
+            shown: false,
         });
     } else if !hook_audited {
         event.withhold(Mask::Texts);
@@ -521,6 +551,31 @@ pub(crate) fn redact_display(display: &mut wisp_protocol::ToolDisplay, held: &Re
         held,
         home: None,
         hook_audited: false,
+        shown: false,
+    });
+}
+
+pub(crate) fn redact_shown(content: &mut dyn Content, held: &Redactions) {
+    content.redact(&Scrub {
+        held,
+        home: None,
+        hook_audited: false,
+        shown: true,
+    });
+}
+
+pub(crate) fn redact_outcome(
+    outcome: &mut TurnOutcome,
+    home: Option<&Path>,
+    held: &Redactions,
+    shown: &Redactions,
+) {
+    let hook_audited = turn_hook_audit(outcome).is_some_and(|audit| audit.scrub(home, held));
+    outcome.redact(&Scrub {
+        held: shown,
+        home,
+        hook_audited,
+        shown: true,
     });
 }
 

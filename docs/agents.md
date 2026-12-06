@@ -363,6 +363,13 @@ channel instead ends a parked turn as cancelled and records it as interrupted;
 waiting mail remains available on resume. The event stream drains through
 the main agent's last event before it closes.
 
+Results of the bundled agents and menus tools hide every held value as
+`[redacted]`, including refusal reasons. Notices do the same before delivery.
+The batch is checked again at its first commit, on a live run or after a crash;
+other tools get the long-value mask there. A result from `use` whose target
+cannot be established also hides every held value. Already committed blocks
+stay as sent; the window's copy hides held values in all finished results.
+
 ### Costs
 
 Every child's cost is its own `session_usd`, which already counts every priced request: steps, failed attempts, compactions and keep-warm refreshes, with its lower-bound flag. A child publishes it with every record it logs, and each change sends `AgentStateChanged` with the new `spent_usd` and `lower_bound`, so the figures move live while the main agent is idle. The main agent's `Cost` (in `TurnEnded`, `Compacted`, `CompactionPrepared` and `CompactionFailed`) carries `agents_usd`, the sum over every child the tree has had, ended ones included, and `agents_lower_bound` when any of them is a lower bound; both are absent until the first spawn. Each agent prices with its own endpoint's flag, so a child on an unpriced endpoint (`pricing = "none"`) spends `0` with the lower-bound flag and makes the tree's total a lower bound (`+`); its `AgentEntry.priced` is false, and its own log still records each request's estimate as `list_usd` (`docs/session-log.md`). The parent's `agent_ended` keeps the child's `plan_usd` and `billing` beside `spent_usd`, so when the child's log can't be read on resume, the parent still has the real and subscription parts apart. Nothing stops on cost: there is no cap per agent or per run.

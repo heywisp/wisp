@@ -336,8 +336,13 @@ pub fn start_model(
         }
         ModelGoes::Ask(names) => {
             let lacks = Said::Lacks(ask::who(&start, &marks), typed.to_owned());
-            let names: Vec<&str> = names.into_iter().map(shown_name).collect();
+            let names: Vec<&str> = names
+                .into_iter()
+                .filter(|name| !crate::scrub::hidden(name))
+                .map(shown_name)
+                .collect();
             let add = match names.as_slice() {
+                [] => format!("add {ACCOUNT_FLAG} NAME to use it"),
                 [one] => format!("add {ACCOUNT_FLAG} {one} to use it"),
                 many => format!("add {ACCOUNT_FLAG} {} to choose one", listed_or(many)),
             };
@@ -362,16 +367,20 @@ pub fn start_model(
                     no_chat,
                 )
             }) {
+                if crate::scrub::hidden(&id) {
+                    continue;
+                }
                 let id = short_model(&id);
                 if !available.contains(&id) {
                     available.push(id);
                 }
             }
+            let mut line = format!("wisp: no account offers {typed}.");
+            if !available.is_empty() {
+                line.push_str(&format!(" Available models: {}.", available.join(", ")));
+            }
             Some(StartModel::Pick {
-                line: format!(
-                    "wisp: no account offers {typed}. Available models: {}.",
-                    available.join(", ")
-                ),
+                line,
                 pick: StartPick {
                     query: String::new(),
                     head: vec![

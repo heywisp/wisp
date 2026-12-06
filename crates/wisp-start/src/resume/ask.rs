@@ -148,8 +148,14 @@ impl Question {
     }
 
     pub fn script(&self) -> String {
-        let names: Vec<&str> = self.choices.iter().map(|c| shown(c)).collect();
+        let names: Vec<&str> = self
+            .choices
+            .iter()
+            .filter(|c| !crate::scrub::hidden(c))
+            .map(|c| shown(c))
+            .collect();
         let rerun = match names.as_slice() {
+            [] => format!("rerun with {ACCOUNT_FLAG} NAME"),
             [one] => format!("rerun with {ACCOUNT_FLAG} {one}"),
             many => format!("rerun with {ACCOUNT_FLAG} and one of {}", listed_or(many)),
         };

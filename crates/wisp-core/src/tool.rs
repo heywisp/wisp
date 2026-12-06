@@ -1138,7 +1138,7 @@ fn strip_display_separators(text: &str) -> String {
         .collect()
 }
 
-fn any_display_spelling(text: &str, mut matches: impl FnMut(&str) -> bool) -> bool {
+pub(crate) fn any_display_spelling(text: &str, mut matches: impl FnMut(&str) -> bool) -> bool {
     if matches(text) {
         return true;
     }

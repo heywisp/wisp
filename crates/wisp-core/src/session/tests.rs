@@ -1453,9 +1453,18 @@ fn redacting_colliding_json_keys_keeps_nested_values_and_is_idempotent() {
     }
     let mut nested = json!({"outer": ["prefix CANARYJsonKeyOne", 42]});
     let overlapping = Redactions::new(["CANARYJsonKeyOne".into(), "redact".into()]);
+    use wisp_protocol::{AgentEvent, link::ToClient};
+    let mut frames = [ToClient::event(AgentEvent::CacheDiagnostics {
+        diagnostics: nested.clone(),
+    })];
+    let expected = json!({"outer": [REDACTED, 42]});
+    register(&overlapping);
     for _ in 0..2 {
         overlapping.scrub_value(&mut nested);
-        assert_eq!(nested, json!({"outer": [REDACTED, 42]}));
+        assert_eq!(nested, expected);
+        crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |out| {
+            assert!(matches!(&out[0], ToClient::Event(event) if matches!(event.as_ref(), AgentEvent::CacheDiagnostics { diagnostics } if *diagnostics == expected)));
+        }).unwrap();
     }
     let mut no_safe_key = json!({"outer": {"CANARYJsonKeyOne": 1, (REDACTED): 2}});
     Redactions::new(["CANARYJsonKeyOne".into(), "redacted".into()]).scrub_value(&mut no_safe_key);
@@ -4805,7 +4814,8 @@ fn record_if_generation_current_excludes_secret_registration_across_append_and_d
 async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_deadlock_or_double_mangling()
  {
     use wisp_protocol::{
-        AgentEvent, ErrorKind, HookChange, RequestId, SessionView, TurnOutcome, TurnStats,
+        AgentEvent, ErrorDetail, ErrorKind, FailurePhase, FailureSource, HookChange, RequestId,
+        RetryClass, SessionView, TurnOutcome, TurnStats,
     };
 
     let canary = "CANARYOpaqueCombinedAuditBrief";
@@ -4827,7 +4837,8 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
     .find(|event| matches!(event, AgentEvent::InputAccepted { .. }))
     .unwrap();
     let owner = agent.brief_owner();
-    register_secrets([canary.into()]);
+    let short = "AuditQ7";
+    register_secrets([canary.into(), short.into()]);
     let AgentEvent::SessionSnapshot { now, .. } = serde_json::from_str(include_str!(
         "../../../wisp-protocol/tests/fixtures/event_session_snapshot.json"
     ))
@@ -4847,14 +4858,21 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
         before: json!({"k": canary}),
         after: json!({"k": canary, (REDACTED): "kept"}),
     });
-    let terminal_event = AgentEvent::TurnEnded {
+    let terminal = |message| AgentEvent::TurnEnded {
         outcome: TurnOutcome::Error {
             kind: ErrorKind::InvalidResponse,
-            message: compaction_terminal_message(canary.to_owned()),
+            message,
             usage: None,
             cost: None,
             committed_steps: 0,
-            detail: None,
+            detail: Some(ErrorDetail {
+                model: Some(format!("nightly{short}build")),
+                ..ErrorDetail::new(
+                    FailurePhase::Stream,
+                    FailureSource::Endpoint,
+                    RetryClass::Transient,
+                )
+            }),
             attempts: 1,
             gave_up: None,
             offer: None,
@@ -4866,7 +4884,8 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
         view: SessionView {
             events: vec![
                 hook_event,
-                terminal_event,
+                terminal(compaction_terminal_message(canary.to_owned())),
+                terminal(format!("model {canary} on nightly{short}build")),
                 primed,
                 hooked(HookChange::Result {
                     before: canary.into(),
@@ -4901,7 +4920,16 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
             ..
         },
         AgentEvent::TurnEnded {
-            outcome: TurnOutcome::Error { message, .. },
+            outcome:
+                TurnOutcome::Error {
+                    message,
+                    detail: Some(detail),
+                    ..
+                },
+            ..
+        },
+        AgentEvent::TurnEnded {
+            outcome: TurnOutcome::Error { message: plain, .. },
             ..
         },
         AgentEvent::InputAccepted {
@@ -4917,6 +4945,8 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
     assert_eq!(before, &json!({"k": REDACTED}));
     assert_eq!(after, &json!({"k": REDACTED, (REDACTED): "kept"}));
     assert_eq!(message, "Compaction stopped: [redacted]");
+    assert_eq!(detail.model.as_deref(), Some("nightly[redacted]build"));
+    assert_eq!(plain, "model [redacted] on nightly[redacted]build");
     assert_eq!(
         held_changes,
         [

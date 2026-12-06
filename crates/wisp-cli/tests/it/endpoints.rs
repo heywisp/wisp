@@ -1182,6 +1182,35 @@ fn a_typed_model_starts_by_its_catalog_id_on_an_account_that_offers_it() {
         "{}",
         both(&gone)
     );
+    for (name, value) in [
+        (
+            "canary-fully-held-start-name",
+            "canary-fully-held-start-name",
+        ),
+        ("nightlystartqbuild", "startq"),
+    ] {
+        home.write(CONFIG, &format!(
+            "default = \"{name}\"\n[endpoints.{name}]\nprovider = \"openai\"\nauth = \"api_key\"\nkey_env = \"WISP_OA_KEY\"\nurl = \"http://127.0.0.1:1\"\n[endpoints.direct]\nauth = \"api_key\"\nkey_env = \"WISP_DIRECT_KEY\"\nurl = \"http://127.0.0.1:{}\"\n[endpoints.third]\nauth = \"api_key\"\nkey_env = \"WISP_THIRD_KEY\"\nurl = \"http://127.0.0.1:{}\"\n", direct.port, direct.port
+        ));
+        let stop = home
+            .command_on("opus-5-5")
+            .env("WISP_DIRECT_KEY", DIRECT_KEY)
+            .env("WISP_OA_KEY", GW_TOKEN)
+            .env("WISP_THIRD_KEY", value)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let line = both(&stop);
+        assert_eq!(stop.status.code(), Some(1), "{line}");
+        assert!(
+            line.contains(&format!(
+                "wisp: {} doesn't offer",
+                name.replace(value, "[redacted]")
+            )),
+            "{line}"
+        );
+        assert!(!line.contains(name), "{line}");
+    }
 }
 
 #[test]

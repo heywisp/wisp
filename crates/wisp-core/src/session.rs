@@ -21,9 +21,9 @@ use wisp_protocol::{BlobRef, ImageType, MediaSource, Mime, valid_id};
 mod redaction;
 
 pub(crate) use redaction::{
-    HookAudit, agent_hook_audit, compaction_terminal_message, hook_blocked_tool_fields,
-    hook_compaction_error_kind, log_needs_home, redact_display, scrub_hook_failure,
-    turn_hook_audit,
+    Content, HookAudit, agent_hook_audit, compaction_terminal_message, hook_blocked_tool_fields,
+    hook_compaction_error_kind, log_needs_home, redact_display, redact_outcome, redact_shown,
+    scrub_hook_failure, turn_hook_audit,
 };
 
 use crate::runtime::in_parallel;
@@ -2474,6 +2474,15 @@ impl Redactions {
         )
     }
 
+    pub fn above_log_only(&self) -> Self {
+        Self::sorted(
+            self.0
+                .iter()
+                .filter(|entry| entry.kind >= RedactionKind::Held)
+                .cloned(),
+        )
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         redacted_text(
             text,
@@ -2510,14 +2519,7 @@ impl Redactions {
     }
 
     pub(crate) fn scrub_value(&self, value: &mut serde_json::Value) {
-        scrub_json_strings(value, &|text| {
-            let clean = self.scrub(text);
-            if clean != text && self.scrub(&clean) != clean {
-                REDACTED.to_owned()
-            } else {
-                clean
-            }
-        });
+        scrub_json_strings_stable(value, &|text| self.scrub(text));
     }
 
     #[cfg(test)]
@@ -2541,6 +2543,17 @@ pub(crate) fn json_strings<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a s
         Value::Object(map) => map.values().for_each(|item| json_strings(item, out)),
         _ => {}
     }
+}
+
+fn scrub_json_strings_stable(value: &mut serde_json::Value, scrub: &impl Fn(&str) -> String) {
+    scrub_json_strings(value, &|text| {
+        let clean = scrub(text);
+        if clean != text && scrub(&clean) != clean {
+            REDACTED.to_owned()
+        } else {
+            clean
+        }
+    });
 }
 
 pub(crate) fn scrub_json_strings(value: &mut serde_json::Value, scrub: &impl Fn(&str) -> String) {

@@ -9,7 +9,6 @@ use wisp_protocol::{
     AgentEvent, ContentBlock, DeliveryMode, ErrorKind, ImageData, InputId, QuestionEnd,
     ReportedEnd, Role, TurnOutcome, TurnStats, UnfinishedReason, Usage, WithdrawnBy,
 };
-use wisp_tool_text::output::with_held_key_note;
 
 use super::choice::KeptLead;
 use super::choice::{COMPACTED, Restored, SENT_AFTER, lead_notice};
@@ -484,7 +483,7 @@ impl Agent {
         }
     }
 
-    async fn commit_repaired(
+    pub(super) async fn commit_repaired(
         &mut self,
         results: &[(RepairedCall, bool)],
         events: &mpsc::Sender<AgentEvent>,
@@ -499,26 +498,17 @@ impl Agent {
         if results.is_empty() {
             return;
         }
-        let redactions = crate::session::held();
         let mut hook_blocks = Vec::new();
         let content = results
             .iter()
             .enumerate()
             .map(|(index, (call, hook_blocked))| {
-                let text = if *hook_blocked {
+                if *hook_blocked {
                     hook_blocks.push(index);
-                    call.text.clone()
-                } else {
-                    let text = redactions.mask(&call.text);
-                    if text == call.text {
-                        text
-                    } else {
-                        with_held_key_note(&text)
-                    }
-                };
+                }
                 ContentBlock::ToolResult {
                     tool_use_id: call.call_id.clone(),
-                    content: self.repaired_content(call, text),
+                    content: self.repaired_content(call, call.text.clone()),
                     is_error: call.is_error,
                 }
             })

@@ -2277,7 +2277,7 @@ async fn setup_session(
             .await
             .map_err(|stop| match stop {
                 WindowStop::Start(Stop::Failed(text)) => text,
-                WindowStop::Start(Stop::Ask(ask)) => ask.lead.plain(),
+                WindowStop::Start(Stop::Ask(ask)) => wisp_start::scrub::shown(&ask.lead.plain()),
                 WindowStop::Done(_) => String::new(),
             })
             .map(|(session, _, task)| (session, task))

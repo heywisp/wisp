@@ -86,7 +86,7 @@ fn the_replayed_lesson_is_scrubbed_after_a_late_secret() {
     use wisp_core::session::{REDACTED, register_secrets};
     use wisp_start::scrub::testing::{CANARY, queued, scrub};
 
-    let opening: Opening = serde_json::from_str(include_str!(
+    let mut opening: wisp_protocol::Opening = serde_json::from_str(include_str!(
         "../../../crates/wisp-protocol/tests/fixtures/opening.json"
     ))
     .unwrap();
@@ -94,12 +94,24 @@ fn the_replayed_lesson_is_scrubbed_after_a_late_secret() {
         events: queued(),
         ..SessionView::default()
     };
-    register_secrets([CANARY.to_owned()]);
-    let events = replayed(Some(view), &opening, &scrub());
+    let short = "LessonQ4";
+    opening.model = format!("nightly{short}build");
+    opening.start = Some(wisp_protocol::StartSaid {
+        warnings: vec![format!("{CANARY}: {}", opening.model)],
+        ..Default::default()
+    });
+    register_secrets([CANARY.to_owned(), short.to_owned()]);
+    let (opening, view) = scrub().opened(&opening, Some(view));
+    assert_eq!(opening.model, "nightly[redacted]build");
+    assert_eq!(
+        opening.start.unwrap().warnings,
+        ["[redacted]: nightly[redacted]build"]
+    );
+    let events = replayed(view);
     let shown = serde_json::to_string(&events).unwrap();
     assert!(!shown.contains(CANARY), "{shown}");
     assert_eq!(shown.matches(REDACTED).count(), 6, "{shown}");
-    assert!(replayed(None, &opening, &scrub()).is_empty());
+    assert!(replayed(None).is_empty());
 }
 
 #[tokio::test]
@@ -117,7 +129,7 @@ async fn the_page_and_show_get_only_scrubbed_calls_after_a_late_secret() {
         events: vec![page_call("old", raw()), page_done("old", false)],
         ..SessionView::default()
     };
-    let opening: Opening = serde_json::from_str(include_str!(
+    let opening: wisp_protocol::Opening = serde_json::from_str(include_str!(
         "../../../crates/wisp-protocol/tests/fixtures/opening.json"
     ))
     .unwrap();
@@ -152,9 +164,11 @@ async fn the_page_and_show_get_only_scrubbed_calls_after_a_late_secret() {
     let stopping = async move {
         let _ = stopped.await;
     };
+    let scrub = scrub();
+    let (_, view) = scrub.opened(&opening, Some(view));
     let served = serve(
         setup,
-        (Some(view), &opening, scrub()),
+        (view, scrub),
         channels,
         (up, lane_down),
         stopping,

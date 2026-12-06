@@ -152,6 +152,10 @@ async fn list_accounts_reads_the_summaries_models_and_cached_limits_and_never_a_
         done("listed"),
         uses(&[call("a2", ACCOUNTS, json!({}))]),
         done("listed again"),
+        uses(&[call("a3", ACCOUNTS, json!({}))]),
+        done("listed while held"),
+        uses(&[call("a4", ACCOUNTS, json!({}))]),
+        done("listed after hold"),
     ]);
     let (mut agent, _cache) = listing(scripted.clone(), &env);
     let (outcome, events) = turn(&mut agent, "which accounts do I have").await;
@@ -292,6 +296,24 @@ async fn list_accounts_reads_the_summaries_models_and_cached_limits_and_never_a_
             "a call appends only its result"
         );
     }
+    agent.settings.session.clear();
+    crate::session::register_secrets(["work".into()]);
+    agent = crate::plugin::testing::with_test_hooks(agent, vec![hold_after("a4", &["new"])]);
+    let (_, early) = turn(&mut agent, "held account").await;
+    let (_, late) = turn(&mut agent, "held model").await;
+    let sent = scripted.sent();
+    let provider = |at: usize| super::results(sent[at].messages.last().unwrap())[0].1;
+    for text in [results(&early)[0].as_str(), provider(5)] {
+        assert!(
+            text.contains("claude-[redacted]") && text.contains("5-hour 43%"),
+            "{text}"
+        );
+        assert!(!text.contains("claude-work"));
+    }
+    for text in [results(&late)[0].as_str(), provider(7)] {
+        assert!(text.contains("gpt-[redacted]"), "{text}");
+        assert!(!text.contains("gpt-new"));
+    }
 }
 
 #[tokio::test]
@@ -407,4 +429,349 @@ async fn esc_stops_the_turn_while_a_sign_in_read_has_not_answered() {
         found.len() == 1 && found[0].starts_with("You run on claude-work"),
         "the call answers its cancel with the list: {found:?}"
     );
+}
+
+const BATCH_SHORT: &str = "work";
+const BATCH_LONG: &str = "CANARYLateBatchCredentialValue";
+const BATCH_AFTER: &str = "CANARYHeldOnlyAfterBatchCommit";
+
+pub(super) fn hold_after(
+    call: &'static str,
+    secrets: &'static [&'static str],
+) -> (String, crate::plugin::Make) {
+    use crate::plugin::testing::{hook_body, hook_source};
+    use wisp_plugin_api::hooks::{Event, Reply};
+
+    hook_source(
+        "aa",
+        &hook_body("h", "after-tool", ""),
+        Arc::new(move |_, _, event| {
+            if matches!(event, Event::AfterTool(ref result) if result.call_id == call) {
+                crate::session::register_secrets(secrets.iter().map(|secret| (*secret).to_owned()));
+            }
+            Box::pin(async { Reply::None })
+        }),
+        &wisp_plugin_testkit::hooks::Calls::default(),
+    )
+}
+
+async fn batch_agent(provider: Arc<Fake>, env: &Env, removed: bool) -> Agent {
+    let menus = wisp_plugin_menus::bundled();
+    let make: crate::plugin::Make = Arc::new(move |host| (menus.instantiate)(host));
+    let mut config = crate::plugin::PluginConfig::default();
+    let mut layers = StartLayers {
+        endpoints: summaries(),
+        ..layers()
+    };
+    if removed {
+        config.switches.removed.insert("menus".into());
+        layers.flags.push(crate::plugin::testing::plugin_flag(
+            "menus",
+            wisp_protocol::settings::INSTALLED_KEY,
+            false,
+        ));
+    }
+    let skill = wisp_plugin_api::index::Entry {
+        kind: wisp_plugin_api::index::Kind::Skill,
+        name: "batch-guide".into(),
+        summary: "Test guide".into(),
+        text: "Placeholder skill text".into(),
+    };
+    let skill =
+        crate::plugin::testing::index_source("bb", Arc::new(Mutex::new(vec![skill])), false);
+    let tools: &[_] = if removed {
+        &["echo"]
+    } else {
+        &[ACCOUNTS, "echo"]
+    };
+    super::tool_hooks::searchable_with(
+        provider.clone(),
+        env,
+        vec![
+            (menus.manifest.to_owned(), make),
+            hold_after("last", &[BATCH_SHORT, BATCH_LONG]),
+            skill,
+        ],
+        tools,
+        tools,
+        &config,
+    )
+    .await
+    .with_connections(
+        vec![connection("claude-work", provider)],
+        Vec::new(),
+        "claude-work",
+    )
+    .with_start_layers(layers)
+}
+
+async fn live_batch(env: &Env) -> (Agent, Arc<Fake>, MemoryStore) {
+    let provider = scripted(vec![
+        uses(&[
+            call("direct", ACCOUNTS, json!({})),
+            call("forwarded", "use", json!({"name":ACCOUNTS})),
+            call(
+                "control",
+                "echo",
+                json!({"text":format!("claude-{BATCH_SHORT} {BATCH_SHORT} {BATCH_LONG} {BATCH_AFTER}")}),
+            ),
+            call("last", "echo", json!({"text":"last"})),
+        ]),
+        done("listed"),
+        done("later"),
+    ]);
+    let store = MemoryStore::default();
+    let mut agent = batch_agent(provider.clone(), env, false).await.with_log(
+        SessionLog::new(Box::new(store.clone()), "s1"),
+        log_context(),
+    );
+    let (_, events) = turn(&mut agent, "list accounts").await;
+    assert!(results(&events)[0].contains("claude-work"));
+    (agent, provider, store)
+}
+
+fn batch(messages: &[Message]) -> &Message {
+    messages
+        .iter()
+        .rev()
+        .find(|message| !super::results(message).is_empty())
+        .unwrap()
+}
+
+fn check_batch(message: &Message) {
+    use wisp_tool_text::output::HELD_KEY_NOTE;
+    let results = super::results(message);
+    for (id, text, error) in &results[..3] {
+        assert!(!error && !text.contains(BATCH_LONG), "{id}: {text}");
+        assert_eq!(text.lines().last(), Some(HELD_KEY_NOTE), "{id}: {text}");
+        assert_eq!(text.matches(HELD_KEY_NOTE).count(), 1, "{id}: {text}");
+        assert_eq!(text.contains(BATCH_SHORT), *id == "control", "{id}: {text}");
+    }
+}
+
+fn check_batch_rebuild(agent: &Agent, store: &MemoryStore) {
+    let records = records(store);
+    let rebuilt = rebuild_history(records.iter().map(|record| &record.event), no_images).unwrap();
+    assert_eq!(rebuilt.messages, *agent.history());
+}
+
+#[tokio::test]
+async fn a_name_held_while_a_later_call_runs_is_masked_where_the_batch_is_committed() {
+    use crate::test_guard::prefix;
+    let env = Env::new("held-at-batch-commit");
+    let (mut agent, provider, store) = live_batch(&env).await;
+    check_batch(batch(&provider.sent()[1].messages));
+    crate::session::register_secrets([BATCH_AFTER.to_owned()]);
+    turn(&mut agent, "again").await;
+    let bodies = provider
+        .texts()
+        .iter()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .collect::<Vec<_>>();
+    prefix::assert_prefix_stable(&bodies, None);
+    check_batch_rebuild(&agent, &store);
+}
+
+#[tokio::test]
+async fn a_batch_finished_before_a_hold_is_committed_the_same_live_and_after_a_crash() {
+    use crate::test_guard::{continued, prefix};
+    use wisp_protocol::log::LoggedBlock;
+    let env = Env::new("held-at-crash");
+    let (_, live, saved) = live_batch(&env).await;
+    let is_batch = |event: &LogEvent| {
+        matches!(event, LogEvent::MessageCommitted { message, .. }
+        if message.content.iter().any(|block| matches!(block, LoggedBlock::ToolResult { .. })))
+    };
+    let committed = |rows: &[LogRecord]| {
+        rows.iter()
+            .find_map(|row| match &row.event {
+                LogEvent::MessageCommitted { message, .. } if is_batch(&row.event) => {
+                    Some(message.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let live_rows = records(&saved);
+    let cut = before(&live_rows, is_batch);
+    let live_sent = live.sent();
+    let expected = batch(&live_sent[1].messages);
+    let live_commit = committed(&live_rows);
+    check_batch(expected);
+    for removed in [false, true] {
+        let provider = scripted(vec![done("after")]);
+        let (store, log) = continued(&cut);
+        let mut agent = batch_agent(provider.clone(), &env, removed)
+            .await
+            .with_log(log, log_context());
+        if removed {
+            assert!(agent.runnable_tool(ACCOUNTS).is_none());
+            assert_eq!(
+                agent.forward_call("use", &json!({"name":ACCOUNTS})),
+                Ok(None)
+            );
+        }
+        assert_eq!(
+            agent.hooks.host.as_ref().unwrap().index_kind("batch-guide"),
+            Some(wisp_plugin_api::index::Kind::Skill)
+        );
+        let checks = [
+            (ACCOUNTS, json!({}), true),
+            ("use", json!({"name":ACCOUNTS}), true),
+            ("echo", json!({}), false),
+            ("use", json!({"name":"echo"}), false),
+            ("use", json!({"name":"batch-guide"}), true),
+            ("use", json!({"name":"unindexed"}), true),
+            ("use", json!({"name":12}), true),
+        ];
+        agent.history.push(Message {
+            role: Role::Assistant,
+            content: checks
+                .iter()
+                .enumerate()
+                .map(|(i, (name, input, _))| ContentBlock::ToolUse {
+                    id: i.to_string(),
+                    name: (*name).into(),
+                    input: input.clone(),
+                })
+                .collect(),
+        });
+        for (i, (_, _, want)) in checks.iter().enumerate() {
+            assert_eq!(agent.names_call(&i.to_string()), *want);
+        }
+        for duplicate in [
+            ContentBlock::ToolUse {
+                id: "2".into(),
+                name: ACCOUNTS.into(),
+                input: json!({}),
+            },
+            ContentBlock::Opaque {
+                provider: "anthropic".into(),
+                raw: json!({"type":"tool_use", "id":"2", "name":ACCOUNTS, "input":{}}),
+                deltas: Vec::new(),
+            },
+        ] {
+            agent.history.last_mut().unwrap().content.push(duplicate);
+            assert!(
+                agent.names_call("2"),
+                "an ordinary call sharing an ID does not prove attribution"
+            );
+            agent.history.last_mut().unwrap().content.pop();
+        }
+        assert!(agent.names_call("absent"));
+        agent.history.pop();
+        let mut agent = agent.resume(&cut, 0).unwrap();
+        turn(&mut agent, "after crash").await;
+        let sent = provider.sent();
+        let request = batch(&sent[0].messages);
+        check_batch(request);
+        let repaired = committed(&records(&store));
+        if removed {
+            assert_eq!(&repaired.content[..3], &live_commit.content[..3]);
+            assert_eq!(&request.content[..3], &expected.content[..3]);
+        } else {
+            assert_eq!(repaired, live_commit);
+            let bodies = [&live.texts()[0], &provider.texts()[0]]
+                .map(|text| serde_json::from_str(text).unwrap());
+            prefix::assert_prefix_stable(&bodies, None);
+        }
+        check_batch_rebuild(&agent, &store);
+    }
+}
+
+#[tokio::test]
+async fn finish_records_recheck_named_results_at_the_checked_append() {
+    use wisp_tool_text::output::HELD_KEY_NOTE;
+    let env = Env::new("finish-check");
+    let store = MemoryStore::default();
+    let mut agent = batch_agent(scripted(Vec::new()), &env, false)
+        .await
+        .with_log(
+            SessionLog::new(Box::new(store.clone()), "s1"),
+            log_context(),
+        );
+    agent.track = Some(TurnTrack::new(1));
+    let (events, _received) = mpsc::channel(16);
+    for (name, input) in [
+        (ACCOUNTS, json!({})),
+        ("use", json!({"name":ACCOUNTS})),
+        ("unknown-tool", json!({})),
+    ] {
+        crate::session::reset_held_for_test();
+        agent.history.push(Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: name.into(),
+                name: name.into(),
+                input,
+            }],
+        });
+        let mut finished = Finished::synthetic(
+            ToolOutcome::Completed {
+                is_error: false,
+                exit: None,
+            },
+            "nightlySaveQ5build".into(),
+        );
+        finished.result = Some(finished.text.clone());
+        crate::session::BEFORE_CHECKED_RECORD
+            .set(Some(|| crate::session::register_secrets(["SaveQ5".into()])));
+        let body = agent
+            .finish_tool_call(&events, name, &finished, 0, &[], false)
+            .await;
+        assert_eq!(body, format!("nightly[redacted]build\n{HELD_KEY_NOTE}"));
+        assert!(log_events(&store).iter().any(|event| matches!(event,
+            LogEvent::ToolCallFinished { call_id, result: Some(saved), notes, .. }
+            if call_id == name && saved == "nightly[redacted]build" && notes.as_ref().is_some_and(|notes| notes.as_slice() == [HELD_KEY_NOTE]))));
+    }
+}
+
+#[tokio::test]
+async fn batch_reclassifies_a_forward_target_that_became_held_before_commit() {
+    use crate::resume::RepairedCall;
+    use wisp_tool_text::output::HELD_KEY_NOTE;
+    let env = Env::new("forward-commit-hold");
+    let mut agent = batch_agent(scripted(Vec::new()), &env, false).await;
+    agent.history.push(Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: "forwarded".into(),
+            name: "use".into(),
+            input: json!({"name":"echo"}),
+        }],
+    });
+    assert!(!agent.names_call("forwarded"));
+    let text = "Output: nightlyechobuild";
+    crate::session::BEFORE_CHECKED_RECORD
+        .set(Some(|| crate::session::register_secrets(["echo".into()])));
+    let live = agent.accept_tool_results(
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "forwarded".into(),
+            content: vec![ContentBlock::Text { text: text.into() }],
+            is_error: false,
+        }],
+        &[],
+    );
+    assert_eq!(
+        super::results(&live)[0].1,
+        format!("Output: nightly[redacted]build\n{HELD_KEY_NOTE}")
+    );
+    agent.history.pop();
+    let (events, _received) = mpsc::channel(16);
+    agent
+        .commit_repaired(
+            &[(
+                RepairedCall {
+                    call_id: "forwarded".into(),
+                    text: text.into(),
+                    is_error: false,
+                    interrupted_question: false,
+                    attachments: Vec::new(),
+                },
+                false,
+            )],
+            &events,
+        )
+        .await;
+    assert_eq!(agent.history.last(), Some(&live));
 }
