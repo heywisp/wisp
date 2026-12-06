@@ -490,6 +490,7 @@ mod tests {
                     now: None,
                 };
                 write(&mut server, &opening).await.unwrap();
+                write(&mut server, &ToClient::WindowOpen).await.unwrap();
                 write(&mut server, &ToClient::Restarting).await.unwrap();
                 if ended {
                     write(&mut server, &ToClient::Ended { saved: true })

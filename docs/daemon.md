@@ -343,8 +343,9 @@ on an older host sees only old events; an old window kept open through
 until reopened. A completed turn whose usage is unknown (`null`, log version
 47) also kept `CONTRACT` at `1`: only a chat run by an external agent writes
 one. An older window already showing such a chat skips that turn's end; one
-that opens such a chat afterwards can't read its history, so it needs a newer
-window.
+that opens such a chat afterwards can't read its history: the host follows the
+opening with a `WindowOpen` frame, so that window's open ends at once with its
+own error, and it needs a newer window.
 
 A newer window on an older host gets no `next_cache_ttl` in `SettingsChanged`
 and follows lifetime picks as before. An older window on a newer host ignores

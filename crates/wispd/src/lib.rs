@@ -55,6 +55,10 @@ fn opens(frames: &[ToClient]) -> bool {
     matches!(frames.first(), Some(ToClient::Opened { .. }))
 }
 
+fn unknown_usage(event: &AgentEvent) -> bool {
+    matches!(event, AgentEvent::TurnEnded { outcome, .. } if outcome.completed_usage_unknown())
+}
+
 fn lines(frames: &[ToClient], counted: bool) -> Option<Vec<Line>> {
     frames
         .iter()
@@ -628,11 +632,16 @@ impl Host {
         std::mem::take(&mut self.first).then(|| std::mem::take(&mut self.session.view))
     }
 
-    fn open_with(&mut self, id: u64, frames: Vec<ToClient>) {
-        self.earlier = match frames.first() {
-            Some(ToClient::Opened { view, .. }) => view.earlier,
-            _ => None,
+    fn open_with(&mut self, id: u64, mut frames: Vec<ToClient>) {
+        let (earlier, unknown) = if let Some(ToClient::Opened { view, .. }) = frames.first() {
+            (view.earlier, view.events.iter().any(unknown_usage))
+        } else {
+            (None, false)
         };
+        self.earlier = earlier;
+        if unknown {
+            frames.insert(1, ToClient::WindowOpen);
+        }
         self.send(id, frames);
         self.live = self.window == Some(id);
     }
