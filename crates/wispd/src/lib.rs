@@ -29,6 +29,7 @@ use store::Store;
 pub const WAITING: usize = 64 << 20;
 const BACKLOG: usize = 128;
 const BUSY: &str = "the chat is busy; send that command again";
+const BUSY_KIND: &str = "busy";
 const SETTINGS: &str = "settings";
 const WRITE_WAIT: Duration = Duration::from_secs(1);
 
@@ -433,7 +434,7 @@ impl Host {
                     self.changing.values().any(|held| *held == (peer, request))
                 }))
         {
-            let kind = Some(RejectKind::Other("busy".into()));
+            let kind = Some(RejectKind::Other(BUSY_KIND.into()));
             let id = command.input_id().cloned();
             let frame = if windowless {
                 ToClient::Receipt {
@@ -490,7 +491,7 @@ impl Host {
             AgentEvent::Rejected {
                 reason: BUSY.into(),
                 id: None,
-                kind: Some(RejectKind::Other("busy".into())),
+                kind: Some(RejectKind::Other(BUSY_KIND.into())),
                 request: Some(request),
             }
         } else {
