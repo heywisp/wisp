@@ -185,6 +185,81 @@ fn a_rerun_keeps_the_current_match_without_scrolling_to_it() {
     assert_eq!(reveal, None);
     assert_eq!(search.current().map(|h| h.row), Some(13));
     assert_eq!(search.count(), "2 of 4");
+    let mut twice = rows_of(30);
+    twice[13] = line("row 13 needle needle");
+    let mut search = Search::new("needle", false, Some(forward(10)));
+    search.slice(&twice, WidthMode::Normal, 0, || false);
+    let first = search.current();
+    search.step(true, 10);
+    search.slice(&twice, WidthMode::Normal, 0, || false);
+    let second = search.current();
+    assert_eq!(second.map(|h| h.row), first.map(|h| h.row));
+    assert!(second.map(|h| h.spot.offset) > first.map(|h| h.spot.offset));
+    let mut above = rows_of(5);
+    above.extend(twice);
+    search.landing(0);
+    search.moved(|row| row + 5);
+    search.rerun();
+    let (_, reveal) = search.slice(&above, WidthMode::Normal, 0, || false);
+    assert_eq!(reveal, None);
+    let kept = search.current();
+    assert_eq!(
+        kept.map(|h| (h.row, h.spot.offset)),
+        second.map(|h| (18, h.spot.offset))
+    );
+    assert_eq!(search.count(), "4 of 5");
+}
+
+#[test]
+fn a_search_with_more_to_come_keeps_the_plus_wraps_forward_and_waits_backward() {
+    let rows = rows_of(30);
+    let mode = WidthMode::Normal;
+    let mut forward_from_the_end = Search::new("needle", false, Some(forward(25)));
+    forward_from_the_end.set_more(true);
+    forward_from_the_end.slice(&rows, mode, 0, || false);
+    assert_eq!(forward_from_the_end.current().map(|h| h.row), Some(3));
+    assert_eq!(forward_from_the_end.count(), "1 of 3+");
+    assert!(!forward_from_the_end.pending());
+    let back = Target {
+        back: true,
+        ..forward(2)
+    };
+    let mut waiting = Search::new("needle", true, Some(back));
+    waiting.set_more(true);
+    let (_, shown) = waiting.slice(&rows, mode, 0, || false);
+    assert_eq!((shown, waiting.current()), (None, None));
+    assert_eq!(waiting.count(), "0 of 3+");
+    assert!(!waiting.pending());
+    let mut older = rows_of(10);
+    older.extend(rows_of(30));
+    waiting.landing(2);
+    waiting.moved(|row| row + 10);
+    waiting.rerun();
+    assert!(waiting.pending());
+    let (_, shown) = waiting.slice(&older, mode, 0, || false);
+    assert_eq!(shown.map(|h| h.row), Some(3));
+    assert_eq!(waiting.count(), "1 of 4+");
+    let mut aimed = Search::new("zebra", false, Some(forward(0)));
+    aimed.set_more(true);
+    aimed.slice(&rows, mode, 0, || false);
+    assert_eq!(
+        (aimed.count().as_str(), aimed.pending()),
+        ("0 of 0+", false)
+    );
+    let mut arrived = rows_of(3);
+    arrived[1] = line("row 1 zebra");
+    arrived.extend(rows.clone());
+    aimed.rerun();
+    let (_, shown) = aimed.slice(&arrived, mode, 0, || false);
+    assert_eq!(shown.map(|h| h.row), Some(1));
+    assert_eq!(aimed.count(), "1 of 1+");
+    let mut ended = Search::new("zebra", false, Some(forward(0)));
+    ended.set_more(true);
+    ended.slice(&rows, mode, 0, || false);
+    assert!(ended.set_more(false));
+    assert!(ended.pending());
+    ended.slice(&rows, mode, 0, || false);
+    assert_eq!(ended.count(), NO_MATCHES);
 }
 
 #[test]

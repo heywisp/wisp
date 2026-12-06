@@ -935,6 +935,15 @@ fn picker_shown(lines: &[String]) -> bool {
     lines.iter().any(|l| l.contains(copy::EVERY_CELL))
 }
 
+fn page_range(hint: &str) -> (usize, usize, usize) {
+    let numbers = hint.split_whitespace().find_map(|word| {
+        let (shown, total) = word.split_once('/')?;
+        let (first, last) = shown.split_once('-')?;
+        Some((first.parse().ok()?, last.parse().ok()?, total.parse().ok()?))
+    });
+    numbers.unwrap_or_else(|| panic!("no position in {hint:?}"))
+}
+
 async fn session<F, D>(
     screen: Screen,
     turns: Vec<Vec<AgentEvent>>,

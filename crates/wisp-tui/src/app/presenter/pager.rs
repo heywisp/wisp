@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -13,14 +14,14 @@ use wisp_render::transcript::CellKind;
 use super::{AppError, Presenter};
 use crate::app::help::{Terminal, sections};
 use crate::app::pager::{
-    Content, PageRows, Pager, PagerAction, Prompted, Scroll, Seek, Stamp, help_action,
-    pager_action, reader_action, render_page, section_action,
+    Content, PageRows, Pager, PagerAction, Prompted, RowCounts, Scroll, Seek, Stamp, cell_rows,
+    help_action, pager_action, reader_action, render_page, section_action,
 };
 use crate::app::processes::Key as ProcessKey;
 use crate::app::question::SETTLE;
 use crate::app::sidebar::{AGENTS_SECTION, NOTHING_YET};
 use crate::app::tool_files::RELOAD_EVERY;
-use crate::app::view::SliceClock;
+use crate::app::view::{SliceClock, Source};
 use crate::term::clipboard::Purpose;
 use crate::term::{Console, Key, KeyCode, Mouse, MouseKind, RESIZE_DEBOUNCE, contain};
 
@@ -238,18 +239,24 @@ impl Presenter {
         }
     }
 
-    pub(super) fn pager_wheel(&mut self, mouse: Mouse, rows: usize) {
-        let rows = isize::try_from(rows).unwrap_or(isize::MAX);
+    pub(super) fn pager_scroll(&mut self, scroll: Scroll) {
         let Some(pager) = &mut self.pager else {
             return;
         };
+        pager.scroll(scroll);
+        if scroll.up() && pager.is_transcript() && pager.top() == 0 {
+            self.ask_earlier();
+        }
+    }
+
+    pub(super) fn pager_wheel(&mut self, mouse: Mouse, rows: usize) {
+        let rows = isize::try_from(rows).unwrap_or(isize::MAX);
+        if self.pager.is_none() {
+            return;
+        }
         match mouse.kind {
-            MouseKind::WheelUp => {
-                pager.scroll(Scroll::Lines(-rows));
-            }
-            MouseKind::WheelDown => {
-                pager.scroll(Scroll::Lines(rows));
-            }
+            MouseKind::WheelUp => self.pager_scroll(Scroll::Lines(-rows)),
+            MouseKind::WheelDown => self.pager_scroll(Scroll::Lines(rows)),
             MouseKind::Press
             | MouseKind::Drag
             | MouseKind::Release
@@ -282,6 +289,7 @@ impl Presenter {
             && pager.prompting()
             && pager.prompt_key(key) == Prompted::Kept
         {
+            self.pager_asks();
             self.frames.mark();
             return Ok(());
         }
@@ -306,11 +314,7 @@ impl Presenter {
             PagerAction::HandOff => self.hand_off(console)?,
             PagerAction::Stop if self.quitting => self.exit = Some(self.forced_exit()),
             PagerAction::Stop => self.stop(),
-            PagerAction::Scroll(scroll) => {
-                if let Some(pager) = &mut self.pager {
-                    pager.scroll(scroll);
-                }
-            }
+            PagerAction::Scroll(scroll) => self.pager_scroll(scroll),
             PagerAction::Repaint => {
                 if let Some(pager) = &mut self.pager {
                     pager.refresh();
@@ -331,6 +335,7 @@ impl Presenter {
             }
             PagerAction::Nothing => {}
         }
+        self.pager_asks();
         self.frames.mark();
         Ok(())
     }
@@ -361,17 +366,18 @@ impl Presenter {
 
     pub(super) fn search_slice(&mut self) {
         let glyphs = self.glyphs;
+        let more = self.earlier.loading();
         let Some(pager) = &mut self.pager else {
             return;
         };
+        pager.set_more(more && pager.is_transcript());
         if !pager.search_pending() {
             return;
         }
-        let page = matches!(pager.content(), Content::Transcript).then_some((
-            &mut self.transcript,
-            &self.pager_rows,
-            self.pager_welcome.as_slice(),
-        ));
+        let tail = (&mut self.transcript, &mut self.pager_rows);
+        let page = pager
+            .is_transcript()
+            .then(|| (self.earlier.sections(tail), self.pager_head.as_slice()));
         let mut clock = SliceClock::new(Instant::now().into_std());
         if pager.search_slice(glyphs, page, || {
             clock.out_of_time(Instant::now().into_std())
@@ -380,45 +386,81 @@ impl Presenter {
         }
     }
 
+    pub(super) fn page_counts(&mut self) -> impl Iterator<Item = &mut RowCounts> {
+        let tail = (&mut self.transcript, &mut self.pager_rows);
+        self.earlier.pages(tail).map(|(_, counts)| counts)
+    }
+
+    fn hidden_cells(&self) -> Vec<BTreeSet<usize>> {
+        let earlier = &self.earlier;
+        let mut sets = vec![BTreeSet::new(); earlier.parts.len() + 1];
+        for source in self.view.hidden() {
+            let at = match source {
+                Source::Earlier { part, cell } => earlier.section(Some(*part)).map(|at| (at, cell)),
+                Source::Cell(cell) => earlier.section(None).map(|at| (at, cell)),
+                Source::Banner | Source::Note(..) => None,
+            };
+            if let Some((at, cell)) = at
+                && let Some(set) = sets.get_mut(at)
+            {
+                set.insert(*cell);
+            }
+        }
+        sets
+    }
+
     fn fit_transcript(&mut self, size: Size) {
         let cx = self.cx();
         let glyphs = self.glyphs;
+        let mut hidden = self.hidden_cells();
+        let marker = self.earlier.marker_cell();
+        let shown = marker.filter(|cell| hidden.last().is_none_or(|tail| !tail.contains(cell)));
+        if let (Some(cell), Some(tail)) = (marker, hidden.last_mut()) {
+            tail.insert(cell);
+        }
         let Some(pager) = self.pager.as_mut() else {
             return;
         };
-        let (transcript, counts) = (&mut self.transcript, &mut self.pager_rows);
-        let (facts, welcome) = (&self.facts, &mut self.pager_welcome);
+        let was = pager.landing().then(|| pager.marks().to_vec());
+        let (earlier, tail) = (
+            &mut self.earlier,
+            (&mut self.transcript, &mut self.pager_rows),
+        );
+        let (facts, head) = (&self.facts, &mut self.pager_head);
         pager.fit_counted(size, |width| {
             let layout = Layout::new(usize::from(width), glyphs);
-            *welcome = welcome_in_detail(facts, cx, layout);
-            let head = welcome.len();
-            let marks = counts.count(transcript, layout);
-            (
-                head + counts.total(),
-                marks.into_iter().map(|m| m + head).collect(),
-            )
+            *head = welcome_in_detail(facts, cx, layout);
+            if let Some(cell) = shown {
+                let plain = Renderer::new(layout);
+                head.extend(contain(|| cell_rows(tail.0, cell, &plain, false)).unwrap_or_default());
+            }
+            let (mut total, mut marks) = (head.len(), vec![]);
+            let pages = earlier.pages(tail).zip(hidden).enumerate();
+            for (at, ((transcript, counts), hidden)) in pages {
+                counts.place(hidden, at > 0 || shown.is_some());
+                let starts = counts.count(transcript, layout);
+                marks.extend(starts.into_iter().map(|mark| mark + total));
+                total += counts.total();
+            }
+            (total, marks)
         });
+        if let (Some(was), Some(pager)) = (was, self.pager.as_ref()) {
+            self.select.moved(|row| pager.moved_from(&was, row));
+        }
     }
 
     fn page_at(&mut self, width: u16) -> PageRows<'_> {
         let layout = Layout::new(usize::from(width), self.glyphs);
-        let welcome = &self.pager_welcome;
-        PageRows::new(
-            &mut self.transcript,
-            &self.pager_rows,
-            welcome,
-            layout,
-            None,
-        )
+        let tail = (&mut self.transcript, &mut self.pager_rows);
+        PageRows::over(self.earlier.sections(tail), &self.pager_head, layout, None)
     }
 
     fn page_width(&self) -> Option<u16> {
         let pager = self.pager.as_ref()?;
-        let transcript = matches!(pager.content(), Content::Transcript);
-        pager.rendered_width().filter(|_| transcript)
+        pager.rendered_width().filter(|_| pager.is_transcript())
     }
 
-    fn fill_window(&mut self) -> Vec<usize> {
+    fn fill_window(&mut self) -> Vec<(usize, usize)> {
         let wanted = self.pager.as_ref().and_then(Pager::needs_rows);
         let (Some(width), Some(wanted)) = (self.page_width(), wanted) else {
             return vec![];
@@ -435,7 +477,11 @@ impl Presenter {
         if grown.is_empty() {
             return;
         }
-        self.pager_rows.forget(&grown);
+        for (section, cell) in grown {
+            if let Some(counts) = self.page_counts().nth(section) {
+                counts.forget(&[cell]);
+            }
+        }
         let Some(pager) = self.pager.as_mut() else {
             return;
         };
@@ -492,6 +538,7 @@ impl Presenter {
         };
         let stamp = Stamp {
             running: stamp.running && self.chat.is_none(),
+            hidden: self.view.hidden().count(),
             ..stamp
         };
         let pager = self.pager.as_mut()?;
@@ -573,11 +620,18 @@ impl Presenter {
                 }
             };
             let pager = self.pager.as_mut()?;
+            let transcript = pager.is_transcript();
+            let at = |part: Option<usize>, cell: usize| {
+                let mark = if transcript {
+                    self.earlier.mark_of(part, cell)
+                } else {
+                    cell
+                };
+                starts.get(mark).copied().unwrap_or(usize::MAX)
+            };
             match pager.wants() {
-                Some(Seek::Cell(cell)) => {
-                    let row = starts.get(cell).copied().unwrap_or(usize::MAX);
-                    pager.seek_row(row);
-                }
+                Some(Seek::Cell(cell)) => pager.seek_row(at(None, cell)),
+                Some(Seek::Part { part, cell }) => pager.seek_row(at(Some(part), cell)),
                 Some(Seek::Top) => pager.seek_row(0),
                 Some(Seek::Bottom) => pager.seek_bottom(),
                 None => {}

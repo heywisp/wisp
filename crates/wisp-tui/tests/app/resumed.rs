@@ -179,13 +179,7 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                             let lines = a.settle().await;
                             let hint = loading_text(glyphs);
                             assert!(super::status_line(&lines).contains(&hint), "{lines:#?}");
-                            a.emit(AgentEvent::Rejected {
-                                reason: "working".into(),
-                                id: None,
-                                kind: Some(RejectKind::Other("busy".into())),
-                                request: Some(page),
-                            })
-                            .await;
+                            a.emit(busy(page)).await;
                         } else {
                             let ClientCommand::Rewind { request, .. } = a.next().await else {
                                 panic!("the earlier point was hidden")
@@ -2590,6 +2584,276 @@ async fn a_resume_onto_another_account_continues_there_with_the_reason_and_each_
             "{lines:#?}"
         );
         a.nothing_sent().await;
+    })
+    .await;
+}
+
+fn crossing_letter() -> AgentEvent {
+    super::agents::mail(
+        "m1",
+        "/worker",
+        MailKind::Message,
+        false,
+        "A crossing letter",
+    )
+}
+
+fn with_letter(turns: Vec<AgentEvent>) -> Vec<AgentEvent> {
+    let mut events = vec![crossing_letter()];
+    events.extend(turns);
+    events
+}
+
+fn first_text(lines: &[String]) -> &str {
+    let mut texts = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty());
+    texts.next().unwrap_or_default()
+}
+
+async fn open_pager(a: &mut Agent) -> Vec<String> {
+    a.ctrl('o');
+    if super::picker_shown(&a.settle().await) {
+        a.ctrl('o');
+    }
+    a.settle().await
+}
+
+async fn whole_page(a: &mut Agent) -> Vec<String> {
+    a.key(KeyCode::Home);
+    let mut page: Vec<String> = Vec::new();
+    loop {
+        let screen = a.settle().await;
+        let (first, last, total) = super::page_range(screen.last().map_or("", String::as_str));
+        let body = screen.len() - 1;
+        page.extend(screen.into_iter().take(body).skip(page.len() + 1 - first));
+        if last >= total {
+            return page;
+        }
+        a.key(KeyCode::PageDown);
+    }
+}
+
+fn in_order(lines: &[String], needles: &[&str]) {
+    let at: Vec<usize> = needles
+        .iter()
+        .map(|needle| position(lines, needle))
+        .collect();
+    assert!(
+        at.windows(2).all(|pair| pair[0] < pair[1]),
+        "{needles:?}: {at:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_pager_shows_the_loaded_parts_in_order_and_loads_at_its_top() {
+    agent_session(
+        Screen::new(20, 80),
+        options(Start::Stalled),
+        facts(),
+        Some(tail_view(4, with_letter(labelled_turns("Recent", 7..=8)))),
+        super::without_terminal(64),
+        |mut a| async move {
+            a.key(KeyCode::Home);
+            let first = history_asked(&mut a, 4).await;
+            a.emit(page_of(
+                first,
+                Some(2),
+                with_letter(labelled_turns("Mid", 5..=6)),
+            ))
+            .await;
+            a.input(wheel(MouseKind::WheelUp))
+                .input(wheel(MouseKind::WheelUp));
+            let chat = a.settle().await;
+            let opened = open_pager(&mut a).await;
+            assert_eq!(first_text(&opened), first_text(&chat));
+            assert!(first_text(&opened).contains("Mid reply 5"), "{opened:#?}");
+            for _ in 0..8 {
+                a.input(wheel(MouseKind::WheelUp));
+            }
+            let asking = a.settle().await;
+            assert!(row_with(&asking, copy::EARLIER_LOADING).is_some());
+            let refused = history_asked(&mut a, 2).await;
+            a.emit(busy(refused)).await;
+            let refusal = a.settle().await;
+            assert!(row_with(&refusal, copy::EARLIER_BUSY).is_some());
+            a.key(KeyCode::Home);
+            let second = history_asked(&mut a, 2).await;
+            a.key(KeyCode::Esc).key(KeyCode::Home);
+            let waiting = open_pager(&mut a).await;
+            let loading = copy::EARLIER_LOADING;
+            let head = ["~/project", loading, "note from /worker", "Mid question 5"];
+            in_order(&waiting, &head);
+            a.nothing_sent().await;
+            a.emit(page_of(second, None, labelled_turns("Old", 3..=4)))
+                .await;
+            let landed = a.settle().await;
+            let letter = position(&waiting, "note from /worker");
+            let shown = waiting.len() - 1;
+            assert_eq!(landed[letter..shown], waiting[letter..shown], "{landed:#?}");
+            in_order(
+                &landed,
+                &["Old question 4", "Old reply 4", "note from /worker"],
+            );
+            assert!(row_with(&landed, "~/project").is_none(), "{landed:#?}");
+            a.nothing_sent().await;
+            let page = whole_page(&mut a).await;
+            let order = [
+                "~/project",
+                "Old question 3",
+                "Old reply 3",
+                "Old question 4",
+            ];
+            in_order(&page, &order);
+            in_order(
+                &page,
+                &["Old reply 4", "note from /worker", "Mid question 5"],
+            );
+            in_order(
+                &page,
+                &["Mid reply 6", "Recent question 7", "Recent reply 8"],
+            );
+            assert!(
+                row_with(&page, copy::EARLIER_HISTORY).is_none(),
+                "{page:#?}"
+            );
+            assert!(row_with(&page, loading).is_none(), "{page:#?}");
+            let letters = page.iter().filter(|r| r.contains("A crossing letter"));
+            assert_eq!(letters.count(), 1, "{page:#?}");
+            for seam in ["note from /worker", "Recent question 7"] {
+                assert!(page[position(&page, seam) - 1].trim().is_empty(), "{seam}");
+            }
+            a.emit(super::rewind::rewound(RequestId(0), 5, Vec::new()))
+                .await;
+            let cut = whole_page(&mut a).await;
+            in_order(
+                &cut,
+                &["Old question 4", "note from /worker", "rewound to before"],
+            );
+            for gone in ["Mid question", "Mid reply", "Recent"] {
+                assert!(row_with(&cut, gone).is_none(), "{gone}: {cut:#?}");
+            }
+        },
+    )
+    .await
+    .exit
+    .unwrap();
+}
+
+async fn deep_chat<D, F>(word: &str, in_tail: bool, drive: D)
+where
+    D: FnOnce(Agent, String) -> F,
+    F: std::future::Future<Output = ()>,
+{
+    let mut recent = labelled_turns("Recent", 9..=9);
+    let ending = if in_tail { word } else { "end" };
+    recent.extend(finished_turn(
+        10,
+        &format!("Recent question {ending}"),
+        "Recent reply 10",
+    ));
+    let oldest = format!("Oldest question {word}");
+    agent_session(
+        Screen::new(20, 80),
+        options(Start::Stalled),
+        facts(),
+        Some(tail_view(8, recent)),
+        super::without_terminal(64),
+        |a| drive(a, oldest),
+    )
+    .await
+    .exit
+    .unwrap();
+}
+
+fn count_of(lines: &[String]) -> &str {
+    lines
+        .last()
+        .map_or("", |hint| hint.trim_start_matches(['/', '?']))
+}
+
+fn busy(request: RequestId) -> AgentEvent {
+    AgentEvent::Rejected {
+        reason: "working".into(),
+        id: None,
+        kind: Some(RejectKind::Other("busy".into())),
+        request: Some(request),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pager_search_loads_to_the_start_and_keeps_the_way_back() {
+    deep_chat("zebra", false, |mut a, oldest| async move {
+        let before = open_pager(&mut a).await;
+        a.key(KeyCode::Char('/')).key(KeyCode::Char('z'));
+        let r1 = history_asked(&mut a, 8).await;
+        a.typed("ebra");
+        let waiting = a.settle().await;
+        assert!(count_of(&waiting).contains("0 of 0+"), "{waiting:#?}");
+        let (cut, body) = (position(&before, "Recent question 9"), waiting.len() - 1);
+        assert_eq!(waiting[cut..body], before[cut..body]);
+        a.emit(page_of(r1, Some(6), labelled_turns("Mid", 7..=8)))
+            .await;
+        let r2 = history_asked(&mut a, 6).await;
+        let then = a.settle().await;
+        assert_eq!(then[cut..body], before[cut..body]);
+        assert!(count_of(&then).contains("0 of 0+"), "{then:#?}");
+        a.emit(page_of(r2, Some(4), labelled_turns("Far", 5..=6)))
+            .await;
+        let r3 = history_asked(&mut a, 4).await;
+        a.settle().await;
+        let first = finished_turn(1, &oldest, "Oldest reply 1");
+        a.emit(page_of(r3, None, first)).await;
+        a.nothing_sent().await;
+        let found = a.settle().await;
+        position(&found, &oldest);
+        assert!(count_of(&found).contains("1 of 1"), "{found:#?}");
+        assert!(!count_of(&found).contains('+'), "{found:#?}");
+        let marked = a.screen.inverse_rows();
+        assert!(
+            marked.iter().any(|(_, text)| text.contains("zebra")),
+            "{marked:?}"
+        );
+    })
+    .await;
+    deep_chat("needle", true, |mut a, oldest| async move {
+        let before = open_pager(&mut a).await;
+        let (cut, body) = (position(&before, "Recent question 9"), before.len() - 1);
+        a.key(KeyCode::Char('/')).typed("needle");
+        let r1 = history_asked(&mut a, 8).await;
+        let found = a.settle().await;
+        assert!(count_of(&found).contains("1 of 1+"), "{found:#?}");
+        a.key(KeyCode::Esc);
+        assert_eq!(a.settle().await[cut..body], before[cut..body]);
+        a.emit(page_of(r1, Some(6), labelled_turns("Mid", 7..=8)))
+            .await;
+        a.nothing_sent().await;
+        a.key(KeyCode::Char('/')).typed("needle");
+        let r2 = history_asked(&mut a, 6).await;
+        a.emit(busy(r2)).await;
+        a.nothing_sent().await;
+        let refused = a.settle().await;
+        assert!(count_of(&refused).contains("1 of 1"), "{refused:#?}");
+        assert!(!count_of(&refused).contains('+'), "{refused:#?}");
+        a.key(KeyCode::Backspace);
+        let r3 = history_asked(&mut a, 6).await;
+        assert!(count_of(&a.settle().await).contains("1 of 1+"));
+        a.emit(page_of(r3, Some(4), labelled_turns("Far", 5..=6)))
+            .await;
+        let r4 = history_asked(&mut a, 4).await;
+        assert!(count_of(&a.settle().await).contains("1 of 1+"));
+        let first = finished_turn(1, &oldest, "Oldest reply 1");
+        a.emit(page_of(r4, None, first)).await;
+        a.nothing_sent().await;
+        let all = a.settle().await;
+        assert!(count_of(&all).contains("2 of 2"), "{all:#?}");
+        assert!(row_with(&all, &oldest).is_none(), "{all:#?}");
+        a.key(KeyCode::Enter).key(KeyCode::Char('N'));
+        let older = a.settle().await;
+        position(&older, &oldest);
+        let marked = a.screen.inverse_rows();
+        assert!(
+            marked.iter().any(|(_, text)| text.contains("needl")),
+            "{marked:?}"
+        );
     })
     .await;
 }

@@ -17,7 +17,7 @@ use crate::app::pager::{Scroll, render};
 use crate::app::selection::{
     self, Click, EDGE_STEP, MULTI_CLICK, Point, REFOCUS, Selection, within_drift, word_at,
 };
-use crate::app::view::{Origin, Paint, Shift, Source};
+use crate::app::view::{Origin, Paint, Source};
 use crate::term::clipboard::{Clipboard, Done, Outcome, Purpose, Sender, code_label, toast};
 use crate::term::scrollback;
 use crate::term::{Console, Key, KeyCode, Mouse, MouseKind, Written};
@@ -204,13 +204,13 @@ impl Selecting {
         self.pending = None;
     }
 
-    pub(super) fn moved(&mut self, shift: &Shift) {
+    pub(super) fn moved(&mut self, map: impl Fn(usize) -> usize) {
         if let Some(selection) = &mut self.selection {
-            selection.anchor.item = shift.item(selection.anchor.item);
-            selection.head.item = shift.item(selection.head.item);
+            selection.anchor.item = map(selection.anchor.item);
+            selection.head.item = map(selection.head.item);
         }
         for (item, _) in self.origins.iter_mut().flatten() {
-            *item = shift.item(*item);
+            *item = map(*item);
         }
     }
 
@@ -736,8 +736,8 @@ impl Presenter {
         let Some(edge) = self.select.edge.filter(|e| e.next <= at) else {
             return;
         };
-        if let Some(pager) = &mut self.pager {
-            pager.scroll(Scroll::Lines(if edge.up { -1 } else { 1 }));
+        if self.pager.is_some() {
+            self.pager_scroll(Scroll::Lines(if edge.up { -1 } else { 1 }));
         } else {
             let scroll = if edge.up {
                 ViewScroll::HalfUp

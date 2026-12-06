@@ -722,7 +722,7 @@ pub(super) struct Presenter {
     exit: Option<Exit>,
     pager: Option<Pager>,
     pager_rows: RowCounts,
-    pager_welcome: Vec<StyledLine>,
+    pager_head: Vec<StyledLine>,
     files: Loader,
     size: Size,
     resize_at: Option<Instant>,
@@ -1206,7 +1206,7 @@ impl Presenter {
             exit: None,
             pager: None,
             pager_rows: RowCounts::default(),
-            pager_welcome: vec![],
+            pager_head: vec![],
             files,
             size,
             resize_at: None,
@@ -2590,6 +2590,7 @@ impl Presenter {
                 if let Some(pager) = self.pager.as_mut().filter(|pager| pager.prompting()) {
                     pager.prompt_paste(text);
                 }
+                self.pager_asks();
             }
             PasteTarget::Settings => self.settings_paste(text),
             PasteTarget::Chat if self.step_in_shown() => self.hint(&copy::main_needs_you(), at),
@@ -3944,8 +3945,15 @@ impl Presenter {
         let mut index = top;
         while index < self.view.len() {
             match self.view.source(index) {
+                Some(Source::Cell(_)) if self.marker_item() == Some(index) => return Seek::Top,
                 Some(Source::Cell(cell)) => return Seek::Cell(*cell),
-                Some(Source::Banner) => return Seek::Cell(0),
+                Some(Source::Earlier { part, cell }) => {
+                    return Seek::Part {
+                        part: *part,
+                        cell: *cell,
+                    };
+                }
+                Some(Source::Banner) => return Seek::Top,
                 _ => index += 1,
             }
         }

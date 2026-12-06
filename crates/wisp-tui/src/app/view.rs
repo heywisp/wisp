@@ -836,6 +836,10 @@ impl View {
         }
     }
 
+    pub fn hidden(&self) -> impl Iterator<Item = &Source> {
+        self.items.iter().filter(|i| i.hidden).map(|i| &i.source)
+    }
+
     pub fn hide_earlier(&mut self, part: usize, from: usize) {
         for item in 0..self.items.len() {
             if let Source::Earlier { part: p, cell } = self.items[item].source

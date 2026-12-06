@@ -301,6 +301,7 @@ impl Scan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Row(usize),
+    Line { row: usize, offset: usize },
     Spot(Spot),
 }
 
@@ -320,6 +321,7 @@ pub struct Search {
     current: Option<usize>,
     target: Option<Target>,
     cells: Vec<Cell>,
+    more: bool,
 }
 
 impl Search {
@@ -331,6 +333,7 @@ impl Search {
             current: None,
             target,
             cells: vec![],
+            more: false,
         }
     }
 
@@ -347,7 +350,16 @@ impl Search {
     }
 
     pub fn pending(&self) -> bool {
-        self.scanning() || self.target.is_some()
+        self.scanning()
+            || self
+                .target
+                .is_some_and(|target| self.choice(&target).is_some())
+    }
+
+    pub fn set_more(&mut self, more: bool) -> bool {
+        let changed = self.more != more;
+        self.more = more;
+        changed
     }
 
     pub fn current(&self) -> Option<Hit> {
@@ -356,11 +368,12 @@ impl Search {
 
     pub fn count(&self) -> String {
         let total = self.scan.hits.len();
-        let more = if self.scan.done() { "" } else { "+" };
-        if total == 0 && self.scan.done() {
+        let open = !self.scan.done() || self.more;
+        if total == 0 && !open {
             return NO_MATCHES.to_owned();
         }
         let at = self.current.map_or(0, |i| i + 1);
+        let more = if open { "+" } else { "" };
         format!("{at} of {total}{more}")
     }
 
@@ -387,17 +400,53 @@ impl Search {
         self.aim(target);
     }
 
-    pub fn rerun(&mut self) {
-        let kept = self.current().map(|hit| Target {
+    fn kept(&self) -> Option<Target> {
+        self.current().map(|hit| Target {
             from: Origin::Spot(hit.spot),
             back: false,
             strict: false,
             reveal: false,
-        });
+        })
+    }
+
+    pub fn rerun(&mut self) {
+        let kept = self.kept();
         self.scan = Scan::new(&self.query);
         self.current = None;
         self.cells.clear();
         self.target = self.target.or(kept);
+    }
+
+    pub fn landing(&mut self, top: usize) {
+        let kept = self.kept();
+        let lines = &self.scan.lines;
+        self.target = self.target.or(kept).map(|target| Target {
+            from: match target.from {
+                Origin::Spot(spot) => {
+                    lines
+                        .get(spot.line)
+                        .map_or(Origin::Row(top), |&row| Origin::Line {
+                            row,
+                            offset: spot.offset,
+                        })
+                }
+                from => from,
+            },
+            ..target
+        });
+    }
+
+    pub fn moved(&mut self, map: impl Fn(usize) -> usize) {
+        if let Some(target) = &mut self.target {
+            target.from = match target.from {
+                Origin::Row(row) => Origin::Row(map(row)),
+                Origin::Line { row, offset } => Origin::Line {
+                    row: map(row),
+                    offset,
+                },
+                spot @ Origin::Spot(_) => spot,
+            };
+        }
     }
 
     pub fn slice(
@@ -420,15 +469,19 @@ impl Search {
         (found || moved, reveal)
     }
 
-    fn resolve(&mut self) -> Option<Hit> {
-        let target = self.target?;
+    fn choice(&self, target: &Target) -> Option<Option<usize>> {
         let hits = &self.scan.hits;
+        let lines = &self.scan.lines;
         let done = self.scan.done();
         let order = |hit: &Hit| match target.from {
             Origin::Row(row) => hit.row.cmp(&row),
+            Origin::Line { row, offset } => {
+                let first = lines.get(hit.spot.line).copied().unwrap_or_default();
+                (first, hit.spot.offset).cmp(&(row, offset))
+            }
             Origin::Spot(spot) => hit.spot.cmp(&spot),
         };
-        let picked = if target.back {
+        if target.back {
             let before = |hit: &Hit| match order(hit) {
                 Ordering::Less => true,
                 Ordering::Equal => !target.strict,
@@ -439,9 +492,9 @@ impl Search {
                 return None;
             }
             match end.unwrap_or(hits.len()).checked_sub(1) {
-                Some(at) => Some(at),
-                None if !done => return None,
-                None => hits.len().checked_sub(1),
+                Some(at) => Some(Some(at)),
+                None if !done || self.more => None,
+                None => Some(hits.len().checked_sub(1)),
             }
         } else {
             let after = |hit: &Hit| match order(hit) {
@@ -450,16 +503,21 @@ impl Search {
                 Ordering::Less => false,
             };
             match hits.iter().position(after) {
-                Some(at) => Some(at),
-                None if !done => return None,
-                None => (!hits.is_empty()).then_some(0),
+                Some(at) => Some(Some(at)),
+                None if !done || (self.more && hits.is_empty()) => None,
+                None => Some((!hits.is_empty()).then_some(0)),
             }
-        };
+        }
+    }
+
+    fn resolve(&mut self) -> Option<Hit> {
+        let target = self.target?;
+        let picked = self.choice(&target)?;
         self.target = None;
         match picked {
             Some(at) => {
                 self.current = Some(at);
-                let hit = hits.get(at).copied()?;
+                let hit = self.scan.hits.get(at).copied()?;
                 target.reveal.then_some(hit)
             }
             None => {

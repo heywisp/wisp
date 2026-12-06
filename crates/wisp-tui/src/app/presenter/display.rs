@@ -5,6 +5,7 @@ use wisp_render::transcript::{Detail, View as TranscriptView};
 
 use super::earlier::passive_view;
 use super::{AppError, Presenter};
+use crate::app::pager::RowCounts;
 use crate::term::{Caps, Console, Modes};
 
 impl Presenter {
@@ -107,7 +108,7 @@ impl Presenter {
         if rewrap {
             self.view.rewrap();
             self.agent_models.set_view(view);
-            self.pager_rows.clear();
+            self.page_counts().for_each(RowCounts::clear);
             repaint = true;
         }
         if repaint {
