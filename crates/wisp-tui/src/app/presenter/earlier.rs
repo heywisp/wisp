@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::Instant;
 use wisp_contain::contain;
+use wisp_protocol::agents::BUSY_KIND;
 use wisp_protocol::{
     AgentEvent, AgentPath, ClientCommand, InputId, REWIND_EARLIER, RejectKind, RequestId,
     RewindPoint, SessionView,
@@ -291,7 +292,7 @@ fn fold_task(fold: impl FnOnce() -> Folded + Send + 'static) -> JoinHandle<Optio
 
 fn refusal_line(kind: Option<&RejectKind>, reason: &str) -> &'static str {
     match kind {
-        Some(RejectKind::Other(kind)) if kind == "busy" => copy::EARLIER_BUSY,
+        Some(RejectKind::Other(kind)) if kind == BUSY_KIND => copy::EARLIER_BUSY,
         None if reason == EARLIER_UNREAD_REASON => copy::EARLIER_UNREAD,
         _ => copy::EARLIER_FAILED,
     }
