@@ -58,7 +58,13 @@ const fn limits(bar: usize, reset: usize) -> usize {
 }
 
 impl Grid {
-    fn of(rows: &[AccountRow<'_>], room: usize, mode: WidthMode, lead: usize) -> Self {
+    fn of(
+        rows: &[AccountRow<'_>],
+        room: usize,
+        mode: WidthMode,
+        lead: usize,
+        name_width: impl Fn(&str) -> usize,
+    ) -> Self {
         let reset = rows
             .iter()
             .filter_map(|row| {
@@ -89,7 +95,7 @@ impl Grid {
             .unwrap_or(0);
         let name = |rest: usize| {
             rows.iter()
-                .map(|row| lead + width(row.name, mode))
+                .map(|row| lead + name_width(row.name))
                 .filter(|name| name + rest <= room)
                 .max()
                 .unwrap_or(0)
@@ -425,7 +431,12 @@ fn heading(
     lines
 }
 
-fn row_lines(row: &AccountRow<'_>, grid: &Grid, layout: Layout) -> Vec<Vec<StyledSpan>> {
+fn row_lines(
+    row: &AccountRow<'_>,
+    name: &str,
+    grid: &Grid,
+    layout: Layout,
+) -> Vec<Vec<StyledSpan>> {
     let glyphs = Glyphs::of(layout.glyphs);
     let mode = layout.width_mode;
     let muted = |text: &str, room: usize| {
@@ -437,8 +448,8 @@ fn row_lines(row: &AccountRow<'_>, grid: &Grid, layout: Layout) -> Vec<Vec<Style
         .then(|| mark(row.mark, &glyphs))
         .into_iter()
         .collect();
-    first.push(StyledSpan::new(row.name, Token::Text));
-    if grid.lead + width(row.name, mode) > grid.name {
+    first.push(StyledSpan::new(name, Token::Text));
+    if grid.lead + width(name, mode) > grid.name {
         lines.push(std::mem::replace(&mut first, gap().into_iter().collect()));
     }
     let x = grid.cells_x();
@@ -569,9 +580,27 @@ pub fn accounts_panel(
     set: GlyphSet,
     marked: bool,
 ) -> Vec<StyledLine> {
+    accounts_panel_with_names(rows, columns, set, marked, str::to_owned)
+}
+
+pub fn accounts_panel_with_names(
+    rows: &[AccountRow<'_>],
+    columns: usize,
+    set: GlyphSet,
+    marked: bool,
+    shown: impl Fn(&str) -> String,
+) -> Vec<StyledLine> {
     let mode = WidthMode::from(set);
     let room = inner_room(Layout::new(columns, set));
-    let grid = Grid::of(rows, room, mode, if marked { MARK_WIDTH } else { 0 });
+    let names: BTreeMap<_, _> = rows.iter().map(|row| (row.name, shown(row.name))).collect();
+    let name = |raw: &str| names.get(raw).map_or("", String::as_str);
+    let grid = Grid::of(
+        rows,
+        room,
+        mode,
+        if marked { MARK_WIDTH } else { 0 },
+        |raw| width(name(raw), mode),
+    );
     let layout = Layout::new(columns + grid.body - room, set);
     let mut out = vec![top(
         vec![StyledSpan::new("Accounts", Token::Text)],
@@ -597,7 +626,7 @@ pub fn accounts_panel(
                 );
                 for line in standard
                     .iter()
-                    .flat_map(|row| row_lines(row, &grid, layout))
+                    .flat_map(|row| row_lines(row, name(row.name), &grid, layout))
                 {
                     out.push(framed(line, false, layout));
                 }
@@ -623,7 +652,7 @@ pub fn accounts_panel(
                 ));
                 for line in model_only
                     .iter()
-                    .flat_map(|row| row_lines(row, &grid, layout))
+                    .flat_map(|row| row_lines(row, name(row.name), &grid, layout))
                 {
                     out.push(framed(line, false, layout));
                 }
@@ -637,7 +666,7 @@ pub fn accounts_panel(
         );
         for line in standard
             .iter()
-            .flat_map(|row| row_lines(row, &grid, layout))
+            .flat_map(|row| row_lines(row, name(row.name), &grid, layout))
         {
             out.push(framed(line, false, layout));
         }

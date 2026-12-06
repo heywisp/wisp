@@ -20,6 +20,7 @@ use record::{Claim, Failure, Record};
 pub(crate) mod record;
 
 const ASK_LIMIT: Duration = Duration::from_secs(90);
+const EXPLICIT_REPEAT: i64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -658,6 +659,7 @@ impl PlanUsageCache {
         if !held && entry.listeners.is_empty() {
             return;
         }
+        let shared_repeat = explicit && recent_shared_attempt(stored.as_ref(), now);
         if let Some(stored) = stored {
             adopt(entry, stored);
         }
@@ -674,8 +676,10 @@ impl PlanUsageCache {
             .max((explicit && entry.checked != 0).then_some(entry.checked));
         let blocked = entry.task.is_some()
             || entry.suspended
-            || last_attempt
-                .is_some_and(|last| now.saturating_sub(last) < if explicit { 10 } else { 60 })
+            || shared_repeat
+            || last_attempt.is_some_and(|last| {
+                now.saturating_sub(last) < if explicit { EXPLICIT_REPEAT } else { 60 }
+            })
             || if explicit {
                 service_wait.is_some_and(|at| at > now)
             } else {
@@ -705,6 +709,7 @@ impl PlanUsageCache {
         let task = tokio::spawn(async move {
             let _admission = admission;
             let mut held = None;
+            let mut attempt_started = None;
             if let Some(folder) = shared.as_deref() {
                 match record::claim(folder, &task_alias) {
                     Claim::Busy => {
@@ -712,11 +717,17 @@ impl PlanUsageCache {
                         return cache.settle(&task_alias, generation, flight, None, now);
                     }
                     Claim::Held(file) => {
-                        let newer = record::read::<Record>(folder, &task_alias)
-                            .filter(|stored| stored.checked > known);
-                        if newer.is_some() {
+                        if let Ok(mut stored) = record::try_read::<Record>(folder, &task_alias) {
                             let now = clock.now().as_second();
-                            return cache.settle(&task_alias, generation, flight, newer, now);
+                            if stored.as_ref().is_some_and(|stored| stored.checked > known)
+                                || (explicit && recent_shared_attempt(stored.as_ref(), now))
+                            {
+                                return cache.settle(&task_alias, generation, flight, stored, now);
+                            }
+                            attempt_started = Some(now);
+                            let starting = stored.get_or_insert_default();
+                            starting.attempt_started = attempt_started;
+                            let _ = record::write(folder, &task_alias, starting);
                         }
                         held = Some(file);
                     }
@@ -738,7 +749,7 @@ impl PlanUsageCache {
                 let shareable = !matches!(result, Ok(None) | Err(PlanUsageError::Disabled));
                 finish(entry, result, revision, lookup_stamp, now);
                 publish(&task_alias, entry, now, &cache.changed);
-                shareable.then(|| to_record(entry))
+                shareable.then(|| to_record(entry, attempt_started))
             };
             if let (Some(folder), Some(written), Some(_)) = (shared, written, &held) {
                 let _ = record::write(&folder, &task_alias, &written);
@@ -863,6 +874,12 @@ fn exact_scope_shows_room(
         )
 }
 
+fn recent_shared_attempt(stored: Option<&Record>, now: i64) -> bool {
+    stored
+        .and_then(|stored| stored.attempt_started)
+        .is_some_and(|started| (0..EXPLICIT_REPEAT).contains(&now.saturating_sub(started)))
+}
+
 fn adopt(entry: &mut Entry, stored: Record) {
     if stored.checked <= entry.checked {
         return;
@@ -890,7 +907,7 @@ fn adopt(entry: &mut Entry, stored: Record) {
     }
 }
 
-fn to_record(entry: &Entry) -> Record {
+fn to_record(entry: &Entry, attempt_started: Option<i64>) -> Record {
     Record {
         reading: entry.snapshot.clone(),
         observed: entry.observed,
@@ -898,6 +915,7 @@ fn to_record(entry: &Entry) -> Record {
         failures: entry.failures,
         failure: entry.failure,
         checked: entry.checked,
+        attempt_started,
     }
 }
 
@@ -1967,6 +1985,9 @@ mod tests {
         fn cache_prefix(&self, _: &Request<'_>) -> Option<String> {
             None
         }
+        fn billing(&self) -> wisp_protocol::Billing {
+            wisp_protocol::Billing::AnthropicPlan
+        }
         fn plan_usage(
             &self,
         ) -> futures::future::BoxFuture<'static, Result<Option<PlanUsage>, PlanUsageError>>
@@ -2211,6 +2232,63 @@ mod tests {
             );
             assert_eq!(cache.lookup_failure("alias"), failure, "second {second}");
         }
+
+        let started = now + 690;
+        for alias in ["alias", "empty"] {
+            clock.set(Timestamp::from_second(started).unwrap());
+            let cache = || PlanUsageCache::shared(folder.path().to_path_buf());
+            let baseline = cache();
+            baseline.bind(alias, fake(started)).unwrap();
+            let before = baseline.state(alias, started);
+            let before_room = baseline.room(alias, FABLE, started);
+            let mut stored: Record = record::read(folder.path(), alias).unwrap_or_default();
+            let (answer, wait) = tokio::sync::oneshot::channel();
+            let delayed = Arc::new(Delayed {
+                calls: AtomicUsize::new(0),
+                started: tokio::sync::Notify::new(),
+                answer: Mutex::new(Some(wait)),
+            });
+            let (first, lookup_clock) = (cache(), Arc::clone(&clock));
+            let attempt = tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let provider = Arc::clone(&delayed);
+                    tokio::spawn(async move {
+                        first.lookup(alias, provider, lookup_clock, false).await
+                    });
+                    within("the lookup's start", delayed.started.notified()).await;
+                });
+                drop(runtime);
+                delayed.calls.load(Ordering::SeqCst)
+            });
+            assert_eq!(attempt.await.unwrap(), 1);
+            assert!(answer.is_closed());
+            stored.attempt_started = Some(started);
+            assert_eq!(record::read(folder.path(), alias), Some(stored));
+
+            let other = cache();
+            other.bind(alias, fake(started)).unwrap();
+            assert_eq!(other.state(alias, started), before);
+            assert_eq!(other.room(alias, FABLE, started), before_room);
+            assert_eq!(other.lookup_failure(alias), None);
+            for (delta, calls) in [(9, 0), (10, 1)] {
+                let at = started + delta;
+                clock.set(Timestamp::from_second(at).unwrap());
+                let provider = fake(at);
+                cache()
+                    .lookup(alias, provider.clone(), clock.clone(), true)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    provider.calls.load(Ordering::SeqCst),
+                    calls,
+                    "{alias} at +{delta}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -2301,6 +2379,7 @@ mod tests {
         a.refresh("alias", a_generation, clock.clone(), true);
         loaded_usage(&mut a_rx).await;
         assert_eq!(a_calls(), 3);
+        newer.attempt_started = Some(now + 780);
         assert_eq!(record::read(folder.path(), "alias"), Some(newer.clone()));
         assert_eq!(
             a.table().entries["alias"].failure.map(|f| f.at),
@@ -2324,6 +2403,7 @@ mod tests {
                 at: now + checked,
             }),
             checked: now + checked,
+            attempt_started: None,
         };
         let throttled = PlanUsageError::Throttled {
             retry_at: Some(now + 5000),
@@ -2521,6 +2601,7 @@ mod tests {
                 failures: 0,
                 failure: None,
                 checked: now,
+                attempt_started: None,
             },
         )
         .unwrap();
@@ -2566,6 +2647,7 @@ mod tests {
                 failures: 0,
                 failure: None,
                 checked: now + 1,
+                attempt_started: None,
             },
         )
         .unwrap();
