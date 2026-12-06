@@ -34,7 +34,7 @@ pub(crate) struct ImportArgs {
     store: Option<StoreChoice>,
     #[arg(
         long,
-        help = "Store without the count_tokens check (the local key check still runs)"
+        help = "Store without the provider check (the local key check still runs)"
     )]
     no_check: bool,
     #[arg(

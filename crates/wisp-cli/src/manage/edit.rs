@@ -80,7 +80,7 @@ pub(crate) struct EditArgs {
     rename: Option<String>,
     #[arg(
         long,
-        help = "Save without the count_tokens check (the local key check still runs)"
+        help = "Save without the provider check (the local key check still runs)"
     )]
     no_check: bool,
     #[arg(
