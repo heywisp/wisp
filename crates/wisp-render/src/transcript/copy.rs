@@ -1226,6 +1226,10 @@ pub fn history_adapted(endpoint: Option<&str>, change: &wisp_protocol::HistoryCh
                 listed.join(" and ")
             )
         }
+        HistoryChange::AgentStartedFresh => {
+            "Antigravity couldn't reopen this chat, so it starts without the earlier turns."
+                .to_owned()
+        }
     }
 }
 

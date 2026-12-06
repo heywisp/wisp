@@ -3062,4 +3062,4 @@ pub use load::{ChangedPreset, LoadedTree, load_tree};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{attach_test_tree, test_root_next};
+pub(crate) use tests::{attach_test_tree, attach_test_tree_stuck, test_root_next};

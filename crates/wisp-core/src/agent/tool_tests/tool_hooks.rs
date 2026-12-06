@@ -4737,6 +4737,18 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
         ("compaction_failed_error", &["/message"]),
         ("input_transformations", &["/transformations/0/reason"]),
         (
+            "question_asked",
+            &[
+                "/questions/0/header",
+                "/questions/0/question",
+                "/questions/0/options/0/label",
+                "/questions/0/options/0/description",
+                "/questions/0/source/asked_by/name",
+                "/questions/1/source/asked_by/name",
+            ],
+        ),
+        ("question_closed_answered", &["/how/answers/1/own"]),
+        (
             "session_snapshot",
             &[
                 "/now/endpoint",
@@ -4749,6 +4761,12 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
         let mut item = fixture(&format!("event_{name}"));
         match name {
             "agent_spawned" => item["config"]["choices"] = json!([{"endpoint":"other"}]),
+            "question_asked" => {
+                item["questions"][0]["source"] =
+                    json!({"asked_by": {"kind": "agent", "name": "agent"}});
+                item["questions"][1]["source"] =
+                    json!({"asked_by": {"kind": "server", "name": "server"}});
+            }
             "retrying" => item["detail"]["model_limit"] = window.clone(),
             "session_snapshot" => item = snapshot.clone(),
             _ => {}

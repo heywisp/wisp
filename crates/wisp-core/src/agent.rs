@@ -1127,6 +1127,7 @@ pub struct Agent {
     idle_wake: Box<idle_wake::IdleWake>,
     naming: Box<naming::Naming>,
     acp: Option<external::Acp>,
+    acp_session_id: Option<String>,
 }
 
 impl Agent {
@@ -1293,6 +1294,7 @@ impl Agent {
             idle_wake: Box::default(),
             naming: Box::default(),
             acp: None,
+            acp_session_id: None,
         }
         .with_start_flags()
         .with_test_turn_lines()
@@ -7365,6 +7367,8 @@ fn visit_sensitive_event<'a>(
     path: Option<&wisp_protocol::AgentPath>,
     visit: &mut impl FnMut(SensitiveEvent<'a>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
+    use wisp_protocol::{Answer, AskedBy, Question, QuestionEnd, QuestionOption, QuestionSource};
+
     match event {
         AgentEvent::TodosUpdated { items, .. } => {
             if items.is_empty() {
@@ -7680,6 +7684,48 @@ fn visit_sensitive_event<'a>(
             }?;
             shown([&mut output.tail, notes], visit)
         }
+        AgentEvent::QuestionAsked {
+            call_id: _,
+            questions,
+        } => {
+            for Question {
+                header,
+                question,
+                options,
+                multi_select: _,
+                source,
+            } in questions
+            {
+                shown([header, question], visit)?;
+                for QuestionOption { label, description } in options {
+                    shown([label, description], visit)?;
+                }
+                let Some(QuestionSource { asked_by, typed: _ }) = source else {
+                    continue;
+                };
+                match asked_by {
+                    AskedBy::Server { name } | AskedBy::Agent { name } => {
+                        visit(SensitiveEvent::Shown(name))?;
+                    }
+                    AskedBy::Unknown => {}
+                }
+            }
+            ControlFlow::Continue(())
+        }
+        AgentEvent::QuestionClosed { call_id: _, how } => match how {
+            QuestionEnd::Answered { answers } => {
+                for Answer { chosen: _, own } in answers {
+                    if let Some(text) = own {
+                        visit(SensitiveEvent::Shown(text))?;
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+            QuestionEnd::Stopped
+            | QuestionEnd::MessageInstead
+            | QuestionEnd::Interrupted
+            | QuestionEnd::Withdrawn => ControlFlow::Continue(()),
+        },
 
         other_events!(
             ReadyToRestart,
@@ -7714,8 +7760,6 @@ fn visit_sensitive_event<'a>(
             ToolCallStarted,
             StepEnded,
             ToolOutput,
-            QuestionAsked,
-            QuestionClosed,
             ToolsChanged,
             SearchStarted,
             SearchEnded,
