@@ -70,6 +70,7 @@ fn transcript(turns: usize, lines: usize) -> Transcript {
 fn paint<'a>(t: &'a mut Transcript, width: usize, banner: &'a [StyledLine]) -> Paint<'a> {
     Paint {
         transcript: t,
+        earlier: &mut [],
         layout: Layout::new(width, GlyphSet::Unicode),
         banner,
         banner_live: false,
@@ -90,6 +91,20 @@ fn view_for(t: &mut Transcript, width: usize) -> View {
     let mut view = View::new(width);
     view.sync(t.cells().len());
     view
+}
+
+fn tail(start: usize, turns: usize, lines: usize) -> (Transcript, View, usize) {
+    let mut t = transcript(0, 0);
+    t.ephemeral_notice(copy::EARLIER_HISTORY);
+    for n in start..start + turns {
+        turn(&mut t, n, lines);
+    }
+    let r = Renderer::new(Layout::new(80, GlyphSet::Unicode));
+    let _ = t.frame_at(&r, Duration::from_secs(2));
+    let mut view = view_for(&mut t, 80);
+    let marker = view.item_of(0).unwrap();
+    view.set_floor(Some(marker));
+    (t, view, marker)
 }
 
 #[test]
@@ -152,6 +167,154 @@ fn scrolling_walks_the_whole_transcript_and_returns_to_following() {
     assert!(view.is_following());
     let shown = view.layout(height, &mut paint(&mut t, 80, &b));
     assert_eq!(trimmed(&shown.rows), all[all.len() - height..]);
+}
+
+#[test]
+fn a_part_lands_above_and_every_row_on_screen_keeps_its_place() {
+    let b = banner();
+    for hide_first in [false, true] {
+        let (mut t, mut view, marker) = tail(4, 4, 4);
+        let first = marker + 1;
+        let next = first + 2;
+        if hide_first {
+            view.items.insert(
+                first + 1,
+                Item {
+                    source: Source::Note(Vec::new(), Token::TextMuted),
+                    hidden: false,
+                    measured: None,
+                    rows: None,
+                },
+            );
+        }
+        let mut parts = [transcript(4, 4)];
+        let cells = parts[0].cells().len();
+        let mut p = paint(&mut t, 80, &b);
+        p.earlier = &mut parts;
+        view.to_top();
+        assert!(view.to_floor(&mut p));
+        let height = 10;
+        let before = view.layout(height, &mut p);
+        let marked = view.anchor();
+        let hide = if hide_first { vec![first] } else { vec![] };
+        let shift = view.land(0, cells, &hide, &mut p);
+        let after = view.layout(height, &mut p);
+        assert_eq!(shift.anchor(marked), view.anchor());
+        if hide_first {
+            let at = before
+                .origins
+                .iter()
+                .position(|&r| r == Some((next, 0)))
+                .unwrap();
+            assert_eq!(after.origins[at], Some((shift.item(next), 0)));
+            assert_eq!(after.rows[at..], before.rows[at..]);
+            assert_eq!(
+                shift.anchor(Anchor::At {
+                    item: first,
+                    offset: 1
+                }),
+                Anchor::At {
+                    item: shift.item(next),
+                    offset: 0,
+                }
+            );
+        } else {
+            assert_eq!(after.rows[1..], before.rows[1..]);
+            let last = view
+                .find(&Source::Earlier {
+                    part: 0,
+                    cell: cells - 1,
+                })
+                .unwrap();
+            assert_eq!(after.rows.first(), view.item_rows(last, &mut p).last());
+        }
+    }
+}
+
+#[test]
+fn a_part_that_lands_while_following_or_scrolled_away_moves_no_row_and_counts_nothing_new() {
+    let b = banner();
+    for following in [true, false] {
+        let (mut t, mut view, _) = tail(4, 6, 4);
+        let mut parts = [transcript(4, 4)];
+        let cells = parts[0].cells().len();
+        let mut p = paint(&mut t, 80, &b);
+        p.earlier = &mut parts;
+        let height = 10;
+        view.layout(height, &mut p);
+        if !following {
+            view.scroll_up(5, &mut p);
+            view.note(vec!["a live note".to_owned()]);
+        }
+        let before = view.layout(height, &mut p);
+        assert_eq!(before.following, following);
+        let unseen = view.unseen();
+        let saved = view.anchor();
+        let (item, offset) = before.top.unwrap();
+        let shift = view.land(0, cells, &[], &mut p);
+        let after = view.layout(height, &mut p);
+        assert_eq!(before.rows, after.rows);
+        assert_eq!(view.unseen(), unseen);
+        assert_eq!(shift.anchor(saved), view.anchor());
+        assert_eq!(Some((shift.item(item), offset)), after.top);
+    }
+}
+
+#[test]
+fn a_tail_that_fits_on_screen_is_held_on_the_marker_row() {
+    let b = banner();
+    let (mut t, mut view, _) = tail(1, 1, 1);
+    let mut parts = [transcript(1, 1)];
+    let cells = parts[0].cells().len();
+    let mut p = paint(&mut t, 80, &b);
+    p.earlier = &mut parts;
+    let height = 20;
+    assert!(view.layout(height, &mut p).short);
+    view.scroll_up(1, &mut p);
+    assert!(view.to_floor(&mut p));
+    let before = view.layout(height, &mut p);
+    assert!(!before.following);
+    assert!(line_text(&before.rows[0]).contains(copy::EARLIER_HISTORY));
+    assert_eq!(before.origins[height - 1], None);
+    view.land(0, cells, &[], &mut p);
+    let after = view.layout(height, &mut p);
+    assert!(!after.following);
+    assert!(!line_text(&after.rows[0]).contains(copy::EARLIER_HISTORY));
+    assert_eq!(after.rows[1..], before.rows[1..]);
+    view.scroll_down(1, &mut p);
+    assert!(view.is_following());
+    view.set_floor(None);
+    assert!(!view.to_floor(&mut p));
+}
+
+#[test]
+fn parts_and_the_tail_draw_the_rows_one_transcript_draws() {
+    let b = banner();
+    let (mut t, mut view, marker) = tail(2, 1, 4);
+    let mut newest = transcript(0, 0);
+    turn(&mut newest, 1, 4);
+    let mut parts = [newest, transcript(1, 4)];
+    let counts = parts.each_ref().map(|t| t.cells().len());
+    let mut p = paint(&mut t, 80, &b);
+    p.earlier = &mut parts;
+    for (part, cells) in counts.into_iter().enumerate() {
+        view.land(part, cells, &[], &mut p);
+    }
+    let all = whole(&mut transcript(3, 4), 80);
+    view.to_top();
+    let height = all.len() + view.item_rows(marker, &mut p).len();
+    let shown = view.layout(height, &mut p);
+    let rows: Vec<_> = trimmed(&shown.rows)
+        .into_iter()
+        .zip(shown.origins)
+        .filter_map(|(row, origin)| {
+            (!origin.is_some_and(|(item, _)| item == marker)).then_some(row)
+        })
+        .collect();
+    assert_eq!(rows, all);
+    view.hide(marker);
+    view.set_floor(None);
+    assert_eq!(trimmed(&view.layout(all.len(), &mut p).rows), all);
 }
 
 #[test]
@@ -360,6 +523,33 @@ fn a_streaming_frame_re_renders_only_open_cells() {
 }
 
 #[test]
+fn the_caret_stays_in_the_live_cell_when_a_part_has_the_same_cell_number() {
+    use wisp_render::motion::MotionPolicy;
+    use wisp_render::theme::Depth;
+
+    let b = banner();
+    let (mut t, mut view, _) = tail(1, 1, 1);
+    let mut parts = [transcript(1, 1)];
+    let cells = parts[0].cells().len();
+    let mut p = paint(&mut t, 80, &b);
+    p.earlier = &mut parts;
+    view.land(0, cells, &[], &mut p);
+    let earlier = view.find(&Source::Earlier { part: 0, cell: 1 }).unwrap();
+    let live = view.item_of(1).unwrap();
+    let earlier_rows = view.item_rows(earlier, &mut p);
+    let live_rows = view.item_rows(live, &mut p);
+    p.caret = Some(Caret {
+        cell: 1,
+        core: Token::Text.into(),
+        cx: MotionCtx::new(MotionPolicy::Reduced, GlyphSet::Unicode, Depth::None),
+    });
+    view.take_rendered();
+    assert_eq!(view.item_rows(earlier, &mut p), earlier_rows);
+    assert_ne!(view.item_rows(live, &mut p), live_rows);
+    assert_eq!(view.take_rendered(), [live]);
+}
+
+#[test]
 fn the_row_cache_keeps_two_screens_and_renders_dropped_rows_identically() {
     let mut t = transcript(60, 3);
     let b = banner();
@@ -423,12 +613,17 @@ fn a_slice_stops_before_the_next_item_would_pass_four_ms() {
 
 #[test]
 fn a_rewind_cut_drops_later_items_and_notes_and_follows_the_bottom_again() {
-    let mut t = transcript(4, 4);
+    let (mut t, mut view, _) = tail(0, 4, 4);
     let b = banner();
-    let mut view = view_for(&mut t, 80);
+    let mut parts = [transcript(1, 4)];
+    let cells = parts[0].cells().len();
+    let mut p = paint(&mut t, 80, &b);
+    p.earlier = &mut parts;
+    view.land(0, cells, &[], &mut p);
+    let first = view.find(&Source::Earlier { part: 0, cell: 0 }).unwrap();
     view.note(vec!["a note".to_owned()]);
-    view.layout(10, &mut paint(&mut t, 80, &b));
-    view.scroll_up(12, &mut paint(&mut t, 80, &b));
+    view.layout(10, &mut p);
+    view.scroll_up(12, &mut p);
     assert!(!view.is_following());
     t.apply(
         &AgentEvent::Rewound {
@@ -447,9 +642,15 @@ fn a_rewind_cut_drops_later_items_and_notes_and_follows_the_bottom_again() {
     let cut = t.take_cut().unwrap();
     view.cut(cut);
     view.sync(t.cells().len());
+    assert_eq!(
+        view.find(&Source::Earlier { part: 0, cell: 0 }),
+        Some(first)
+    );
     assert!(view.is_following());
     assert_eq!(view.unseen(), 0);
-    let rows = trimmed(&view.layout(10, &mut paint(&mut t, 80, &b)).rows);
+    let mut p = paint(&mut t, 80, &b);
+    p.earlier = &mut parts;
+    let rows = trimmed(&view.layout(10, &mut p).rows);
     assert!(rows.iter().all(|r| !r.contains("a note")), "{rows:#?}");
     assert!(rows.iter().all(|r| !r.contains("turn 3 line")), "{rows:#?}");
     assert!(

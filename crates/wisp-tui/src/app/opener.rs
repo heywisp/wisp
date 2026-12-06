@@ -3,7 +3,7 @@ use wisp_render::chrome::{Choice, Dock, KeyHint, Menu, Shape, Tone};
 use wisp_render::transcript::{OpenTarget, Openable, copy};
 
 use crate::app::list::ListCursor;
-use crate::app::view::Anchor;
+use crate::app::view::{Anchor, Shift};
 use crate::term::{Key, KeyCode, contain};
 use crate::widgets::line_edit::{LineEdit, cleaned};
 
@@ -52,6 +52,10 @@ impl Opener {
             page: 1,
             top: false,
         }
+    }
+
+    pub fn moved(&mut self, shift: &Shift) {
+        self.anchor = shift.anchor(self.anchor);
     }
 
     pub fn starting_on_full_transcript(mut self) -> Opener {

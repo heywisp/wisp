@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use wisp_media::tokens;
 use wisp_protocol::log::{FeatureState, ImageRef};
 use wisp_protocol::{
     AgentEvent, Billing, CacheEffect, Continued, Effort, Feature, HookChange, InputId,
-    RebuildReason, TurnOutcome,
+    RebuildReason, SessionView, TurnOutcome,
 };
 use wisp_render::chrome::account::{AccountState, Said};
 use wisp_render::chrome::{Change, Endpoint, Facts, Rebuild, change_note};
@@ -17,7 +18,7 @@ use super::picker::display_effort;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resumed {
-    pub view: wisp_protocol::SessionView,
+    pub view: SessionView,
     pub continuing: Option<Continuing>,
 }
 
@@ -49,7 +50,7 @@ pub fn returned_note(returned: &[Returned]) -> Option<String> {
     copy::returned_after_resume(returned.len(), missing)
 }
 
-pub fn question_interrupted(view: &wisp_protocol::SessionView) -> bool {
+pub fn question_interrupted(view: &SessionView) -> bool {
     let Some(end) = view
         .events
         .iter()
@@ -70,6 +71,38 @@ pub fn question_interrupted(view: &wisp_protocol::SessionView) -> bool {
                 }
             )
         })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawn {
+    Kept,
+    Replayed { cut: Option<usize> },
+}
+
+pub struct Folded {
+    pub transcript: Transcript,
+    pub letters: BTreeMap<InputId, Option<usize>>,
+    pub cursor: Option<u64>,
+}
+
+pub fn fold(
+    view: &SessionView,
+    facts: &Facts,
+    glyphs: GlyphSet,
+    mut transcript: Transcript,
+    at: Duration,
+) -> Folded {
+    let mut history = History::of(glyphs, view);
+    for event in &view.events {
+        history.draw(event, facts, &mut transcript, at);
+        history.turn_edge(event, &mut transcript);
+    }
+    transcript.resume_done();
+    Folded {
+        transcript,
+        letters: history.mail_drawn(),
+        cursor: view.page_cursor(),
+    }
 }
 
 struct Accepted {
@@ -141,6 +174,15 @@ impl History {
         }
     }
 
+    pub fn of(glyphs: GlyphSet, view: &SessionView) -> History {
+        let mut history =
+            Self::new(glyphs, view.started.clone()).retried_on(view.retried_on.clone());
+        if view.earlier.is_some() {
+            history.after_earlier();
+        }
+        history
+    }
+
     #[must_use]
     pub fn retried_on(mut self, turns: BTreeMap<u64, Pair>) -> History {
         self.retried_on = turns;
@@ -151,11 +193,34 @@ impl History {
         self.turns = 1;
     }
 
-    pub fn mail_drawn(&self) -> impl Iterator<Item = InputId> + '_ {
+    pub fn mail_drawn(self) -> BTreeMap<InputId, Option<usize>> {
         self.mail.drawn()
     }
 
+    pub fn draw(
+        &mut self,
+        event: &AgentEvent,
+        facts: &Facts,
+        transcript: &mut Transcript,
+        at: Duration,
+    ) -> Drawn {
+        if !matches!(event, AgentEvent::ProcessRestored { .. })
+            && self.apply(event, facts, transcript)
+        {
+            return Drawn::Kept;
+        }
+        transcript.replay(event, at);
+        let cut = transcript.take_cut();
+        if let Some(cut) = cut {
+            self.mail.cut(cut);
+        }
+        Drawn::Replayed { cut }
+    }
+
     pub fn turn_edge(&mut self, event: &AgentEvent, transcript: &mut Transcript) {
+        if let Some(note) = self.take_retry_note() {
+            transcript.retrying(&note);
+        }
         match event {
             AgentEvent::TurnStarted { .. } => self.running = true,
             AgentEvent::TurnEnded { outcome, .. } => {

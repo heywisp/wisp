@@ -137,7 +137,7 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
     use wisp_render::theme::glyphs::GlyphSet;
     for width in [40, 80, 120] {
         for glyphs in [GlyphSet::Unicode, GlyphSet::Ascii] {
-            for earlier in [None, Some(1)] {
+            for (earlier, pages) in [(None, false), (Some(1), false), (Some(1), true)] {
                 let mut events = turn(2, "First shown question");
                 events.extend(reply("First shown answer"));
                 events.push(completed());
@@ -145,6 +145,7 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                     view: wisp_protocol::SessionView {
                         events,
                         earlier,
+                        pages,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -178,16 +179,20 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                         })
                         .await;
                         a.key(KeyCode::Enter).key(KeyCode::Enter);
-                        let ClientCommand::Rewind { request, .. } = a.next().await else {
-                            panic!("the earlier point was hidden")
-                        };
-                        a.emit(AgentEvent::Rejected {
-                            reason: wisp_protocol::REWIND_EARLIER.into(),
-                            id: None,
-                            kind: Some(wisp_protocol::RejectKind::NotRewindable),
-                            request: Some(request),
-                        })
-                        .await;
+                        if pages {
+                            a.nothing_sent().await;
+                        } else {
+                            let ClientCommand::Rewind { request, .. } = a.next().await else {
+                                panic!("the earlier point was hidden")
+                            };
+                            a.emit(AgentEvent::Rejected {
+                                reason: wisp_protocol::REWIND_EARLIER.into(),
+                                id: None,
+                                kind: Some(wisp_protocol::RejectKind::NotRewindable),
+                                request: Some(request),
+                            })
+                            .await;
+                        }
                         let lines = a.settle().await;
                         let expected = if width == 40 {
                             "Not rewound: that message is in the"
@@ -200,6 +205,17 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                                 lines[at + 1].contains("earlier history on disk."),
                                 "{lines:#?}"
                             );
+                        }
+                        if pages {
+                            a.paste("/rewind").key(KeyCode::Enter);
+                            let request = super::rewind::asked(&mut a).await;
+                            a.emit(AgentEvent::RewindPoints {
+                                answers: request,
+                                points: vec![super::rewind::point(2, "First shown question")],
+                            })
+                            .await;
+                            a.key(KeyCode::Enter).key(KeyCode::Enter);
+                            assert!(matches!(a.next().await, ClientCommand::Rewind { to, .. } if to.turn() == 2));
                         }
                     },
                 )

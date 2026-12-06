@@ -7,7 +7,7 @@ use wisp_render::chrome::account::{Move, Moved, SignedOut};
 
 use super::Presenter;
 use crate::app::picker::Picker;
-use crate::app::resumed::{Continuing, History, Resumed, StartNote, returned_note};
+use crate::app::resumed::{Continuing, Drawn, History, Resumed, StartNote, returned_note};
 use crate::app::settings::Answer;
 use crate::app::subscription_login::login_hint;
 use crate::widgets::composer::Saved;
@@ -73,12 +73,8 @@ impl Presenter {
         });
         self.inputs
             .seed_ids(view.input_ids.iter().map(String::as_str));
-        let mut history =
-            History::new(self.glyphs, view.started.clone()).retried_on(view.retried_on.clone());
-        if view.earlier.is_some() {
-            self.transcript.ephemeral_notice(copy::EARLIER_HISTORY);
-            history.after_earlier();
-        }
+        let mut history = History::of(self.glyphs, &view);
+        self.opened_tail(&view);
         for event in &view.events {
             if let AgentEvent::FeatureStateChanged {
                 endpoint,
@@ -103,20 +99,21 @@ impl Presenter {
             }
             if matches!(event, AgentEvent::ProcessRestored { .. }) {
                 self.feed_processes(&AgentPath::root(), event, at);
-                self.transcript.replay(event, at);
-                continue;
-            }
-            if history.apply(event, &self.facts, &mut self.transcript) {
-                continue;
             }
             if matches!(event, AgentEvent::Rewound { .. }) {
                 self.rewind_before(None, event);
             }
-            self.transcript.replay(event, at);
-            if let Some(cut) = self.transcript.take_cut() {
+            let Drawn::Replayed { cut } =
+                history.draw(event, &self.facts, &mut self.transcript, at)
+            else {
+                continue;
+            };
+            if let Some(cut) = cut {
                 self.view.cut(cut);
             }
-            self.status.replayed(event);
+            if !matches!(event, AgentEvent::ProcessRestored { .. }) {
+                self.status.replayed(event);
+            }
             if matches!(
                 event,
                 AgentEvent::TurnStarted { .. } | AgentEvent::TurnEnded { .. }
@@ -135,11 +132,8 @@ impl Presenter {
                     self.transcript
                         .set_choice(self.retry.cell(), Some(Shown::Used(used)));
                 }
-                if let Some(note) = history.take_retry_note() {
-                    self.transcript.retrying(&note);
-                }
-                history.turn_edge(event, &mut self.transcript);
             }
+            history.turn_edge(event, &mut self.transcript);
         }
         self.inputs.seed_mail(history.mail_drawn());
         self.transcript.resume_done();

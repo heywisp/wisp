@@ -134,6 +134,7 @@ impl Client {
         self.view.sync(self.root.transcript.cells().len());
         let mut paint = Paint {
             transcript: &mut self.root.transcript,
+            earlier: &mut [],
             layout,
             banner: &self.banner,
             banner_live: false,

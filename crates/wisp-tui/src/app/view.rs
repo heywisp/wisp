@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use wisp_render::chrome::{ORB_GAP, clip, edge, place_caret};
@@ -75,6 +75,7 @@ impl SliceClock {
 pub enum Source {
     Banner,
     Cell(usize),
+    Earlier { part: usize, cell: usize },
     Note(Vec<String>, Token),
 }
 
@@ -95,6 +96,7 @@ struct Measured {
 #[derive(Clone, Debug)]
 struct Item {
     source: Source,
+    hidden: bool,
     measured: Option<Measured>,
     rows: Option<Vec<StyledLine>>,
 }
@@ -103,6 +105,35 @@ struct Item {
 pub enum Anchor {
     Follow,
     At { item: usize, offset: usize },
+}
+
+#[derive(Clone, Debug)]
+pub struct Shift {
+    insert: usize,
+    cells: usize,
+    landed: Anchor,
+    hidden: BTreeMap<usize, Anchor>,
+}
+
+impl Shift {
+    pub fn item(&self, item: usize) -> usize {
+        if item >= self.insert {
+            item + self.cells
+        } else {
+            item
+        }
+    }
+
+    pub fn anchor(&self, anchor: Anchor) -> Anchor {
+        match anchor {
+            Anchor::At { item, .. } if Some(item) == self.insert.checked_sub(1) => self.landed,
+            Anchor::At { item, offset } => self.hidden.get(&item).copied().unwrap_or(Anchor::At {
+                item: self.item(item),
+                offset,
+            }),
+            Anchor::Follow => Anchor::Follow,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +153,7 @@ pub enum Wait {
 
 pub struct Paint<'a> {
     pub transcript: &'a mut Transcript,
+    pub earlier: &'a mut [Transcript],
     pub layout: Layout,
     pub banner: &'a [StyledLine],
     pub banner_live: bool,
@@ -152,6 +184,8 @@ pub struct View {
     cells: usize,
     width: usize,
     anchor: Anchor,
+    floor: Option<usize>,
+    held: bool,
     paused_at: usize,
     rescale: Option<(usize, usize)>,
     sweep: Option<Sweep>,
@@ -175,12 +209,15 @@ impl View {
         View {
             items: vec![Item {
                 source: Source::Banner,
+                hidden: false,
                 measured: None,
                 rows: None,
             }],
             cells: 0,
             width,
             anchor: Anchor::Follow,
+            floor: None,
+            held: false,
             paused_at: 0,
             rescale: None,
             sweep: None,
@@ -265,6 +302,7 @@ impl View {
         while self.cells < cells {
             self.items.push(Item {
                 source: Source::Cell(self.cells),
+                hidden: false,
                 measured: None,
                 rows: None,
             });
@@ -282,6 +320,7 @@ impl View {
         self.cells = self.cells.min(cells);
         self.cached.retain(|&index| index < keep);
         self.anchor = Anchor::Follow;
+        self.held = false;
         self.paused_at = self.paused_at.min(keep);
         self.rescale = None;
         self.sweep = None;
@@ -299,6 +338,7 @@ impl View {
     pub fn note(&mut self, lines: Vec<String>) {
         self.items.push(Item {
             source: Source::Note(lines, Token::TextMuted),
+            hidden: false,
             measured: None,
             rows: None,
         });
@@ -352,48 +392,53 @@ impl View {
     }
 
     fn stamp(&self, index: usize, paint: &mut Paint<'_>, r: &Renderer<'_>) -> Stamp {
-        match self.items.get(index).map(|i| &i.source) {
+        match self
+            .items
+            .get(index)
+            .filter(|i| !i.hidden)
+            .map(|i| &i.source)
+        {
             Some(Source::Banner) if paint.banner_live => Stamp::Volatile,
             Some(Source::Banner | Source::Note(..)) | None => Stamp::Fixed,
-            Some(Source::Cell(cell)) => {
-                let cell = *cell;
-                let open = paint
-                    .transcript
-                    .cells()
-                    .get(cell)
-                    .is_none_or(|c| c.is_open());
-                if open || paint.caret.is_some_and(|c| c.cell == cell) {
-                    return Stamp::Volatile;
-                }
-                let detail = paint.transcript.view().detail;
-                match paint.transcript.cell_version(cell, r, detail) {
-                    Some(v) => Stamp::Cell(v),
-                    None => Stamp::Volatile,
-                }
-            }
+            Some(Source::Cell(cell)) => Self::cell_stamp(paint.transcript, *cell, paint.caret, r),
+            Some(Source::Earlier { part, cell }) => paint
+                .earlier
+                .get_mut(*part)
+                .map_or(Stamp::Fixed, |transcript| {
+                    Self::cell_stamp(transcript, *cell, None, r)
+                }),
         }
+    }
+
+    fn cell_stamp(
+        transcript: &mut Transcript,
+        cell: usize,
+        caret: Option<Caret>,
+        r: &Renderer<'_>,
+    ) -> Stamp {
+        if transcript.cells().get(cell).is_none_or(|c| c.is_open())
+            || caret.is_some_and(|c| c.cell == cell)
+        {
+            return Stamp::Volatile;
+        }
+        transcript
+            .cell_version(cell, r, transcript.view().detail)
+            .map_or(Stamp::Volatile, Stamp::Cell)
     }
 
     fn render(&mut self, index: usize, paint: &mut Paint<'_>, r: &Renderer<'_>) -> Vec<StyledLine> {
         self.renders += 1;
         self.rendered.push(index);
-        let Some(source) = self.items.get(index).map(|i| i.source.clone()) else {
+        let Some(item) = self.items.get(index).filter(|i| !i.hidden) else {
             return vec![];
         };
-        let cells_since = |earlier: usize| {
-            self.items[..index]
-                .iter()
-                .rev()
-                .find(|i| !matches!(i.source, Source::Cell(c) if c > earlier))
-                .is_some_and(|i| matches!(i.source, Source::Cell(c) if c == earlier))
-        };
         let mut glued = false;
-        let mut own = match source {
+        let mut own = match &item.source {
             Source::Banner => paint.banner.to_vec(),
             Source::Note(lines, token) => lines
                 .iter()
                 .flat_map(|line| {
-                    let mut rows = if token == WARNING {
+                    let mut rows = if *token == WARNING {
                         warning_rows(line, paint.layout)
                     } else {
                         note_rows(line, paint.layout)
@@ -401,7 +446,7 @@ impl View {
                     for row in &mut rows {
                         for span in &mut row.spans {
                             if span.look.fg.is_some() {
-                                span.look.fg = Some(token.into());
+                                span.look.fg = Some((*token).into());
                             }
                         }
                     }
@@ -409,20 +454,9 @@ impl View {
                 })
                 .collect(),
             Source::Cell(cell) => {
-                let transcript = &mut *paint.transcript;
-                let detail = transcript.view().detail;
-                let cell_rows = contain(|| transcript.cell_rows(cell, r, detail))
-                    .ok()
-                    .flatten();
-                glued = cell_rows
-                    .as_ref()
-                    .and_then(|c| c.version.grouped_after)
-                    .is_some_and(cells_since);
-                let mut rows = cell_rows.map(|c| c.rows).unwrap_or_default();
-                if first_blank(&rows) && rows.len() > 1 {
-                    rows.remove(0);
-                }
-                if let Some(caret) = paint.caret.filter(|c| c.cell == cell)
+                let mut rows;
+                (rows, glued) = self.cell_rows(index, paint.transcript, None, *cell, r);
+                if let Some(caret) = paint.caret.filter(|c| c.cell == *cell)
                     && !rows.is_empty()
                 {
                     let n = rows.len();
@@ -430,11 +464,54 @@ impl View {
                 }
                 rows
             }
+            Source::Earlier { part, cell } => {
+                let Some(transcript) = paint.earlier.get_mut(*part) else {
+                    return vec![];
+                };
+                let rows;
+                (rows, glued) = self.cell_rows(index, transcript, Some(*part), *cell, r);
+                rows
+            }
         };
         if index > 0 && !own.is_empty() && !glued {
             own.insert(0, StyledLine::default());
         }
         own
+    }
+
+    fn cell_rows(
+        &self,
+        index: usize,
+        transcript: &mut Transcript,
+        part: Option<usize>,
+        cell: usize,
+        r: &Renderer<'_>,
+    ) -> (Vec<StyledLine>, bool) {
+        let detail = transcript.view().detail;
+        let Some(cell_rows) = contain(|| transcript.cell_rows(cell, r, detail))
+            .ok()
+            .flatten()
+        else {
+            return (vec![], false);
+        };
+        let glued = cell_rows.version.grouped_after.is_some_and(|earlier| {
+            let cell_of = |item: &Item| match item.source {
+                Source::Cell(c) if part.is_none() => Some(c),
+                Source::Earlier { part: p, cell: c } if part == Some(p) => Some(c),
+                _ => None,
+            };
+            self.items[..index]
+                .iter()
+                .rev()
+                .map(cell_of)
+                .find(|c| c.is_none_or(|c| c <= earlier))
+                == Some(Some(earlier))
+        });
+        let mut rows = cell_rows.rows;
+        if first_blank(&rows) && rows.len() > 1 {
+            rows.remove(0);
+        }
+        (rows, glued)
     }
 
     fn measure(&mut self, index: usize, paint: &mut Paint<'_>, keep: bool) -> usize {
@@ -675,7 +752,11 @@ impl View {
             index += 1;
         }
         if rows.len() <= height {
-            return None;
+            if !self.held {
+                return None;
+            }
+            rows.resize(height, StyledLine::default());
+            origins.resize(height, None);
         }
         rows.truncate(height);
         origins.truncate(height);
@@ -739,9 +820,112 @@ impl View {
     }
 
     pub fn item_of(&self, cell: usize) -> Option<usize> {
-        self.items
-            .iter()
-            .position(|i| i.source == Source::Cell(cell))
+        self.find(&Source::Cell(cell))
+    }
+
+    pub fn find(&self, source: &Source) -> Option<usize> {
+        self.items.iter().position(|i| &i.source == source)
+    }
+
+    pub fn hide(&mut self, index: usize) {
+        if let Some(item) = self.items.get_mut(index) {
+            item.hidden = true;
+            item.measured = None;
+            item.rows = None;
+            self.cached.remove(&index);
+        }
+    }
+
+    pub fn set_floor(&mut self, item: Option<usize>) {
+        self.floor = item;
+    }
+
+    pub fn to_floor(&mut self, paint: &mut Paint<'_>) -> bool {
+        let Some(item) = self.floor else {
+            return false;
+        };
+        let Some(offset) = self.first_row(item, 0, paint) else {
+            return false;
+        };
+        if self.top_of(paint).is_some_and(|top| top > (item, offset)) {
+            return false;
+        }
+        self.pause();
+        self.anchor = Anchor::At { item, offset };
+        self.held = true;
+        true
+    }
+
+    pub fn land(
+        &mut self,
+        part: usize,
+        cells: usize,
+        hide: &[usize],
+        paint: &mut Paint<'_>,
+    ) -> Shift {
+        let mut shift = Shift {
+            insert: self.floor.map_or(0, |item| item + 1),
+            cells,
+            landed: self.anchor,
+            hidden: BTreeMap::new(),
+        };
+        let Some(floor) = self.floor else {
+            shift.cells = 0;
+            return shift;
+        };
+        let mut below = shift.insert;
+        let offset = self.first_row(floor, 0, paint).unwrap_or(0);
+        let mut distance = self.measure(floor, paint, true).saturating_sub(offset);
+        let hide: BTreeSet<_> = hide.iter().copied().collect();
+        while below < self.items.len() {
+            let rows = self.measure(below, paint, true);
+            if rows > 0 && !hide.contains(&below) {
+                break;
+            }
+            distance += rows;
+            below += 1;
+        }
+        for &item in &hide {
+            self.hide(item);
+        }
+        for item in hide {
+            let stays = (item + 1..self.items.len()).find(|&i| self.measure(i, paint, false) > 0);
+            let anchor = stays.map_or(Anchor::Follow, |i| Anchor::At {
+                item: shift.item(i),
+                offset: 0,
+            });
+            shift.hidden.insert(item, anchor);
+        }
+        self.items.splice(
+            shift.insert..shift.insert,
+            (0..cells).map(|cell| Item {
+                source: Source::Earlier { part, cell },
+                hidden: false,
+                measured: None,
+                rows: None,
+            }),
+        );
+        self.cached = self.cached.iter().map(|&item| shift.item(item)).collect();
+        self.paused_at = shift.item(self.paused_at);
+        if let Some(sweep) = &mut self.sweep {
+            sweep.center = shift.item(sweep.center);
+            sweep.distance = 0;
+        }
+        for (item, _) in [&mut self.rescale, &mut self.revealing, &mut self.last]
+            .into_iter()
+            .flatten()
+        {
+            *item = shift.item(*item);
+        }
+        let anchor = self.anchor;
+        self.anchor = Anchor::At {
+            item: shift.item(below),
+            offset: 0,
+        };
+        self.scroll_up(distance, paint);
+        shift.landed = self.anchor;
+        self.anchor = shift.anchor(anchor);
+        shift
     }
 
     pub fn reveal(&mut self, item: usize, row: usize) {
@@ -847,6 +1031,7 @@ impl View {
     }
 
     pub fn scroll_down(&mut self, rows: usize, paint: &mut Paint<'_>) {
+        self.held = false;
         let Anchor::At { item, offset } = self.anchor else {
             return;
         };
@@ -876,6 +1061,7 @@ impl View {
 
     pub fn to_bottom(&mut self) {
         self.anchor = Anchor::Follow;
+        self.held = false;
     }
 
     pub fn slice(&mut self, paint: &mut Paint<'_>, mut out_of_time: impl FnMut() -> bool) -> bool {

@@ -392,6 +392,14 @@ impl Models {
         }
     }
 
+    pub fn fresh(&self) -> Transcript {
+        let time = self.reset_time.clone();
+        Transcript::new(self.config.clone())
+            .with_view(self.transcript_view)
+            .with_home(self.home.clone())
+            .with_reset_time(move |at| time(at))
+    }
+
     pub fn set_view(&mut self, view: TranscriptView) {
         let view = TranscriptView {
             detail: Detail::Full,
@@ -448,20 +456,13 @@ impl Models {
         if !entry.state.is_live() {
             return self.end(&entry.path);
         }
-        let model = self.live.entry(entry.path.clone()).or_insert_with(|| {
+        if !self.live.contains_key(&entry.path) {
             let mut tracker = Tracker::new(&agent_facts(facts, entry, None));
             if let Some(fill) = &entry.context {
                 tracker.sized(fill.used);
             }
-            Model {
-                transcript: Transcript::new(self.config.clone())
-                    .for_child()
-                    .with_view(self.transcript_view)
-                    .with_home(self.home.clone())
-                    .with_reset_time({
-                        let time = self.reset_time.clone();
-                        move |at| time(at)
-                    }),
+            let model = Model {
+                transcript: self.fresh().for_child(),
                 inputs: Inputs::new(),
                 composer: Composer::new().with_placeholder(copy::message_to(entry.path.as_str())),
                 status: Status::new(),
@@ -470,8 +471,10 @@ impl Models {
                 listed: None,
                 runs: BTreeMap::new(),
                 plugin_echo: BTreeMap::new(),
-            }
-        });
+            };
+            self.live.insert(entry.path.clone(), model);
+        }
+        let model = self.live.get_mut(&entry.path)?;
         if let Some(index) = self
             .carried
             .iter()

@@ -1,10 +1,19 @@
-use wisp_protocol::{DeliveryMode, ImageType, WithdrawnBy};
+use std::collections::BTreeSet;
+
+use wisp_protocol::{
+    AgentPath, Answer, CompactionEngine, CompactionTrigger, DeliveryMode, Dropped, ErrorKind,
+    ImageType, MailFrom, MailId, MailKind, OutputKind, Question, QuestionEnd, QuestionOption,
+    RewindPoint, RewindReason, ToolAction, WithdrawnBy,
+};
 use wisp_render::markdown::{Layout, Renderer};
 use wisp_render::transcript::Detail;
 
 use super::*;
 use crate::app::fixture::{id, rendered, transcript};
-use crate::events::{Changed, End, Ending, settings_changed, turn_ended};
+use crate::app::view::{Paint, Source, View};
+use crate::events::{
+    Changed, End, Ending, Requested, settings_changed, tool_requested, turn_ended,
+};
 use crate::testing::{line_text, text};
 
 fn known() -> Facts {
@@ -48,13 +57,272 @@ fn played(events: &[AgentEvent]) -> (History, Transcript, Vec<bool>) {
     let mut t = transcript();
     let mut taken = Vec::new();
     for event in events {
-        let mine = history.apply(event, &known(), &mut t);
-        if !mine {
-            t.apply(event, std::time::Duration::ZERO);
-        }
-        taken.push(mine);
+        let drawn = history.draw(event, &known(), &mut t, Duration::ZERO);
+        history.turn_edge(event, &mut t);
+        taken.push(drawn == Drawn::Kept);
     }
     (history, t, taken)
+}
+
+fn letter(n: &str, text: &str, kind: MailKind) -> AgentEvent {
+    let mut event = accepted(n, text, Vec::new());
+    if let AgentEvent::InputAccepted { from, .. } = &mut event {
+        *from = Some(MailFrom {
+            agent: AgentPath::root(),
+            kind,
+            mail: MailId(n.to_owned()),
+            wake: true,
+            plugin: None,
+        });
+    }
+    event
+}
+
+#[test]
+fn parts_folded_alone_show_the_rows_of_the_oldest_first_fold() {
+    let done = turn_ended(End::default());
+    let queued = accepted("queued", "next question", Vec::new());
+    let oldest = SessionView {
+        started: Some(pair("claude-opus-5-5")),
+        events: vec![
+            AgentEvent::turn_started(1),
+            accepted("first", "first question", Vec::new()),
+            delivered(&["first"], 1),
+            queued.clone(),
+            letter("letter", "masked letter text", MailKind::Message),
+            done.clone(),
+            AgentEvent::turn_started(2),
+            delivered(&["letter"], 1),
+            done.clone(),
+        ],
+        pages: true,
+        ..Default::default()
+    };
+    let middle = SessionView {
+        earlier: Some(2),
+        pages: true,
+        started: oldest.started.clone(),
+        retried_on: BTreeMap::from([(5, pair("claude-opus-5-5"))]),
+        events: vec![
+            queued,
+            letter("letter", "original letter text", MailKind::Message),
+            AgentEvent::turn_started(3),
+            delivered(&["queued", "letter"], 1),
+            tool_requested(Requested {
+                call_id: "question".to_owned(),
+                tool: "example_question".to_owned(),
+                action: ToolAction::Other {
+                    name: "example_question".to_owned(),
+                },
+                target: "Palette".to_owned(),
+                output: OutputKind::None,
+                ..Requested::default()
+            }),
+            AgentEvent::QuestionAsked {
+                call_id: "question".to_owned(),
+                questions: vec![Question {
+                    header: "Palette".to_owned(),
+                    question: "Choose a palette".to_owned(),
+                    options: vec![QuestionOption {
+                        label: "Blue".to_owned(),
+                        description: String::new(),
+                    }],
+                    multi_select: false,
+                    source: None,
+                }],
+            },
+            AgentEvent::QuestionClosed {
+                call_id: "question".to_owned(),
+                how: QuestionEnd::Answered {
+                    answers: vec![Answer::choose(0)],
+                },
+            },
+            letter("question", "Blue", MailKind::Question),
+            delivered(&["question"], 2),
+            done.clone(),
+            AgentEvent::SessionResumed {
+                turns: 3,
+                moved: vec![],
+                stay: vec![],
+            },
+            AgentEvent::Compacted {
+                trigger: CompactionTrigger::Manual,
+                engine: CompactionEngine::Wisp,
+                before: 1000,
+                after: 400,
+                partial: false,
+                converted: false,
+                cache_effect: CacheEffect::Kept,
+                usage: None,
+                cost: None,
+                answers: None,
+                turn: None,
+                summary: None,
+                paused: false,
+            },
+            settings_changed(Changed {
+                endpoint: "work".to_owned(),
+                model: "claude-sonnet-5".to_owned(),
+                effort: Effort::Medium,
+                ..Changed::default()
+            }),
+            AgentEvent::turn_started(4),
+            turn_ended(End {
+                ending: Ending::Error(ErrorKind::Overloaded),
+                message: "busy".to_owned(),
+                attempts: 1,
+                ..End::default()
+            }),
+            AgentEvent::TurnStarted {
+                turn: 5,
+                retry_of: Some(4),
+                origin: None,
+                answers: None,
+                ends: vec![],
+            },
+            done.clone(),
+        ],
+        ..Default::default()
+    };
+    let tail = SessionView {
+        earlier: Some(5),
+        pages: true,
+        started: middle.retried_on.get(&5).cloned(),
+        events: vec![
+            AgentEvent::turn_started(6),
+            letter("cut", "cut letter text", MailKind::Message),
+            delivered(&["cut"], 1),
+            done,
+            AgentEvent::Rewound {
+                answers: None,
+                point: RewindPoint::Turn { turn: 6 },
+                reason: RewindReason::User,
+                dropped: Dropped {
+                    turns: vec![6],
+                    messages: 1,
+                },
+                returned: vec![],
+                cache: CacheEffect::Kept,
+            },
+        ],
+        ..Default::default()
+    };
+    let facts = known();
+    let glyphs = GlyphSet::Unicode;
+    let at = Duration::ZERO;
+    let mut joined = transcript();
+    let mut history =
+        History::new(glyphs, oldest.started.clone()).retried_on(middle.retried_on.clone());
+    let mut accepts = BTreeSet::new();
+    for event in oldest
+        .events
+        .iter()
+        .chain(&middle.events)
+        .chain(&tail.events)
+    {
+        if matches!(event, AgentEvent::SessionResumed { .. }) {
+            accepts.clear();
+        }
+        if let AgentEvent::InputAccepted { id, .. } = event
+            && !accepts.insert(id)
+        {
+            continue;
+        }
+        history.draw(event, &facts, &mut joined, at);
+        history.turn_edge(event, &mut joined);
+    }
+    joined.resume_done();
+
+    let Folded {
+        transcript: mut live,
+        mut letters,
+        cursor,
+    } = fold(&tail, &facts, glyphs, transcript(), at);
+    let middle = fold(&middle, &facts, glyphs, transcript(), at);
+    let oldest = fold(&oldest, &facts, glyphs, transcript(), at);
+    assert_eq!(cursor, Some(5));
+    assert_eq!(
+        live.cells().len(),
+        1,
+        "the rewind divider reused the cut letter's cell"
+    );
+    assert_eq!(letters.get(&id("cut")), Some(&None));
+    assert_eq!(middle.letters.get(&id("question")), Some(&None));
+    letters.extend(middle.letters);
+    let duplicate = letters.remove(&id("letter")).unwrap().unwrap();
+    assert!(oldest.letters[&id("letter")].is_some());
+
+    let mut view = View::new(100);
+    let marker = view.len();
+    view.note(vec![copy::EARLIER_HISTORY.to_owned()]);
+    view.sync(live.cells().len());
+    let mut parts = [middle.transcript, oldest.transcript];
+    let counts = parts.each_ref().map(|t| t.cells().len());
+    let mut p = Paint {
+        transcript: &mut live,
+        earlier: &mut parts,
+        layout: Layout::new(100, glyphs),
+        banner: &[],
+        banner_live: false,
+        caret: None,
+    };
+    view.set_floor(Some(marker));
+    view.land(0, counts[0], &[], &mut p);
+    let duplicate = view
+        .find(&Source::Earlier {
+            part: 0,
+            cell: duplicate,
+        })
+        .unwrap();
+    view.land(1, counts[1], &[duplicate], &mut p);
+    view.hide(marker);
+    view.set_floor(None);
+    let rows: Vec<_> = (0..view.len())
+        .flat_map(|item| view.item_rows(item, &mut p))
+        .collect();
+    let mut whole = View::new(100);
+    whole.sync(joined.cells().len());
+    p.transcript = &mut joined;
+    let expected: Vec<_> = (0..whole.len())
+        .flat_map(|item| whole.item_rows(item, &mut p))
+        .collect();
+    assert_eq!(rows, expected);
+    let shown = text(&rows);
+    assert!(shown.contains(copy::QUEUED_TAG), "{shown}");
+    assert_eq!(shown.matches("masked letter text").count(), 1, "{shown}");
+    assert!(
+        shown.find("cost unknown").unwrap() < shown.find("masked letter text").unwrap(),
+        "{shown}"
+    );
+    assert_eq!(
+        shown.matches("Retrying your message on work").count(),
+        1,
+        "{shown}"
+    );
+    assert!(shown.contains("You answered Palette: Blue"), "{shown}");
+    assert!(
+        !shown.contains("Retried") && !shown.contains("Retry now"),
+        "{shown}"
+    );
+    assert!(shown.contains("rewound to before turn 6"), "{shown}");
+
+    let mut book = MailBook::default();
+    book.seed(letters);
+    let fresh = &mut parts[0];
+    let cells = fresh.cells().len();
+    let mut history = History::new(glyphs, None);
+    history.mail = book;
+    for event in [
+        letter("cut", "cut letter text", MailKind::Message),
+        letter("question", "Blue", MailKind::Question),
+        delivered(&["cut", "question"], 1),
+    ] {
+        history.draw(&event, &facts, fresh, at);
+        history.turn_edge(&event, fresh);
+    }
+    assert_eq!(fresh.cells().len(), cells);
+    fresh.answer_given("question");
+    assert_eq!(fresh.cells().len(), cells + 1);
 }
 
 #[test]
