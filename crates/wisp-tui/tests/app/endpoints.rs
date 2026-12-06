@@ -443,7 +443,9 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
     let first_lines = |s: &FirstRun, done: &str| {
         let lines = s.screen.visible();
         let at = |text: &str| lines.iter().position(|l| l.contains(text));
-        let signed = at(&format!("{done} \u{b7} Claude subscription \u{b7} claude"));
+        let signed = at(&format!(
+            "{done} \u{b7} Claude subscription \u{b7} [redacted]"
+        ));
         assert!(signed.is_some(), "{}", s.visible());
         assert!(signed < at("wisp: a start warning"), "{}", s.visible());
     };
@@ -456,13 +458,13 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
                 s.key(KeyCode::Esc);
                 settle().await;
                 assert!(s.commands.recv().await.is_none());
-                s.signed(finish, FirstRun::ready("claude")).await;
+                s.signed(finish, FirstRun::ready("[redacted]")).await;
                 s.key(KeyCode::Esc);
                 settle().await;
                 drop(s.events.take());
                 return;
             }
-            s.signed(finish, FirstRun::ready("claude")).await;
+            s.signed(finish, FirstRun::ready("[redacted]")).await;
             s.starts_on("claude", &[]).await;
             let Started {
                 start,
@@ -477,7 +479,7 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
         })
         .await;
         let saved = Exit::SetupSaved {
-            name: "claude".to_owned(),
+            name: "[redacted]".to_owned(),
             forced: true,
         };
         assert_eq!(opened.exit.is_ok_and(|exit| exit == saved), quit);
@@ -505,6 +507,7 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
             size: None,
             back: None,
             again: Some("claude".to_owned()),
+            shown: str::to_owned,
         };
         let screen = Screen::new(30, 100);
         let drive = move |mut s: FirstRun| async move {
@@ -518,13 +521,13 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
                 s.key(KeyCode::Esc);
                 settle().await;
                 assert!(s.commands.recv().await.is_none());
-                s.signed(finish, FirstRun::ready("claude")).await;
+                s.signed(finish, FirstRun::ready("[redacted]")).await;
                 s.key(KeyCode::Esc);
                 settle().await;
                 drop(s.events.take());
                 return;
             }
-            s.signed(finish, FirstRun::ready("claude")).await;
+            s.signed(finish, FirstRun::ready("[redacted]")).await;
             s.starts_on("claude", &[]).await;
             let Started {
                 start,
@@ -547,7 +550,7 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
         })
         .await;
         let saved = Exit::SetupSaved {
-            name: "claude".to_owned(),
+            name: "[redacted]".to_owned(),
             forced: true,
         };
         assert_eq!(opened.exit.is_ok_and(|exit| exit == saved), quit);
@@ -604,6 +607,7 @@ async fn on_the_start_and_resume_cards_a_digit_or_click_only_marks_a_row_that_st
             size: None,
             back: picked.then(|| (super::chats::two(), "b".to_owned())),
             again: None,
+            shown: str::to_owned,
         };
         let drive = move |mut s: FirstRun| async move {
             settle().await;
@@ -1292,8 +1296,9 @@ async fn the_agent_tree_is_asked_of_the_started_session_never_of_setup() {
     let opened = first_run(screen.clone(), options, |mut s| async move {
         s.official();
         let save = s.next().await;
-        s.emit(saved(save.request, "anthropic", StoreKind::Keyring))
-            .await;
+        s.emit(saved(RequestId(save.request.0 + 1), "other", StoreKind::Keyring)).await;
+        s.nothing_sent().await;
+        s.emit(saved(save.request, "[redacted]", StoreKind::Keyring)).await;
         settle().await;
         assert!(matches!(
             s.commands.try_recv(),

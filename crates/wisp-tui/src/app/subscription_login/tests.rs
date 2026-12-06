@@ -127,6 +127,7 @@ fn secret_code_never_enters_rendered_text_debug_or_later_state() {
             .challenged(
                 RequestId(2),
                 RequestId(1),
+                &wizard.alias.clone(),
                 ChallengeKind::ManualCode,
                 Secret::new("WRONG_URL_CANARY"),
                 false,
@@ -139,6 +140,7 @@ fn secret_code_never_enters_rendered_text_debug_or_later_state() {
     wizard.challenged(
         RequestId(1),
         RequestId(1),
+        &wizard.alias.clone(),
         ChallengeKind::ManualCode,
         Secret::new("https://example.invalid/oauth?state=URL_CANARY"),
         false,
@@ -171,8 +173,8 @@ fn secret_code_never_enters_rendered_text_debug_or_later_state() {
     assert_eq!(wizard.code.value().expose(), "CODE_CANARY#STATE_CANARY");
     unseen(&wizard);
     wizard.waits_on(RequestId(3));
-    assert!(!wizard.ready(RequestId(2), false));
-    assert!(wizard.ready(RequestId(3), false));
+    assert!(!wizard.ready(RequestId(2), &wizard.alias.clone(), false));
+    assert!(wizard.ready(RequestId(3), &wizard.alias.clone(), false));
     assert!(wizard.url.is_none() && !wizard.code.filled());
     assert!(!screen(&wizard, 80, GlyphSet::Unicode).contains("CANARY"));
 }
@@ -184,6 +186,7 @@ fn cancellation_and_expiry_drop_private_state_and_reject_late_success() {
         wizard.challenged(
             RequestId(1),
             RequestId(1),
+            &wizard.alias.clone(),
             ChallengeKind::ManualCode,
             Secret::new("https://claude.ai/oauth/authorize?state=PRIVATE_URL_CANARY"),
             false,
@@ -205,7 +208,7 @@ fn cancellation_and_expiry_drop_private_state_and_reject_late_success() {
             }
         ));
         assert!(wizard.url.is_none());
-        assert!(!wizard.ready(RequestId(1), false));
+        assert!(!wizard.ready(RequestId(1), &wizard.alias.clone(), false));
         assert!(!screen(&wizard, 80, GlyphSet::Unicode).contains("CANARY"));
         assert!(wizard.tick(Duration::from_secs(20)).is_none());
     }
@@ -218,6 +221,7 @@ fn loopback_finish_and_saved_not_ready_retry_do_not_start_another_oauth_flow() {
         wizard.challenged(
             RequestId(1),
             RequestId(1),
+            &wizard.alias.clone(),
             ChallengeKind::BrowserLoopback,
             Secret::new("URL_CANARY"),
             false,
@@ -230,7 +234,13 @@ fn loopback_finish_and_saved_not_ready_retry_do_not_start_another_oauth_flow() {
         })
     ));
     wizard.waits_on(RequestId(2));
-    assert!(wizard.saved_not_ready(RequestId(2), Some(StoreKind::Keyring), true, false));
+    assert!(wizard.saved_not_ready(
+        RequestId(2),
+        &wizard.alias.clone(),
+        Some(StoreKind::Keyring),
+        true,
+        false
+    ));
     assert!(wizard.url.is_none());
     assert!(matches!(enter(&mut wizard), Some(Intent::Reload { alias }) if alias == "new"));
     wizard.waits_on(RequestId(3));
@@ -238,7 +248,7 @@ fn loopback_finish_and_saved_not_ready_retry_do_not_start_another_oauth_flow() {
     assert_eq!(wizard.phase, Phase::SavedNotReady);
     assert!(matches!(enter(&mut wizard), Some(Intent::Reload { .. })));
     wizard.waits_on(RequestId(4));
-    assert!(wizard.ready(RequestId(4), true));
+    assert!(wizard.ready(RequestId(4), &wizard.alias.clone(), true));
     let shown = screen(&wizard, 120, GlyphSet::Unicode);
     assert!(
         shown.contains("Signed in · ChatGPT subscription · ● new"),
@@ -279,6 +289,7 @@ fn cards_reuse_question_layout_across_widths_and_glyphs() {
             provider.challenged(
                 RequestId(1),
                 RequestId(1),
+                &provider.alias.clone(),
                 ChallengeKind::ManualCode,
                 Secret::new("https://example.invalid/sign-in"),
                 false,
@@ -364,7 +375,7 @@ fn live_cards(width: usize, glyphs: GlyphSet) -> [String; 2] {
         way_rows(
             &facts,
             &tracker,
-            glyphs,
+            (glyphs, str::to_owned),
             ways,
             Leaving::Chat(Billing::AnthropicPlan),
             None,
@@ -430,6 +441,7 @@ fn mouse_selection_and_a_restarted_login_keep_identity_and_cancel_visible() {
     raced.challenged(
         RequestId(1),
         RequestId(1),
+        &raced.alias.clone(),
         ChallengeKind::ManualCode,
         Secret::new("STALE_URL_CANARY"),
         false,
@@ -440,6 +452,7 @@ fn mouse_selection_and_a_restarted_login_keep_identity_and_cancel_visible() {
     raced.challenged(
         RequestId(4),
         RequestId(4),
+        &raced.alias.clone(),
         ChallengeKind::ManualCode,
         Secret::new("https://example.invalid"),
         false,
@@ -492,6 +505,7 @@ fn saved_not_ready_keeps_cleanup_and_saved_details_across_reload_failures() {
     wizard.challenged(
         RequestId(1),
         RequestId(1),
+        &wizard.alias.clone(),
         ChallengeKind::BrowserLoopback,
         Secret::new("URL_CANARY"),
         false,
@@ -499,7 +513,13 @@ fn saved_not_ready_keeps_cleanup_and_saved_details_across_reload_failures() {
         Duration::ZERO,
     );
     wizard.waits_on(RequestId(2));
-    assert!(wizard.saved_not_ready(RequestId(2), Some(StoreKind::Keyring), true, true));
+    assert!(wizard.saved_not_ready(
+        RequestId(2),
+        &wizard.alias.clone(),
+        Some(StoreKind::Keyring),
+        true,
+        true
+    ));
     let saved = screen(&wizard, 120, GlyphSet::Unicode);
     assert!(
         saved.contains("Saved: new")
@@ -522,11 +542,17 @@ fn saved_not_ready_keeps_cleanup_and_saved_details_across_reload_failures() {
     }
     enter(&mut wizard);
     wizard.waits_on(RequestId(5));
-    assert!(wizard.saved_not_ready(RequestId(5), Some(StoreKind::Keyring), true, false));
+    assert!(wizard.saved_not_ready(
+        RequestId(5),
+        &wizard.alias.clone(),
+        Some(StoreKind::Keyring),
+        true,
+        false
+    ));
     assert!(screen(&wizard, 120, GlyphSet::Unicode).contains(CLEANUP_WARNING));
     enter(&mut wizard);
     wizard.waits_on(RequestId(6));
-    assert!(wizard.ready(RequestId(6), false));
+    assert!(wizard.ready(RequestId(6), &wizard.alias.clone(), false));
     assert!(!screen(&wizard, 120, GlyphSet::Unicode).contains(CLEANUP_WARNING));
 }
 
@@ -539,6 +565,7 @@ fn a_local_or_host_time_out_shows_the_time_out_line_and_drops_the_paste_mistake(
         wizard.challenged(
             RequestId(1),
             RequestId(1),
+            &wizard.alias.clone(),
             ChallengeKind::ManualCode,
             Secret::new(CLAUDE_URL),
             false,
@@ -572,6 +599,7 @@ fn a_local_or_host_time_out_shows_the_time_out_line_and_drops_the_paste_mistake(
             wizard.challenged(
                 RequestId(1),
                 RequestId(1),
+                &wizard.alias.clone(),
                 ChallengeKind::ManualCode,
                 Secret::new(CLAUDE_URL),
                 false,
@@ -667,6 +695,7 @@ fn card(words: &str, known: Vec<Endpoint>, opened: bool) -> Wizard {
     wizard.challenged(
         RequestId(1),
         RequestId(1),
+        &wizard.alias.clone(),
         if chatgpt {
             ChallengeKind::BrowserLoopback
         } else {
@@ -753,6 +782,129 @@ fn the_words_say_whether_the_browser_opened_and_where_the_link_went() {
 }
 
 #[test]
+fn sign_in_checks_requests_and_uses_its_own_alias_when_answers_are_masked() {
+    use sign_in::{Reaction, SignIn, Wire};
+    use wisp_protocol::subscription_auth::{
+        AuthOutcome, LocalState, PrivateChallenge, SubscriptionEndpoint,
+    };
+
+    use wisp_render::markdown::Renderer;
+    use wisp_render::transcript::{Config, Detail, Transcript};
+
+    let (wizard, _) = wizard("claude work");
+    let mut sign_in = SignIn::new(wizard);
+    let mut requests = 2;
+    let (commands, mut sent) = tokio::sync::mpsc::channel(1);
+    let mut wire = Wire {
+        requests: &mut requests,
+        commands: Some(&commands),
+        unsent: false,
+    };
+    let at = Duration::ZERO;
+    let login = RequestId(1);
+    let provider = SubscriptionProvider::Claude;
+    let alias = "[redacted]".to_owned();
+    let challenge = AuthOutcome::Challenge {
+        challenge: PrivateChallenge {
+            login,
+            provider,
+            alias: alias.clone(),
+            kind: ChallengeKind::ManualCode,
+            authorization_url: Secret::new(CLAUDE_URL),
+            expires_in_secs: 60,
+            opened: false,
+        },
+    };
+    sign_in.event(login, &challenge, at, &mut wire);
+    assert_eq!(sign_in.wizard.phase, Phase::ManualCode);
+    let masked = |wizard: &Wizard| {
+        let rendered = screen(wizard, 80, GlyphSet::Unicode);
+        assert!(
+            rendered.contains("[redacted]") && !rendered.contains("work"),
+            "{rendered}"
+        );
+    };
+    masked(&sign_in.wizard);
+    let endpoint = SubscriptionEndpoint {
+        alias,
+        provider,
+        storage: None,
+        is_default: false,
+        state: LocalState::Working,
+    };
+    for (outcome, phase, reaction) in [
+        (
+            AuthOutcome::Ready {
+                endpoint: endpoint.clone(),
+                previous_cleanup_pending: false,
+            },
+            Phase::Done,
+            Reaction::Ready {
+                alias: "work".to_owned(),
+                reauthorizing: true,
+            },
+        ),
+        (
+            AuthOutcome::SavedNotReady {
+                endpoint,
+                previous_cleanup_pending: false,
+            },
+            Phase::SavedNotReady,
+            Reaction::Saved("work".to_owned()),
+        ),
+    ] {
+        sign_in.wizard.phase = Phase::Finishing;
+        sign_in.wizard.waits_on(RequestId(2));
+        assert_eq!(sign_in.event(login, &outcome, at, &mut wire), None);
+        assert_eq!(sign_in.wizard.phase, Phase::Finishing);
+        assert_eq!(
+            sign_in.event(RequestId(2), &outcome, at, &mut wire),
+            Some(reaction)
+        );
+        assert_eq!(sign_in.wizard.phase, phase);
+        sign_in.wizard.offer_use("other");
+        masked(&sign_in.wizard);
+        let enter = |sign_in: &mut SignIn, wire: &mut Wire| {
+            sign_in.key(Key::plain(KeyCode::Enter), at, wire)
+        };
+        if phase == Phase::Done {
+            let lines = sign_in
+                .wizard
+                .signed_in_lines(Some(2), &Glyphs::of(GlyphSet::Unicode));
+            assert!(trimmed(&lines)[0].contains("[redacted]"));
+            let mut transcript = Transcript::new(Config {
+                provider: "Anthropic".into(),
+                cache_ttl: wisp_protocol::CacheTtl::OneHour,
+                logging: true,
+            });
+            for line in lines {
+                transcript.note_line(line);
+            }
+            let rendered = trimmed(&transcript.rows(
+                &Renderer::new(Layout::new(80, GlyphSet::Unicode)),
+                Detail::Full,
+            ))
+            .join("\n");
+            assert!(
+                rendered.contains("[redacted]") && !rendered.contains("work"),
+                "{rendered}"
+            );
+            assert_eq!(
+                enter(&mut sign_in, &mut wire),
+                Some(Reaction::Use("work".to_owned()))
+            );
+        } else {
+            assert_eq!(enter(&mut sign_in, &mut wire), None);
+            assert!(
+                matches!(sent.try_recv(), Ok(wisp_protocol::ClientCommand::SubscriptionAuth {
+                command: wisp_protocol::subscription_auth::AuthCommand::Reload { alias, .. },
+            }) if alias == "work")
+            );
+        }
+    }
+}
+
+#[test]
 fn the_link_is_copied_once_per_challenge_and_a_click_opens_or_copies_again() {
     let mut opened = card("claude claude", vec![], true);
     assert_eq!(opened.take_copy().as_deref(), Some(CLAUDE_URL));
@@ -764,15 +916,15 @@ fn the_link_is_copied_once_per_challenge_and_a_click_opens_or_copies_again() {
         })
     ));
     assert_eq!(opened.take_copy(), None);
-    opened.reopened(RequestId(1), false);
+    opened.reopened(RequestId(1), false, None);
     assert_eq!(words_line(&opened, GlyphSet::Unicode), "no browser here");
     assert_eq!(opened.phase, Phase::ManualCode);
     assert!(opened.url.is_some() && opened.deadline().is_some());
     assert!(opened.link().is_none());
     assert!(opened.take_copy().is_some());
-    opened.reopened(RequestId(9), true);
+    opened.reopened(RequestId(9), true, None);
     assert_eq!(words_line(&opened, GlyphSet::Unicode), "no browser here");
-    opened.reopened(RequestId(1), true);
+    opened.reopened(RequestId(1), true, None);
     opened.open_failed(RequestId(9));
     assert_eq!(words_line(&opened, GlyphSet::Unicode), TRIED_BROWSER);
 
@@ -805,6 +957,7 @@ fn the_link_is_copied_once_per_challenge_and_a_click_opens_or_copies_again() {
     closed.challenged(
         RequestId(1),
         RequestId(1),
+        &closed.alias.clone(),
         ChallengeKind::ManualCode,
         Secret::new(CLAUDE_URL),
         false,
@@ -849,6 +1002,7 @@ fn the_link_is_copied_once_per_challenge_and_a_click_opens_or_copies_again() {
         refused.challenged(
             RequestId(5),
             RequestId(5),
+            &refused.alias.clone(),
             ChallengeKind::ManualCode,
             Secret::new(CLAUDE_URL),
             true,
@@ -970,7 +1124,7 @@ fn the_sign_in_card_with_its_words_and_masked_code_at_every_width() {
             another.copied(&native());
             let mut done = card("claude claude", vec![], true);
             finished(&mut done, CODE);
-            done.ready(RequestId(2), false);
+            done.ready(RequestId(2), &done.alias.clone(), false);
             done.offer_use("direct");
             let mut shown: Vec<(&str, &Wizard)> = vec![];
             shown.extend(claude.iter().map(|(label, wizard)| (*label, wizard)));
@@ -1509,6 +1663,7 @@ fn antigravity_browser_loopback_handles_copy_reopen_and_completion() {
     let finish = wizard.challenged(
         RequestId(1),
         RequestId(1),
+        &wizard.alias.clone(),
         ChallengeKind::BrowserLoopback,
         Secret::new("https://accounts.google.com/o/oauth2/v2/auth?state=EXAMPLE"),
         true,
@@ -1537,7 +1692,7 @@ fn antigravity_browser_loopback_handles_copy_reopen_and_completion() {
         })
     ));
     wizard.waits_on(RequestId(2));
-    assert!(wizard.ready(RequestId(2), false));
+    assert!(wizard.ready(RequestId(2), &wizard.alias.clone(), false));
     assert_eq!(wizard.phase, Phase::Done);
 }
 
@@ -1549,6 +1704,7 @@ fn antigravity_headless_manual_code_labels_callback_url_and_retries_paste() {
             .challenged(
                 RequestId(1),
                 RequestId(1),
+                &wizard.alias.clone(),
                 ChallengeKind::ManualCode,
                 Secret::new("https://accounts.google.com/o/oauth2/v2/auth?state=EXAMPLE"),
                 false,

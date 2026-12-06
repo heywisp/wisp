@@ -29,6 +29,16 @@ pub(crate) struct Scrub<'a> {
     home: Option<&'a Path>,
     hook_audited: bool,
     shown: bool,
+    long_text: bool,
+}
+
+impl Scrub<'_> {
+    fn long_text(&self) -> Self {
+        Self {
+            long_text: true,
+            ..*self
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,13 +59,14 @@ impl Content for String {
     fn redact(&mut self, redactions: &Scrub<'_>) {
         if !redactions.held.is_empty() {
             *self = redactions.held.scrub(self);
-            if redactions.shown
-                && any_display_spelling(self, |text| {
+            if redactions.shown {
+                let check_cut = !redactions.long_text && !self.contains(['\r', '\n']);
+                if any_display_spelling(self, |text| {
                     redactions.held.has_match(text, RedactionKind::Held)
-                        || redactions.held.has_cut_match(text)
-                })
-            {
-                REDACTED.clone_into(self);
+                        || (check_cut && redactions.held.has_cut_match(text))
+                }) {
+                    REDACTED.clone_into(self);
+                }
             }
         }
     }
@@ -532,6 +543,7 @@ pub(super) fn scrub(redactions: &Redactions, mut event: LogEvent, home: Option<&
             home,
             hook_audited,
             shown: false,
+            long_text: false,
         });
     } else if !hook_audited {
         event.withhold(Mask::Texts);
@@ -554,15 +566,21 @@ pub(crate) fn redact_display(display: &mut wisp_protocol::ToolDisplay, held: &Re
         home: None,
         hook_audited: false,
         shown: false,
+        long_text: false,
     });
 }
 
 pub(crate) fn redact_shown(content: &mut dyn Content, held: &Redactions) {
+    redact_shown_text(content, held, false);
+}
+
+pub(crate) fn redact_shown_text(content: &mut dyn Content, held: &Redactions, long_text: bool) {
     content.redact(&Scrub {
         held,
         home: None,
         hook_audited: false,
         shown: true,
+        long_text,
     });
 }
 
@@ -585,6 +603,7 @@ pub(crate) fn redact_outcome(
         home,
         hook_audited,
         shown: true,
+        long_text: false,
     });
 }
 
@@ -886,14 +905,23 @@ fn window_names(window: &UsageWindow) -> [&str; 3] {
     [&window.key, &window.label, scope]
 }
 
+pub(crate) fn held_window(window: &UsageWindow, held: &Redactions, kind: RedactionKind) -> bool {
+    window_names(window)
+        .into_iter()
+        .any(|text| held.has_match(text, kind))
+}
+
 fn omit_redacted_window(window: &mut Option<Box<UsageWindow>>, redactions: &Scrub<'_>) {
-    if window.as_deref().is_some_and(|w| {
-        window_names(w)
-            .into_iter()
-            .any(|text| redactions.held.has_match(text, RedactionKind::LogOnly))
-    }) {
+    if window
+        .as_deref()
+        .is_some_and(|w| held_window(w, redactions.held, RedactionKind::LogOnly))
+    {
         *window = None;
     }
+}
+
+pub(crate) fn drop_held<T>(accounts: &mut BTreeMap<String, T>, held: &Redactions) {
+    accounts.retain(|name, _| !held.has_match(name, RedactionKind::Held));
 }
 
 impl Model for Option<Box<UsageWindow>> {

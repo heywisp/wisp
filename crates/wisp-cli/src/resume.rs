@@ -4,6 +4,7 @@ use wisp_render::chrome::account::Said;
 #[cfg(test)]
 use wisp_render::chrome::account::SaidWords;
 pub(crate) use wisp_start::resume::*;
+use wisp_start::scrub;
 use wisp_tui::app::SessionFacts;
 use wisp_tui::app::resumed::StartNote;
 use wisp_tui::app::setup::Ask;
@@ -50,19 +51,22 @@ impl Shown for Left {
 }
 
 pub(crate) trait Asked {
-    fn asked(self, facts: SessionFacts, view: &EndpointView, size: Option<u64>) -> Ask;
+    fn asked(&self, facts: SessionFacts, view: &EndpointView, size: Option<u64>) -> Ask;
 }
 
 impl Asked for Question {
-    fn asked(self, facts: SessionFacts, view: &EndpointView, size: Option<u64>) -> Ask {
-        let ways = self.ways(|name| (view.ready(name), facts.billing_on(name)));
+    fn asked(&self, facts: SessionFacts, view: &EndpointView, size: Option<u64>) -> Ask {
+        let mut ways = self.ways(|name| (view.ready(name), facts.billing_on(name)));
+        ways.retain(|way| way.chat.as_deref().is_none_or(|name| !scrub::hidden(name)));
         Ask {
-            lead: self.left.lead(&|name| facts.mark_of(name)),
+            lead: scrub::said(self.left.lead(&|name| facts.mark_of(name))),
             resumed: self.left.session.is_some(),
             from: self.left.billing,
             ways,
-            again: matches!(self.left.state, Some(State::Expired | State::SignedOut))
-                .then(|| self.left.name.clone()),
+            again: (matches!(self.left.state, Some(State::Expired | State::SignedOut))
+                && !scrub::hidden(&self.left.name))
+            .then(|| self.left.name.clone()),
+            shown: wisp_core::session::shown_label,
             facts,
             size,
             back: None,

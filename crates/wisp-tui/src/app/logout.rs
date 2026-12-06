@@ -240,7 +240,7 @@ pub(crate) enum Leaving {
 pub(crate) fn way_rows(
     facts: &Facts,
     tracker: &Tracker,
-    set: GlyphSet,
+    (set, shown): (GlyphSet, fn(&str) -> String),
     ways: &[Way],
     leaving: Leaving,
     agents: Option<&[Mover]>,
@@ -265,8 +265,9 @@ pub(crate) fn way_rows(
                 || picker::shown_pair(facts, tracker, &name),
                 |origin| landed(facts, tracker, &name, origin),
             );
-            let (choice, head, model) =
-                to.folded(facts, tracker, 0, &pair.model, pair.effort, &glyphs);
+            let (detail, head) = to.head(0, &glyphs);
+            let model = pair.model;
+            let effort = picker::shown_effort(facts, &model, pair.effort);
             let rebuild = if live {
                 root.map(|_| {
                     live_quote(
@@ -354,9 +355,9 @@ pub(crate) fn way_rows(
             }
             Some(WayRow {
                 mark: facts.mark_of(&name),
-                kind: choice.detail,
+                kind: detail,
                 billing: head.short,
-                model: choice.effect,
+                model: picker::effect(&shown(&model), effort),
                 price: if live {
                     live_price(&quotes, set)
                 } else {

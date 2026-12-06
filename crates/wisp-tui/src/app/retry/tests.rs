@@ -81,6 +81,7 @@ impl Rig {
         choice.event(
             &AgentEvent::turn_started(1),
             &Ctx {
+                signed_alias: None,
                 facts: &facts,
                 tracker: &tracker,
                 at: s(11),
@@ -103,6 +104,7 @@ impl Rig {
 
     fn cx(&self) -> Ctx<'_> {
         Ctx {
+            signed_alias: None,
             facts: &self.facts,
             tracker: &self.tracker,
             at: self.at,
@@ -114,6 +116,7 @@ impl Rig {
     fn apply(&mut self, event: &AgentEvent) -> Seen {
         self.tracker.apply(event, &self.facts, self.at, UNI);
         let cx = Ctx {
+            signed_alias: None,
             facts: &self.facts,
             tracker: &self.tracker,
             at: self.at,
@@ -166,6 +169,7 @@ impl Rig {
 
     fn press(&mut self, key: Key) -> Option<Act> {
         let cx = Ctx {
+            signed_alias: None,
             facts: &self.facts,
             tracker: &self.tracker,
             at: self.at,
@@ -568,6 +572,7 @@ fn the_retry_picker_prices_each_endpoint_and_preselects_the_first_other() {
     assert_eq!(rig.key(KeyCode::Enter), Some(Act::Stay));
     assert_eq!(rig.key(KeyCode::Char('y')), Some(Act::Stay));
     let cx = Ctx {
+        signed_alias: None,
         facts: &rig.facts,
         tracker: &rig.tracker,
         at: rig.at,
@@ -1004,6 +1009,7 @@ fn retry_estimates_are_marked_and_respect_tokens_only() {
     facts.credential = Some(wisp_render::chrome::Credential::ChatGptPlan);
     let tracker = warmed(&facts);
     let cx = Ctx {
+        signed_alias: None,
         facts: &facts,
         tracker: &tracker,
         at: s(11),
@@ -1024,6 +1030,7 @@ fn retry_estimates_are_marked_and_respect_tokens_only() {
     endpoint.priced = false;
     facts.endpoints = vec![endpoint];
     let cx = Ctx {
+        signed_alias: None,
         facts: &facts,
         tracker: &tracker,
         at: s(11),

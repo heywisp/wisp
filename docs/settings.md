@@ -11,8 +11,8 @@ Where a value comes from, highest first: the session (the shortcuts `/model`, `/
 A model ID that looks like a key, or a model or account name that contains a
 held key, reads `(looks like a key, not shown)`. A source under a hidden model
 uses `"MODEL"` for that part of the path; a source under a hidden account is
-hidden in full. Saved rows under hidden names are left out. The account row
-won't open, and settings under a hidden model or account can't be saved here.
+hidden in full. Saved rows under hidden names are left out. Hidden account rows
+stay closed in the account list; settings under a hidden model or account are locked.
 Use `wisp config set` with the real ID or name, or edit `config.toml`.
 
 Often used adds up to three rows from More settings or a plugin's page on the first screen: the most changed, then the latest, without reordering while the screen is open. Only an applied save of one of those rows on the settings screen counts, including when it is already under Often used. Unsaved changes, plugin switches, sidebar folds and its switch, `wisp config set` and model changes do not.

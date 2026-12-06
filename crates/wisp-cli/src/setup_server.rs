@@ -4,11 +4,12 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use tokio::sync::{mpsc, oneshot, watch};
-use wisp_core::endpoints::host::{EndpointHost, SaveOutcome};
+use wisp_core::endpoints::host::{EndpointHost, SaveOutcome, admit_save};
 use wisp_protocol::endpoint::SET_UP_FIRST;
 use wisp_protocol::subscription_auth::AuthEvent;
 use wisp_protocol::voice::{VoiceCommand, VoiceEvent};
 use wisp_protocol::{AgentEvent, ClientCommand, ErrorKind, RejectKind};
+use wisp_start::scrub::Scrub;
 use wisp_tui::app::setup::SessionStart;
 
 pub(crate) fn refusal(command: &ClientCommand) -> AgentEvent {
@@ -29,18 +30,21 @@ pub(crate) fn refusal(command: &ClientCommand) -> AgentEvent {
 
 type SignIns<'a> = FuturesUnordered<BoxFuture<'a, AuthEvent>>;
 
-async fn signed(events: &mpsc::Sender<AgentEvent>, event: AuthEvent) {
-    drop(events.send(AgentEvent::SubscriptionAuth { event }).await);
+async fn signed(scrub: &Scrub, events: &mpsc::Sender<AgentEvent>, event: AuthEvent) {
+    scrub
+        .send(events, AgentEvent::SubscriptionAuth { event })
+        .await;
 }
 
 async fn sign_ins_end(
     host: &dyn EndpointHost,
     signing: &mut SignIns<'_>,
+    scrub: &Scrub,
     events: &mpsc::Sender<AgentEvent>,
 ) {
     host.cancel_auth();
     while let Some(event) = signing.next().await {
-        signed(events, event).await;
+        signed(scrub, events, event).await;
     }
 }
 
@@ -51,6 +55,7 @@ pub(crate) async fn serve<T>(
     started: oneshot::Sender<Result<SessionStart, String>>,
     start: impl AsyncFnOnce(String, Vec<String>) -> Result<(SessionStart, T), String>,
 ) -> Option<T> {
+    let scrub = Scrub::default();
     let (cancel, _) = watch::channel(false);
     let mut waiting: VecDeque<ClientCommand> = VecDeque::new();
     let mut signing = SignIns::new();
@@ -61,12 +66,12 @@ pub(crate) async fn serve<T>(
                 next = commands.recv() => match next {
                     Some(command) => command,
                     None => {
-                        sign_ins_end(host, &mut signing, &events).await;
+                        sign_ins_end(host, &mut signing, &scrub, &events).await;
                         return None;
                     }
                 },
                 Some(event) = signing.next(), if !signing.is_empty() => {
-                    signed(&events, event).await;
+                    signed(&scrub, &events, event).await;
                     continue;
                 }
             },
@@ -83,7 +88,7 @@ pub(crate) async fn serve<T>(
             account, follow, ..
         } = command
         {
-            sign_ins_end(host, &mut signing, &events).await;
+            sign_ins_end(host, &mut signing, &scrub, &events).await;
             if commands.is_closed() {
                 return None;
             }
@@ -105,17 +110,27 @@ pub(crate) async fn serve<T>(
             check,
         } = command
         else {
-            if events.send(refusal(&command)).await.is_err() {
+            scrub.send(&events, refusal(&command)).await;
+            if events.is_closed() {
                 return None;
             }
             continue;
         };
+        if let Err(reason) = admit_save(&endpoint, &key) {
+            scrub
+                .send(&events, AgentEvent::endpoint_refused(Some(request), reason))
+                .await;
+            if events.is_closed() {
+                return None;
+            }
+            continue;
+        }
         let mut save = host.save(endpoint, key, check, cancel.subscribe());
         let mut open = true;
         let outcome = loop {
             tokio::select! {
                 outcome = &mut save => break outcome,
-                Some(event) = signing.next(), if !signing.is_empty() => signed(&events, event).await,
+                Some(event) = signing.next(), if !signing.is_empty() => signed(&scrub, &events, event).await,
                 next = commands.recv(), if open => match next {
                     Some(ClientCommand::SlotsShown { .. } | ClientCommand::Terminal { .. }) => {}
                     Some(ClientCommand::SubscriptionAuth { command }) => {
@@ -147,13 +162,13 @@ pub(crate) async fn serve<T>(
             Err(e) => Some(AgentEvent::endpoint_refused(Some(request), e.to_string())),
         };
         if let Some(answer) = answer {
-            drop(events.send(answer).await);
+            scrub.send(&events, answer).await;
         }
         if !open {
             for other in waiting.drain(..) {
-                drop(events.send(refusal(&other)).await);
+                scrub.send(&events, refusal(&other)).await;
             }
-            sign_ins_end(host, &mut signing, &events).await;
+            sign_ins_end(host, &mut signing, &scrub, &events).await;
             return None;
         }
     }

@@ -534,10 +534,10 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
     }));
     let claude = on_accounts(facts(), &[("claude", Credential::AnthropicPlan)]);
     failing(
-        claude,
+        claude.clone(),
         ErrorKind::Billing,
         false,
-        Some(limit),
+        Some(limit.clone()),
         |mut a| async move {
             let lines = a.settle().await;
             let title = row_with(&lines, "claude reached its usage limit");
@@ -585,6 +585,35 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
             shows_scrubbed(&lines, "enter use the API");
             a.key(KeyCode::Enter);
             assert_eq!(retry_sent(&mut a).await.as_deref(), Some("anthropic"));
+        },
+    )
+    .await;
+    failing(
+        claude,
+        ErrorKind::Billing,
+        false,
+        Some(limit),
+        |mut a| async move {
+            const ALIAS: &str = "held-retry-canary";
+            a.settle().await;
+            a.key(KeyCode::Enter);
+            for pick in ['1', '2'] {
+                a.settle().await;
+                a.key(KeyCode::Char(pick));
+            }
+            a.settle().await;
+            a.paste(ALIAS).key(KeyCode::Enter);
+            signs_in(&mut a, "[redacted]").await;
+            let (turn, endpoint, request) = retry_of(&next_command(&mut a).await);
+            assert_eq!((turn, endpoint.as_deref()), (1, Some(ALIAS)));
+            let lines = a.settle().await;
+            assert!(!lines.iter().any(|line| line.contains(ALIAS)), "{lines:#?}");
+            a.emit(AgentEvent::retry_started(2, turn, Some(request)))
+                .await;
+            let lines = a.key(KeyCode::Esc).settle().await;
+            shows_scrubbed(&lines, "Retried on [redacted]");
+            shows_scrubbed(&lines, "Retrying step 3 on [redacted]");
+            assert!(!lines.iter().any(|line| line.contains(ALIAS)), "{lines:#?}");
         },
     )
     .await;

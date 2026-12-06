@@ -51,7 +51,7 @@ impl Left {
             Why::Gone => "is gone".to_owned(),
             Why::Unusable(_) if self.name == ENV => "can't be used now".to_owned(),
             Why::Unusable(reason) => wisp_core::endpoints::cant_be_used(reason),
-            Why::Lacks(model) => account::doesnt_offer(model),
+            Why::Lacks(model) => account::doesnt_offer(&wisp_core::session::shown_label(model)),
         }
     }
 
@@ -60,7 +60,7 @@ impl Left {
     }
 
     fn what(&self) -> String {
-        let name = shown(&self.name);
+        let name = wisp_core::session::shown_label(shown(&self.name));
         match &self.session {
             Some(id) if !self.told() => format!("session {id} ran on {name}"),
             Some(id) => format!("session {id} ran on {name}, which {}", self.why()),
@@ -104,7 +104,7 @@ impl Left {
     }
 
     pub fn continuing(&self, to: &str) -> String {
-        let to = shown(to);
+        let to = wisp_core::session::shown_label(shown(to));
         match &self.session {
             Some(_) => format!("wisp: {}; continuing on {to}.", self.what()),
             None => format!("wisp: {}; this chat starts on {to}.", self.what()),

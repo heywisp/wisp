@@ -1578,7 +1578,12 @@ impl From<start::Stop> for Stop {
                     cache_ttl,
                     on_accounts,
                 );
-                Self::Ask(Box::new(question.asked(facts, &view, size)))
+                let ask = question.asked(facts, &view, size);
+                if ask.ways.is_empty() && ask.again.is_none() {
+                    Self::Failed(wisp_start::scrub::shown(&question.script()))
+                } else {
+                    Self::Ask(Box::new(ask))
+                }
             }
         }
     }
@@ -1816,6 +1821,7 @@ impl Chooser {
             home_dir(),
             false,
         );
+        wisp_core::session::register(&sources.held_redactions(None));
         let resolved = Run::resolve(setup, &sources, None);
         let entries = sources.entries().unwrap_or_default();
         Chooser {

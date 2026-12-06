@@ -66,6 +66,7 @@ pub struct Ask {
     pub size: Option<u64>,
     pub back: Option<(Vec<ChatRow>, String)>,
     pub again: Option<String>,
+    pub shown: fn(&str) -> String,
 }
 
 pub enum Opening {
@@ -364,12 +365,19 @@ impl Host {
         self.starting |= sent.unwrap_or(false);
     }
 
+    fn saved_sign_in(&mut self) {
+        self.saved = self
+            .sign_in
+            .as_ref()
+            .map(|sign_in| sign_in.wizard.shown_alias().to_owned());
+    }
+
     fn signed_in(&mut self, alias: String) {
         let sign_in = self.sign_in.as_ref();
         let glyphs = Glyphs::of(self.screen.glyphs);
         let lines = sign_in.map_or_else(Vec::new, |s| s.wizard.signed_in_lines(None, &glyphs));
         self.signed = lines.iter().map(unmarked).collect();
-        self.saved = Some(alias.clone());
+        self.saved_sign_in();
         self.start_on(alias, Vec::new());
     }
 
@@ -568,6 +576,7 @@ struct SetupLoop {
     card: EndpointCard,
     host: Host,
     notes: Vec<String>,
+    sent_name: Option<String>,
 }
 
 impl SetupLoop {
@@ -576,6 +585,7 @@ impl SetupLoop {
             card: EndpointCard::new(CardMode::FirstRun, card, Vec::new()),
             host: Host::new(commands, options),
             notes: Vec::new(),
+            sent_name: None,
         };
         lp.rows();
         lp
@@ -594,6 +604,7 @@ impl SetupLoop {
     fn send(&mut self, save: SaveRequest) {
         self.host.requests += 1;
         let request = RequestId(self.host.requests);
+        let name = save.endpoint.name.clone();
         let command = ClientCommand::SaveEndpoint {
             request,
             endpoint: save.endpoint,
@@ -602,6 +613,7 @@ impl SetupLoop {
         };
         let commands = self.host.commands.as_ref();
         if commands.is_some_and(|c| c.try_send(command).is_ok()) {
+            self.sent_name = Some(name);
             self.card.sent(request);
         } else {
             self.card.unsent(AGENT_STOPPED);
@@ -628,7 +640,7 @@ impl Hosted for SetupLoop {
             Reaction::Close => self.rows(),
             Reaction::AddKey => self.host.sign_in = None,
             Reaction::Ready { alias, .. } => self.host.signed_in(alias),
-            Reaction::Saved(alias) => self.host.saved = Some(alias),
+            Reaction::Saved(_) => self.host.saved_sign_in(),
             Reaction::Use(_) => {}
         }
         None
@@ -661,8 +673,9 @@ impl Hosted for SetupLoop {
 
     fn answer(&mut self, event: &AgentEvent) {
         let glyphs = self.host.screen.glyphs;
-        if let Answered::Saved { name, notes, .. } =
+        if let Answered::Saved { notes, .. } =
             self.card.answer(event, &mut self.host.file_asked, glyphs)
+            && let Some(name) = self.sent_name.take()
         {
             self.host.saved = Some(name.clone());
             self.host.start_on(name, Vec::new());
@@ -762,54 +775,68 @@ struct ChooseLoop {
     rebuild: Option<Rebuild>,
 }
 
-impl ChooseLoop {
-    fn new(ask: &Ask, commands: mpsc::Sender<ClientCommand>, options: &Options) -> ChooseLoop {
-        let mut tracker = Tracker::new(&ask.facts);
-        if let Some(size) = ask.size {
+impl Ask {
+    pub fn rows(&self, set: GlyphSet) -> Vec<WayRow> {
+        let mut tracker = Tracker::new(&self.facts);
+        if let Some(size) = self.size {
             tracker.sized(size);
         }
-        let from = ask
+        let from = self
             .from
-            .unwrap_or_else(|| ask.facts.billing_on(&tracker.wanted().endpoint));
-        let lead = ask.lead.marked(&Glyphs::of(options.glyphs));
-        let mark = ask.lead.mark();
-        let (leaving, heading) = if ask.resumed {
-            let heading = match ask.again {
-                Some(_) => (lead, RAN_ON_IT.to_owned(), mark),
-                None => (WHERE_CONTINUE.to_owned(), lead, mark),
-            };
-            (Leaving::Chat(from), heading)
+            .unwrap_or_else(|| self.facts.billing_on(&tracker.wanted().endpoint));
+        let leaving = if self.resumed {
+            Leaving::Chat(from)
         } else {
-            (Leaving::Start(from), (lead, WHERE_START.to_owned(), mark))
+            Leaving::Start(from)
         };
         let mut rows = way_rows(
-            &ask.facts,
+            &self.facts,
             &tracker,
-            options.glyphs,
-            &ask.ways,
+            (set, self.shown),
+            &self.ways,
             leaving,
             None,
             Duration::ZERO,
         );
-        if ask.size.is_none() {
+        if self.size.is_none() {
             for row in &mut rows {
                 row.price.clear();
                 row.rebuild = None;
             }
         }
-        let again = ask.again.as_ref().and_then(|name| {
-            let endpoints = login::endpoints(&ask.facts.endpoints);
-            Some((name.clone(), login::by_name(name, &endpoints).ok()?))
-        });
-        if let Some((name, _)) = &again {
+        if let Some((name, _)) = self.again_route() {
             let row = WayRow {
-                mark: ask.facts.mark_of(name),
-                chat: name.clone(),
+                mark: self.facts.mark_of(&name),
+                chat: name,
                 again: true,
                 ..WayRow::default()
             };
             rows.insert(0, row);
         }
+        rows
+    }
+
+    fn again_route(&self) -> Option<(String, Route)> {
+        let name = self.again.as_ref()?;
+        let endpoints = login::endpoints(&self.facts.endpoints);
+        Some((name.clone(), login::by_name(name, &endpoints).ok()?))
+    }
+}
+
+impl ChooseLoop {
+    fn new(ask: &Ask, commands: mpsc::Sender<ClientCommand>, options: &Options) -> ChooseLoop {
+        let lead = ask.lead.marked(&Glyphs::of(options.glyphs));
+        let mark = ask.lead.mark();
+        let heading = if ask.resumed {
+            match ask.again {
+                Some(_) => (lead, RAN_ON_IT.to_owned(), mark),
+                None => (WHERE_CONTINUE.to_owned(), lead, mark),
+            }
+        } else {
+            (lead, WHERE_START.to_owned(), mark)
+        };
+        let rows = ask.rows(options.glyphs);
+        let again = ask.again_route();
         let esc = copy::esc(if ask.back.is_some() {
             copy::BACK_WORD
         } else {
@@ -862,7 +889,7 @@ impl Hosted for ChooseLoop {
         match reaction {
             Reaction::Close => self.host.sign_in = None,
             Reaction::Ready { alias, .. } => self.host.signed_in(alias),
-            Reaction::Saved(alias) => self.host.saved = Some(alias),
+            Reaction::Saved(_) => self.host.saved_sign_in(),
             Reaction::AddKey | Reaction::Use(_) => {}
         }
         None

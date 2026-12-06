@@ -260,7 +260,7 @@ fn a_card_drops_keys_until_it_is_drawn_and_answers_by_enter_or_digit() {
         way_rows(
             &facts,
             &tracker,
-            GlyphSet::Unicode,
+            (GlyphSet::Unicode, str::to_owned),
             &ways,
             leaving,
             agents,
@@ -272,10 +272,22 @@ fn a_card_drops_keys_until_it_is_drawn_and_answers_by_enter_or_digit() {
         follow: Vec::new(),
         ..ways[0].clone()
     };
+    let [shown] = way_rows(
+        &own,
+        &coder,
+        (GlyphSet::Unicode, |id| id.replace("claude-", "[redacted]")),
+        std::slice::from_ref(&solo),
+        leaving,
+        None,
+        Duration::ZERO,
+    )
+    .try_into()
+    .unwrap();
+    assert!(shown.model.starts_with("[redacted]"), "{shown:?}");
     let [alone] = way_rows(
         &own,
         &coder,
-        GlyphSet::Unicode,
+        (GlyphSet::Unicode, str::to_owned),
         &[solo],
         leaving,
         None,
@@ -445,7 +457,7 @@ fn a_fixed_moving_table_keeps_each_non_dollar_quote() {
         let ways = way_rows(
             &facts,
             &tracker,
-            glyphs,
+            (glyphs, str::to_owned),
             &[way],
             Leaving::Chat(Billing::AnthropicPlan),
             None,

@@ -55,8 +55,8 @@ pub fn render_docs() -> String {
          A model ID that looks like a key, or a model or account name that contains a\n\
          held key, reads `(looks like a key, not shown)`. A source under a hidden model\n\
          uses `\"MODEL\"` for that part of the path; a source under a hidden account is\n\
-         hidden in full. Saved rows under hidden names are left out. The account row\n\
-         won't open, and settings under a hidden model or account can't be saved here.\n\
+         hidden in full. Saved rows under hidden names are left out. Hidden account rows\n\
+         stay closed in the account list; settings under a hidden model or account are locked.\n\
          Use `wisp config set` with the real ID or name, or edit `{CONFIG_FILE}`.\n\n\
          Often used adds up to three rows from More settings or a plugin's page on the first screen: the most changed, then the latest, without reordering while the screen is open. Only an applied save of one of those rows on the settings screen counts, including when it is already under Often used. Unsaved changes, plugin switches, sidebar folds and its switch, `wisp config set` and model changes do not.\n\n\
          `settings-used.json`, beside the usage and models folders, holds only registered setting names, change counts and last-used day numbers, with the credentials file's permissions. Names unused for 60 days drop out; a missing or broken file reads as empty and the next use replaces it. These records reach no model request.\n\n\

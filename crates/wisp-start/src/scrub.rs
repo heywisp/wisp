@@ -6,6 +6,7 @@ use wisp_protocol::link::ToClient;
 use wisp_protocol::settings::{SettingsSnapshot, scrubbed_with};
 use wisp_protocol::{AgentEvent, Opening, SessionView};
 
+#[derive(Default)]
 pub struct Scrub {
     home: Option<PathBuf>,
     owners: BriefOwners,
@@ -61,7 +62,7 @@ impl Scrub {
             self.frames(&mut frames, |_| ());
         }
         let [ToClient::Opened { opening, view, .. }] = frames else {
-            return (opening.clone(), None);
+            return (wisp_core::session::shown_opening(opening.clone()), None);
         };
         (*opening, has_view.then_some(view))
     }
@@ -71,8 +72,12 @@ pub fn shown(text: &str) -> String {
     wisp_core::session::held().above_log_only().scrub(text)
 }
 
+pub fn said(said: wisp_protocol::opening::Said) -> wisp_protocol::opening::Said {
+    wisp_core::session::shown_said(said)
+}
+
 pub fn hidden(name: &str) -> bool {
-    shown(name) != name
+    wisp_core::session::shown_label(name) != name
 }
 
 pub fn settings(snapshot: &SettingsSnapshot) -> SettingsSnapshot {

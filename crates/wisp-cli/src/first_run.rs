@@ -100,15 +100,7 @@ pub(crate) fn start(ctx: &Context<'_>, endpoint: Option<&str>, mode: OutputMode)
         },
         Err(_) => Output::Refused,
     };
-    let refused = sources.refused_notices();
-    let lead = match crate::resume::nothing_left(&sources) {
-        Some(left) if !refused.is_empty() => Some(format!("{}\n{left}", refused.join("\n"))),
-        Some(left) => Some(left),
-        None if !refused.is_empty() && sources.entries().is_ok_and(|e| e.is_empty()) => {
-            Some(refused.join("\n"))
-        }
-        None => None,
-    };
+    let (lead, refused) = notes(&sources);
     let facts = Facts {
         nothing_found,
         nothing_left: lead.is_some(),
@@ -123,7 +115,10 @@ pub(crate) fn start(ctx: &Context<'_>, endpoint: Option<&str>, mode: OutputMode)
             let Some(error) = sources.resolve().err() else {
                 return Start::Session;
             };
-            eprintln!("{}", sources.start_failure(&error));
+            eprintln!(
+                "{}",
+                wisp_start::scrub::shown(&sources.start_failure(&error))
+            );
             if !sources.inputs.available() {
                 eprintln!("{STORE_HINT}");
             }
@@ -183,6 +178,26 @@ fn offer_on_command(ctx: &Context<'_>) -> Option<ExitCode> {
     }
 }
 
+fn notes(sources: &Sources) -> (Option<String>, Vec<String>) {
+    wisp_core::session::register(&sources.held_redactions(None));
+    let refused = sources.refused_notices();
+    let lead = match crate::resume::nothing_left(sources) {
+        Some(left) if !refused.is_empty() => Some(format!("{}\n{left}", refused.join("\n"))),
+        Some(left) => Some(left),
+        None if !refused.is_empty() && sources.entries().is_ok_and(|e| e.is_empty()) => {
+            Some(refused.join("\n"))
+        }
+        None => None,
+    };
+    (
+        lead.map(|line| wisp_start::scrub::shown(&line)),
+        refused
+            .into_iter()
+            .map(|line| wisp_start::scrub::shown(&line))
+            .collect(),
+    )
+}
+
 const WELCOME_UNSET: &str = "Welcome to Wisp. No account is set up yet.";
 
 const OFFER_LEAD: &str = "This machine has a keychain, so Wisp keeps keys there and doesn't read them\nfrom environment variables or keys files. It found:";
@@ -196,7 +211,7 @@ pub(crate) enum Offered {
 pub(crate) fn offer(ctx: &Context<'_>, presence: &Presence, file_words: &str) -> Offered {
     eprintln!("{OFFER_LEAD}");
     for line in presence.offer_lines(file_words) {
-        eprintln!("  {line}");
+        eprintln!("  {}", wisp_start::scrub::shown(&line));
     }
     let prompter = ctx.prompter(SETUP.cancel());
     match manage::confirm(

@@ -21,13 +21,14 @@ use crate::app::logout::{self, Choice, Leaving, SignOut, WayRow};
 use crate::app::picker::{Picked, display_effort};
 use crate::app::settings::Answer;
 use crate::app::subscription_login::sign_in::{Reaction, SignIn, Wire};
-use crate::app::subscription_login::{self as login, Route, Wizard};
+use crate::app::subscription_login::{self as login, Route, SignedAlias, Wizard};
 use crate::term::clipboard::Purpose;
 use crate::term::{Console, Key, KeyCode, Mouse, MouseKind};
 
 #[derive(Debug, Default)]
 pub(super) struct Authentication {
     pub(super) sign_in: Option<SignIn>,
+    pub(super) signed_alias: Option<SignedAlias>,
     pub(super) sign_out: Option<SignOut>,
     pub(super) going_off: Option<GoingOff>,
     pub(super) off_refusal: Option<RequestId>,
@@ -337,7 +338,7 @@ impl Presenter {
         logout::way_rows(
             &self.facts,
             &self.tracker,
-            self.glyphs,
+            (self.glyphs, str::to_owned),
             ways,
             Leaving::Chat(from),
             Some(&agents),
@@ -694,9 +695,13 @@ impl Presenter {
 
     fn ready(&mut self, alias: &str, reauthorizing: bool, at: Duration) {
         let here = alias == self.tracker.session().endpoint;
-        if let Some(sign_in) = self.authentication.sign_in.as_mut() {
+        self.authentication.signed_alias = self.authentication.sign_in.as_mut().map(|sign_in| {
             sign_in.wizard.offer_use(&self.tracker.session().endpoint);
-        }
+            SignedAlias {
+                alias: alias.to_owned(),
+                shown: sign_in.wizard.shown_alias().to_owned(),
+            }
+        });
         if reauthorizing {
             self.invalidate_usage_alias(alias, at);
             if here {

@@ -619,11 +619,15 @@ names (the rules are in `docs/session-log.md`, under "Checklist privacy" and
 "Hook audit redaction", and in `docs/agents.md`, under "Getting ready for a
 restart"). The same boundary hides held values in account and model names and
 in the text that names them, including opening warnings, agent and account
-lists, refusal reasons and provider diagnostics. It blanks an opening model
-filter that holds a value and leaves out a typed usage window whose key is
-held. It hides held values in finished tool results, tails and notes, and in
-notices. Lines printed when a start fails also hide held values. The handshake
-and the receipt's selection rule are unchanged. An event already handed on is
+lists, refusal reasons, provider diagnostics, leave and sign-in answers, and
+command reply notes. It drops spend entries whose account names are held,
+without changing the totals, and blanks an opening model filter that holds a
+value. It omits optional usage windows whose key, label or scope name is held.
+A subscription-usage warning with such a window is withheld whole; it has no
+request to answer. It hides held values in finished tool results, tails and
+notes, and in notices. Lines printed when a start fails also hide held values.
+IDs used for correlation are not scanned. The handshake and the receipt's
+selection rule are unchanged. An event already handed on is
 not revisited, as on a host: the one event waiting in the relay's slot, and a
 view already built for drawing. A JSONL line for such an event is written while
 the secret registry is held for reading, so a reader that stops reading the

@@ -69,6 +69,7 @@ impl Harness {
 
     fn ctx(&self) -> Ctx<'_> {
         Ctx {
+            signed_alias: None,
             facts: &self.facts,
             tracker: &self.tracker,
             at: Duration::ZERO,

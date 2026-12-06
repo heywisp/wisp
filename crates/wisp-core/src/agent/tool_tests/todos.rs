@@ -700,6 +700,14 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
         },
         now: None,
     };
+    let mut opening_only = [opened(Vec::new())];
+    let unchanged = opening_only.clone();
+    let (published, snapshots, reads) = count_held_loads(|| {
+        with_scrubbed_link_frames(&mut opening_only, Some(home), None, |frames| {
+            assert_eq!(frames, &unchanged)
+        })
+    });
+    assert_eq!((published, snapshots, reads), (Some(()), 1, 2));
     let mut controls = [
         ToClient::Welcome(Welcome {
             contract: CONTRACT,
