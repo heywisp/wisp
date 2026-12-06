@@ -479,7 +479,7 @@ pub(crate) fn fail(message: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage_fail(message: impl std::fmt::Display) -> ExitCode {
+pub(crate) fn usage_fail(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("wisp: {}", hide(&message.to_string()));
     ExitCode::from(usage::USAGE_EXIT)
 }

@@ -13,6 +13,7 @@ use wisp_protocol::{ACCOUNT_FLAG, CONFIG_FILE, IN_KEYCHAIN};
 use wisp_render::chrome::account::AccountKind;
 use wisp_render::chrome::endpoint_card::plain_http_risk;
 
+use crate::auth::typed;
 pub(crate) use wisp_start::endpoints::*;
 
 pub(crate) struct Owners<'a> {
@@ -389,7 +390,8 @@ pub(crate) fn doctor(
                 });
                 if available && matches!(r.source, Source::CredentialFile { .. }) {
                     line.push_str(&format!(
-                        " · a keychain is available: wisp account edit {name} --store keyring moves it"
+                        " · a keychain is available: wisp account edit {} --store keyring moves it",
+                        typed(name.as_str())
                     ));
                 }
                 if r.plain_http() {
@@ -504,7 +506,8 @@ pub(crate) fn doctor(
 pub(crate) fn url_advice(name: &EndpointName, stored: bool, available: bool, file: &str) -> String {
     match (stored, available) {
         (true, _) => format!(
-            "store the URL with the key instead: run wisp account edit {name} and change the URL"
+            "store the URL with the key instead: run wisp account edit {} and change the URL",
+            typed(name.as_str())
         ),
         (false, false) => format!("put credentials in {file} and use url_env"),
         (false, true) => "store the key and URL with wisp account import".to_owned(),

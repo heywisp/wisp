@@ -2852,7 +2852,7 @@ fn account_commands_hide_a_held_name_and_keep_the_real_one_saved() {
     home.write(
         CONFIG,
         &format!(
-            "default = 'work'\n{}{}{}{}",
+            "default = 'work'\n{}{}mark = 9\n{}{}",
             table("work", "LOCAL_KEY"),
             table(&held, "LOCAL_KEY"),
             table(&imported, "HELD_KEY"),
@@ -2880,6 +2880,89 @@ fn account_commands_hide_a_held_name_and_keep_the_real_one_saved() {
         assert_eq!(code(&output), 0, "{}", both(&output));
         assert!(both(&output).contains(words), "{}", both(&output));
     };
+    let report = out(&run(&["doctor"]));
+    assert!(report.contains("  [redacted] unavailable: "), "{report}");
+    assert!(
+        report.contains("[redacted]'s mark isn't 1 to 6, so Wisp picks its colour"),
+        "{report}"
+    );
+    for (asked, words) in [
+        (&held, "  [redacted] not checked: "),
+        (&missing, "  [redacted] no such account\n"),
+    ] {
+        let checked = run(&["doctor", "--check", asked]);
+        assert_eq!(code(&checked), 1, "{}", both(&checked));
+        assert!(out(&checked).contains(words), "{}", both(&checked));
+    }
+    let typed = run(&["--endpoint", &missing, "doctor"]);
+    assert!(
+        out(&typed).contains("nothing: no account \"[redacted]\""),
+        "{}",
+        both(&typed)
+    );
+    let typed = run(&["--endpoint", &missing, "config", "get", "endpoint"]);
+    assert_eq!(out(&typed), "[redacted]\n");
+    let typed = run(&[
+        "config",
+        "get",
+        &format!("endpoints.{missing}.key"),
+        "--explain",
+    ]);
+    assert_eq!(
+        out(&typed),
+        "endpoints.[redacted].key = not set\n  a secret; wisp account edit NAME changes it\n"
+    );
+    let key = format!("endpoints.{held}.key");
+    let url = format!("endpoints.{held}.url");
+    let pricing = format!("endpoints.{held}.pricing");
+    let key_env = format!("endpoints.{held}.key_env");
+    let explained = run(&["config", "get", &key, "--explain"]);
+    assert_eq!(
+        out(&explained),
+        "endpoints.[redacted].key = not set\n  a secret; wisp account edit NAME changes it\n"
+    );
+    let refused = run(&["config", "unset", &url]);
+    assert_eq!(code(&refused), 2);
+    assert_eq!(
+        err(&refused),
+        "wisp: endpoints.[redacted].url is a secret, so wisp config doesn't change it; use wisp account edit NAME.\n"
+    );
+    let refused = run(&["config", "set", &key, "x"]);
+    assert_eq!(code(&refused), 2);
+    assert!(
+        err(&refused).starts_with("wisp: endpoints.[redacted].key is a secret, so wisp config doesn't change it; use wisp account edit NAME.\nA key on the command line"),
+        "{}",
+        both(&refused)
+    );
+    let refused = run(&["config", "unset", &key_env]);
+    assert_eq!(
+        err(&refused),
+        "wisp: endpoints.[redacted].key_env is part of how Wisp reaches [redacted]; change it with wisp account edit NAME\n"
+    );
+    let refused = run(&["--endpoint", &held, "config", "set", "pricing", "none"]);
+    assert_eq!(
+        err(&refused),
+        "wisp: pricing is set per account; give its path, such as 'endpoints.NAME.pricing'\n"
+    );
+    let explained = run(&["config", "get", &pricing, "--explain"]);
+    assert!(
+        out(&explained).starts_with("pricing on [redacted] = list\n"),
+        "{}",
+        both(&explained)
+    );
+    for args in [
+        &["config", "get", &pricing, "--json"][..],
+        &["config", "list"][..],
+        &["config", "list", "--json"][..],
+    ] {
+        let listed = run(args);
+        assert_eq!(code(&listed), 0, "{}", both(&listed));
+        assert!(
+            out(&listed).contains("endpoints.[redacted]."),
+            "{}",
+            both(&listed)
+        );
+    }
     said(
         &["account", "default", &held],
         "\"[redacted]\" is now the default account.",

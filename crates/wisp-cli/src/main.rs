@@ -1065,7 +1065,7 @@ fn doctor(
     check: Option<Vec<String>>,
 ) -> ExitCode {
     use std::io::Write;
-    let mut out = std::io::stdout().lock();
+    let mut out = auth::HideLines::new(std::io::stdout().lock());
     let home = std::env::var("HOME").ok();
     let mut sources = sources(args, setup, keychain);
     if let Some(path) = &args.mcp_config
@@ -1073,6 +1073,10 @@ fn doctor(
     {
         eprintln!("wisp: {err}");
         return ExitCode::FAILURE;
+    }
+    auth::hold_sources(home_dir().as_deref(), &sources);
+    for name in check.iter().flatten().chain(&sources.choice) {
+        auth::hold_name(name);
     }
     let book = sources.book().ok();
     let kinds = match &book {

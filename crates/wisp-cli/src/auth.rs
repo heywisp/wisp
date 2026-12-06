@@ -123,8 +123,11 @@ fn held_now() -> Redactions {
 }
 
 pub(crate) fn hold(ctx: &Context<'_>) {
-    let sources = ctx.unread_sources();
-    keep(&Output::new(ctx.home.as_deref(), &sources, None, None).lines);
+    hold_sources(ctx.home.as_deref(), &ctx.unread_sources());
+}
+
+pub(crate) fn hold_sources(home: Option<&Path>, sources: &wisp_start::endpoints::Sources) {
+    keep(&Output::new(home, sources, None, None).lines);
 }
 
 pub(crate) fn hold_name(typed: &str) {
@@ -144,6 +147,43 @@ pub(crate) fn hide(text: &str) -> String {
 
 pub(crate) fn typed(name: &str) -> &str {
     if is_masked(name) { "NAME" } else { name }
+}
+
+pub(crate) struct HideLines<W> {
+    inner: W,
+    pending: Vec<u8>,
+}
+
+impl<W: Write> HideLines<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self {
+            inner,
+            pending: Vec::new(),
+        }
+    }
+
+    fn pass(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.inner
+            .write_all(hide(&String::from_utf8_lossy(bytes)).as_bytes())
+    }
+}
+
+impl<W: Write> Write for HideLines<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.pending.extend_from_slice(bytes);
+        if let Some(end) = self.pending.iter().rposition(|byte| *byte == b'\n') {
+            let rest = self.pending.split_off(end + 1);
+            let lines = std::mem::replace(&mut self.pending, rest);
+            self.pass(&lines)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let rest = std::mem::take(&mut self.pending);
+        self.pass(&rest)?;
+        self.inner.flush()
+    }
 }
 
 fn write_json_line(line: &str) -> Result<(), String> {
@@ -402,6 +442,12 @@ mod tests {
         assert_eq!(hide(&line), "Saved \"[redacted]\".");
         hold_name("work");
         assert_eq!(hide("Saved \"work\"."), "Saved \"work\".");
+        let mut written = HideLines::new(Vec::new());
+        write!(written, "one {}", &name[..8]).unwrap();
+        write!(written, "{} two\nrest {name}", &name[8..]).unwrap();
+        assert_eq!(written.inner, b"one [redacted] two\n");
+        written.flush().unwrap();
+        assert_eq!(written.inner, b"one [redacted] two\nrest [redacted]");
     }
 
     #[test]
