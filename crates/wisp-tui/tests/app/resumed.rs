@@ -1,3 +1,4 @@
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use tokio::time::sleep;
@@ -172,16 +173,19 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                             position(&lines, copy::EARLIER_HISTORY)
                                 < position(&lines, "First shown question")
                         );
-                        a.paste("/rewind").key(KeyCode::Enter);
-                        let request = super::rewind::asked(&mut a).await;
-                        a.emit(AgentEvent::RewindPoints {
-                            answers: request,
-                            points: vec![super::rewind::point(1, "Earlier question")],
-                        })
-                        .await;
-                        a.key(KeyCode::Enter).key(KeyCode::Enter);
+                        pick_rewind(&mut a, 1, "Earlier question").await;
                         if pages {
-                            a.nothing_sent().await;
+                            let page = history_asked(&mut a, 1).await;
+                            let lines = a.settle().await;
+                            let hint = loading_text(glyphs);
+                            assert!(super::status_line(&lines).contains(&hint), "{lines:#?}");
+                            a.emit(AgentEvent::Rejected {
+                                reason: "working".into(),
+                                id: None,
+                                kind: Some(RejectKind::Other("busy".into())),
+                                request: Some(page),
+                            })
+                            .await;
                         } else {
                             let ClientCommand::Rewind { request, .. } = a.next().await else {
                                 panic!("the earlier point was hidden")
@@ -201,6 +205,7 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                             "Not rewound: that message is in the earlier history on disk."
                         };
                         let at = position(&lines, expected);
+                        assert!(!super::status_line(&lines).contains(&loading_text(glyphs)));
                         if width == 40 {
                             assert!(
                                 lines[at + 1].contains("earlier history on disk."),
@@ -214,14 +219,7 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                             a.nothing_sent().await;
                         }
                         if pages {
-                            a.paste("/rewind").key(KeyCode::Enter);
-                            let request = super::rewind::asked(&mut a).await;
-                            a.emit(AgentEvent::RewindPoints {
-                                answers: request,
-                                points: vec![super::rewind::point(2, "First shown question")],
-                            })
-                            .await;
-                            a.key(KeyCode::Enter).key(KeyCode::Enter);
+                            pick_rewind(&mut a, 2, "First shown question").await;
                             assert!(matches!(a.next().await, ClientCommand::Rewind { to, .. } if to.turn() == 2));
                         }
                     },
@@ -269,6 +267,25 @@ pub(super) fn finished_turn(n: u64, question: &str, answer: &str) -> Vec<AgentEv
     events
 }
 
+fn labelled_turns(label: &str, turns: RangeInclusive<u64>) -> Vec<AgentEvent> {
+    turns
+        .flat_map(|n| {
+            finished_turn(
+                n,
+                &format!("{label} question {n}"),
+                &format!("{label} reply {n}"),
+            )
+        })
+        .collect()
+}
+
+fn loading_text(glyphs: GlyphSet) -> String {
+    match glyphs {
+        GlyphSet::Ascii => ASCII.fold(copy::EARLIER_LOADING),
+        _ => copy::EARLIER_LOADING.into(),
+    }
+}
+
 pub(super) async fn history_asked(a: &mut Agent, cursor: u64) -> RequestId {
     let ClientCommand::DescribeEarlier { request, before } = a.next().await else {
         panic!("expected history page request before {cursor}");
@@ -284,15 +301,7 @@ async fn scrolling_to_the_marker_asks_once_and_the_page_lands_above_the_same_row
         .flat_map(|width| [GlyphSet::Unicode, GlyphSet::Ascii].map(|glyphs| (width, 20, glyphs)))
         .chain([(80, 45, GlyphSet::Unicode)])
     {
-        let events = (3..=5)
-            .flat_map(|n| {
-                finished_turn(
-                    n,
-                    &format!("Recent question {n}"),
-                    &format!("Recent reply {n}"),
-                )
-            })
-            .collect();
+        let events = labelled_turns("Recent", 3..=5);
         let mut opts = options(Start::Stalled);
         opts.glyphs = glyphs;
         opts.scroll_speed = 4;
@@ -312,11 +321,7 @@ async fn scrolling_to_the_marker_asks_once_and_the_page_lands_above_the_same_row
                     a.input(wheel(MouseKind::WheelUp));
                 }
                 let request = history_asked(&mut a, 2).await;
-                let loading = if glyphs == GlyphSet::Ascii {
-                    ASCII.fold(copy::EARLIER_LOADING)
-                } else {
-                    copy::EARLIER_LOADING.into()
-                };
+                let loading = loading_text(glyphs);
                 let waiting = a.settle().await;
                 assert!(waiting[0].contains(loading.as_str()), "{waiting:#?}");
                 a.input(wheel(MouseKind::WheelUp)).key(KeyCode::Home);
@@ -338,15 +343,10 @@ async fn scrolling_to_the_marker_asks_once_and_the_page_lands_above_the_same_row
                 let older = a.settle().await;
                 assert!(older[0].contains(loading.as_str()), "{older:#?}");
                 position(&older, "Earlier question");
-                a.paste("/rewind").key(KeyCode::Enter);
-                let request = super::rewind::asked(&mut a).await;
-                a.emit(AgentEvent::RewindPoints {
-                    answers: request,
-                    points: vec![super::rewind::point(2, "Earlier question")],
-                })
-                .await;
-                a.key(KeyCode::Enter).key(KeyCode::Enter);
-                a.nothing_sent().await;
+                pick_rewind(&mut a, 2, "Earlier question").await;
+                assert!(
+                    matches!(a.next().await, ClientCommand::Rewind { to, .. } if to.turn() == 2)
+                );
             },
         )
         .await
@@ -618,6 +618,24 @@ async fn a_refused_page_says_why_in_place_and_the_next_scroll_up_asks_again() {
     .unwrap();
 }
 
+async fn worker_chat(a: &mut Agent) {
+    a.emit(super::agents::spawned(super::agents::entry(
+        "/worker",
+        AgentState::Running,
+        0.2,
+    )))
+    .await;
+    for event in finished_turn(3, "Worker question", "Worker reply") {
+        a.emit(AgentEvent::Agent {
+            agent: AgentPath::new("/worker"),
+            event: Box::new(event),
+        })
+        .await;
+    }
+    a.ctrl('t').key(KeyCode::Down).key(KeyCode::Enter);
+    assert_eq!(a.next().await, super::agent_keys::watch("/worker", true));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_page_that_lands_under_an_agents_chat_is_in_the_main_chat_on_return() {
     resumed(
@@ -626,21 +644,7 @@ async fn a_page_that_lands_under_an_agents_chat_is_in_the_main_chat_on_return() 
         |mut a| async move {
             a.key(KeyCode::Home);
             let request = history_asked(&mut a, 1).await;
-            a.emit(super::agents::spawned(super::agents::entry(
-                "/worker",
-                AgentState::Running,
-                0.2,
-            )))
-            .await;
-            for event in finished_turn(3, "Worker question", "Worker reply") {
-                a.emit(AgentEvent::Agent {
-                    agent: AgentPath::new("/worker"),
-                    event: Box::new(event),
-                })
-                .await;
-            }
-            a.ctrl('t').key(KeyCode::Down).key(KeyCode::Enter);
-            assert_eq!(a.next().await, super::agent_keys::watch("/worker", true));
+            worker_chat(&mut a).await;
             a.emit(page_of(
                 request,
                 None,
@@ -659,6 +663,126 @@ async fn a_page_that_lands_under_an_agents_chat_is_in_the_main_chat_on_return() 
         },
     )
     .await;
+}
+
+async fn pick_rewind(a: &mut Agent, turn: u64, label: &str) {
+    a.paste("/rewind").key(KeyCode::Enter);
+    let request = super::rewind::asked(a).await;
+    a.emit(AgentEvent::RewindPoints {
+        answers: request,
+        points: vec![super::rewind::point(turn, label)],
+    })
+    .await;
+    a.key(KeyCode::Enter).key(KeyCode::Enter);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rewind_to_a_turn_still_on_disk_loads_up_to_it_and_cuts_the_parts() {
+    resumed(
+        tail_view(7, labelled_turns("Recent", 8..=9)),
+        facts(),
+        |mut a| async move {
+            pick_rewind(&mut a, 5, "Disk question 5").await;
+            let first = history_asked(&mut a, 7).await;
+            let waiting = a.settle().await;
+            let status = super::status_line(&waiting);
+            assert!(status.contains(copy::EARLIER_LOADING), "{waiting:#?}");
+            a.key(KeyCode::Char('x'));
+            let cleared = a.settle().await;
+            let status = super::status_line(&cleared);
+            assert!(!status.contains(copy::EARLIER_LOADING), "{cleared:#?}");
+            worker_chat(&mut a).await;
+            a.emit(page_of(first, Some(5), labelled_turns("Disk", 6..=7)))
+                .await;
+            let second = history_asked(&mut a, 5).await;
+            a.ctrl('t');
+            assert_eq!(a.next().await, super::agent_keys::watch("/worker", false));
+            a.key(KeyCode::Esc);
+            let back = a.settle().await;
+            let status = super::status_line(&back);
+            assert!(status.contains(copy::EARLIER_LOADING), "{back:#?}");
+            a.ctrl('t').key(KeyCode::Down).key(KeyCode::Enter);
+            assert_eq!(a.next().await, super::agent_keys::watch("/worker", true));
+            a.emit(page_of(second, Some(3), labelled_turns("Disk", 4..=5)))
+                .await;
+            let ClientCommand::Rewind { to, request } = a.next().await else {
+                panic!("the rewind did not go to the main agent")
+            };
+            assert_eq!(to.turn(), 5);
+            a.emit(super::rewind::rewound(request, 5, Vec::new())).await;
+            position(&a.settle().await, "Worker reply");
+            a.ctrl('t');
+            assert_eq!(a.next().await, super::agent_keys::watch("/worker", false));
+            a.key(KeyCode::Esc);
+            let main = a.settle().await;
+            for shown in [
+                copy::EARLIER_HISTORY,
+                "Disk reply 4",
+                "rewound to before turn 5",
+            ] {
+                position(&main, shown);
+            }
+            for cut in [
+                "Disk question 5",
+                "Disk question 6",
+                "Disk reply 7",
+                "Recent question 8",
+                "Recent reply 9",
+            ] {
+                assert!(row_with(&main, cut).is_none(), "{cut}: {main:#?}");
+            }
+            let fourth = main.iter().filter(|l| l.contains("Disk question 4"));
+            assert_eq!(fourth.count(), 1, "{main:#?}");
+            let status = super::status_line(&main);
+            assert!(!status.contains(copy::EARLIER_LOADING), "{main:#?}");
+            assert!(!status.contains(copy::REWIND_SENT), "{main:#?}");
+            a.key(KeyCode::PageUp);
+            history_asked(&mut a, 3).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kept_rewind_ends_with_a_newer_pick_a_new_turn_or_a_rewind() {
+    for ended in ["pick", "turn", "rewound"] {
+        resumed(
+            tail_view(7, labelled_turns("Recent", 8..=9)),
+            facts(),
+            |mut a| async move {
+                pick_rewind(&mut a, 5, "Disk question 5").await;
+                let page = history_asked(&mut a, 7).await;
+                match ended {
+                    "pick" => {
+                        pick_rewind(&mut a, 8, "Recent question 8").await;
+                        let sent = a.next().await;
+                        assert!(matches!(sent, ClientCommand::Rewind { to, .. } if to.turn() == 8));
+                    }
+                    "turn" => {
+                        for event in turn(10, "Started question") {
+                            a.emit(event).await;
+                        }
+                        let lines = a.settle().await;
+                        position(&lines, "Started question");
+                        position(&lines, "Not rewound: /rewind runs between turns.");
+                        let status = super::status_line(&lines);
+                        assert!(!status.contains(copy::EARLIER_LOADING), "{lines:#?}");
+                    }
+                    _ => {
+                        a.emit(super::rewind::rewound(RequestId(0), 8, Vec::new()))
+                            .await;
+                        let lines = a.settle().await;
+                        let status = super::status_line(&lines);
+                        assert!(!status.contains(copy::EARLIER_LOADING), "{lines:#?}");
+                    }
+                }
+                a.emit(page_of(page, Some(5), labelled_turns("Disk", 6..=7)))
+                    .await;
+                a.nothing_sent().await;
+            },
+        )
+        .await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

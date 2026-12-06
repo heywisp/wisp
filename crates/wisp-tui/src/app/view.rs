@@ -836,6 +836,17 @@ impl View {
         }
     }
 
+    pub fn hide_earlier(&mut self, part: usize, from: usize) {
+        for item in 0..self.items.len() {
+            if let Source::Earlier { part: p, cell } = self.items[item].source
+                && p == part
+                && cell >= from
+            {
+                self.hide(item);
+            }
+        }
+    }
+
     pub fn set_floor(&mut self, item: Option<usize>) {
         self.floor = item;
     }

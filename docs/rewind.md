@@ -246,6 +246,13 @@ names the same reason as live.
   processed`. The line shows even when the image was the whole message and
   the composer comes back empty, and stays until you send, clear with
   ctrl-c, or rewind again.
+- **A turn still on disk.** In a long chat opened with only its recent
+  turns, picking an older turn keeps the point and shows `Loading earlier
+  history…` in the status row while the parts up to it load, then rewinds
+  and hides the cut turns of those parts. A newer pick replaces it. A part
+  that can't be loaded gives `Not rewound: that message is in the earlier
+  history on disk.`, and a turn that starts first gives the between-turns
+  note below.
 - **A refusal** (another message was sent first, the point is gone) clears
   `rewinding…` and adds a note with the kernel's reason, `Not rewound: …`;
   the transcript is unchanged. For `turn_running` the note gives the TUI's
