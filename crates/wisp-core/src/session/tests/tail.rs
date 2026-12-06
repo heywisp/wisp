@@ -2,7 +2,7 @@ use super::super::read_counts::ReadCount;
 use super::*;
 use crate::test_guard::{ended_event, pick, protocol_fixture};
 use std::sync::LazyLock;
-use wisp_protocol::log::FeatureState;
+use wisp_protocol::log::{FeatureState, LoggedInput};
 use wisp_protocol::{DeliveryMode, InputId, QuestionEnd};
 
 const ID: &str = "aa";
@@ -53,6 +53,15 @@ fn opening(log: &mut SessionLog, turn: u64, size: usize) -> u64 {
 }
 
 fn end(log: &mut SessionLog, turn: u64, broken: bool, waiting: Option<&InputId>) {
+    end_with(log, turn, broken, waiting.into_iter());
+}
+
+fn end_with<'a>(
+    log: &mut SessionLog,
+    turn: u64,
+    broken: bool,
+    waiting: impl Iterator<Item = &'a InputId>,
+) {
     static NORMAL: LazyLock<LogEvent> = LazyLock::new(|| fixture("log_turn_ended"));
     static FAILED: LazyLock<LogEvent> = LazyLock::new(|| fixture("log_turn_ended_error"));
     let mut event = if broken { &*FAILED } else { &*NORMAL }.clone();
@@ -61,10 +70,14 @@ fn end(log: &mut SessionLog, turn: u64, broken: bool, waiting: Option<&InputId>)
     };
     *no = turn;
     add(log, event);
-    log.close_end(waiting.into_iter());
+    log.close_end(waiting);
 }
 
 fn accept(log: &mut SessionLog, id: &InputId) -> u64 {
+    accept_with(log, id, false)
+}
+
+fn accept_with(log: &mut SessionLog, id: &InputId, letter: bool) -> u64 {
     static TEMPLATE: LazyLock<LogEvent> = LazyLock::new(|| fixture("log_input_accepted"));
     let mut event = TEMPLATE.clone();
     let LogEvent::InputAccepted {
@@ -73,6 +86,7 @@ fn accept(log: &mut SessionLog, id: &InputId) -> u64 {
         mode,
         text,
         images,
+        from,
         ..
     } = &mut event
     else {
@@ -83,6 +97,13 @@ fn accept(log: &mut SessionLog, id: &InputId) -> u64 {
     *mode = DeliveryMode::Queue;
     *text = "CANARY input".into();
     images.clear();
+    if letter {
+        let mail = fixture("log_input_accepted_mail");
+        let LogEvent::InputAccepted { from: sender, .. } = mail else {
+            unreachable!()
+        };
+        *from = sender;
+    }
     add(log, event)
 }
 
@@ -267,6 +288,7 @@ struct Rule {
     compacted: &'static [u64],
     manual: u64,
     failed: u64,
+    first_failed: Option<u64>,
     question: u64,
     rewind: u64,
     after_new: Option<u64>,
@@ -289,7 +311,7 @@ fn tail_selects_the_stated_first_shown_turn() {
         (99, &[94, 99][..], Some(94), Some(94)),
         (99, &[][..], Some(89), Some(90)),
         (92, &[][..], Some(82), Some(83)),
-        (85, &[][..], None, None),
+        (85, &[][..], Some(75), Some(76)),
     ] {
         rule_case(
             &format!("rewind {point} with {compacted:?}"),
@@ -318,7 +340,23 @@ fn rule_case(name: &str, n: u64, expected: Option<u64>, tweak: impl FnOnce(&mut 
     };
     tweak(&mut rule);
     let dir = tempfile::tempdir().unwrap();
-    let mut log = log(dir.path());
+    let (mut log, cut) = rule_log(&rule, dir.path());
+    let now = TailNow::default();
+    let first = |log: &SessionLog, cut| log.tail(cut, &now).map(|tail| tail.before + 1);
+    assert_eq!(first(&log, cut), expected, "{name}");
+    if let Some(expected) = rule.after_new {
+        opening(&mut log, rule.n + 1, 4);
+        end(&mut log, rule.n + 1, false, None);
+        assert_eq!(
+            first(&log, log.next_seq()),
+            Some(expected),
+            "{name} after one turn"
+        );
+    }
+}
+
+fn rule_log(rule: &Rule, dir: &Path) -> (SessionLog, u64) {
+    let mut log = log(dir);
     let mut rewind_to = None;
     for turn in 1..=rule.n {
         let size = if turn == rule.n {
@@ -355,7 +393,8 @@ fn rule_case(name: &str, n: u64, expected: Option<u64>, tweak: impl FnOnce(&mut 
                 },
             );
         }
-        end(&mut log, turn, turn == rule.failed, None);
+        let failed = rule.first_failed.unwrap_or(rule.failed)..=rule.failed;
+        end(&mut log, turn, failed.contains(&turn), None);
         if rule.manual == turn {
             compact(&mut log, None);
         }
@@ -366,31 +405,161 @@ fn rule_case(name: &str, n: u64, expected: Option<u64>, tweak: impl FnOnce(&mut 
         compact(&mut log, Some(rule.n + 1));
     }
     if let Some(to) = rewind_to {
-        add(
-            &mut log,
-            LogEvent::Rewound {
-                to,
-                point: wisp_protocol::RewindPoint::Turn { turn: rule.rewind },
-                reason: wisp_protocol::RewindReason::User,
-                messages: 0,
-                blocks: 0,
-                dropped: Default::default(),
-                cache: wisp_protocol::CacheEffect::Kept,
+        rewind_rule(&mut log, to, rule.rewind);
+    }
+    (log, cut)
+}
+
+fn rewind_rule(log: &mut SessionLog, to: u64, turn: u64) {
+    add(
+        log,
+        LogEvent::Rewound {
+            to,
+            point: wisp_protocol::RewindPoint::Turn { turn },
+            reason: wisp_protocol::RewindReason::User,
+            messages: 0,
+            blocks: 0,
+            dropped: Default::default(),
+            cache: wisp_protocol::CacheEffect::Kept,
+        },
+    );
+}
+
+#[test]
+fn a_page_starts_at_the_stated_turn() {
+    let cases = [
+        (
+            Rule {
+                n: 30,
+                compacted: &[22],
+                ..Default::default()
             },
+            30,
+            20,
+        ),
+        (
+            Rule {
+                n: 9,
+                ..Default::default()
+            },
+            9,
+            0,
+        ),
+        (
+            Rule {
+                n: 30,
+                first_failed: Some(18),
+                failed: 29,
+                ..Default::default()
+            },
+            30,
+            17,
+        ),
+        (
+            Rule {
+                n: 30,
+                last_size: 12 * MIB,
+                ..Default::default()
+            },
+            30,
+            29,
+        ),
+        (
+            Rule {
+                n: 30,
+                rewind: 28,
+                ..Default::default()
+            },
+            27,
+            17,
+        ),
+    ];
+    for (rule, cursor, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (log, _) = rule_log(&rule, dir.path());
+        let page = log.earlier(cursor).unwrap().unwrap().tail;
+        assert_eq!(page.before, expected, "cursor {cursor}");
+        let rows = log.store.ranges(ID, &page.ranges).unwrap()().unwrap();
+        assert!(
+            matches!(rows.last().unwrap().event, LogEvent::TurnEnded { turn, .. } if turn == cursor)
         );
+        for absent in [40, rule.failed, rule.rewind] {
+            assert_eq!(log.earlier(absent).unwrap(), None, "cursor {absent}");
+        }
     }
-    let now = TailNow::default();
-    let first = |log: &SessionLog, cut| log.tail(cut, &now).map(|tail| tail.before + 1);
-    assert_eq!(first(&log, cut), expected, "{name}");
-    if let Some(expected) = rule.after_new {
-        opening(&mut log, rule.n + 1, 4);
-        end(&mut log, rule.n + 1, false, None);
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = log(dir.path());
+    let deliver = |log: &mut SessionLog, id, turn| {
+        add(
+            log,
+            LogEvent::InputCommitted {
+                turn,
+                step: 1,
+                inputs: vec![LoggedInput {
+                    id,
+                    text: "CANARY delivered".into(),
+                    images: vec![],
+                    note: None,
+                    checklist_spans: vec![],
+                }],
+            },
+        )
+    };
+    for n in 0..200 {
+        let id = InputId(format!("mail-{n}"));
+        accept_with(&mut log, &id, true);
+        deliver(&mut log, id, 1);
+    }
+    let long = InputId("tui-long".into());
+    let accepted = accept(&mut log, &long);
+    let mut short = None;
+    let mut to = 0;
+    for turn in 1..=30 {
+        let start = opening(&mut log, turn, 4);
+        if turn == 26 {
+            to = start - 1;
+        }
+        if let Some(id) = short.take() {
+            deliver(&mut log, id, turn);
+        }
+        let id = InputId(format!("tui-{turn}"));
+        accept(&mut log, &id);
+        end_with(&mut log, turn, false, [&long, &id].into_iter());
+        short = Some(id);
+    }
+    let read = |log: &SessionLog| {
+        assert_eq!(log.marks.as_ref().unwrap().waits_for_test(accepted), 1);
+        let (result, counts) = count_log_reads(|| log.earlier(24).unwrap().unwrap());
+        assert_eq!(result.tail.before, 14);
+        assert_eq!(counts.waiting, 14);
+        assert_eq!(counts.letters, 200);
+        assert_eq!(counts.lines, 0);
         assert_eq!(
-            first(&log, log.next_seq()),
-            Some(expected),
-            "{name} after one turn"
+            result
+                .tail
+                .ranges
+                .iter()
+                .filter(|range| **range == (accepted..accepted + 1))
+                .count(),
+            1
         );
-    }
+        result
+    };
+    let live = read(&log);
+    let reopen = |log: SessionLog, waiting: Option<&InputId>| {
+        let rows = log.store.read(ID).unwrap();
+        let next = log.next_seq();
+        drop(log);
+        let (store, _) = reopened(dir.path());
+        let mut log = SessionLog::continuing(Box::new(store), ID, next);
+        log.seed(&rows, std::iter::once(&long).chain(waiting));
+        log
+    };
+    let mut log = reopen(log, short.as_ref());
+    assert_eq!(read(&log), live);
+    rewind_rule(&mut log, to, 26);
+    assert_eq!(read(&log), live);
+    assert_eq!(read(&reopen(log, short.as_ref())), live);
 }
 
 #[test]

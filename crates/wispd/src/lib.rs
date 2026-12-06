@@ -19,8 +19,8 @@ use wisp_protocol::link::{
     self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost, Welcome,
 };
 use wisp_protocol::{
-    AgentEvent, ClientCommand, InputId, Opening, REWIND_EARLIER, RejectKind, RequestId,
-    RestartState, SessionView, jsonl, shown_model, shown_text,
+    AgentEvent, ClientCommand, EARLIER_NOT_NEXT, InputId, Opening, REWIND_EARLIER, RejectKind,
+    RequestId, RestartState, SessionView, jsonl, shown_model, shown_text,
 };
 
 pub use socket::{Admission, Socket, admit, bind, runs_inside, same_user};
@@ -47,7 +47,7 @@ struct Line {
 
 enum Out {
     Ready(Vec<Line>),
-    Building(oneshot::Receiver<Vec<Line>>),
+    Building(oneshot::Receiver<Vec<Line>>, Option<Paged>),
 }
 
 fn opens(frames: &[ToClient]) -> bool {
@@ -116,9 +116,10 @@ impl Peer {
         outbound: Option<Outbound>,
         building: Arc<Mutex<()>>,
         mut frames: Vec<ToClient>,
+        paged: Option<Paged>,
     ) -> bool {
         let (built, receiver) = oneshot::channel();
-        if self.output.send(Out::Building(receiver)).is_err() {
+        if self.output.send(Out::Building(receiver, paged)).is_err() {
             self.stop.send_replace(true);
             return false;
         }
@@ -136,6 +137,17 @@ impl Peer {
     }
 }
 
+struct Paged {
+    request: RequestId,
+    earlier: Option<u64>,
+}
+
+struct PageRequest {
+    own: RequestId,
+    request: RequestId,
+    before: u64,
+}
+
 enum Received {
     End {
         forced: bool,
@@ -148,6 +160,7 @@ enum Received {
         id: u64,
         frame: Option<ToHost>,
     },
+    Paged(Paged),
     Gone {
         id: u64,
     },
@@ -173,6 +186,8 @@ pub struct Host {
     peers: BTreeMap<u64, Peer>,
     window: Option<u64>,
     earlier: Option<u64>,
+    last_page: Option<u64>,
+    paging: Option<PageRequest>,
     screen: bool,
     restart: Option<u64>,
     restart_view: Option<(tokio::time::Instant, AgentEvent)>,
@@ -199,6 +214,8 @@ impl Host {
             peers: BTreeMap::new(),
             window: None,
             earlier: None,
+            last_page: None,
+            paging: None,
             screen: false,
             restart: None,
             restart_view: None,
@@ -276,6 +293,7 @@ impl Host {
                             next += 1;
                         }
                     }
+                    Received::Paged(paged) => self.paged(paged),
                     Received::Gone { id } => self.gone(id),
                     Received::End { forced }
                     | Received::Frame { frame: Some(ToHost::End { forced }), .. } => {
@@ -338,14 +356,24 @@ impl Host {
         }
         if self.window == Some(id) {
             self.window = None;
-            self.earlier = None;
+            self.clear_edge();
             self.live = false;
             self.screen = false;
             self.queued.push_back(ClientCommand::WindowGone);
         }
     }
 
-    fn send(&mut self, id: u64, mut frames: Vec<ToClient>) {
+    fn clear_edge(&mut self) {
+        self.earlier = None;
+        self.last_page = None;
+        self.paging = None;
+    }
+
+    fn send(&mut self, id: u64, frames: Vec<ToClient>) {
+        self.send_batch(id, frames, None);
+    }
+
+    fn send_batch(&mut self, id: u64, mut frames: Vec<ToClient>, paged: Option<Paged>) {
         if self.window == Some(id)
             && opens(&frames)
             && let Some((at, event)) = &self.restart_view
@@ -360,8 +388,8 @@ impl Host {
             self.note_cut();
             self.gone(id);
         } else if let Some(peer) = self.peers.get(&id) {
-            let sent = if opens(&frames) {
-                peer.build(self.outbound.clone(), self.building.clone(), frames)
+            let sent = if opens(&frames) || paged.is_some() {
+                peer.build(self.outbound.clone(), self.building.clone(), frames, paged)
             } else {
                 publish(self.outbound.as_deref(), &mut frames, |out| peer.send(out))
             };
@@ -455,6 +483,46 @@ impl Host {
             .is_some_and(|request| request >= HOST_LAST)
     }
 
+    fn page(&mut self, id: u64, request: RequestId, before: u64) {
+        let refused = if self.earlier != Some(before) && self.last_page != Some(before) {
+            AgentEvent::refused(request, EARLIER_NOT_NEXT)
+        } else if self.paging.is_some() || self.queued.len() >= BACKLOG {
+            AgentEvent::Rejected {
+                reason: BUSY.into(),
+                id: None,
+                kind: Some(RejectKind::Other("busy".into())),
+                request: Some(request),
+            }
+        } else {
+            let own = self.own();
+            self.queued.push_back(ClientCommand::DescribeEarlier {
+                request: own,
+                before,
+            });
+            self.paging = Some(PageRequest {
+                own,
+                request,
+                before,
+            });
+            return;
+        };
+        self.send(id, vec![ToClient::event(refused)]);
+    }
+
+    fn paged(&mut self, paged: Paged) {
+        if self
+            .paging
+            .as_ref()
+            .is_some_and(|page| page.own == paged.request)
+            && let Some(page) = self.paging.take()
+        {
+            self.last_page = Some(page.before);
+            if self.earlier == Some(page.before) {
+                self.earlier = paged.earlier;
+            }
+        }
+    }
+
     fn frame(&mut self, id: u64, frame: Option<ToHost>) {
         match frame {
             Some(ToHost::Hello { contract, tail, .. }) => {
@@ -501,6 +569,8 @@ impl Host {
                 };
                 if let Some(reason) = host_only {
                     self.send(id, vec![ToClient::event(AgentEvent::rejected(reason))]);
+                } else if let ClientCommand::DescribeEarlier { request, before } = command {
+                    self.page(id, request, before);
                 } else if let ClientCommand::Rewind { to, request } = command
                     && self.earlier.is_some_and(|earlier| to.turn() <= earlier)
                 {
@@ -590,7 +660,7 @@ impl Host {
             }
         }
         self.window = Some(id);
-        self.earlier = None;
+        self.clear_edge();
         self.screen = true;
         self.queued.push_back(ClientCommand::WindowOpened);
         self.live = false;
@@ -622,6 +692,7 @@ impl Host {
             return;
         }
         self.window = Some(id);
+        self.clear_edge();
         drop(self.startup());
         self.open_with(id, vec![ToClient::OpenedLive]);
     }
@@ -654,7 +725,7 @@ impl Host {
         })
     }
 
-    fn event(&mut self, event: AgentEvent) {
+    fn event(&mut self, mut event: AgentEvent) {
         let answer = match &event {
             AgentEvent::SessionSnapshot { answers, .. } => Some(*answers),
             AgentEvent::Rejected { request, .. } => *request,
@@ -718,6 +789,35 @@ impl Host {
             if rejected {
                 return;
             }
+        }
+        match &mut event {
+            AgentEvent::HistoryPage { answers, view } => {
+                if let Some((id, page)) = self.window.zip(self.paging.as_ref())
+                    && page.own == *answers
+                {
+                    let paged = Paged {
+                        request: *answers,
+                        earlier: view.earlier,
+                    };
+                    *answers = page.request;
+                    self.send_batch(id, vec![ToClient::event(event)], Some(paged));
+                }
+                return;
+            }
+            AgentEvent::Rejected {
+                request: Some(request),
+                ..
+            } if *request >= HOST_LAST => {
+                if let Some((id, page)) = self.window.zip(self.paging.as_ref())
+                    && page.own == *request
+                {
+                    *request = page.request;
+                    self.paging = None;
+                    self.send(id, vec![ToClient::event(event)]);
+                }
+                return;
+            }
+            _ => {}
         }
         if let Some(request) = event.private_auth_request()
             && self.window != Some(request.0 / REQUEST_RANGE)
@@ -863,18 +963,23 @@ async fn serve_admitted<S: AsyncRead + AsyncWrite + Unpin>(
         tokio::select! {
             _ = stopped.changed() => break,
             out = outgoing.recv() => {
-                let batch = match out {
+                let (batch, paged) = match out {
                     None => break,
-                    Some(Out::Ready(batch)) => batch,
-                    Some(Out::Building(pending)) => tokio::select! {
+                    Some(Out::Ready(batch)) => (batch, None),
+                    Some(Out::Building(pending, paged)) => tokio::select! {
                         _ = stopped.changed() => break,
                         built = pending => match built {
-                            Ok(batch) => batch,
+                            Ok(batch) => (batch, paged),
                             Err(_) => break,
                         },
                     },
                 };
                 if !write(&mut writer, &mut stopped, &waiting, batch).await {
+                    break;
+                }
+                if let Some(paged) = paged
+                    && handle.0.send(Received::Paged(paged)).await.is_err()
+                {
                     break;
                 }
             }
@@ -913,4 +1018,97 @@ async fn write<W: AsyncWrite + Unpin>(
         }
     }
     true
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "fixture and link failures fail the test"
+)]
+#[tokio::test]
+async fn an_answered_page_keeps_its_rewind_edge_until_written() {
+    use tokio::io::AsyncReadExt;
+    use wisp_protocol::RewindPoint;
+
+    let id = 1;
+    let mut host = Host::new(Session {
+        opening: serde_json::from_str(include_str!(
+            "../../wisp-protocol/tests/fixtures/opening.json"
+        ))
+        .unwrap(),
+        view: SessionView {
+            earlier: Some(4),
+            pages: true,
+            ..SessionView::default()
+        },
+        session: "abcd-1234".into(),
+        build: 1,
+    });
+    let (client, server) = tokio::io::duplex(16);
+    let serving = tokio::spawn(serve(server, host.handle.clone()));
+    let Received::Joined { mut peer, reply } = host.received.recv().await.unwrap() else {
+        unreachable!()
+    };
+    peer.accepted = true;
+    host.peers.insert(id, peer);
+    reply.send(id).unwrap();
+    host.frame(id, Some(ToHost::Open));
+    let mut client = BufReader::new(client);
+    let mut line = String::new();
+    client.read_line(&mut line).await.unwrap();
+    assert!(matches!(link::read(&line), Some(ToClient::Opened { .. })));
+    host.queued.clear();
+    host.frame(
+        id,
+        Some(ToHost::Command(ClientCommand::DescribeEarlier {
+            request: RequestId(9),
+            before: 4,
+        })),
+    );
+    let Some(ClientCommand::DescribeEarlier {
+        request: answers, ..
+    }) = host.queued.pop_front()
+    else {
+        unreachable!()
+    };
+    host.event(AgentEvent::HistoryPage {
+        answers,
+        view: SessionView {
+            earlier: Some(2),
+            pages: true,
+            ..SessionView::default()
+        },
+    });
+    let first = client.read_u8().await.unwrap();
+    assert!(host.received.try_recv().is_err());
+    let request = RequestId(10);
+    let rewind = ClientCommand::Rewind {
+        request,
+        to: RewindPoint::Turn { turn: 3 },
+    };
+    host.frame(id, Some(ToHost::Command(rewind.clone())));
+    assert_eq!(host.earlier, Some(4));
+    assert!(host.queued.is_empty());
+    line.clear();
+    line.push(char::from(first));
+    client.read_line(&mut line).await.unwrap();
+    assert!(
+        matches!(link::read::<ToClient>(&line), Some(ToClient::Event(event))
+        if matches!(*event, AgentEvent::HistoryPage { answers: RequestId(9), .. }))
+    );
+    let Received::Paged(note) = host.received.recv().await.unwrap() else {
+        unreachable!()
+    };
+    host.paged(note);
+    assert_eq!(host.earlier, Some(2));
+    line.clear();
+    client.read_line(&mut line).await.unwrap();
+    assert!(
+        matches!(link::read::<ToClient>(&line), Some(ToClient::Event(event))
+        if matches!(&*event, AgentEvent::Rejected { request: Some(answer), reason, .. } if *answer == request && reason == REWIND_EARLIER))
+    );
+    host.frame(id, Some(ToHost::Command(rewind.clone())));
+    assert_eq!(host.queued.pop_front(), Some(rewind));
+    drop(client);
+    serving.await.unwrap();
 }

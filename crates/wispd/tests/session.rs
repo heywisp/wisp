@@ -27,7 +27,9 @@ use wisp_client::link::{self as client, LinkEnd};
 use wisp_protocol::Pair;
 use wisp_protocol::link::{self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost};
 use wisp_protocol::settings::{SettingChange, SettingValue, names};
-use wisp_protocol::{AgentEvent, ClientCommand, InputId, RejectKind, RequestId, SessionView};
+use wisp_protocol::{
+    AgentEvent, ClientCommand, EARLIER_NOT_NEXT, InputId, RejectKind, RequestId, SessionView,
+};
 use wispd::Host;
 
 const UNRECOGNIZED: &str = concat!(
@@ -133,6 +135,21 @@ async fn a_second_window_takes_the_chat_without_resetting_its_live_state() {
     script.close(&mut second, false).await;
 }
 
+fn ask(before: u64, request: u64) -> ClientCommand {
+    ClientCommand::DescribeEarlier {
+        request: RequestId(request),
+        before,
+    }
+}
+
+fn page_edge(earlier: u64) -> SessionView {
+    SessionView {
+        earlier: Some(earlier),
+        pages: true,
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn a_live_window_skips_the_history_and_never_takes_another_window() {
     let mut script = Script::new().await;
@@ -140,6 +157,12 @@ async fn a_live_window_skips_the_history_and_never_takes_another_window() {
     let mut window = script.hello().await;
     window.send(&ToHost::OpenLive).await;
     assert_eq!(window.next::<ToClient>().await, ToClient::OpenedLive);
+    window.send(&ToHost::Command(ask(1, 9))).await;
+    assert_eq!(
+        window.next::<ToClient>().await,
+        ToClient::event(AgentEvent::refused(RequestId(9), EARLIER_NOT_NEXT))
+    );
+    assert!(script.commands.try_recv().is_err());
     window.send(&cancel).await;
     assert_eq!(script.command().await, ClientCommand::Cancel);
     script.events.send(text("live")).await.unwrap();
@@ -1302,6 +1325,12 @@ async fn a_tail_window_refuses_only_older_root_rewinds_until_a_full_takeover() {
             assert!(first.now.is_none());
             assert_eq!(first.view.earlier, None);
             assert_eq!(first.view.events, [AgentEvent::turn_started(1), end()]);
+            first.channels.commands.send(ask(1, 9)).await.unwrap();
+            assert_eq!(
+                event(&mut first).await,
+                AgentEvent::refused(RequestId(9), EARLIER_NOT_NEXT)
+            );
+            assert!(script.commands.try_recv().is_err());
             first.channels.commands.send(rewind(1)).await.unwrap();
             assert_eq!(script.command().await, rewind(1));
             script.close(&mut first, false).await;
@@ -1314,16 +1343,7 @@ async fn a_tail_window_refuses_only_older_root_rewinds_until_a_full_takeover() {
         else {
             panic!("expected a tail request after invalidating the start view")
         };
-        script
-            .snapshot(
-                request,
-                SessionView {
-                    earlier: Some(4),
-                    ..Default::default()
-                },
-                Vec::new(),
-            )
-            .await;
+        script.snapshot(request, page_edge(4), Vec::new()).await;
         let mut tail = opening.await.unwrap().unwrap();
         assert_eq!(tail.view.earlier, Some(4));
         for turn in [3, 4] {
@@ -1347,16 +1367,171 @@ async fn a_tail_window_refuses_only_older_root_rewinds_until_a_full_takeover() {
             tail.channels.commands.send(command.clone()).await.unwrap();
             assert_eq!(script.command().await, command);
         }
+        for cursor in [3, 5] {
+            tail.channels.commands.send(ask(cursor, 9)).await.unwrap();
+            assert_eq!(
+                event(&mut tail).await,
+                AgentEvent::refused(RequestId(9), EARLIER_NOT_NEXT)
+            );
+            assert!(script.commands.try_recv().is_err());
+        }
+        let mut peer = script.hello().await;
+        tail.channels.commands.send(ask(4, 9)).await.unwrap();
+        let request = script.asked(4).await;
+        tail.channels.commands.send(rewind(3)).await.unwrap();
+        assert!(
+            matches!(event(&mut tail).await, AgentEvent::Rejected { request: Some(RequestId(3)), reason, .. } if reason == REWIND_EARLIER)
+        );
+        tail.channels.commands.send(ask(4, 10)).await.unwrap();
+        assert!(
+            matches!(event(&mut tail).await, AgentEvent::Rejected { request: Some(RequestId(10)), reason, .. } if reason == "the chat is busy; send that command again")
+        );
+        assert!(script.commands.try_recv().is_err());
+        script.page(request, Some(2), vec![]).await;
+        assert_eq!(
+            event(&mut tail).await,
+            AgentEvent::HistoryPage {
+                answers: RequestId(9),
+                view: page_edge(2)
+            }
+        );
+        tail.channels.commands.send(rewind(3)).await.unwrap();
+        assert_eq!(script.command().await, rewind(3));
+        tail.channels.commands.send(rewind(2)).await.unwrap();
+        assert!(
+            matches!(event(&mut tail).await, AgentEvent::Rejected { request: Some(RequestId(2)), reason, .. } if reason == REWIND_EARLIER)
+        );
+        for (cursor, earlier) in [(4, Some(2)), (2, None), (2, None)] {
+            tail.channels.commands.send(ask(cursor, 9)).await.unwrap();
+            let request = script.asked(cursor).await;
+            script.page(request, earlier, vec![]).await;
+            assert_eq!(
+                event(&mut tail).await,
+                AgentEvent::HistoryPage {
+                    answers: RequestId(9),
+                    view: earlier.map_or_else(SessionView::default, page_edge)
+                }
+            );
+        }
+        tail.channels.commands.send(rewind(1)).await.unwrap();
+        assert_eq!(script.command().await, rewind(1));
+        tail.channels.commands.send(ask(4, 9)).await.unwrap();
+        assert_eq!(
+            event(&mut tail).await,
+            AgentEvent::refused(RequestId(9), EARLIER_NOT_NEXT)
+        );
+        hello(&mut peer).await;
         let (opening, _) = reopening(&script).await;
         let request = script.describe().await;
         script
             .snapshot(request, SessionView::default(), Vec::new())
             .await;
         let mut full = opening.await.unwrap();
+        script.events.send(text("new opening")).await.unwrap();
+        assert_eq!(event(&mut full).await, text("new opening"));
         full.channels.commands.send(rewind(4)).await.unwrap();
         assert_eq!(script.command().await, rewind(4));
         script.close(&mut full, false).await;
     }
+}
+
+#[tokio::test]
+async fn a_page_reaches_only_its_asker_and_can_be_asked_again() {
+    use wisp_protocol::RewindPoint;
+
+    let (built, mut building) = mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    let held = text("hold this page");
+    let marker = held.clone();
+    let mut script = Script::with(SessionView::default(), 16, |session| {
+        Host::new(session).with_outbound(move |frames, publish| {
+            if matches!(frames, [ToClient::Event(event)] if matches!(&**event,
+                AgentEvent::HistoryPage { view, .. } if view.events.first() == Some(&marker)))
+            {
+                built.send(()).unwrap();
+                gate.lock().unwrap().recv().unwrap();
+            }
+            publish(frames);
+        })
+    })
+    .await;
+    let _startup = script.open().await;
+    let (first, _) = reopening(&script).await;
+    let open = script.describe().await;
+    script.snapshot(open, page_edge(10), vec![]).await;
+    let first = first.await.unwrap();
+    first.channels.commands.send(ask(10, 9)).await.unwrap();
+    let stale = script.asked(10).await;
+    let mut second = script.hello().await;
+    second.send(&ToHost::Open).await;
+    let open = script.describe().await;
+    script.snapshot(open, page_edge(10), vec![]).await;
+    assert!(matches!(
+        second.next::<ToClient>().await,
+        ToClient::Opened { .. }
+    ));
+    second.send(&ToHost::Command(ask(10, 9))).await;
+    let own = script.asked(10).await;
+    assert_ne!(own, stale);
+    script.page(stale, Some(1), vec![]).await;
+    script.events.send(refused_change(stale)).await.unwrap();
+    script
+        .events
+        .send(refused_change(RequestId(9)))
+        .await
+        .unwrap();
+    assert_eq!(
+        second.next::<ToClient>().await,
+        ToClient::event(refused_change(RequestId(9)))
+    );
+    let rewind = ClientCommand::Rewind {
+        to: RewindPoint::Turn { turn: 11 },
+        request: RequestId(15),
+    };
+    second.send(&ToHost::Command(rewind.clone())).await;
+    assert_eq!(script.command().await, rewind);
+    second.send(&ToHost::Command(ask(10, 14))).await;
+    assert!(
+        matches!(second.next::<ToClient>().await, ToClient::Event(event) if matches!(&*event, AgentEvent::Rejected { request: Some(RequestId(14)), reason, .. } if reason == "the chat is busy; send that command again"))
+    );
+    script.events.send(refused_change(own)).await.unwrap();
+    assert_eq!(
+        second.next::<ToClient>().await,
+        ToClient::event(refused_change(RequestId(9)))
+    );
+    second.send(&ToHost::Command(ask(10, 9))).await;
+    let own = script.asked(10).await;
+    script
+        .page(own, Some(5), vec![held, text(&"x".repeat(1 << 20))])
+        .await;
+    tokio::time::timeout(WAIT, building.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (third, _) = reopening(&script).await;
+    let open = script.describe().await;
+    script.snapshot(open, page_edge(15), vec![]).await;
+    release.send(()).unwrap();
+    let mut third = third.await.unwrap();
+    assert_eq!(event(&mut third).await, refused_change(RequestId(9)));
+    third.channels.commands.send(ask(15, 9)).await.unwrap();
+    let own = script.asked(15).await;
+    assert!(
+        matches!(second.next::<ToClient>().await, ToClient::Event(event) if matches!(&*event, AgentEvent::HistoryPage { answers: RequestId(9), view } if view.earlier == Some(5)))
+    );
+    assert_eq!(second.next::<ToClient>().await, ToClient::Taken);
+    script.page(own, Some(8), vec![]).await;
+    assert_eq!(
+        event(&mut third).await,
+        AgentEvent::HistoryPage {
+            answers: RequestId(9),
+            view: page_edge(8)
+        }
+    );
+    third.channels.commands.send(ask(8, 9)).await.unwrap();
+    script.asked(8).await;
+    script.close(&mut third, false).await;
 }
 
 #[tokio::test]
@@ -1712,7 +1887,9 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
             }
             let hidden = matches!(frames.first(), Some(ToClient::Opened { view, .. })
                 if view.events.contains(&text("omit")));
-            if frames != [skip.clone()] && !hidden {
+            let hidden_page = matches!(frames, [ToClient::Event(event)] if matches!(&**event,
+                AgentEvent::HistoryPage { view, .. } if view.events.contains(&text("omit"))));
+            if frames != [skip.clone()] && !hidden && !hidden_page {
                 publish(frames);
                 publish(frames);
             }
@@ -1735,7 +1912,7 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
         agents: vec![],
     };
     script
-        .snapshot(request, SessionView::default(), vec![state.clone()])
+        .snapshot(request, page_edge(4), vec![state.clone()])
         .await;
     let mut second = opening.await.unwrap();
     assert_eq!(event(&mut second).await, state);
@@ -1752,9 +1929,23 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
         batches.try_recv().unwrap(),
         [ToClient::event(text("projected"))]
     );
-    script.events.send(text("omit")).await.unwrap();
+    second.channels.commands.send(ask(4, 9)).await.unwrap();
+    let request = script.asked(4).await;
+    script.page(request, Some(2), vec![]).await;
+    let published = AgentEvent::HistoryPage {
+        answers: RequestId(9),
+        view: page_edge(2),
+    };
+    assert_eq!(event(&mut second).await, published);
+    assert_eq!(batches.try_recv().unwrap(), [ToClient::event(published)]);
+    second.channels.commands.send(ask(2, 9)).await.unwrap();
+    let request = script.asked(2).await;
+    script.page(request, None, vec![text("omit")]).await;
     assert_eq!(script.command().await, ClientCommand::WindowGone);
-    assert_eq!(batches.try_recv().unwrap(), [omitted]);
+    assert!(
+        matches!(&batches.try_recv().unwrap()[..], [ToClient::Event(event)] if matches!(&**event,
+        AgentEvent::HistoryPage { answers: RequestId(9), view } if view.events == [text("omit")]))
+    );
     assert!(batches.try_recv().is_err());
     assert_eq!(
         tokio::time::timeout(WAIT, second.channels.events.recv())
@@ -1763,6 +1954,22 @@ async fn outbound_hook_wraps_opening_replay_and_live_batches_and_fails_closed() 
         None
     );
     assert_eq!(*second.ended.borrow(), Some(LinkEnd::Lost));
+
+    let mut live = script.hello().await;
+    live.send(&ToHost::OpenLive).await;
+    assert_eq!(live.next::<ToClient>().await, ToClient::OpenedLive);
+    assert_eq!(batches.try_recv().unwrap(), [ToClient::OpenedLive]);
+    script.events.send(text("omit")).await.unwrap();
+    assert_eq!(script.command().await, ClientCommand::WindowGone);
+    assert_eq!(batches.try_recv().unwrap(), [omitted]);
+    assert!(batches.try_recv().is_err());
+    assert_eq!(
+        tokio::time::timeout(WAIT, live.0.read_line(&mut String::new()))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
 
     let connection = script.connection(8).await;
     let third = tokio::spawn(async move { client::open(connection).await });

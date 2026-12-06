@@ -1778,6 +1778,8 @@ mod read_counts {
         pub(crate) bytes: usize,
         pub(crate) lines: usize,
         pub(crate) renames: usize,
+        pub(crate) waiting: usize,
+        pub(crate) letters: usize,
     }
 
     std::thread_local! {
@@ -2655,6 +2657,20 @@ impl SessionLog {
         self.marks = marks::Marks::seed(records, self.seq, waiting).map(Box::new);
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn omit_waits_for_test(&mut self, id: &wisp_protocol::InputId) {
+        if let Some(marks) = &mut self.marks {
+            marks.omit_waits_for_test(id);
+        }
+    }
+
+    pub(crate) fn earlier(&self, before: u64) -> Result<Option<PageRanges>, ()> {
+        self.store.bytes(&self.id, self.seq..self.seq).ok_or(())?;
+        self.marks
+            .as_ref()
+            .map_or(Ok(None), |marks| marks.earlier(self, before))
+    }
+
     pub(crate) fn tail(&self, cut: u64, now: &TailNow<'_>) -> Option<Tail> {
         self.store.bytes(&self.id, cut..self.seq)?;
         self.marks.as_ref()?.tail(self, cut, now)
@@ -2799,7 +2815,7 @@ impl SessionLog {
 }
 
 mod marks;
-pub(crate) use marks::{Tail, TailNow};
+pub(crate) use marks::{PageRanges, Tail, TailNow};
 pub(crate) mod mirror;
 mod reopen;
 

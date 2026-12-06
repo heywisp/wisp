@@ -4773,6 +4773,9 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
         }
         rows.push((item, paths));
     }
+    let mut page = fixture("event_history_page");
+    page["view"]["events"][0] = fixture("event_feature_state_changed_proven");
+    rows.push((page, &["/view/events/0/model"]));
     let mut changed = fixture("event_instructions_changed");
     changed["diagnostics"] = json!([{"kind":"large","message":"note"}]);
     rows.extend([

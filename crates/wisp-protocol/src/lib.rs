@@ -42,7 +42,7 @@ mod variable;
 mod view;
 pub mod voice;
 
-pub use view::{NextTurn, Now, Pair, Returned, ReturnedImage, SessionView};
+pub use view::{EARLIER_NOT_NEXT, NextTurn, Now, Pair, Returned, ReturnedImage, SessionView};
 
 pub use adapted::HistoryChange;
 
@@ -884,6 +884,10 @@ pub enum ClientCommand {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tail: bool,
     },
+    DescribeEarlier {
+        request: RequestId,
+        before: u64,
+    },
     ReturnedTaken {
         ids: Vec<InputId>,
     },
@@ -954,6 +958,7 @@ impl ClientCommand {
             | Self::SpawnAgent { request, .. }
             | Self::ListAgents { request }
             | Self::DescribeSession { request, .. }
+            | Self::DescribeEarlier { request, .. }
             | Self::RenameAgent { request, .. }
             | Self::RunPluginCommand { request, .. } => Some(*request),
             Self::Send { .. }
@@ -1401,6 +1406,10 @@ pub enum AgentEvent {
         view: SessionView,
         now: Now,
         state: Vec<AgentEvent>,
+    },
+    HistoryPage {
+        answers: RequestId,
+        view: SessionView,
     },
     AgentsSnapshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]

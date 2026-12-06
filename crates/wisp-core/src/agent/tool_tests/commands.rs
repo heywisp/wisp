@@ -1426,7 +1426,7 @@ async fn a_commands_fetch_answers_cancelled_on_esc_and_timed_out_at_its_deadline
     live.close().await;
 }
 
-fn native_compaction() -> Step {
+pub(super) fn native_compaction() -> Step {
     let raw = json!({"type": "compaction", "content": "So far."});
     let mut script = vec![
         Ok(ProviderEvent::Sending),
