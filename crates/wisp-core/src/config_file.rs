@@ -9,10 +9,12 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 use wisp_protocol::settings::{Place, Secrecy, SettingValue, SitePath, names};
 use wisp_protocol::{CONFIG_FILE, check_model_id, model_looks_like_key, setting_looks_like_key};
 
+use crate::context::LimitTooSmall;
 use crate::endpoints::{
     AuthKind, ConfigFile, ENV, EndpointError, EndpointName, FileError, GIVEN_CONFIG, PathShown,
     PricingMode, Problem, ProviderKind, keys_file_table,
 };
+use crate::models::RowProblem;
 use wisp_protocol::VariableName;
 
 use crate::secrets::{
@@ -1174,6 +1176,21 @@ impl fmt::Display for SaveError {
                 f,
                 "{CONFIG_FILE} wasn't changed: its lock couldn't be taken ({kind})."
             ),
+        }
+    }
+}
+
+impl SaveError {
+    pub fn limit(&self) -> Option<&LimitTooSmall> {
+        match self {
+            Self::Write(ConfigWriteError {
+                problem: WriteProblem::Invalid(file),
+                ..
+            }) => match &file.problem {
+                Problem::Row(RowProblem::LimitTooSmall(limit)) => Some(limit),
+                _ => None,
+            },
+            _ => None,
         }
     }
 }

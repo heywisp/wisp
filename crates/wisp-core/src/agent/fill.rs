@@ -267,14 +267,14 @@ impl Agent {
         let (name, model) = (self.endpoint_name(), &self.session.model);
         let listed = self.listed_row(name, model);
         self.models
-            .resolve(name, model, listed.as_ref(), self.session.max_tokens)
+            .resolve(name, model, listed.as_ref(), self.output_limit())
     }
 
     fn point(&self, resolved: &Resolved) -> Option<CompactPoint> {
         let window = resolved.window.as_ref()?;
         Some(context::compact_at(
             window.tokens,
-            self.session.max_tokens,
+            self.output_limit(),
             resolved.compact_at.clone(),
         ))
     }
@@ -532,7 +532,7 @@ impl Agent {
 
     pub(super) fn meter_figures(&self) -> MeterFigures {
         let (window, point) = self.window_and_point();
-        let ceiling = window.map(|window| settings::default_point(window, self.session.max_tokens));
+        let ceiling = window.map(|window| settings::default_point(window, self.output_limit()));
         let auto_compact = self.auto_compact();
         MeterFigures {
             window,
@@ -749,7 +749,7 @@ impl Agent {
         };
         let resolved = self.resolved();
         let point = self.point(&resolved);
-        let max_tokens = self.session.max_tokens;
+        let max_tokens = self.output_limit();
         let estimates = self.categories(self.history.len(), self.last.is_none());
         let next = self.next_tokens(&estimates);
         let fill = match &self.last {

@@ -321,16 +321,22 @@ fn compact_at_parses_tokens_and_shares_only() {
 
 #[test]
 fn a_limit_below_the_floor_is_refused_the_same_for_every_model() {
-    let error = check_limit("my-model", 100_000, 64_000).unwrap_err();
+    let error = check_limit("my-model", 64_000, 64_000).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "context_window 100000 for my-model puts the compaction point at 36,000 (window \u{2212} reserve 64,000); it must be at least 40,000. Set at least 104000."
+        "context_window 64000 for my-model puts the compaction point at 0 (window \u{2212} reserve 64,000). Set a lower max_output (now 64,000), or a window of at least 64001."
     );
+    let short = check_limit("my-model", 8_000, 4_000).unwrap_err();
+    assert_eq!(
+        short.to_string(),
+        "context_window 8000 for my-model puts the compaction point at 0 (window \u{2212} reserve 12,000). Set a window of at least 12001."
+    );
+    assert_eq!(check_limit("claude-opus-5-5", 64_001, 64_000), Ok(()));
+    assert_eq!(check_limit("my-model", 64_000, 8_000), Ok(()));
     assert_eq!(check_limit("claude-opus-5-5", 104_000, 64_000), Ok(()));
     assert_eq!(compact_at(104_000, 64_000, None).tokens, 40_000);
-    assert!(check_limit("claude-opus-5-5", 103_999, 64_000).is_err());
     assert_eq!(settings::smallest_window(POINT_FLOOR, 64_000), 104_000);
-    assert_eq!(settings::smallest_window(POINT_FLOOR, 0), 80_000);
+    assert_eq!(settings::smallest_window(POINT_FLOOR, 0), 48_000);
     assert_eq!(settings::smallest_window(POINT_FLOOR, 32_000), 80_000);
 }
 
@@ -543,9 +549,9 @@ fn a_fork_keeps_the_view_and_appends_its_suffix_as_the_next_user_content() {
 #[test]
 fn a_key_as_the_model_is_never_named_in_a_window_message() {
     let key = "sk-ant-api03-CANARYMODEL0000";
-    let small = check_limit(key, 100_000, 64_000).unwrap_err().to_string();
+    let small = check_limit(key, 60_000, 64_000).unwrap_err().to_string();
     assert!(
-        small.starts_with("context_window 100000 for this model puts"),
+        small.starts_with("context_window 60000 for this model puts"),
         "{small}"
     );
     let above = above_documented(key, 2_000_000, 1_000_000, "page").unwrap();
@@ -568,23 +574,42 @@ fn a_point_below_the_floor_warns_with_the_price_of_a_compaction_each_turn() {
         crate::pricing::model_info("claude-opus-5-5"),
     );
     let tokens = CompactAt::Tokens(10_000);
+    let point = |tokens| CompactPoint {
+        tokens,
+        set_by: PointSource::Flag,
+        capped_from: None,
+    };
     assert_eq!(
-        low_point_warning(tokens, 10_000, opus, CacheTtl::OneHour).as_deref(),
+        low_point_warning(tokens, &point(10_000), opus, CacheTtl::OneHour).as_deref(),
         Some(
             "compact_at 10000 is below 40,000: once the head after a compaction is above it, every turn starts with a compaction, ~$0.123 a turn to compact and ~$0.12 to write the head again, at claude-opus-5-5's prices."
         )
     );
-    let five = low_point_warning(tokens, 10_000, opus, CacheTtl::FiveMinutes).unwrap();
+    let five = low_point_warning(tokens, &point(10_000), opus, CacheTtl::FiveMinutes).unwrap();
     assert!(
         five.contains("~$0.123 a turn to compact and ~$0.075 to write"),
         "{five}"
     );
     assert_eq!(
-        low_point_warning(CompactAt::Tokens(40_000), 40_000, opus, CacheTtl::OneHour),
+        low_point_warning(
+            CompactAt::Tokens(40_000),
+            &point(40_000),
+            opus,
+            CacheTtl::OneHour
+        ),
+        None
+    );
+    let capped = CompactPoint {
+        capped_from: Some(84_000),
+        ..point(20_000)
+    };
+    assert_eq!(
+        low_point_warning(CompactAt::Tokens(84_000), &capped, opus, CacheTtl::OneHour),
         None
     );
     let share = CompactAt::parse("5%").unwrap();
-    let unpriced = low_point_warning(share, 10_000, ("my-model", None), CacheTtl::OneHour).unwrap();
+    let unpriced =
+        low_point_warning(share, &point(10_000), ("my-model", None), CacheTtl::OneHour).unwrap();
     assert!(
         unpriced.starts_with("compact_at 5% is below 40,000:"),
         "{unpriced}"
@@ -642,6 +667,27 @@ fn a_low_point_from_the_flag_or_a_table_is_named_with_its_price() {
         quiet
             .low_points("env", "claude-opus-5-5", &REPLY, &HEAD, &none, &none)
             .is_empty()
+    );
+    let small = ModelSettings::new(
+        crate::models::ModelTable::shipped().unwrap(),
+        ConfigModels::parse("[models.\"my-model\"]\ncontext_window = 32000\nmax_output = 4000\n")
+            .unwrap(),
+    );
+    let reply = |_: &str, _: &str| 4_000;
+    let capped = small
+        .clone()
+        .with_flags(&[place_flag("compact_at", "84000")]);
+    assert!(
+        capped
+            .low_points("env", "my-model", &reply, &HEAD, &none, &none)
+            .is_empty()
+    );
+    let low = small.with_flags(&[place_flag("compact_at", "10000")]);
+    let warnings = low.low_points("env", "my-model", &reply, &HEAD, &none, &none);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("compact_at 10000 is below 40,000:"),
+        "{warnings:?}"
     );
 }
 
@@ -1076,9 +1122,14 @@ fn openai_compaction_estimates_do_not_add_anthropic_write_premiums() {
 
 #[test]
 fn the_low_point_warning_marks_its_estimates_with_a_tilde() {
+    let point = CompactPoint {
+        tokens: 10_000,
+        set_by: PointSource::Flag,
+        capped_from: None,
+    };
     let warning = low_point_warning(
         CompactAt::Tokens(10_000),
-        10_000,
+        &point,
         (
             "claude-opus-5-5",
             crate::pricing::model_info("claude-opus-5-5"),

@@ -249,7 +249,7 @@ impl Agent {
         if !models.native_compaction(name, &model) {
             return None;
         }
-        let (_, point) = self.pair_point(endpoint, &model)?;
+        let point = self.pair_point(endpoint, &model)?.point.tokens;
         background_point_warning(&model, point, Some(band))
     }
 

@@ -13,7 +13,7 @@ use wisp_protocol::{
 };
 
 use super::choice::Continuation;
-use super::{Agent, Durability, emit};
+use super::{Agent, Durability, documented_output, emit};
 use crate::endpoints::{EndpointName, unknown_endpoint};
 use crate::provider::{
     Feature, FeatureUse, Features, Provider, Request, UNRENDERED, pair_features,
@@ -615,14 +615,20 @@ impl Agent {
     }
 
     pub(super) fn max_tokens_on(&self, endpoint: usize, model: &str) -> u32 {
-        let documented = self.provider_at(endpoint).capabilities(model);
-        let documented = documented.and_then(|r| r.max_output);
-        self.models.reply_limit(
-            self.connection_name(endpoint),
-            model,
-            documented,
-            self.settings.max_tokens,
-        )
+        let name = self.connection_name(endpoint);
+        let documented = documented_output(&self.connections, name, model);
+        self.models
+            .reply_limit(name, model, documented, self.settings.max_tokens)
+    }
+
+    pub(super) fn output_limit_at(&self, account: &str, model: &str) -> u32 {
+        let documented = documented_output(&self.connections, account, model);
+        self.models
+            .output_limit(account, model, documented, self.settings.max_tokens)
+    }
+
+    pub(super) fn output_limit(&self) -> u32 {
+        self.output_limit_at(self.endpoint_name(), &self.session.model)
     }
 
     pub(super) fn turn_marker(&self) -> Option<EffortMarker> {

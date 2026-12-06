@@ -738,21 +738,31 @@ async fn the_context_window_is_kept_per_model_and_applies_from_the_next_turn() {
         done("five"),
         done("six"),
     ]);
-    let mut live = Live::start(provider.clone(), None);
+    let mut live = Live::with(provider.clone(), None, |agent| {
+        let row = format!("[models.\"{DEFAULT_MODEL}\"]\nmax_output = 12000\n");
+        let (models, saved) = models_from(&row);
+        agent
+            .with_model_settings(models)
+            .with_start_layers(crate::settings::host::StartLayers {
+                saved,
+                ..crate::settings::host::StartLayers::default()
+            })
+    });
     turn(&mut live, "tui-1", "first").await;
     let events = ask(
         &mut live,
-        set(1, "context_window", SettingValue::Tokens(103_999)),
+        set(1, "context_window", SettingValue::Tokens(20_000)),
     )
     .await;
     assert_eq!(answers(&events), [(1, false)]);
     assert!(
-        reasons(&events)[0].contains("Set at least 104000"),
+        reasons(&events)[0]
+            .contains("Set a lower max_output (now 12,000), or a window of at least 20001."),
         "{events:?}"
     );
     let events = ask(
         &mut live,
-        set(2, "context_window", SettingValue::Tokens(200_000)),
+        set(2, "context_window", SettingValue::Tokens(104_000)),
     )
     .await;
     let (_, changes) = answered(&events, 2);
@@ -764,11 +774,11 @@ async fn the_context_window_is_kept_per_model_and_applies_from_the_next_turn() {
     };
     assert_eq!(changes[0].target, path(DEFAULT_MODEL));
     assert_eq!(changes[0].when, When::NextTurn);
-    assert_ne!(window(&mut live, 3).await.map(|w| w.0), Some(200_000));
+    assert_ne!(window(&mut live, 3).await.map(|w| w.0), Some(104_000));
     turn(&mut live, "tui-2", "second").await;
     assert_eq!(
         window(&mut live, 4).await,
-        Some((200_000, WindowSource::Session))
+        Some((104_000, WindowSource::Session))
     );
     live.send(ClientCommand::shortcut(
         RequestId(5),
@@ -799,7 +809,7 @@ async fn the_context_window_is_kept_per_model_and_applies_from_the_next_turn() {
     turn(&mut live, "tui-4", "fourth").await;
     assert_eq!(
         window(&mut live, 9).await,
-        Some((200_000, WindowSource::Session))
+        Some((104_000, WindowSource::Session))
     );
     assert_eq!(
         layer_of(&mut live, 10, "context_window").await,
@@ -826,14 +836,66 @@ async fn the_context_window_is_kept_per_model_and_applies_from_the_next_turn() {
         })
         .collect();
     assert!(
-        notes[1].as_deref().unwrap().contains("of 200k tokens"),
+        notes[0]
+            .as_deref()
+            .unwrap()
+            .contains("Wisp compacts at 850k."),
         "{notes:?}"
     );
+    let second = notes[1].as_deref().unwrap();
+    assert!(second.contains("of 104k tokens"), "{notes:?}");
+    assert!(second.contains("Wisp compacts at 84k."), "{notes:?}");
     assert!(
         notes[2].as_deref().unwrap().contains("of 300k tokens"),
         "{notes:?}"
     );
     assert_prefix_kept(&requests[..2]);
+    live.end().await;
+}
+
+fn window_edit(request: u64, place: Place, tokens: u64) -> ClientCommand {
+    let spec = wisp_protocol::settings::find("context_window").unwrap();
+    ClientCommand::ChangeSettings {
+        request: RequestId(request),
+        changes: vec![SettingChange {
+            target: SettingTarget::Path(SitePath::new(place, spec)),
+            value: Some(SettingValue::Tokens(tokens)),
+        }],
+        save: true,
+    }
+}
+
+#[tokio::test]
+async fn a_window_edit_is_judged_on_the_account_its_path_names() {
+    static LISTED_EIGHT_K: std::sync::LazyLock<crate::provider::ModelCapabilities> =
+        std::sync::LazyLock::new(|| crate::provider::ModelCapabilities {
+            max_output: Some(8_000),
+            ..*crate::provider::anthropic::capabilities::row(DEFAULT_MODEL).unwrap()
+        });
+    let provider = Fake::with(
+        Knobs {
+            caps: Some(Caps::Fixed(Some(&LISTED_EIGHT_K))),
+            ..Knobs::default()
+        },
+        Vec::new(),
+    );
+    let host = Host::new(false);
+    host.open();
+    let mut live = Live::start(provider, Some(host));
+    let every = Place::Model(DEFAULT_MODEL.into());
+    let events = ask(&mut live, window_edit(1, every, 64_000)).await;
+    assert_eq!(answers(&events), [(1, false)]);
+    assert!(
+        reasons(&events)[0]
+            .contains("Set a lower max_output (now 64,000), or a window of at least 64001."),
+        "{events:?}"
+    );
+    let account = Place::EndpointModel {
+        endpoint: crate::agent::IMPLICIT_ENDPOINT.into(),
+        model: DEFAULT_MODEL.into(),
+    };
+    let events = ask(&mut live, window_edit(2, account, 64_000)).await;
+    assert_eq!(answers(&events), [(2, true)]);
     live.end().await;
 }
 

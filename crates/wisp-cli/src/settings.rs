@@ -7,9 +7,7 @@ use serde_json::{Value, json};
 use wisp_core::agent::DEFAULT_MAX_TOKENS;
 use wisp_core::config::{SavedSettings, shown_value};
 use wisp_core::config_file::{EditRefused, SaveError, SaveOutcome, SiteEdit, save};
-use wisp_core::context::{
-    CompactAt, background_point_warning, compact_point, group, low_point_warning,
-};
+use wisp_core::context::{NextPoint, background_point_warning, compact_point, low_point_warning};
 use wisp_core::endpoints::{ConfigFile, ENV, GIVEN_CONFIG, PathShown, ProviderKind};
 use wisp_core::models::ModelTable;
 use wisp_core::secrets::LOCK_WAIT;
@@ -22,7 +20,6 @@ use wisp_protocol::settings::{
 };
 
 use wisp_protocol::{CONFIG_FILE, CacheTtl};
-use wisp_render::chrome::context::window_text;
 
 use crate::endpoints::{self, note_words};
 use crate::manage::{self, KEY_ON_COMMAND_LINE};
@@ -550,7 +547,10 @@ fn save_failure(error: &SaveError, home: Option<&str>) -> ExitCode {
         }
         _ => {}
     }
-    fail(error)
+    match error.limit() {
+        Some(limit) => usage_fail(limit),
+        None => fail(error),
+    }
 }
 
 fn print_notes(outcome: &SaveOutcome, file: &Path, shown: PathShown, home: Option<&str>) {
@@ -627,13 +627,6 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
         Ok(warnings) => warnings,
         Err(e) => return usage_fail(format!("{named}: {e}")),
     };
-    if let (Some(model), SettingValue::Tokens(window)) = (path.place.model(), &parsed)
-        && let Err(e) =
-            wisp_core::context::check_limit(model_words(model), *window, DEFAULT_MAX_TOKENS)
-        && spec.name == names::CONTEXT_WINDOW
-    {
-        return usage_fail(e);
-    }
     let (file, shown_as) = match cx.manage.target(false) {
         Ok(target) => target,
         Err(e) => return fail(e),
@@ -842,8 +835,8 @@ fn compaction_notes(path: &SitePath, file: &Path, cx: &Command<'_>) -> Option<Ve
         Place::EndpointModel { endpoint, model } => (endpoint.clone(), model.clone()),
         _ => (default_endpoint(), default_model()),
     };
-    let (resolved, origin) =
-        settings.resolve_with_point_origin(&endpoint, &model, None, DEFAULT_MAX_TOKENS);
+    let output = settings.output_limit(&endpoint, &model, None, DEFAULT_MAX_TOKENS);
+    let (resolved, origin) = settings.resolve_with_point_origin(&endpoint, &model, None, output);
     let point_saved = path.spec().name == names::COMPACT_AT;
     if point_saved && origin.is_none_or(|origin| origin != path.to_string()) {
         return None;
@@ -851,7 +844,7 @@ fn compaction_notes(path: &SitePath, file: &Path, cx: &Command<'_>) -> Option<Ve
     let configured = resolved.compact_at.as_ref().map(|(at, _)| *at);
     let point = compact_point(
         resolved.window.as_ref().map(|window| window.tokens),
-        DEFAULT_MAX_TOKENS,
+        output,
         resolved.compact_at,
     )?;
     let tokens = point.tokens;
@@ -866,28 +859,15 @@ fn compaction_notes(path: &SitePath, file: &Path, cx: &Command<'_>) -> Option<Ve
     let mut notes = Vec::new();
     let shown_model = model_words(&model);
     if point_saved && let Some(at) = configured {
-        if let Some(window) = resolved.window.as_ref()
-            && let Some(requested) = point.capped_from
-        {
-            let size = window_text(window);
-            let verb = if auto_compact_on(saved) {
-                "compacts at"
-            } else {
-                "would compact at"
-            };
-            let requested = group(requested);
-            let lead = match at {
-                CompactAt::Share(percent) => {
-                    format!("{percent} is {requested} tokens on {shown_model}'s window {size}")
-                }
-                CompactAt::Tokens(_) => {
-                    format!("{requested} is past the reserve of {shown_model}'s window {size}")
-                }
-            };
-            notes.push(format!(
-                "compact_at {lead}; with that window Wisp {verb} {} (window \u{2212} reserve).",
-                group(tokens)
-            ));
+        if let Some(window) = resolved.window {
+            notes.extend(crate::context::capped_note(&NextPoint {
+                model: model.clone(),
+                reserve: wisp_protocol::settings::reserve(window.tokens, output),
+                configured,
+                point: point.clone(),
+                auto_compact: auto_compact_on(saved),
+                window,
+            }));
         }
         let kind = cx
             .wires
@@ -897,7 +877,7 @@ fn compaction_notes(path: &SitePath, file: &Path, cx: &Command<'_>) -> Option<Ve
         let prices = settings.price(&endpoint, &model, kind);
         notes.extend(low_point_warning(
             at,
-            tokens,
+            &point,
             (shown_model, prices.as_ref()),
             wisp_core::agents::start_cache_ttl(
                 &layers,

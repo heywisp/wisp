@@ -388,7 +388,7 @@ fn the_compaction_point_previews_as_the_kernel_works_it_out() {
     assert_eq!(verbatim.describe(Form::Unit), "tokens, 0 or more");
     assert_eq!(
         find("context_window").unwrap().describe(Form::Unit),
-        "tokens, 40,000 or more"
+        "tokens, 1 or more"
     );
     assert_eq!(
         preview(

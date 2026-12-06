@@ -11,6 +11,7 @@ use wisp_protocol::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::agent::DEFAULT_MAX_TOKENS;
 use crate::config::{SavedSettings, set_row_value};
 use crate::endpoints::{ProviderKind, goes};
 use crate::models::list::{ListedModel, ModelList};
@@ -50,44 +51,57 @@ pub const BACKGROUND_MARGIN: u64 = 5_000;
 
 pub const UNREADABLE_IMAGE_TOKENS: u64 = wisp_media::Tier::HIGH.max_tokens as u64;
 
+pub fn reserve_reason(reserve: u64) -> String {
+    format!("window \u{2212} reserve {}", group(reserve))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitTooSmall {
     pub model: String,
     pub window: u64,
-    pub point: u64,
     pub reserve: u64,
     pub smallest: u64,
+    pub lower_output: Option<u32>,
 }
 
 impl fmt::Display for LimitTooSmall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "context_window {} for {} puts the compaction point at {} (window \u{2212} reserve {}); it must be at least {}. Set at least {}.",
+            "context_window {} for {} puts the compaction point at 0 ({}). ",
             self.window,
             wisp_protocol::model_words(&self.model),
-            group(self.point),
-            group(self.reserve),
-            group(POINT_FLOOR),
-            self.smallest
-        )
+            reserve_reason(self.reserve),
+        )?;
+        match self.lower_output {
+            Some(output) => write!(
+                f,
+                "Set a lower max_output (now {}), or a ",
+                group(u64::from(output))
+            )?,
+            None => f.write_str("Set a ")?,
+        }
+        write!(f, "window of at least {}.", self.smallest)
     }
 }
 
 impl std::error::Error for LimitTooSmall {}
 
 pub fn check_limit(model: &str, window: u64, max_tokens: u32) -> Result<(), LimitTooSmall> {
-    let point = settings::default_point(window, max_tokens);
-    if point >= POINT_FLOOR {
+    if settings::default_point(window, max_tokens) > 0 {
         return Ok(());
     }
     Err(LimitTooSmall {
         model: model.to_owned(),
         window,
-        point,
         reserve: settings::reserve(window, max_tokens),
-        smallest: settings::smallest_window(POINT_FLOOR, max_tokens),
+        smallest: settings::smallest_window(1, max_tokens),
+        lower_output: (settings::default_point(window, 1) > 0).then_some(max_tokens),
     })
+}
+
+pub fn supplied_window(tokens: u64) -> bool {
+    settings::default_point(tokens, DEFAULT_MAX_TOKENS) >= POINT_FLOOR
 }
 
 pub fn above_documented(model: &str, limit: u64, documented: u64, source: &str) -> Option<String> {
@@ -209,11 +223,11 @@ pub fn compaction_cost(input: &CompactionCostInput, prices: &ModelInfo) -> Compa
 
 pub fn low_point_warning(
     configured: CompactAt,
-    point: u64,
+    point: &CompactPoint,
     (model, prices): (&str, Option<&ModelInfo>),
     head_ttl: CacheTtl,
 ) -> Option<String> {
-    if point >= POINT_FLOOR {
+    if point.tokens >= POINT_FLOOR || point.capped_from.is_some() {
         return None;
     }
     let lead = format!(
@@ -480,6 +494,16 @@ fn bounded(model: &str, ceiling: Option<u64>) -> Option<(u64, WindowSource)> {
 pub struct Resolved {
     pub window: Option<Window>,
     pub compact_at: Option<(CompactAt, PointSource)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NextPoint {
+    pub model: String,
+    pub window: Window,
+    pub configured: Option<CompactAt>,
+    pub point: CompactPoint,
+    pub reserve: u64,
+    pub auto_compact: bool,
 }
 
 impl ModelSettings {
@@ -795,6 +819,17 @@ impl ModelSettings {
             .map_or(max_tokens, |cap| cap.min(max_tokens))
     }
 
+    pub fn output_limit(
+        &self,
+        endpoint: &str,
+        model: &str,
+        documented: Option<u32>,
+        max_tokens: u32,
+    ) -> u32 {
+        let ceiling = max_tokens.max(settings::SUMMARY_MAX_TOKENS);
+        self.reply_limit(endpoint, model, documented, ceiling)
+    }
+
     pub fn named_models(&self) -> BTreeSet<String> {
         let flagged = self
             .flags
@@ -853,38 +888,16 @@ impl ModelSettings {
             .config
             .compact_at
             .map(|at| (endpoint, model, at, PointSource::Config));
-        let models = self
-            .config
-            .models
-            .iter()
-            .map(|row| ("", row, PointSource::Config));
-        let endpoints = self.config.endpoints.iter().flat_map(|(name, rows)| {
-            rows.iter()
-                .map(move |row| (name.as_str(), row, PointSource::Endpoint))
+        let saved = self.rows().filter_map(|(endpoint, row, source)| {
+            row.compact_at
+                .map(|at| (endpoint, row.id.as_str(), at, source))
         });
-        let flag_models = self
-            .flags
-            .models
-            .iter()
-            .map(|row| ("", row, PointSource::Flag));
-        let flag_endpoints = self.flags.endpoints.iter().flat_map(|(name, rows)| {
-            rows.iter()
-                .map(move |row| (name.as_str(), row, PointSource::Flag))
-        });
-        let saved = flag_models
-            .chain(flag_endpoints)
-            .chain(models)
-            .chain(endpoints)
-            .filter_map(|(endpoint, row, source)| {
-                row.compact_at
-                    .map(|at| (endpoint, row.id.as_str(), at, source))
-            });
         let mut out: Vec<String> = flag
             .into_iter()
             .chain(saved)
             .chain(everywhere)
             .flat_map(|(endpoint, model, at, source)| {
-                let Some(CompactPoint { tokens: point, .. }) = compact_point(
+                let Some(point) = compact_point(
                     resolve(endpoint, model).window.map(|window| window.tokens),
                     reply(endpoint, model),
                     Some((at, source)),
@@ -894,32 +907,20 @@ impl ModelSettings {
                 let account = own(endpoint, start);
                 let (head_ttl, kind) = head(account, model);
                 let prices = self.price(account, model, kind);
-                low_point_warning(at, point, (model, prices.as_ref()), head_ttl)
+                low_point_warning(at, &point, (model, prices.as_ref()), head_ttl)
                     .into_iter()
                     .chain(background_point_warning(
                         model,
-                        point,
+                        point.tokens,
                         band(endpoint, model),
                     ))
                     .collect()
             })
             .collect();
-        let model_rows = self
-            .flags
-            .models
-            .iter()
-            .chain(&self.config.models)
-            .map(|row| ("", row));
-        let endpoint_rows = self
-            .flags
-            .endpoints
-            .iter()
-            .chain(&self.config.endpoints)
-            .flat_map(|(name, rows)| rows.iter().map(move |row| (name.as_str(), row)));
-        let limits = model_rows
-            .chain(endpoint_rows)
-            .filter(|(_, row)| row.context_window.is_some())
-            .filter_map(|(at, row)| {
+        let limits = self
+            .rows()
+            .filter(|(_, row, _)| row.context_window.is_some())
+            .filter_map(|(at, row, _)| {
                 let resolved = resolve(own(at, endpoint), &row.id);
                 if resolved.compact_at.is_some() {
                     return None;
@@ -933,6 +934,43 @@ impl ModelSettings {
             }
         }
         out
+    }
+
+    fn rows(&self) -> impl Iterator<Item = (&str, &ModelRow, PointSource)> {
+        let flag_models = self
+            .flags
+            .models
+            .iter()
+            .map(|row| ("", row, PointSource::Flag));
+        let flag_endpoints = self.flags.endpoints.iter().flat_map(|(name, rows)| {
+            rows.iter()
+                .map(move |row| (name.as_str(), row, PointSource::Flag))
+        });
+        let models = self
+            .config
+            .models
+            .iter()
+            .map(|row| ("", row, PointSource::Config));
+        let endpoints = self.config.endpoints.iter().flat_map(|(name, rows)| {
+            rows.iter()
+                .map(move |row| (name.as_str(), row, PointSource::Endpoint))
+        });
+        flag_models
+            .chain(flag_endpoints)
+            .chain(models)
+            .chain(endpoints)
+    }
+
+    pub fn limits_checked(&self, max_tokens: u32) -> Result<(), (&str, LimitTooSmall)> {
+        for (account, row, _) in self.rows() {
+            let window = self.set(names::CONTEXT_WINDOW, account, &row.id);
+            let Some(SettingValue::Tokens(window)) = window.map(|found| found.value) else {
+                continue;
+            };
+            let output = self.output_limit(account, &row.id, None, max_tokens);
+            check_limit(&row.id, window, output).map_err(|limit| (account, limit))?;
+        }
+        Ok(())
     }
 
     pub fn warnings(&self) -> Vec<String> {

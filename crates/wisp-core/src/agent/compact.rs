@@ -11,7 +11,7 @@ use wisp_plugin_api::hooks::HeadInfo;
 use wisp_protocol::context::Category;
 use wisp_protocol::log::{BlockPosition, Cut, KeptAt, LogEvent, LoggedHead, additions_at};
 use wisp_protocol::settings::{
-    Consequence, Place, SettingValue, SwitchQuote, SwitchTarget, Withdrawal, find, names,
+    self, Consequence, Place, SettingValue, SwitchQuote, SwitchTarget, Withdrawal, find, names,
 };
 use wisp_protocol::{
     ALREADY_COMPACTING, AgentEvent, COMPACT_BETWEEN_TURNS, CONTINUE_NOTE, CacheEffect,
@@ -54,8 +54,6 @@ pub(super) const SUMMARY_INSTRUCTION: &str = "Write a summary of the conversatio
 that the work can continue from the summary alone. Don't call tools.";
 pub(super) const VERBATIM_USER_TOKENS: u64 = 8_000;
 pub(super) const LEDGER_CALLS: usize = 30;
-pub const COMPACTION_MAX_TOKENS: u32 = 32_000;
-pub(super) const FIT_MARGIN_TOKENS: u64 = 8_000;
 pub(super) const CANCELLED_BEFORE_START: &str = "The compaction was cancelled before it started.";
 pub(super) const COMPACTION_CANCELLED: &str = "The compaction was cancelled.";
 pub(super) const COMPACT_EFFORT: Effort = Effort::High;
@@ -1209,11 +1207,7 @@ impl Agent {
     }
 
     fn compaction_max_tokens(&self) -> u32 {
-        let documented = self.provider().capabilities(&self.session.model);
-        let documented = documented.and_then(|row| row.max_output);
-        self.models
-            .max_output(self.endpoint_name(), &self.session.model, documented)
-            .map_or(COMPACTION_MAX_TOKENS, |cap| cap.min(COMPACTION_MAX_TOKENS))
+        settings::summary_limit(self.output_limit())
     }
 
     fn compaction_rendering(&self, len: usize) -> Rendering {
@@ -2221,7 +2215,7 @@ impl Agent {
         pending_tokens: u64,
     ) -> Option<(u64, u64)> {
         let name = self.connection_name(endpoint);
-        let max_tokens = self.max_tokens_on(endpoint, model);
+        let max_tokens = self.output_limit_at(name, model);
         let resolved = self.models.resolve(
             name,
             model,
@@ -2233,7 +2227,7 @@ impl Agent {
             .fixed_tokens()
             .saturating_add(self.converted_head_tokens())
             .saturating_add(pending_tokens);
-        Some((window.tokens.saturating_sub(FIT_MARGIN_TOKENS), estimate))
+        Some((window.tokens.saturating_sub(settings::FIT_MARGIN), estimate))
     }
 
     pub(super) fn pre_turn_compaction(

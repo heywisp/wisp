@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
-use wisp_core::agent::{Connection, DEFAULT_MAX_TOKENS, listed_row};
+use wisp_core::agent::{Connection, DEFAULT_MAX_TOKENS, documented_output, listed_row};
 use wisp_core::agents::start_cache_ttl;
-use wisp_core::context::{ModelSettings, compact_at, group, listed_only_warning};
+use wisp_core::context::{
+    CompactAt, ModelSettings, NextPoint, compact_at, group, listed_only_warning, reserve_reason,
+};
 
 use crate::models::rates_of;
 use wisp_core::config::SavedSettings;
@@ -15,7 +17,7 @@ use wisp_protocol::settings::{self, names};
 use wisp_protocol::settings::{Place, SettingValue, Target};
 use wisp_protocol::{CONFIG_FILE, CacheTtl};
 use wisp_render::chrome;
-use wisp_render::chrome::context::{point_reason, window_text};
+use wisp_render::chrome::context::{point_reason, point_verb, window_text};
 use wisp_render::theme::glyphs::{GlyphSet, Glyphs};
 
 pub const SHIPPED_BROKEN: &str = "the shipped model file didn't load, so no window is known";
@@ -33,6 +35,10 @@ impl Loaded {
     pub fn with_flags(mut self, flags: &[Given]) -> Self {
         self.settings = self.settings.with_flags(flags);
         self.warnings.extend(self.settings.flag_warnings());
+        if self.refused.is_none() {
+            let checked = self.settings.limits_checked(DEFAULT_MAX_TOKENS);
+            self.refused = checked.err().map(|(_, limit)| limit.to_string());
+        }
         self.flags = flags.to_vec();
         self
     }
@@ -149,21 +155,37 @@ pub fn start_warnings(
     out
 }
 
-fn reply_limit(
+fn output_limit(
     loaded: &Loaded,
     ready: &[Connection],
     endpoint: &str,
     model: &str,
     max_tokens: u32,
 ) -> u32 {
-    let documented = ready
-        .iter()
-        .find(|conn| conn.name == endpoint)
-        .and_then(|conn| conn.provider.capabilities(model))
-        .and_then(|caps| caps.max_output);
+    let documented = documented_output(ready, endpoint, model);
     loaded
         .settings
-        .reply_limit(endpoint, model, documented, max_tokens)
+        .output_limit(endpoint, model, documented, max_tokens)
+}
+
+pub fn capped_note(next: &NextPoint) -> Option<String> {
+    let requested = group(next.point.capped_from?);
+    let model = wisp_protocol::model_words(&next.model);
+    let size = window_text(&next.window);
+    let lead = match next.configured? {
+        CompactAt::Share(percent) => {
+            format!("{percent} is {requested} tokens on {model}'s window {size}")
+        }
+        CompactAt::Tokens(_) => {
+            format!("{requested} is past the reserve of {model}'s window {size}")
+        }
+    };
+    Some(format!(
+        "compact_at {lead}; with that window Wisp {} {} ({}).",
+        point_verb(next.auto_compact),
+        group(next.point.tokens),
+        reserve_reason(next.reserve)
+    ))
 }
 
 fn layers(loaded: &Loaded) -> Layers<'_> {
@@ -214,7 +236,7 @@ pub fn point_warnings(
     };
     let listed = |endpoint: &str, model: &str| listed_row(ready, endpoint, model);
     let reply =
-        |endpoint: &str, model: &str| reply_limit(loaded, ready, endpoint, model, run.max_tokens);
+        |endpoint: &str, model: &str| output_limit(loaded, ready, endpoint, model, run.max_tokens);
     loaded
         .settings
         .low_points(endpoint, model, &reply, &head, &band, &listed)
@@ -228,7 +250,7 @@ pub fn doctor_rows(
     ready: &[Connection],
     kinds: &[(String, ProviderKind)],
 ) -> Vec<(&'static str, String)> {
-    let max_tokens = reply_limit(loaded, ready, endpoint, model, run.max_tokens);
+    let max_tokens = output_limit(loaded, ready, endpoint, model, run.max_tokens);
     let listed = listed_row(ready, endpoint, model);
     let resolved = loaded
         .settings
@@ -238,15 +260,16 @@ pub fn doctor_rows(
         Some(window) => {
             rows.push(("window", window_text(window)));
             let point = compact_at(window.tokens, max_tokens, resolved.compact_at);
-            let (verb, off) = if run.auto_compact {
-                ("compacts at", "")
+            let off = if run.auto_compact {
+                ""
             } else {
-                ("would compact at", "; automatic compaction is off")
+                "; automatic compaction is off"
             };
             rows.push((
                 "compaction",
                 format!(
-                    "{verb} {} ({}); reserve {}{off}",
+                    "{} {} ({}); reserve {}{off}",
+                    point_verb(run.auto_compact),
                     group(point.tokens),
                     point_reason(&point, &Glyphs::of(GlyphSet::Unicode), group),
                     group(settings::reserve(window.tokens, max_tokens))

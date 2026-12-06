@@ -771,6 +771,34 @@ async fn the_reserve_before_a_switch_uses_the_new_models_output_limit() {
 }
 
 #[tokio::test]
+async fn a_ceiling_under_the_summary_limit_keeps_the_point_and_the_summary_request() {
+    let store = MemoryStore::default();
+    let provider = scripted(vec![
+        answer("Hello.", 70_000),
+        compaction(SUMMARY),
+        answer("Again.", 300),
+    ]);
+    let session = SessionConfig {
+        max_tokens: 8_192,
+        ..default_session()
+    };
+    let agent = Agent::new(provider.clone(), session)
+        .with_log(
+            SessionLog::new(Box::new(store.clone()), "s1"),
+            log_context(),
+        )
+        .with_model_settings(models(SMALL_WINDOW));
+    let mut live = Live::start(agent);
+    assert!(completed(&live.turn("u1", "first").await));
+    assert!(completed(&live.turn("u2", "second").await));
+    let (agent, seen) = live.close().await;
+    assert_eq!(agent.window_and_point(), (Some(104_000), Some(64_000)));
+    assert_eq!(seen.iter().filter(|e| auto_started(e)).count(), 1);
+    assert_eq!(provider.body(1)["max_tokens"], 32_000);
+    assert_prefix_kept(&provider);
+}
+
+#[tokio::test]
 async fn a_compact_during_an_automatic_compaction_is_refused_as_turn_running() {
     let provider = scripted(vec![answer("Hello.", 5_000), Step::hang()]);
     let store = MemoryStore::default();

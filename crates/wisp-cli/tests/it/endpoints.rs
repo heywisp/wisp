@@ -1061,7 +1061,7 @@ fn a_model_window_below_the_floor_stops_before_any_request() {
     let direct = serve();
     let home = Home::configured("model-floor");
     let tables = format!(
-        "{}\n[models.\"{MODEL}\"]\ncontext_window = 100000\n",
+        "{}\n[models.\"{MODEL}\"]\ncontext_window = 60000\n",
         config(&direct, Some("direct"))
     );
     home.write(CONFIG, &tables);
@@ -1070,7 +1070,7 @@ fn a_model_window_below_the_floor_stops_before_any_request() {
     let all = both(&output);
     assert!(!output.status.success(), "{all}");
     assert!(
-        all.contains("config.toml line 12: context_window 100000 for claude-sonnet-5-5 puts the compaction point at 36,000"),
+        all.contains("config.toml line 12: context_window 60000 for claude-sonnet-5-5 puts the compaction point at 0 (window \u{2212} reserve 64,000)."),
         "{all}"
     );
     assert!(direct.seen.lock().unwrap().is_empty());

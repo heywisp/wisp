@@ -23,7 +23,7 @@ Context line: must be on or off
 Count with the server: must be on or off
 Compaction strategy: needs default or a plugin id of 2 to 32 characters of a-z, 0-9 and -, starting with a letter
 Your messages kept: tokens, 0 or more
-Context window: tokens, 40,000 or more
+Context window: tokens, 1 or more
 Cache diagnostics: must be on or off
 Ambiguous width: must be one of auto, wide, narrow
 Colour: must be one of auto, truecolor, 256, 16, none

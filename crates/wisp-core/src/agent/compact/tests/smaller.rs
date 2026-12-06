@@ -581,7 +581,7 @@ async fn the_new_point_is_reached_at_the_point_itself() {
         .position(|c| c.name == "other")
         .unwrap();
     let model = agent.session.model.clone();
-    let (_, point) = agent.pair_point(other, &model).unwrap();
+    let point = agent.pair_point(other, &model).unwrap().point.tokens;
     let short = point - agent.fill_estimate();
     assert!(agent.over_new_point(other, &model, short));
     assert!(!agent.over_new_point(other, &model, short - 1));

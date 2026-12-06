@@ -191,19 +191,46 @@ fn a_model_with_no_shipped_row_takes_any_limit_quietly() {
 
 #[test]
 fn a_limit_below_the_floor_is_refused_at_its_row() {
+    let refusal = |window: u32| {
+        format!(
+            "context_window {window} for my-model puts the compaction point at 0 (window \u{2212} reserve 64,000). Set a lower max_output (now 64,000), or a window of at least 64001."
+        )
+    };
     let loaded = load_text(Some(
-        "[models]\n\"a\" = { context_window = 400000 }\n\"my-model\" = { context_window = 100000 }\n",
+        "[models]\n\"a\" = { context_window = 400000 }\n\"my-model\" = { context_window = 60000 }\n",
     ));
     assert_eq!(
-        loaded.refused.as_deref(),
-        Some(
-            "config.toml line 3: context_window 100000 for my-model puts the compaction point at 36,000 (window \u{2212} reserve 64,000); it must be at least 40,000. Set at least 104000."
-        )
+        loaded.refused,
+        Some(format!("config.toml line 3: {}", refusal(60_000)))
     );
-    let accepted = load_text(Some("[models.\"my-model\"]\ncontext_window = 104000\n"));
+    let accepted = load_text(Some(
+        "[models.\"my-model\"]\ncontext_window = 60000\nmax_output = 8000\n",
+    ));
     assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
     let rows = doctor_rows(&accepted, "env", "my-model", ON, &[], &[]);
-    assert!(rows[2].1.starts_with("compacts at 40,000"), "{rows:?}");
+    assert!(rows[2].1.starts_with("compacts at 44,000"), "{rows:?}");
+    let low = load_text(Some("[models.\"my-model\"]\ncontext_window = 100000\n"));
+    assert!(low.refused.is_none() && low.warnings.is_empty());
+    let rows = doctor_rows(&low, "env", "my-model", ON, &[], &[]);
+    assert_eq!(
+        rows[2].1,
+        "compacts at 36,000 (window \u{2212} reserve); reserve 64,000"
+    );
+    assert!(rows.iter().all(|(key, _)| *key != "warning"), "{rows:?}");
+    let flagged = |set: &[&str]| {
+        let set: Vec<String> = set.iter().map(ToString::to_string).collect();
+        load_text(None).with_flags(&crate::settings::flag_layer(Vec::new(), &set).unwrap())
+    };
+    let window = "models.\"my-model\".context_window=32000";
+    let output = "models.\"my-model\".max_output=4000";
+    assert_eq!(flagged(&[window]).refused, Some(refusal(32_000)));
+    assert_eq!(flagged(&[window, output]).refused, None);
+    assert_eq!(flagged(&[output, window]).refused, None);
+    let account = "endpoints.local.models.\"my-model\".context_window=32000";
+    let account_output = "endpoints.local.models.\"my-model\".max_output=4000";
+    assert_eq!(flagged(&[account]).refused, Some(refusal(32_000)));
+    assert_eq!(flagged(&[account, account_output]).refused, None);
+    assert_eq!(flagged(&[account_output, account]).refused, None);
 }
 
 #[test]

@@ -13,10 +13,9 @@ use super::gate::Gate;
 use super::threshold::Ask;
 use super::{Fit, Install, Origin, Outcome, Running, Spent};
 use crate::agent::{Agent, Pending, TurnTrack, emit};
-use crate::context::{self, blocks_tokens};
+use crate::context::{self, NextPoint, blocks_tokens};
 use crate::plugin::hooks::points::BEFORE_TURN;
 
-pub(in crate::agent) const OVERFLOW_MARGIN: u64 = 8_000;
 pub(in crate::agent) const TOO_LARGE: &str =
     "This message alone is too large for the model's window.";
 
@@ -231,7 +230,7 @@ impl Agent {
     pub(in crate::agent) fn next_window_and_point(&self) -> (Option<u64>, Option<u64>) {
         let (endpoint, model) = self.next_endpoint_model();
         match self.pair_point(endpoint, &model) {
-            Some((window, point)) => (Some(window), Some(point)),
+            Some(next) => (Some(next.window.tokens), Some(next.point.tokens)),
             None => (None, None),
         }
     }
@@ -264,16 +263,30 @@ impl Agent {
         })
     }
 
-    pub(in crate::agent) fn pair_point(&self, endpoint: usize, model: &str) -> Option<(u64, u64)> {
+    pub fn next_point(&self) -> Option<NextPoint> {
+        if self.external() {
+            return None;
+        }
+        let (endpoint, model) = self.next_endpoint_model();
+        self.pair_point(endpoint, &model)
+    }
+
+    pub(in crate::agent) fn pair_point(&self, endpoint: usize, model: &str) -> Option<NextPoint> {
         let name = self.connection_name(endpoint);
         let listed = self.listed_row(name, model);
-        let max_tokens = self.max_tokens_on(endpoint, model);
+        let max_tokens = self.output_limit_at(name, model);
         let resolved = self
             .next_model_settings()
             .resolve(name, model, listed.as_ref(), max_tokens);
-        let window = resolved.window?.tokens;
-        let point = context::compact_at(window, max_tokens, resolved.compact_at);
-        Some((window, point.tokens))
+        let window = resolved.window?;
+        Some(NextPoint {
+            model: model.to_owned(),
+            reserve: settings::reserve(window.tokens, max_tokens),
+            configured: resolved.compact_at.as_ref().map(|(at, _)| *at),
+            point: context::compact_at(window.tokens, max_tokens, resolved.compact_at),
+            auto_compact: self.next_auto_compact(),
+            window,
+        })
     }
 
     pub(super) fn over_new_point(&self, endpoint: usize, model: &str, pending: u64) -> bool {
@@ -281,9 +294,9 @@ impl Agent {
         !self.external()
             && switching
             && self.has_new_content()
-            && self
-                .pair_point(endpoint, model)
-                .is_some_and(|(_, point)| self.fill_estimate().saturating_add(pending) >= point)
+            && self.pair_point(endpoint, model).is_some_and(|next| {
+                self.fill_estimate().saturating_add(pending) >= next.point.tokens
+            })
     }
 
     pub(super) fn auto_due(&self, estimate: u64, before_turn: bool) -> Option<Due> {
@@ -317,10 +330,10 @@ impl Agent {
             let (endpoint, model) = self.next_endpoint_model();
             (
                 self.next_window_and_point(),
-                self.max_tokens_on(endpoint, &model),
+                self.output_limit_at(self.connection_name(endpoint), &model),
             )
         } else {
-            (self.window_and_point(), self.session.max_tokens)
+            (self.window_and_point(), self.output_limit())
         };
         let window = window?;
         Some(Figures {
@@ -337,7 +350,7 @@ impl Agent {
         (due, requested): (Due, bool),
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<Early> {
-        let over = after > due.window.saturating_sub(OVERFLOW_MARGIN);
+        let over = after > due.window.saturating_sub(settings::FIT_MARGIN);
         let (early, mut event, compacted) = match run {
             InTurn::Failed {
                 kind: CompactionFailure::Cancelled,

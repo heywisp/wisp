@@ -306,6 +306,14 @@ pub fn point_reason(point: &CompactPoint, glyphs: &Glyphs, shown: fn(u64) -> Str
     }
 }
 
+pub fn point_verb(auto_compact: bool) -> &'static str {
+    if auto_compact {
+        "compacts at"
+    } else {
+        "would compact at"
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
     Beside { columns: usize, source: bool },
@@ -683,13 +691,9 @@ fn title_line(mode: &str, room: usize, view: &CellView<'_>) -> Vec<Vec<StyledSpa
 fn point_lines(report: &ContextReport, glyphs: &Glyphs) -> Vec<String> {
     let mut lines = vec![];
     if let Some(point) = &report.compact_at {
-        let lead = if report.auto_compact {
-            "Compacts at"
-        } else {
-            "Would compact at"
-        };
         lines.push(format!(
-            "{lead} {} ({})",
+            "{} {} ({})",
+            copy::sentence_case(point_verb(report.auto_compact)),
             num(point.tokens),
             point_reason(point, glyphs, num)
         ));

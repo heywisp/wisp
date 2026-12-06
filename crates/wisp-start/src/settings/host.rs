@@ -44,7 +44,8 @@ pub fn write(
     home: Option<&str>,
     edits: &[SiteEdit],
 ) -> Result<SavedFile, HostError> {
-    let outcome = save(path, shown, edits, LOCK_WAIT).map_err(|e| HostError(e.to_string()))?;
+    let outcome = save(path, shown, edits, LOCK_WAIT)
+        .map_err(|e| HostError(e.limit().map_or_else(|| e.to_string(), ToString::to_string)))?;
     let after = endpoints::read_config(path, shown == PathShown::Given)
         .ok()
         .flatten();
