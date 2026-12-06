@@ -1021,6 +1021,8 @@ mod tail_marks {
                 if let AgentEvent::TurnEnded { stats, .. } = event {
                     stats.duration_ms = 0;
                     stats.first_byte_ms = stats.first_byte_ms.map(|_| 0);
+                } else if let AgentEvent::HookRan { ms, .. } = event {
+                    *ms = 0;
                 }
             }
             opened.push((
