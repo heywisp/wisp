@@ -34,7 +34,7 @@ const TERMINAL: &[(&str, &str)] = &[
     ("WISP_MOTION", "reduced"),
 ];
 
-fn kept(saved: &[(&str, &str)]) -> Kept {
+pub(super) fn kept(saved: &[(&str, &str)]) -> Kept {
     kept_at(saved, &[], None)
 }
 
@@ -126,7 +126,7 @@ across the width of the screen at least once, so that a change of glyph widths r
     out
 }
 
-fn applied(name: &str, value: Option<SettingValue>) -> AppliedChange {
+pub(super) fn applied(name: &str, value: Option<SettingValue>) -> AppliedChange {
     AppliedChange {
         saved: Some(Saved {
             path_display: "~/.config/wisp/config.toml".to_owned(),
@@ -138,7 +138,7 @@ fn applied(name: &str, value: Option<SettingValue>) -> AppliedChange {
     }
 }
 
-fn changed(answers: Option<RequestId>, change: AppliedChange) -> AgentEvent {
+pub(super) fn changed(answers: Option<RequestId>, change: AppliedChange) -> AgentEvent {
     settings_changed(Changed {
         answers,
         endpoint: "claude-api".into(),

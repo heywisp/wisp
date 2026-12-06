@@ -26,6 +26,10 @@ pub const BRING_CHAT_BACK: &str = "Bring it back here with:";
 pub const WINDOW_RECONNECTING: &str =
     "Reconnecting to the chat. Press ctrl-c to close this window.";
 pub const EARLIER_HISTORY: &str = "Earlier history is on disk.";
+pub const EARLIER_LOADING: &str = "Loading earlier history…";
+pub const EARLIER_BUSY: &str = "Chat busy. Scroll up to retry.";
+pub const EARLIER_UNREAD: &str = "Can't read more. Scroll up to retry.";
+pub const EARLIER_FAILED: &str = "Couldn't load. Scroll up to retry.";
 pub const WINDOW_REOPENED: &str = "Reconnected to the chat.";
 pub const CHAT_LOST: &str = "The chat ended unexpectedly.";
 pub const OPEN_CHAT_AGAIN: &str = "Open it again with:";

@@ -491,6 +491,15 @@ A mail `InputAccepted` may come again with the same `id` while the letter
 waits, carrying its masked text; a client shows the latest text of a letter it
 hasn't shown yet.
 
+The TUI asks for earlier history when an upward scroll reaches the marker.
+It asks for one page at a time, keeps every loaded part, and folds each part
+alone, without replaying its events into the live transcript. It shows each
+letter where the oldest held part that drew it shows it, hiding newer copies.
+The rows already on screen stay in place when a part lands. Once the start
+is loaded, the marker goes away and the welcome is reachable. The TUI still
+refuses a root rewind at or before the edge of the view it opened with, even
+after loading pages behind that edge.
+
 A host enables opening replay for its whole agent tree before starting it.
 Only an opted-in session emits `InputAccepted { opening: true }` for a direct
 idle send, before `TurnStarted`, without appending an acceptance log record.

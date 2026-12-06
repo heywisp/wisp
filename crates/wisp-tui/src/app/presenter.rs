@@ -981,12 +981,20 @@ pub async fn run_to_end<C: Console>(
             },
             event = events.recv(), if events_open => {
                 match event {
-                    Some(event) => p.event(&event),
+                    Some(event) => {
+                        if let Some(event) = p.earlier_event(event) {
+                            p.event(&event);
+                        }
+                    }
                     None => {
                         events_open = false;
                         p.events_closed();
                     }
                 }
+                Ok(())
+            },
+            (request, result) = p.earlier.folded() => {
+                p.fold_done(request, result);
                 Ok(())
             },
             () = wake.notified() => {
@@ -2110,6 +2118,9 @@ impl Presenter {
         let cx = self.cx();
         let layout = self.layout();
         self.transcript.tick(at, cx);
+        for part in &mut self.earlier.parts {
+            part.tick(at, cx);
+        }
         self.sync_agent_links();
         let frame = self.transcript.frame_at(&Renderer::new(layout), at);
         self.feed_code();
@@ -2783,7 +2794,8 @@ impl Presenter {
     }
 
     fn scroll(&mut self, scroll: ViewScroll, rows: Option<usize>, at: Duration) {
-        self.with_paint(at, |view, paint| {
+        let main = self.chat.is_none();
+        let floor = self.with_paint(at, |view, paint| {
             let step = rows.unwrap_or((view.height() / 2).max(1));
             match scroll {
                 ViewScroll::HalfUp => view.scroll_up(step, paint),
@@ -2791,7 +2803,11 @@ impl Presenter {
                 ViewScroll::Top => view.to_top(),
                 ViewScroll::Bottom => view.to_bottom(),
             }
+            main && matches!(scroll, ViewScroll::HalfUp | ViewScroll::Top) && view.to_floor(paint)
         });
+        if floor {
+            self.ask_earlier();
+        }
     }
 
     fn quit_exit(&self) -> Exit {

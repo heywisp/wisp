@@ -3,17 +3,19 @@ use std::time::Duration;
 use tokio::time::sleep;
 use wisp_protocol::settings::CACHE_KEPT;
 use wisp_protocol::{
-    AgentEvent, BlockKind, ClientCommand, DeliveryMode, ErrorKind, InputId, OutputKind, RetryFocus,
-    RetryOffer, ToolAction, ToolOutcome,
+    AgentEvent, AgentPath, AgentState, BlockKind, ClientCommand, DeliveryMode, ErrorKind, InputId,
+    MailKind, OutputKind, RejectKind, RequestId, RetryFocus, RetryOffer, SessionView, ToolAction,
+    ToolOutcome,
 };
+use wisp_render::theme::glyphs::{ASCII, GlyphSet};
 use wisp_render::transcript::copy;
 use wisp_tui::app::highlight::Start;
-use wisp_tui::app::resumed::{Resumed, Returned, StartNote};
+use wisp_tui::app::resumed::{EARLIER_UNREAD_REASON, Resumed, Returned, StartNote};
 use wisp_tui::app::{Options, SessionFacts};
-use wisp_tui::term::KeyCode;
+use wisp_tui::term::{KeyCode, MouseKind};
 
 use super::steering::{Agent, agent_session, cancelled, position, row_with};
-use super::{Screen, facts, options};
+use super::{Screen, facts, options, wheel};
 use crate::Drive;
 use crate::events::{
     Changed, End, Ending, Finished, Requested, cost, settings_changed, tool_finished,
@@ -134,7 +136,6 @@ fn resumed_facts() -> SessionFacts {
 
 #[tokio::test(start_paused = true)]
 async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
-    use wisp_render::theme::glyphs::GlyphSet;
     for width in [40, 80, 120] {
         for glyphs in [GlyphSet::Unicode, GlyphSet::Ascii] {
             for (earlier, pages) in [(None, false), (Some(1), false), (Some(1), true)] {
@@ -206,6 +207,12 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
                                 "{lines:#?}"
                             );
                         }
+                        if !pages {
+                            a.key(KeyCode::Home);
+                            let top = a.settle().await;
+                            assert!(position(&top, "wisp ") < position(&top, copy::EARLIER_HISTORY));
+                            a.nothing_sent().await;
+                        }
                         if pages {
                             a.paste("/rewind").key(KeyCode::Enter);
                             let request = super::rewind::asked(&mut a).await;
@@ -225,6 +232,433 @@ async fn tail_scenes_mark_the_cut_and_show_the_hosts_rewind_refusal() {
             }
         }
     }
+}
+
+pub(super) fn tail_view(before: u64, events: Vec<AgentEvent>) -> Resumed {
+    Resumed {
+        view: SessionView {
+            events,
+            earlier: Some(before),
+            pages: true,
+            ..SessionView::default()
+        },
+        ..Resumed::default()
+    }
+}
+
+pub(super) fn page_of(
+    answers: RequestId,
+    earlier: Option<u64>,
+    events: Vec<AgentEvent>,
+) -> AgentEvent {
+    AgentEvent::HistoryPage {
+        answers,
+        view: SessionView {
+            events,
+            earlier,
+            pages: earlier.is_some(),
+            ..SessionView::default()
+        },
+    }
+}
+
+pub(super) fn finished_turn(n: u64, question: &str, answer: &str) -> Vec<AgentEvent> {
+    let mut events = turn(n, question);
+    events.extend(reply(answer));
+    events.push(completed());
+    events
+}
+
+pub(super) async fn history_asked(a: &mut Agent, cursor: u64) -> RequestId {
+    let ClientCommand::DescribeEarlier { request, before } = a.next().await else {
+        panic!("expected history page request before {cursor}");
+    };
+    assert_eq!(before, cursor);
+    request
+}
+
+#[tokio::test(start_paused = true)]
+async fn scrolling_to_the_marker_asks_once_and_the_page_lands_above_the_same_rows() {
+    for (width, height, glyphs) in [40, 80, 120]
+        .into_iter()
+        .flat_map(|width| [GlyphSet::Unicode, GlyphSet::Ascii].map(|glyphs| (width, 20, glyphs)))
+        .chain([(80, 45, GlyphSet::Unicode)])
+    {
+        let events = (3..=5)
+            .flat_map(|n| {
+                finished_turn(
+                    n,
+                    &format!("Recent question {n}"),
+                    &format!("Recent reply {n}"),
+                )
+            })
+            .collect();
+        let mut opts = options(Start::Stalled);
+        opts.glyphs = glyphs;
+        opts.scroll_speed = 4;
+        agent_session(
+            Screen::new(height, width),
+            opts,
+            facts(),
+            Some(tail_view(2, events)),
+            super::without_terminal(64),
+            |mut a| async move {
+                let first = a.settle().await;
+                assert_ne!(row_with(&first, copy::EARLIER_HISTORY), first.first());
+                a.nothing_sent().await;
+                if width == 80 && height == 20 {
+                    a.key(KeyCode::Home);
+                } else {
+                    a.input(wheel(MouseKind::WheelUp));
+                }
+                let request = history_asked(&mut a, 2).await;
+                let loading = if glyphs == GlyphSet::Ascii {
+                    ASCII.fold(copy::EARLIER_LOADING)
+                } else {
+                    copy::EARLIER_LOADING.into()
+                };
+                let waiting = a.settle().await;
+                assert!(waiting[0].contains(loading.as_str()), "{waiting:#?}");
+                a.input(wheel(MouseKind::WheelUp)).key(KeyCode::Home);
+                a.nothing_sent().await;
+                assert_eq!(a.settle().await, waiting);
+                a.emit(page_of(
+                    request,
+                    Some(1),
+                    finished_turn(2, "Earlier question", "Earlier reply"),
+                ))
+                .await;
+                let landed = a.settle().await;
+                assert!(landed[0].contains("$0.02"), "{landed:#?}");
+                let bottom = super::frame_top(&waiting);
+                assert_eq!(&landed[1..bottom], &waiting[1..bottom]);
+                assert!(row_with(&landed, " new ").is_none(), "{landed:#?}");
+                a.key(KeyCode::PageUp);
+                history_asked(&mut a, 1).await;
+                let older = a.settle().await;
+                assert!(older[0].contains(loading.as_str()), "{older:#?}");
+                position(&older, "Earlier question");
+                a.paste("/rewind").key(KeyCode::Enter);
+                let request = super::rewind::asked(&mut a).await;
+                a.emit(AgentEvent::RewindPoints {
+                    answers: request,
+                    points: vec![super::rewind::point(2, "Earlier question")],
+                })
+                .await;
+                a.key(KeyCode::Enter).key(KeyCode::Enter);
+                a.nothing_sent().await;
+            },
+        )
+        .await
+        .exit
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_key_and_the_live_reply_are_handled_while_a_page_folds() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut events = turn(2, "Recent question");
+            events.push(AgentEvent::BlockStarted {
+                index: 0,
+                kind: BlockKind::Text,
+            });
+            let delta = |text: &str| AgentEvent::TextDelta {
+                index: 0,
+                text: text.to_owned(),
+            };
+            resumed(tail_view(1, events), facts(), |mut a| async move {
+                a.key(KeyCode::Home);
+                let request = history_asked(&mut a, 1).await;
+                a.key(KeyCode::Char('x'));
+                a.emit(delta("First live line")).await;
+                let before = a.settle().await;
+                assert!(before[0].contains(copy::EARLIER_LOADING), "{before:#?}");
+                position(&before, "First live line");
+
+                let (release, parked) = std::sync::mpsc::channel::<()>();
+                let (started, ready) = tokio::sync::oneshot::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    let _ = parked.recv();
+                });
+                ready.await.unwrap();
+                a.queue(page_of(
+                    request,
+                    None,
+                    finished_turn(1, "Earlier question", "Earlier reply"),
+                ))
+                .await;
+                a.taken().await;
+                a.key(KeyCode::Char('y'));
+                tokio::time::advance(wisp_render::motion::FRAME_MIN).await;
+                tokio::task::yield_now().await;
+                let waiting = a.screen.steady();
+                assert!(waiting[0].contains(copy::EARLIER_LOADING), "{waiting:#?}");
+                position(&waiting, "xy");
+                a.queue(delta(" grows while loading")).await;
+                a.taken().await;
+                tokio::time::advance(wisp_render::motion::FRAME_MIN).await;
+                tokio::task::yield_now().await;
+                let growing = a.screen.steady();
+                assert!(growing[0].contains(copy::EARLIER_LOADING), "{growing:#?}");
+                let live = position(&growing, "First live line grows while loading");
+                assert!(row_with(&growing, "Earlier reply").is_none());
+                assert!(a.commands.try_recv().is_err());
+
+                drop(release);
+                blocker.await.unwrap();
+                let landed = a.settle().await;
+                assert!(landed[0].contains("$0.02"), "{landed:#?}");
+                assert_eq!(landed[live], growing[live]);
+                assert_eq!(&landed[1..live], &growing[1..live]);
+            })
+            .await;
+        });
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_start_of_the_chat_shows_the_welcome_with_no_marker_and_asks_no_more() {
+    use super::agents::{mail, mail_id};
+    use super::live_display::{applied, changed, kept, value_of};
+    use crate::events::{show_finished, show_requested};
+    let mail = || {
+        mail(
+            "m1",
+            "/worker",
+            MailKind::Message,
+            false,
+            "A crossing letter",
+        )
+    };
+    let mut recent = vec![mail()];
+    recent.extend(finished_turn(2, "Recent question", "Recent reply"));
+    let mut older = vec![mail()];
+    older.extend(turn(1, "Earlier question"));
+    older.extend(build_running("earlier-tool"));
+    older.push(AgentEvent::ToolOutput {
+        call_id: "earlier-tool".into(),
+        text: "Example command output\n".into(),
+    });
+    older.extend([
+        show_requested(
+            "code",
+            "Code example",
+            None,
+            wisp_protocol::ToolView::Code {
+                language: Some("rust".into()),
+                code: "fn earlier_example() {}".into(),
+            },
+        ),
+        AgentEvent::call_started("code", "~"),
+        show_finished("code", vec![], "One line of Rust."),
+    ]);
+    older.extend(reply("Earlier reply"));
+    older.push(completed());
+    let kept = kept(&[]);
+    let mut opts = kept.options(&kept.resolve());
+    assert!(opts.mouse);
+    opts.code = Start::Stalled;
+    agent_session(
+        Screen::new(36, 80),
+        opts,
+        facts(),
+        Some(tail_view(1, recent)),
+        super::without_terminal(64),
+        |mut a| async move {
+            a.key(KeyCode::Home);
+            let request = history_asked(&mut a, 1).await;
+            a.emit(page_of(request, None, older)).await;
+            a.key(KeyCode::Home);
+            let top = a.settle().await;
+            let no_code_copy = |lines: &[String]| {
+                let border = position(lines, "─ rust ─");
+                assert!(!lines[border].contains(copy::COPY_WORD), "{lines:#?}");
+                position(lines, "fn earlier_example() {}");
+            };
+            no_code_copy(&top);
+            assert!(
+                position(&top, "~/project") < position(&top, "Earlier question"),
+                "{top:#?}"
+            );
+            assert!(row_with(&top, copy::EARLIER_HISTORY).is_none(), "{top:#?}");
+            assert!(position(&top, "A crossing letter") < position(&top, "Earlier question"));
+            assert_eq!(
+                top.iter()
+                    .filter(|r| r.contains("A crossing letter"))
+                    .count(),
+                1
+            );
+            position(&top, "cargo build");
+            assert!(row_with(&top, "Example command output").is_none());
+            a.nothing_sent().await;
+
+            a.emit(mail()).await;
+            a.emit(AgentEvent::InputDelivered {
+                ids: vec![mail_id("m1")],
+                step: 1,
+            })
+            .await;
+            let name = wisp_protocol::settings::names::DISPLAY_VERBOSE;
+            a.emit(changed(None, applied(name, Some(value_of(name, "on")))))
+                .await;
+            let detail = a.settle().await;
+            assert_eq!(
+                detail
+                    .iter()
+                    .filter(|r| r.contains("A crossing letter"))
+                    .count(),
+                1
+            );
+            position(&detail, "Example command output");
+            no_code_copy(&detail);
+            a.emit(changed(None, applied(name, Some(value_of(name, "off")))))
+                .await;
+            no_code_copy(&a.settle().await);
+            a.nothing_sent().await;
+        },
+    )
+    .await
+    .exit
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_page_says_why_in_place_and_the_next_scroll_up_asks_again() {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let fill = tx.clone();
+    agent_session(
+        Screen::new(20, 40),
+        options(Start::Stalled),
+        facts(),
+        Some(tail_view(
+            1,
+            finished_turn(2, "Recent question", "Recent reply"),
+        )),
+        (tx, rx),
+        |mut a| async move {
+            while a.commands.try_recv().is_ok() {}
+            let filler = ClientCommand::DescribeSettings {
+                request: RequestId(999),
+            };
+            fill.try_send(filler.clone()).unwrap();
+            a.input(wheel(MouseKind::WheelUp));
+            let blocked = a.settle().await;
+            assert!(blocked[0].contains(copy::EARLIER_HISTORY), "{blocked:#?}");
+            assert_eq!(a.next().await, filler);
+            let refuse = |request, kind, reason: &str| AgentEvent::Rejected {
+                reason: reason.into(),
+                id: None,
+                kind,
+                request: Some(request),
+            };
+            let mut request = RequestId(0);
+            for (reason, kind, line) in [
+                (
+                    "working",
+                    Some(RejectKind::Other("busy".into())),
+                    copy::EARLIER_BUSY,
+                ),
+                (EARLIER_UNREAD_REASON, None, copy::EARLIER_UNREAD),
+                (
+                    EARLIER_UNREAD_REASON,
+                    Some(RejectKind::Other("unknown".into())),
+                    copy::EARLIER_FAILED,
+                ),
+                ("not available", None, copy::EARLIER_FAILED),
+            ] {
+                a.input(wheel(MouseKind::WheelUp));
+                request = history_asked(&mut a, 1).await;
+                let waiting = a.settle().await;
+                assert!(waiting[0].contains(copy::EARLIER_LOADING), "{waiting:#?}");
+                let waiting = if line == copy::EARLIER_BUSY {
+                    let other = RequestId(1001);
+                    a.emit(refuse(other, None, reason)).await;
+                    a.emit(page_of(
+                        other,
+                        None,
+                        finished_turn(1, "Stray question", "Stray reply"),
+                    ))
+                    .await;
+                    a.input(wheel(MouseKind::WheelUp));
+                    a.nothing_sent().await;
+                    let unchanged = a.settle().await;
+                    assert_eq!(unchanged[0], waiting[0]);
+                    unchanged
+                } else {
+                    waiting
+                };
+                a.emit(refuse(request, kind, reason)).await;
+                let refused = a.settle().await;
+                assert!(refused[0].contains(line), "{refused:#?}");
+                assert_eq!(&refused[1..], &waiting[1..]);
+            }
+            a.input(wheel(MouseKind::WheelUp));
+            let retry = history_asked(&mut a, 1).await;
+            assert_ne!(retry, request);
+            a.emit(page_of(
+                retry,
+                None,
+                finished_turn(1, "Earlier question", "Earlier reply"),
+            ))
+            .await;
+            let landed = a.settle().await;
+            assert!(landed[0].contains("$0.02"), "{landed:#?}");
+            assert_eq!(landed[1], blocked[1]);
+        },
+    )
+    .await
+    .exit
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_that_lands_under_an_agents_chat_is_in_the_main_chat_on_return() {
+    resumed(
+        tail_view(1, finished_turn(2, "Recent question", "Recent reply")),
+        facts(),
+        |mut a| async move {
+            a.key(KeyCode::Home);
+            let request = history_asked(&mut a, 1).await;
+            a.emit(super::agents::spawned(super::agents::entry(
+                "/worker",
+                AgentState::Running,
+                0.2,
+            )))
+            .await;
+            for event in finished_turn(3, "Worker question", "Worker reply") {
+                a.emit(AgentEvent::Agent {
+                    agent: AgentPath::new("/worker"),
+                    event: Box::new(event),
+                })
+                .await;
+            }
+            a.ctrl('t').key(KeyCode::Down).key(KeyCode::Enter);
+            assert_eq!(a.next().await, super::agent_keys::watch("/worker", true));
+            a.emit(page_of(
+                request,
+                None,
+                finished_turn(1, "Earlier question", "Earlier reply"),
+            ))
+            .await;
+            let child = a.settle().await;
+            position(&child, "Worker reply");
+            assert!(row_with(&child, "Earlier reply").is_none());
+            a.ctrl('t');
+            assert_eq!(a.next().await, super::agent_keys::watch("/worker", false));
+            a.key(KeyCode::Esc).key(KeyCode::Home);
+            let main = a.settle().await;
+            position(&main, "Earlier reply");
+            position(&main, "Recent reply");
+        },
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

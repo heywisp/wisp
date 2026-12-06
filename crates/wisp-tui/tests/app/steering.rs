@@ -37,8 +37,18 @@ impl Agent {
     }
 
     pub(super) async fn emit(&self, event: AgentEvent) {
-        self.events.send(event).await.unwrap();
+        self.queue(event).await;
         sleep(Duration::from_millis(5)).await;
+    }
+
+    pub(super) async fn queue(&self, event: AgentEvent) {
+        self.events.send(event).await.unwrap();
+    }
+
+    pub(super) async fn taken(&self) {
+        while self.events.capacity() < self.events.max_capacity() {
+            tokio::task::yield_now().await;
+        }
     }
 
     pub(super) async fn emit_spent(&self, event: AgentEvent) {

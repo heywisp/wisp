@@ -2108,7 +2108,7 @@ fn a_hosted_tail_replays_the_running_turn_once() {
 
 fn assert_tail_screen_agreement(home: &Home, server: &Server, id: &str) {
     use wisp_protocol::{AgentEvent, SessionView, TodoItem};
-    use wisp_render::transcript::copy::EARLIER_HISTORY;
+    use wisp_render::transcript::copy::{EARLIER_HISTORY, EARLIER_LOADING, EARLIER_UNREAD};
 
     let original = home.records();
     let endpoint = original[0]["endpoint_name"].clone();
@@ -2117,9 +2117,16 @@ fn assert_tail_screen_agreement(home: &Home, server: &Server, id: &str) {
         {"text":"CANARY finished checklist item","status":"completed"},
     ]);
     let mail = "CANARY crossing letter";
+    let oldest = "CANARY oldest turn";
     let mut rows = Vec::new();
     for mut row in original {
         let is = |row: &Value, kind, turn| row["type"] == kind && row["turn"] == turn;
+        if is(&row, "turn_started", 1) {
+            row["text"] = oldest.into();
+            if let Some(input) = row.get_mut("inputs").and_then(|inputs| inputs.get_mut(0)) {
+                input["text"] = oldest.into();
+            }
+        }
         let end_boundary = is(&row, "turn_ended", 2);
         let first_shown = is(&row, "turn_started", 3);
         if end_boundary {
@@ -2216,7 +2223,49 @@ fn assert_tail_screen_agreement(home: &Home, server: &Server, id: &str) {
     let before = tail_rows.split_once(EARLIER_HISTORY).unwrap();
     assert!(!before.0.contains(DONE));
     assert!(before.1.contains("CANARY crossing letter"));
-    tail.send(b"/quit\r");
+    tail.send(b"\x1b[5~");
+    tail.wait_screen("the loaded history", |shown| {
+        !shown.contains(EARLIER_HISTORY)
+            && !shown.contains(EARLIER_LOADING)
+            && shown.contains("CANARY running turn")
+    });
+    tail.send(b"\x1b[H");
+    tail.wait_shown(oldest);
+    tail.send(b"\x1b[F");
+    let paged = tail.wait_shown("CANARY running turn");
+    let joined = |screen: &str| {
+        let lines: Vec<_> = screen.lines().map(str::trim_end).collect();
+        let first = lines
+            .iter()
+            .position(|row| row.contains(oldest))
+            .unwrap_or_else(|| panic!("{screen}"));
+        let last = lines
+            .iter()
+            .rposition(|row| row.contains(DONE))
+            .unwrap_or_else(|| panic!("{screen}"));
+        lines[first..=last]
+            .iter()
+            .map(|row| (*row).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        joined(&paged),
+        joined(&full_rows),
+        "paged:\n{paged}\nfull:\n{full_rows}"
+    );
+    assert_eq!(paged.matches(mail).count(), 1, "{paged}");
+
+    let mut unread = show();
+    unread.wait_shown(EARLIER_HISTORY);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(home.file(&format!("{SESSIONS}/{id}.jsonl")))
+        .unwrap();
+    unread.send(b"\x1b[5~");
+    unread.wait_shown(EARLIER_UNREAD);
+    unread.send(b"/quit\r");
+    assert!(wait_for_exit(&mut unread.child).success());
     assert!(wait_for_exit(&mut tail.child).success());
     assert!(wait_for_exit(&mut full.child).success());
 }

@@ -166,6 +166,10 @@ On the help screen:
 
 ## Folded rows, the ctrl-o picker and the reader
 
+You can read and select earlier turns loaded by scrolling, and they follow the
+transcript detail setting. The reader, ctrl-o picker, transcript mode
+(including search), and syntax colours cover the recent turns only.
+
 A row that hides something ends in `▸` (`>` with ASCII glyphs, in `text.faint`), and no cell names a key:
 
 - **A live thought** streams whole under `╎ Thinking` (with its note facts, and no `▸`, since nothing is hidden); the view follows the bottom as usual.

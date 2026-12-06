@@ -3,6 +3,7 @@ use wisp_protocol::settings::names;
 use wisp_render::theme::Token;
 use wisp_render::transcript::{Detail, View as TranscriptView};
 
+use super::earlier::passive_view;
 use super::{AppError, Presenter};
 use crate::term::{Caps, Console, Modes};
 
@@ -77,6 +78,9 @@ impl Presenter {
         };
         if view != self.transcript.view() {
             self.transcript.set_view(view);
+            for part in &mut self.earlier.parts {
+                part.set_view(passive_view(view));
+            }
             rewrap = true;
         }
         self.scroll_speed = caps.scroll_speed.value.max(1);
