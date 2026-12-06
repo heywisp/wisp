@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use wisp_protocol::{InputId, MailFrom, MailKind, TurnOutcome};
 use wisp_render::transcript::Transcript;
@@ -6,7 +6,7 @@ use wisp_render::transcript::Transcript;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MailBook {
     mail: Vec<Mailed>,
-    drawn: BTreeSet<InputId>,
+    drawn: BTreeMap<InputId, Option<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -30,7 +30,7 @@ impl MailBook {
             return;
         }
         if let Some(m) = self.mail.iter_mut().find(|m| &m.id == id) {
-            if !self.drawn.contains(id) {
+            if !self.drawn.contains_key(id) {
                 text.clone_into(&mut m.text);
             }
         } else {
@@ -85,12 +85,24 @@ impl MailBook {
             .any(|m| !m.delivered && m.from.wake && m.from.kind != MailKind::Question)
     }
 
-    pub(crate) fn seed(&mut self, drawn: impl IntoIterator<Item = InputId>) {
-        self.drawn.extend(drawn);
+    pub(crate) fn seed(&mut self, drawn: BTreeMap<InputId, Option<usize>>) {
+        for (id, cell) in drawn {
+            self.drawn.entry(id).or_insert(cell);
+        }
     }
 
-    pub(crate) fn drawn(&self) -> impl Iterator<Item = InputId> + '_ {
-        self.drawn.iter().cloned()
+    pub(crate) fn drawn(self) -> BTreeMap<InputId, Option<usize>> {
+        self.drawn
+    }
+
+    pub(crate) fn cut(&mut self, cells: usize) {
+        for cell in self.drawn.values_mut() {
+            cell.take_if(|cell| *cell >= cells);
+        }
+    }
+
+    pub(crate) fn take(&mut self, id: &InputId) -> Option<usize> {
+        self.drawn.get_mut(id)?.take()
     }
 
     pub(crate) fn clear(&mut self) {
@@ -99,13 +111,15 @@ impl MailBook {
 
     fn draw(&mut self, id: &InputId, transcript: &mut Transcript) {
         if let Some(m) = self.mail.iter().find(|m| &m.id == id)
-            && self.drawn.insert(id.clone())
+            && !self.drawn.contains_key(id)
         {
-            if m.from.kind == MailKind::Question {
+            let cell = if m.from.kind == MailKind::Question {
                 transcript.answer_given(m.from.mail.as_str());
+                None
             } else {
-                transcript.mail(&m.from, &m.text);
-            }
+                Some(transcript.mail(&m.from, &m.text))
+            };
+            self.drawn.insert(id.clone(), cell);
         }
     }
 }

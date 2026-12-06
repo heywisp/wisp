@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use wisp_media::tokens;
 use wisp_protocol::{
@@ -139,8 +139,16 @@ impl Inputs {
         self.sent = self.sent.max(InputId::highest_numbered(ID_PREFIX, used));
     }
 
-    pub fn seed_mail(&mut self, drawn: impl IntoIterator<Item = InputId>) {
+    pub fn seed_mail(&mut self, drawn: BTreeMap<InputId, Option<usize>>) {
         self.mail.seed(drawn);
+    }
+
+    pub fn mail_cut(&mut self, cells: usize) {
+        self.mail.cut(cells);
+    }
+
+    pub fn mail_taken(&mut self, id: &InputId) -> Option<usize> {
+        self.mail.take(id)
     }
 
     pub fn mail_waiting(&self) -> usize {

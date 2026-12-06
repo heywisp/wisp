@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use wisp_media::{decode_base64, dimensions, tokens};
 use wisp_protocol::{
-    AgentEvent, AgentPath, ClientCommand, NOTHING_TO_REWIND, RejectKind, ReturnedInput, RewindPoint,
+    AgentEvent, AgentPath, ClientCommand, NOTHING_TO_REWIND, REWIND_EARLIER, RejectKind,
+    ReturnedInput, RewindPoint,
 };
 use wisp_render::chrome::{
     RewindView, SuggestRows, docked_lines, rewind_dock, rewind_loading, rewind_menu, rewind_panel,
@@ -98,6 +99,10 @@ impl Presenter {
 
     fn send_rewind(&mut self, to: RewindPoint, at: Duration) {
         self.rewind = None;
+        if self.chat.is_none() && !self.earlier.rewinds_to(&to) {
+            self.transcript.not_rewound(REWIND_EARLIER);
+            return;
+        }
         let request = self.next_request();
         if self.aimed(ClientCommand::Rewind { to, request }, at) {
             self.rewind_sent = Some(request);
@@ -164,6 +169,7 @@ impl Presenter {
         let parts = self.parts_mut(agent);
         if let Some(cut) = parts.transcript.take_cut() {
             parts.view.cut(cut);
+            parts.inputs.mail_cut(cut);
             self.close_cut_reader(cut);
             self.select.drop_open_from(cut);
         }

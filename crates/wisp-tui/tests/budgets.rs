@@ -108,6 +108,7 @@ impl Bench {
         let rows = self.height.saturating_sub(4);
         let mut paint = Paint {
             transcript: &mut self.transcript,
+            earlier: &mut [],
             layout,
             banner: &self.banner,
             banner_live: false,
@@ -129,6 +130,7 @@ impl Bench {
         let layout = self.layout();
         let mut paint = Paint {
             transcript: &mut self.transcript,
+            earlier: &mut [],
             layout,
             banner: &self.banner,
             banner_live: false,
@@ -1073,6 +1075,7 @@ fn a_pulsing_docked_panel_beside_streaming_at_120_by_40() {
         let rows = height.saturating_sub(4);
         let mut paint = Paint {
             transcript: &mut bench.transcript,
+            earlier: &mut [],
             layout,
             banner: &bench.banner,
             banner_live: false,

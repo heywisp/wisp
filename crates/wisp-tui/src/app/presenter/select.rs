@@ -317,6 +317,7 @@ impl Presenter {
         if let Some(model) = (self.chat.as_ref()).and_then(|c| self.agent_models.get_mut(&c.path)) {
             let mut paint = Paint {
                 transcript: &mut model.transcript,
+                earlier: &mut [],
                 layout,
                 banner: &[],
                 banner_live: false,
@@ -324,9 +325,19 @@ impl Presenter {
             };
             return f(&mut model.view, &mut paint);
         }
+        self.with_main_paint(at, f)
+    }
+
+    pub(super) fn with_main_paint<T>(
+        &mut self,
+        at: Duration,
+        f: impl FnOnce(&mut super::View, &mut Paint<'_>) -> T,
+    ) -> T {
+        let layout = self.layout();
         let banner = self.banner_rows(at, layout);
         let mut paint = Paint {
             transcript: &mut self.transcript,
+            earlier: &mut [],
             layout,
             banner: &banner,
             banner_live: !self.banner_done,

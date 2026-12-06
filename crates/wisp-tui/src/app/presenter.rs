@@ -674,6 +674,7 @@ struct MainLayout {
 pub(super) struct Presenter {
     pub(super) transcript: Transcript,
     view: View,
+    earlier: earlier::Earlier,
     composer: Composer,
     returned: BTreeSet<InputId>,
     late: Option<(InputId, String)>,
@@ -855,6 +856,7 @@ mod card;
 mod chats;
 mod config_screen;
 mod display;
+mod earlier;
 mod endpoint;
 mod gone;
 mod idle;
@@ -1146,6 +1148,7 @@ impl Presenter {
         let mut p = Presenter {
             transcript,
             view: View::new(usize::from(size.width)),
+            earlier: earlier::Earlier::default(),
             composer,
             returned,
             late,
