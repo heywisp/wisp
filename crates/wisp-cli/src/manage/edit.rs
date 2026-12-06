@@ -16,9 +16,9 @@ use wisp_tui::term::prompt::Prompter;
 use super::{
     Asked, Checked, Context, Draft, KEY_ON_COMMAND_LINE, NothingWas, Retry, VarSource, after_check,
     apply_change, ask_auth, ask_key, ask_url, auths, cancelled, change_error, choose, declined,
-    early_store_check, fail, given_variable, hide, key_from_var, named_variable, parse_name_for,
-    pricings, probe, probe_endpoint, providers, read_stdin_key, report, store_kinds, typed,
-    url_from_var, usage_fail, var_source,
+    early_store_check, fail, given_variable, hide, key_from_var, named_variable, no_check_help,
+    parse_name_for, pricings, probe, probe_endpoint, providers, read_stdin_key, report,
+    store_kinds, typed, url_from_var, usage_fail, var_source,
 };
 
 #[cfg_attr(test, derive(Debug))]
@@ -78,10 +78,7 @@ pub(crate) struct EditArgs {
         help = format!("Rename the account ({})", wisp_protocol::endpoint_name_rule())
     )]
     rename: Option<String>,
-    #[arg(
-        long,
-        help = "Save without the provider check (the local key check still runs)"
-    )]
+    #[arg(long, help = no_check_help("Save"))]
     no_check: bool,
     #[arg(
         long,

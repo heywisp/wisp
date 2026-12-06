@@ -17,8 +17,8 @@ use wisp_tui::term::prompt::{PromptError, Prompter};
 use super::{
     Applied, Asked, BOTH_SOURCES, Context, Draft, Fallback, Origin, Picked, Saving, StoreChoice,
     VarSource, apply_change, cancelled, choose, confirm, credentials_words, early_store_check,
-    fail, hide, pick_store, probe, probe_endpoint, report, save_stored, store_words, stores,
-    suggested_name, usage_fail, var_source,
+    fail, hide, no_check_help, pick_store, probe, probe_endpoint, report, save_stored, store_words,
+    stores, suggested_name, usage_fail, var_source,
 };
 use crate::endpoints::short;
 
@@ -32,10 +32,7 @@ pub(crate) struct ImportArgs {
     from_environment: bool,
     #[arg(long, value_name = "STORE", value_parser = stores(), help = concat!("Where the keys are kept: auto (the default: the keychain where this machine has one, else the file), keyring (the system keychain) or file (", wisp_protocol::credentials_beside_config!(), ", readable only by you)"))]
     store: Option<StoreChoice>,
-    #[arg(
-        long,
-        help = "Store without the provider check (the local key check still runs)"
-    )]
+    #[arg(long, help = no_check_help("Store"))]
     no_check: bool,
     #[arg(
         long,
