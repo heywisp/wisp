@@ -1073,6 +1073,16 @@ fn a_model_window_below_the_floor_stops_before_any_request() {
         all.contains("config.toml line 12: context_window 60000 for claude-sonnet-5-5 puts the compaction point at 0 (window \u{2212} reserve 64,000)."),
         "{all}"
     );
+    home.write(CONFIG, &config(&direct, Some("direct")));
+    let set = format!("models.\"{MODEL}\".context_window=60000");
+    let flagged = chat(home.command().args(["--set", set.as_str()]));
+    let all = both(&flagged);
+    assert!(!flagged.status.success(), "{all}");
+    assert!(
+        all.contains("or a window of at least 64001; nothing was loaded"),
+        "{all}"
+    );
+    assert!(!all.contains(".;"), "{all}");
     assert!(direct.seen.lock().unwrap().is_empty());
     assert!(gw.seen.lock().unwrap().is_empty());
 }
