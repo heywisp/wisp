@@ -484,6 +484,7 @@ async fn open_loaded(
     })?;
     let models = context::load(sources.config_path.as_deref()).with_flags(&resolved.flags);
     if let Some(problem) = &models.refused {
+        let problem = problem.trim_end_matches('.');
         return Err(format!("wisp: {problem}; nothing was loaded").into());
     }
     let resumed = match &inputs.resume {
