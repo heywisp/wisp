@@ -921,7 +921,7 @@ impl Agent {
             &held,
             false,
         );
-        let ledger = held.scrub(&shown.target);
+        let ledger = held.scrub_repeat(&shown.target);
         let used = if held.has_secret_check_match(&raw)
             && !crate::tool::text_is_cut_through_held(&raw, &held)
         {

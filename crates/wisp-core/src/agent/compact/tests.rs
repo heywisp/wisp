@@ -1256,7 +1256,7 @@ fn a_calls_target_is_the_one_its_request_showed() {
 #[test]
 fn a_target_spelling_a_held_secret_apart_is_not_kept_raw_while_a_plain_one_is() {
     let secret = "CANARYheldTargetCopySecret0123";
-    crate::session::register_secrets([secret.to_owned()]);
+    crate::session::register_secrets([secret.to_owned(), "act".to_owned()]);
     let mut agent = Agent::new(scripted(vec![]), default_session());
     agent.set_toolbox(crate::tool::test_toolbox());
     let input = json!({"text": "hello"});
@@ -1264,6 +1264,7 @@ fn a_target_spelling_a_held_secret_apart_is_not_kept_raw_while_a_plain_one_is() 
     for (id, target) in [
         ("plain", format!("shown {secret}")),
         ("apart", format!("shown {apart}")),
+        ("marked", format!("shown {}", crate::session::REDACTED)),
     ] {
         let mut display = crate::tool::fallback_display("echo", &input);
         display.target = target;
@@ -1285,6 +1286,10 @@ fn a_target_spelling_a_held_secret_apart_is_not_kept_raw_while_a_plain_one_is() 
         format!("shown {secret}")
     );
     assert_eq!(agent.target_of("apart", "echo", &input), "{}");
+    assert_eq!(
+        agent.history_view().calls.last().unwrap().target,
+        format!("shown {}", crate::session::REDACTED)
+    );
 }
 
 #[test]

@@ -14,7 +14,7 @@ use wisp_protocol::{
 };
 
 use super::{
-    REDACTED, RedactionKind, Redactions, matched, redacted_text, scrub_json_strings,
+    REDACTED, RedactionKind, Redactions, redacted_text, scrub_json_strings,
     scrub_json_strings_stable, spliced,
 };
 use crate::plugin::hooks::BLOCKED_BY;
@@ -58,7 +58,7 @@ impl Content for String {
 
     fn redact(&mut self, redactions: &Scrub<'_>) {
         if !redactions.held.is_empty() {
-            *self = redactions.held.scrub(self);
+            *self = redactions.held.scrub_repeat(self);
             if redactions.shown {
                 let check_cut = !redactions.long_text && !self.contains(['\r', '\n']);
                 if any_display_spelling(self, |text| {
@@ -179,15 +179,11 @@ impl Redactions {
             return None;
         }
         let bytes = text.as_bytes();
-        let entries = self.search_entries(RedactionKind::LogOnly);
-        if entries.longest().is_some() {
-            runs.extend(
-                matched(&entries, bytes, 0, false, 0)
-                    .0
-                    .into_iter()
-                    .map(|run| (run, REDACTED)),
-            );
-        }
+        runs.extend(
+            self.held_spans_outside_markers(text)
+                .into_iter()
+                .map(|run| (run, REDACTED)),
+        );
         runs.sort_unstable_by_key(|(run, _)| run.start);
         let mut runs = runs.into_iter().peekable();
         let merged = std::iter::from_fn(|| {
@@ -210,9 +206,7 @@ trait Text {
 
 impl Text for String {
     fn unkey(&mut self, held: &Redactions) {
-        *self = held
-            .withhold_model_tokens(self)
-            .unwrap_or_else(|| held.scrub(self));
+        *self = held.scrub_repeat(held.withhold_model_tokens(self).as_deref().unwrap_or(self));
     }
 }
 
@@ -465,7 +459,7 @@ fn scrub_held_audit(
     finish: fn(&mut String, &Redactions),
 ) {
     for text in before.into_iter().chain([after]) {
-        *text = held.scrub(text);
+        *text = held.scrub_repeat(text);
         finish(text, held);
     }
 }
@@ -641,6 +635,17 @@ fn call(
         && !slot.is_null()
     {
         *slot = to;
+    }
+    if refused {
+        crate::tool::scrub_tool_call_display(
+            tool,
+            input,
+            display,
+            redactions.home,
+            redactions.held,
+            true,
+        );
+        display.redact(redactions);
     }
     if let (
         Some(code),
