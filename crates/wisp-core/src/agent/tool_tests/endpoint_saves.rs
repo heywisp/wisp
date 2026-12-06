@@ -161,7 +161,11 @@ fn with_work(work: Arc<Fake>) -> Option<Result<Reconnected, HostError>> {
             connection("direct", scripted(Vec::new()), &[]),
             connection("work", work, &[KEY, URL_SECRET]),
         ],
-        unavailable: vec![("old".into(), "its key is missing".into())],
+        unavailable: vec![crate::agents::endpoints::Unavailable {
+            name: "old".into(),
+            reason: "its key is missing".into(),
+            provider: None,
+        }],
         endpoints: vec![summary("direct", true), summary("work", false)],
     }))
 }

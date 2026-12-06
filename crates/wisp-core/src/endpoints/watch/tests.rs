@@ -231,7 +231,7 @@ async fn off_or_removed_providers_stop_new_admissions_and_refresh_account_reason
                 assert!(
                     view.unavailable
                         .iter()
-                        .any(|(alias, why)| alias == name && why == reason)
+                        .any(|entry| entry.name == name && entry.reason == reason)
                 );
             }
             assert!(generation(&host, "env").admit().is_ok());

@@ -2218,7 +2218,11 @@ fn switch_ready(old_ready: bool) -> Setup {
     let mut setup = child_switch_setup();
     if !old_ready {
         setup.endpoints.remove(0);
-        setup.unavailable.push((ENV, "provider is off"));
+        setup.unavailable.push(unavailable(
+            ENV,
+            "provider is off",
+            Some(crate::endpoints::ProviderKind::Anthropic),
+        ));
     }
     setup
 }
@@ -4506,15 +4510,19 @@ async fn a_resumed_child_keeps_its_endpoint() {
 
 #[tokio::test(start_paused = true)]
 async fn a_child_whose_endpoint_is_gone_or_unavailable_falls_back_with_the_right_warning() {
-    let cases: [(&[(&'static str, &'static str)], String); 2] = [
+    let cases = [
         (
-            &[],
+            Vec::new(),
             format!(
                 "/r ran on account b, which isn't configured now; it continues on the keys-file account with model {MODEL}"
             ),
         ),
         (
-            &[("b", "no key in /opt/vault/b.env")],
+            vec![unavailable(
+                "b",
+                "no key in /opt/vault/b.env",
+                Some(crate::endpoints::ProviderKind::Anthropic),
+            )],
             format!(
                 "/r ran on account b, which is unavailable now (no key in /opt/vault/b.env); it continues on the keys-file account with model {MODEL}"
             ),
@@ -4525,7 +4533,7 @@ async fn a_child_whose_endpoint_is_gone_or_unavailable_falls_back_with_the_right
         let back = resume(
             run,
             Setup {
-                unavailable: unavailable.to_vec(),
+                unavailable,
                 ..Setup::default()
             },
             vec![("/r", vec![done("again")]), ("/", vec![done("ok")])],
@@ -4681,15 +4689,17 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
     let mut run = start(
         "resume-logged-provider",
         Setup {
-            endpoints: vec![narrow, endpoint("b")],
+            endpoints: vec![narrow, endpoint("b"), endpoint("c"), endpoint("d")],
             ..Setup::default()
         },
         vec![
-            ("/", vec![done("noted"); 4]),
+            ("/", vec![done("noted"); 6]),
             ("b:/r", vec![uses(&[report_call("r1", "r")])]),
             ("b:/u", vec![uses(&[report_call("r1", "u")])]),
             ("/f", vec![uses(&[report_call("r1", "f")])]),
             ("/n", vec![uses(&[report_call("r1", "n")])]),
+            ("c:/a", vec![uses(&[report_call("r1", "a")])]),
+            ("d:/e", vec![uses(&[report_call("r1", "e")])]),
         ],
     )
     .await;
@@ -4710,12 +4720,28 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
     reported(&mut run, "/f").await;
     run.spawn(spawn_request("n", "Work.")).await;
     reported(&mut run, "/n").await;
+    run.spawn(SpawnRequest {
+        endpoint: Some("c".into()),
+        model: Some("claude-sonnet-5-5".into()),
+        ..spawn_request("a", "Work.")
+    })
+    .await;
+    reported(&mut run, "/a").await;
+    run.spawn(SpawnRequest {
+        endpoint: Some("d".into()),
+        model: Some("claude-sonnet-5-5".into()),
+        ..spawn_request("e", "Work.")
+    })
+    .await;
+    reported(&mut run, "/e").await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     let run = run.quit().await;
     set_provider(&run, "/", "/r", None);
     set_provider(&run, "/", "/u", None);
     set_provider(&run, "/", "/f", Some("future"));
     set_provider(&run, "/", "/n", None);
+    set_provider(&run, "/", "/a", None);
+    set_provider(&run, "/", "/e", None);
     run.store.edit(&session_name("/n"), |records| {
         for record in records.iter_mut() {
             match &mut record.event {
@@ -4725,21 +4751,35 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
             }
         }
     });
-    let sizes = [run.records("/u").len(), run.records("/f").len()];
+    run.store.edit(&session_name("/e"), |records| {
+        for record in records.iter_mut() {
+            if let LogEvent::SessionStarted { external, .. } = &mut record.event {
+                *external = Some(wisp_protocol::log::EXTERNAL_ANTIGRAVITY.to_owned());
+            }
+        }
+    });
+    let sizes = [
+        run.records("/e").len(),
+        run.records("/u").len(),
+        run.records("/f").len(),
+    ];
+    let sent_before = [run.requests("c:/a").len(), run.requests("d:/e").len()];
     let back = resume(
         run,
         Setup {
-            endpoints: vec![narrow],
+            endpoints: vec![narrow, antigravity("c"), endpoint("d")],
             ..Setup::default()
         },
-        Vec::new(),
+        vec![("/a", vec![done("continued")]), ("/", vec![done("ok")])],
     )
     .await;
-    assert_eq!(back.live, ["/r"]);
-    assert_eq!(back.ended, ["/f", "/n", "/u"]);
+    assert_eq!(back.live, ["/a", "/r"]);
+    assert_eq!(back.ended, ["/e", "/f", "/n", "/u"]);
     assert_eq!(
         back.warnings,
         [
+            "/a ran on account c, which is another provider now; it continues on the keys-file account with model claude-sonnet-5-5; it is metered now".to_owned(),
+            "/e wasn't resumed: it ran on account d, which is another provider now, and the keys-file account is another provider; it stays ended for this run".to_owned(),
             "/f wasn't resumed: it ran on a provider this Wisp doesn't know (a newer Wisp wrote its log); it stays ended for this run".to_owned(),
             "/n wasn't resumed: its log names no account, and the keys-file account can't take its history; it stays ended for this run".to_owned(),
             "/r ran on account b, which isn't configured now; it continues on the keys-file account with model claude-sonnet-5-5".to_owned(),
@@ -4751,6 +4791,12 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
     );
     let mut run = back.run;
     let agents = list(&mut run).await;
+    assert_eq!(entry(&agents, "/a").endpoint.as_deref(), Some(ENV));
+    let e = entry(&agents, "/e");
+    assert_eq!(
+        (e.endpoint.as_deref(), e.provider.as_deref()),
+        (Some("d"), None)
+    );
     let f = entry(&agents, "/f");
     assert_eq!(
         (f.endpoint.as_deref(), f.provider.as_deref()),
@@ -4761,11 +4807,27 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
         (u.endpoint.as_deref(), u.provider.as_deref()),
         (Some("b"), None)
     );
+    run.send(child_send("/a", "you-a", "Continue.")).await;
+    run.child_ended("/a").await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     let run = run.quit().await;
-    assert_eq!([run.records("/u").len(), run.records("/f").len()], sizes);
+    assert_eq!(
+        [
+            run.records("/e").len(),
+            run.records("/u").len(),
+            run.records("/f").len(),
+        ],
+        sizes
+    );
+    assert_eq!(run.requests("/a").len(), 1);
+    assert_eq!(
+        [run.requests("c:/a").len(), run.requests("d:/e").len()],
+        sent_before
+    );
+    assert!(!run.env.root.join("work/acp-received.jsonl").exists());
     let root = notices(&run, "/");
     for want in [
+        not_resumed("/e", "its account d is another provider now"),
         not_resumed("/u", "its account b isn't configured"),
         not_resumed("/f", "its log names a provider this Wisp doesn't know"),
         not_resumed("/n", "its log names no account"),

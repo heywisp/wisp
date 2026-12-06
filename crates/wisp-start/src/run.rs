@@ -265,7 +265,7 @@ pub fn start_layers(
 pub fn start_summaries(
     sources: &endpoints::Sources,
     book: &EndpointBook,
-    refused: &[(String, String)],
+    refused: &[wisp_core::agents::endpoints::Unavailable],
     ready: &[agent::Connection],
 ) -> Vec<wisp_protocol::settings::EndpointSummary> {
     let config = sources.config.as_ref().ok().and_then(Option::as_ref);

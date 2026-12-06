@@ -12,13 +12,13 @@ use wisp_core::endpoints::{
 };
 use wisp_core::instructions::Extra;
 use wisp_core::kit::JsonlLogs;
-use wisp_core::resume::{LoggedSession, Providers};
+use wisp_core::resume::{LoggedSession, Providers, external_marker};
 pub use wisp_core::resume::{
     Request, Resumed, authentication_required, billing_mode, check_billing_mode,
 };
 
 use wisp_core::workspace::Workspace;
-use wisp_protocol::log::{LogEvent, LogRecord};
+use wisp_protocol::log::LogRecord;
 use wisp_protocol::settings::{offered, reachable, runs_on};
 use wisp_protocol::{ACCOUNT_FLAG, keys_file_name, shown_model};
 use wisp_render::chrome::account::{self, Said, SaidWords};
@@ -137,15 +137,6 @@ fn implicit(name: &str) -> Option<ProviderKind> {
     EndpointName::parse(name)
         .is_some_and(|name| name.names_keys_file())
         .then_some(ProviderKind::IMPLICIT)
-}
-
-fn external_marker(records: &[LogRecord]) -> bool {
-    for record in records {
-        if let LogEvent::SessionStarted { external, .. } = &record.event {
-            return external.is_some();
-        }
-    }
-    false
 }
 
 pub fn crossing_refusal(

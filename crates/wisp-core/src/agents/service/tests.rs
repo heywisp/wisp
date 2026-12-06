@@ -174,6 +174,7 @@ enum Table {
     Only(&'static [&'static str]),
     OpenAi,
     Gemini,
+    Antigravity,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -205,6 +206,29 @@ fn openai(name: &'static str, billing: wisp_protocol::Billing) -> FakeEndpoint {
         billing: Some(billing),
         list: None,
         voice: false,
+    }
+}
+
+fn antigravity(name: &'static str) -> FakeEndpoint {
+    FakeEndpoint {
+        name,
+        table: Table::Antigravity,
+        priced: false,
+        billing: Some(wisp_protocol::Billing::AntigravityPlan),
+        list: None,
+        voice: false,
+    }
+}
+
+fn unavailable(
+    name: &str,
+    reason: &str,
+    provider: Option<crate::endpoints::ProviderKind>,
+) -> crate::agents::endpoints::Unavailable {
+    crate::agents::endpoints::Unavailable {
+        name: name.to_owned(),
+        reason: reason.to_owned(),
+        provider,
     }
 }
 
@@ -240,13 +264,23 @@ fn table(fake: &Fake, table: Table) {
             Table::Only(models) => Caps::Only(models),
             Table::OpenAi => Caps::Fn(crate::provider::openai::model_capabilities),
             Table::Gemini => Caps::Fn(crate::provider::gemini::model_capabilities),
+            Table::Antigravity => Caps::Fixed(None),
         });
-        k.keeps_warm = Some(table != Table::OpenAi);
+        k.keeps_warm = Some(!matches!(table, Table::OpenAi | Table::Antigravity));
         k.kind = Some(match table {
             Table::OpenAi => crate::endpoints::ProviderKind::OpenAi,
             Table::Gemini => crate::endpoints::ProviderKind::Gemini,
+            Table::Antigravity => crate::endpoints::ProviderKind::Antigravity,
             _ => crate::endpoints::ProviderKind::Anthropic,
         });
+    });
+}
+
+fn antigravity_in(fake: &Fake, dir: &Path) {
+    table(fake, Table::Antigravity);
+    fake.knobs(|k| {
+        k.billing = Some(wisp_protocol::Billing::AntigravityPlan);
+        k.external = Some(crate::test_guard::external_launch(dir));
     });
 }
 
@@ -259,6 +293,7 @@ struct Providers {
     wire: Arc<Wire>,
     tables: BTreeMap<String, Table>,
     billings: BTreeMap<String, wisp_protocol::Billing>,
+    work: PathBuf,
 }
 
 fn endpoint_of(path: &str) -> &str {
@@ -266,6 +301,14 @@ fn endpoint_of(path: &str) -> &str {
 }
 
 impl Providers {
+    fn apply_table(&self, fake: &Fake, rows: Table) {
+        if rows == Table::Antigravity {
+            antigravity_in(fake, &self.work);
+        } else {
+            table(fake, rows);
+        }
+    }
+
     fn get(&self, path: &str) -> Arc<Fake> {
         let endpoint = endpoint_of(path);
         let rows = self.tables.get(endpoint).copied().unwrap_or_default();
@@ -285,7 +328,7 @@ impl Providers {
                     k.documented = Some(self.documented);
                     k.billing = Some(billing);
                 });
-                table(&fake, rows);
+                self.apply_table(&fake, rows);
                 fake
             })
             .clone()
@@ -293,7 +336,7 @@ impl Providers {
 
     fn on_endpoint(&self, endpoint: &FakeEndpoint, path: &str) -> Arc<Fake> {
         let scripted = self.get(&on(endpoint.name, path));
-        table(&scripted, endpoint.table);
+        self.apply_table(&scripted, endpoint.table);
         scripted.knobs(|k| k.list = endpoint.list.map(|list| Arc::new(list())));
         if endpoint.voice {
             let route = Arc::new(crate::voice::testing::Route::default());
@@ -554,7 +597,7 @@ struct Setup {
     restarted: bool,
     digests: bool,
     endpoints: Vec<FakeEndpoint>,
-    unavailable: Vec<(&'static str, &'static str)>,
+    unavailable: Vec<crate::agents::endpoints::Unavailable>,
     endpoint_host: Option<Arc<dyn crate::endpoints::host::EndpointHost>>,
     hosted_child: Option<&'static str>,
     full_screen: bool,
@@ -749,11 +792,7 @@ fn kit_for(
         let providers = providers.clone();
         let redactions = setup.redactions.clone();
         let endpoints = setup.endpoints.clone();
-        let unavailable: Vec<(String, String)> = setup
-            .unavailable
-            .iter()
-            .map(|(n, r)| ((*n).to_owned(), (*r).to_owned()))
-            .collect();
+        let unavailable = setup.unavailable.clone();
         move |path: &str| -> Result<Connected, String> {
             let ready: Vec<agent::Connection> = endpoints
                 .iter()
@@ -913,6 +952,7 @@ async fn rooted(name: &str, mut setup: Setup, scripts: Vec<(&str, Vec<Step>)>) -
             .iter()
             .filter_map(|e| Some((e.name.to_owned(), e.billing?)))
             .collect(),
+        work: env.dir("work"),
         ..Providers::default()
     });
     for (path, steps) in scripts {

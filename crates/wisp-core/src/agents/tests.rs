@@ -38,7 +38,11 @@ fn view() -> endpoints::EndpointView {
             connection("env", None),
             connection("small", Some(&["claude-haiku-4-5"])),
         ],
-        &[("gpt".into(), "no key in /opt/keys/gpt.env".into())],
+        &[endpoints::Unavailable {
+            name: "gpt".into(),
+            reason: "no key in /opt/keys/gpt.env".into(),
+            provider: Some(crate::endpoints::ProviderKind::OpenAi),
+        }],
         None,
     )
 }

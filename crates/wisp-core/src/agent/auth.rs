@@ -10,6 +10,7 @@ use wisp_protocol::{AgentEvent, RejectKind, RequestId};
 use super::Agent;
 use super::leave::{Leave, LeaveAction, Left, MoveTo, Parked, ParkedLoss, admitted};
 use crate::agents::OnAccount;
+use crate::agents::endpoints::kind_of;
 use crate::endpoints::EndpointName;
 use crate::endpoints::goes::{
     Account, Goes, Leaving, answering_on, chat_goes, gone_words, signed_out_elsewhere,
@@ -121,6 +122,14 @@ impl Agent {
     ) {
         let revision = catalog.revision();
         let view = catalog.view();
+        for entry in &self.unavailable {
+            if let Some(provider) = entry.provider
+                && !view.lists(&entry.name)
+            {
+                self.agents
+                    .forget_endpoint(&entry.name, None, Some(provider));
+            }
+        }
         let names: std::collections::BTreeSet<_> = view
             .ready
             .iter()
@@ -149,8 +158,8 @@ impl Agent {
                 let reason = view
                     .unavailable
                     .iter()
-                    .find(|(n, _)| *n == connection.name)
-                    .map(|(_, reason)| reason);
+                    .find(|entry| entry.name == connection.name)
+                    .map(|entry| &entry.reason);
                 let name = EndpointName::parse(&connection.name).unwrap_or_else(EndpointName::env);
                 let words = reason.map_or_else(
                     || gone_words(&connection.name),
@@ -352,6 +361,12 @@ impl Agent {
     pub(super) fn billing_of(&self, name: &str) -> Option<wisp_protocol::Billing> {
         let connection = self.connections.iter().find(|c| c.name == name);
         connection.map(|c| c.provider.billing())
+    }
+
+    pub(super) fn forget_known(&self, name: &str) {
+        let billing = self.billing_of(name);
+        let provider = kind_of(&self.connections, &self.unavailable, name);
+        self.agents.forget_endpoint(name, billing, provider);
     }
 
     fn presets_gone(&self, names: &[String], chat: &[String]) -> Vec<PresetGone> {
@@ -1000,7 +1015,7 @@ impl Agent {
 
     async fn took_elsewhere(&mut self, mut names: Vec<String>, events: &mpsc::Sender<AgentEvent>) {
         for name in &names {
-            self.agents.forget_endpoint(name, self.billing_of(name));
+            self.forget_known(name);
         }
         if self.gone_auto_failed {
             if let Some(unresolved) = &self.gone_elsewhere {
@@ -1138,7 +1153,7 @@ impl Agent {
                 .collect();
             *presets = self.presets_gone(&names, &[self.endpoint_name().to_owned()]);
             for name in &names {
-                self.agents.forget_endpoint(name, self.billing_of(name));
+                self.forget_known(name);
             }
         } else {
             Self::followers_moved(event.request, out.to, out.moved, events).await;
@@ -1256,7 +1271,7 @@ mod tests {
                 .view()
                 .unavailable
                 .iter()
-                .any(|(name, reason)| name == "g1" && reason == "gemini is off")
+                .any(|entry| entry.name == "g1" && entry.reason == "gemini is off")
         );
         assert_eq!(
             agent.find_endpoint("g1").unwrap_err(),
@@ -1275,7 +1290,7 @@ mod tests {
                 .view()
                 .unavailable
                 .iter()
-                .any(|(name, _)| name == "ag1")
+                .any(|entry| entry.name == "ag1")
         );
         assert!(agent.find_endpoint("ag1").is_ok());
     }
@@ -1943,7 +1958,11 @@ mod tests {
             .retain(|connection| connection.name != "b");
         unavailable
             .unavailable
-            .push(("b".to_owned(), "saved, not ready".to_owned()));
+            .push(crate::agents::endpoints::Unavailable {
+                name: "b".to_owned(),
+                reason: "saved, not ready".to_owned(),
+                provider: Some(crate::endpoints::ProviderKind::Anthropic),
+            });
         replacing.publish(unavailable);
         assert!(matches!(
             host.catalog.begin_logout("b"),
@@ -2227,7 +2246,11 @@ mod tests {
             let mut view = host.catalog.view();
             view.ready.retain(|connection| connection.name != "plan");
             view.unavailable
-                .push(("plan".to_owned(), "saved, not usable yet".to_owned()));
+                .push(crate::agents::endpoints::Unavailable {
+                    name: "plan".to_owned(),
+                    reason: "saved, not usable yet".to_owned(),
+                    provider: Some(crate::endpoints::ProviderKind::Anthropic),
+                });
             changing.publish(view);
             let (events, mut received) = mpsc::channel(64);
             agent.sync_catalog(&events).await;

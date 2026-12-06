@@ -45,7 +45,7 @@ static OLD_OUTPUTS_SWEPT: AtomicBool = AtomicBool::new(false);
 pub struct Connected {
     pub provider: Arc<dyn Provider>,
     pub ready: Vec<Connection>,
-    pub unavailable: Vec<(String, String)>,
+    pub unavailable: Vec<crate::agents::endpoints::Unavailable>,
     pub active: String,
     pub env_account: Option<String>,
 }

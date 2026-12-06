@@ -2301,6 +2301,15 @@ pub fn billing_mode(
     mode
 }
 
+pub fn external_marker(records: &[wisp_protocol::log::LogRecord]) -> bool {
+    for record in records {
+        if let wisp_protocol::log::LogEvent::SessionStarted { external, .. } = &record.event {
+            return external.is_some();
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Billing {

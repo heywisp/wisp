@@ -161,7 +161,7 @@ impl Agent {
 
     fn forget(&mut self, name: &str, reason: &str) {
         self.plan_usage.invalidate(name);
-        self.agents.forget_endpoint(name, self.billing_of(name));
+        self.forget_known(name);
         self.gone.retain(|(n, _)| n != name);
         self.gone.push((
             name.to_owned(),
@@ -202,8 +202,8 @@ impl Agent {
                 let reason = reconnected
                     .unavailable
                     .iter()
-                    .find(|(n, _)| n == touched)
-                    .map_or(NOT_LOADED_NOW, |(_, reason)| reason.as_str())
+                    .find(|entry| entry.name == touched)
+                    .map_or(NOT_LOADED_NOW, |entry| entry.reason.as_str())
                     .to_owned();
                 self.forget(touched, &reason);
             }
@@ -276,7 +276,7 @@ impl Agent {
         self.unavailable = reconnected
             .unavailable
             .into_iter()
-            .filter(|(name, _)| !ready.iter().any(|c| &c.name == name))
+            .filter(|entry| !ready.iter().any(|c| c.name == entry.name))
             .collect();
         if self.connections.len() != before {
             self.connected = true;

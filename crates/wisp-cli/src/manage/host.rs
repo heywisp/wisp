@@ -4,6 +4,7 @@ use std::sync::Arc;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use tokio::sync::watch;
+use wisp_core::agents::endpoints::kind_of;
 use wisp_core::config_file::{ConfigText, NewEndpoint, canonical_config};
 use wisp_core::endpoints::host::{
     EditOutcome, EndpointHost, HostError, NotSaved, Reconnected, RemoveOutcome, SaveOutcome, Saved,
@@ -42,10 +43,15 @@ pub(crate) fn unavailable_view(
     auth: Option<AuthKind>,
 ) -> Reconnected {
     let mut view = catalog.view();
+    let provider = provider.or_else(|| kind_of(&view.ready, &view.unavailable, alias));
     view.ready.retain(|connection| connection.name != alias);
-    view.unavailable.retain(|(name, _)| name != alias);
+    view.unavailable.retain(|entry| entry.name != alias);
     view.unavailable
-        .push((alias.to_owned(), NOT_USABLE_YET.to_owned()));
+        .push(wisp_core::agents::endpoints::Unavailable {
+            name: alias.to_owned(),
+            reason: NOT_USABLE_YET.to_owned(),
+            provider,
+        });
     if let Some(summary) = view
         .endpoints
         .iter_mut()
@@ -245,7 +251,7 @@ impl CliEndpointHost {
                 } else {
                     let mut view = catalog.view();
                     view.ready.retain(|connection| connection.name != alias);
-                    view.unavailable.retain(|(name, _)| name != alias);
+                    view.unavailable.retain(|entry| entry.name != alias);
                     view
                 }
             }

@@ -97,17 +97,41 @@ impl ExactAccount {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unavailable {
+    pub name: String,
+    pub reason: String,
+    pub provider: Option<ProviderKind>,
+}
+
+pub fn kind_of(
+    ready: &[Connection],
+    unavailable: &[Unavailable],
+    name: &str,
+) -> Option<ProviderKind> {
+    ready
+        .iter()
+        .find(|connection| connection.name == name)
+        .map(|connection| connection.provider.kind())
+        .or_else(|| {
+            unavailable
+                .iter()
+                .find(|entry| entry.name == name)
+                .and_then(|entry| entry.provider)
+        })
+}
+
 #[derive(Clone, Default)]
 pub struct EndpointView {
     ready: Vec<Ready>,
-    unavailable: Vec<(String, String)>,
+    unavailable: Vec<Unavailable>,
     env_account: Option<String>,
 }
 
 impl std::fmt::Debug for EndpointView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ready: Vec<&str> = self.ready.iter().map(|r| r.name.as_str()).collect();
-        let unavailable: Vec<&str> = self.unavailable.iter().map(|(n, _)| n.as_str()).collect();
+        let unavailable: Vec<&str> = self.unavailable.iter().map(|u| u.name.as_str()).collect();
         f.debug_struct("EndpointView")
             .field("ready", &ready)
             .field("unavailable", &unavailable)
@@ -118,7 +142,7 @@ impl std::fmt::Debug for EndpointView {
 impl EndpointView {
     pub fn new(
         ready: &[Connection],
-        unavailable: &[(String, String)],
+        unavailable: &[Unavailable],
         env_account: Option<&str>,
     ) -> Self {
         let mut ready: Vec<Ready> = ready
@@ -180,8 +204,16 @@ impl EndpointView {
         let name = self.account(name);
         self.unavailable
             .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, reason)| reason.as_str())
+            .find(|entry| entry.name == name)
+            .map(|entry| entry.reason.as_str())
+    }
+
+    pub fn unavailable_provider(&self, name: &str) -> Option<ProviderKind> {
+        let name = self.account(name);
+        self.unavailable
+            .iter()
+            .find(|entry| entry.name == name)
+            .and_then(|entry| entry.provider)
     }
 
     pub(crate) fn can_discover(&self, model: &str) -> bool {
@@ -317,7 +349,13 @@ fn served_words(ready: &Ready) -> String {
     }
 }
 
-pub type Gone = BTreeMap<String, Option<Billing>>;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GoneAccount {
+    pub billing: Option<Billing>,
+    pub provider: Option<ProviderKind>,
+}
+
+pub type Gone = BTreeMap<String, GoneAccount>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fixed<'a> {

@@ -61,8 +61,12 @@ fn ready(provider: Arc<dyn crate::provider::Provider>) -> Vec<Connection> {
     }]
 }
 
-fn unavailable() -> Vec<(String, String)> {
-    vec![("spare".into(), "no key is set".into())]
+fn unavailable() -> Vec<crate::agents::endpoints::Unavailable> {
+    vec![crate::agents::endpoints::Unavailable {
+        name: "spare".into(),
+        reason: "no key is set".into(),
+        provider: None,
+    }]
 }
 
 fn old_assembly(server: &Server, env: &Env, log: SessionLog) -> Agent {

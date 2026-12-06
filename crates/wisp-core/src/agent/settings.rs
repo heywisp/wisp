@@ -734,10 +734,10 @@ impl Agent {
         if let Some(index) = self.connections.iter().position(|c| c.name == name) {
             return Ok(index);
         }
-        if let Some((_, reason)) = self.unavailable.iter().find(|(n, _)| n == name) {
+        if let Some(entry) = self.unavailable.iter().find(|entry| entry.name == name) {
             return Err(crate::endpoints::unavailable_words(
                 &EndpointName::parse(name).unwrap_or_else(EndpointName::env),
-                reason,
+                &entry.reason,
             ));
         }
         let mut available: Vec<EndpointName> = self
