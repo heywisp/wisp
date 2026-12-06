@@ -1,7 +1,8 @@
 pub use wisp_protocol::starts_charging;
-use wisp_protocol::{Billing, KEYS_FILE_ACCOUNT};
+use wisp_protocol::{ACCOUNT_FLAG, Billing, CLAUDE_API, KEYS_FILE_ACCOUNT};
 
 use super::{ConfigFile, ENV, EndpointName, ProviderKind};
+use crate::acp::OWN_CHAT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Account<'a> {
@@ -23,13 +24,25 @@ pub enum Goes<'a> {
     Ask(Vec<&'a str>),
 }
 
+pub fn leaving_side(external: bool, provider: Option<ProviderKind>) -> Option<ProviderKind> {
+    if external {
+        Some(ProviderKind::Antigravity)
+    } else {
+        provider.filter(|kind| !kind.external())
+    }
+}
+
 pub fn chat_goes<'a>(
     accounts: &[Account<'a>],
     from: &Leaving<'_>,
     start: Option<&str>,
 ) -> Goes<'a> {
     let start = start.filter(|name| *name != from.name);
-    let mut others: Vec<&Account<'a>> = accounts.iter().filter(|a| a.name != from.name).collect();
+    let external = from.provider.is_some_and(ProviderKind::external);
+    let mut others: Vec<&Account<'a>> = accounts
+        .iter()
+        .filter(|a| a.name != from.name && a.provider.external() == external)
+        .collect();
     let fits: Vec<&str> = others
         .iter()
         .filter(|a| from.provider == Some(a.provider))
@@ -67,7 +80,10 @@ pub fn model_goes<'a>(
     if from.is_some_and(&offers) {
         return ModelGoes::Here;
     }
-    let mut others: Vec<&Account<'a>> = accounts.iter().filter(|a| offers(a)).collect();
+    let mut others: Vec<&Account<'a>> = accounts
+        .iter()
+        .filter(|a| !a.provider.external() && offers(a))
+        .collect();
     match others.as_slice() {
         [] => ModelGoes::NoneOffers,
         [only] if !starts_charging(from.map(|a| a.billing), only.billing) => {
@@ -85,10 +101,18 @@ fn start_after<'a>(
     from: &Leaving<'_>,
     chat: Option<&'a str>,
 ) -> Option<&'a str> {
-    let mut left: Vec<&Account<'a>> = accounts.iter().filter(|a| a.name != from.name).collect();
+    let mut left: Vec<&Account<'a>> = accounts
+        .iter()
+        .filter(|a| a.name != from.name && !a.provider.external())
+        .collect();
     left.sort_by_key(|a| a.name);
     let subscription = |a: &&&Account<'a>| !a.billing.is_metered();
-    chat.filter(|name| *name != from.name)
+    let external = |name: &str| {
+        accounts
+            .iter()
+            .any(|a| a.name == name && a.provider.external())
+    };
+    chat.filter(|name| *name != from.name && !external(name))
         .or_else(|| {
             left.iter()
                 .filter(subscription)
@@ -112,7 +136,10 @@ pub fn start_goes<'a>(accounts: &[Account<'a>], from: &Leaving<'_>) -> Goes<'a> 
 }
 
 pub fn start_asks<'a>(accounts: &[Account<'a>], from: &Leaving<'_>) -> Vec<&'a str> {
-    let mut left: Vec<&Account<'a>> = accounts.iter().filter(|a| a.name != from.name).collect();
+    let mut left: Vec<&Account<'a>> = accounts
+        .iter()
+        .filter(|a| a.name != from.name && !a.provider.external())
+        .collect();
     left.sort_by_key(|a| {
         (
             a.billing.is_metered(),
@@ -179,6 +206,22 @@ pub fn working_on(agents: &[String], name: &str) -> String {
 
 pub fn provider_in_use(name: &str) -> String {
     format!("This chat is on {name}. Switch account first (/account).")
+}
+
+pub fn crossing(chat_external: bool, to: ProviderKind, to_name: &str) -> Option<String> {
+    if chat_external == to.external() {
+        return None;
+    }
+    let name = match to_name {
+        ENV => CLAUDE_API,
+        _ => to_name,
+    };
+    Some(if to.external() {
+        format!("{OWN_CHAT} Start one with: wisp {ACCOUNT_FLAG} {name}")
+    } else {
+        let title = ProviderKind::Antigravity.title();
+        format!("This chat stays on {title}. Start another with: wisp {ACCOUNT_FLAG} {name}")
+    })
 }
 
 pub fn no_other_account() -> String {

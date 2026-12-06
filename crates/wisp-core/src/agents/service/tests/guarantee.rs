@@ -389,6 +389,12 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
     first.knobs(|k| k.billing = Some(wisp_protocol::Billing::AnthropicPlan));
     let spare = scripted([]);
     table(&spare, Table::OpenAi);
+    let agy_dir = crate::test_guard::ScratchDir::new("wisp-core-", "guarantee-agy");
+    let agy = scripted([]);
+    agy.knobs(|k| {
+        k.kind = Some(crate::endpoints::ProviderKind::Antigravity);
+        k.external = Some(crate::test_guard::external_launch(&agy_dir.root));
+    });
     let second = scripted([uses(&[report_call("r1", "done")])]);
     let host = crate::endpoints::testing::AuthHost::with(agent::Connection {
         name: ENV.into(),
@@ -396,7 +402,11 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
         context: context_with(&[]),
         priced: false,
     });
-    for (name, provider) in [("spare", spare.clone()), ("second", second.clone())] {
+    for (name, provider) in [
+        ("spare", spare.clone()),
+        ("agy", agy.clone()),
+        ("second", second.clone()),
+    ] {
         *host.next_provider.lock().unwrap() = Some(provider);
         host.load(name);
     }
@@ -408,7 +418,7 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
             clock: Some(Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None))),
             plan_usage: cache.clone(),
             preset_config: Some(
-                "[agents.presets.worker]\ndescription = 'Works'\nendpoint = 'env'\nfallback = [{endpoint = 'spare', model = 'gpt-6.1-sol'}, {endpoint = 'second'}]\n",
+                "[agents.presets.worker]\ndescription = 'Works'\nendpoint = 'env'\nfallback = [{endpoint = 'spare', model = 'gpt-6.1-sol'}, {endpoint = 'agy'}, {endpoint = 'second'}]\n",
             ),
             ..Setup::default()
         },
@@ -457,6 +467,8 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
     super::resume::reported(&mut run, "/worker").await;
     assert_eq!(second.sent().len(), 1);
     assert!(spare.sent().is_empty());
+    assert!(agy.sent().is_empty());
+    assert!(!agy_dir.root.join("acp-received.jsonl").exists());
     run.quit().await;
 }
 

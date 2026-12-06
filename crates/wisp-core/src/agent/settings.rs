@@ -829,7 +829,7 @@ impl Agent {
             Some(name) => self.find_endpoint(name)?,
             None => base.endpoint,
         };
-        if let Some(reason) = self.child_move_refused(endpoint) {
+        if let Some(reason) = self.move_refused(endpoint) {
             return Err(reason);
         }
         if model.is_none()

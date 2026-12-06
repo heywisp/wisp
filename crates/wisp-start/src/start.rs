@@ -329,6 +329,14 @@ async fn open_loaded(
             }
             false
         }
+        None if inputs.resume.is_some() && at.is_none() => {
+            if let Some(opener) = resume::external_opener(&sources) {
+                resume::move_to(&mut sources, &opener);
+                true
+            } else {
+                false
+            }
+        }
         None => false,
     };
     let explicit = typed.as_deref().filter(|_| {
@@ -556,6 +564,15 @@ async fn open_loaded(
             book = sources.resolve().map_err(|e| format!("wisp: {e}"))?;
         }
         moved_warning = left.map(|left| (left.continuing(&name), left));
+    }
+    if let Some(saved) = resumed.as_ref()
+        && let Some(line) = resume::crossing_refusal(
+            &saved.recovered.records,
+            book.active.provider,
+            book.start.as_str(),
+        )
+    {
+        return Err(line.into());
     }
     Ok(Opened {
         setup: setup.clone(),
@@ -1425,4 +1442,204 @@ pub fn extra_flag(
 ) -> Option<Option<wisp_core::instructions::Extra>> {
     settings::flag_value(flags, names::INSTRUCTIONS_EXTRA)
         .map(|v| wisp_core::instructions::Extra::named(&v.text()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keychain::KeychainInputs;
+    use wisp_core::endpoints::goes::crossing;
+    use wisp_core::endpoints::{ConfigFile, PathShown};
+    use wisp_protocol::log::{EXTERNAL_ANTIGRAVITY, LOG_SCHEMA_VERSION};
+
+    fn make_sources(agy_name: &str, choice: Option<&str>, work_ready: bool) -> endpoints::Sources {
+        let toml = "default = \"work\"\n[endpoints.work]\nauth = \"api_key\"\nkey_env = \"WORK_KEY\"\nurl = \"http://127.0.0.1:9\"\n";
+        let path = Path::new("config.toml");
+        let mut config = ConfigFile::parse(path, PathShown::Default, toml).unwrap();
+        let name = EndpointName::parse(agy_name).unwrap();
+        config
+            .endpoints
+            .insert(name, wisp_core::test_support::antigravity_entry());
+        let base = KeychainInputs::load(false, None, false, None);
+        let inputs = if work_ready {
+            base.with_env(&|name| (name == "WORK_KEY").then(|| "fixture-key".to_owned()))
+        } else {
+            base.with_env(&|_| None)
+        };
+        endpoints::Sources {
+            inputs,
+            config_path: None,
+            config_shown: PathShown::Default,
+            default_config: None,
+            config: Ok(Some(config)),
+            run_servers: Default::default(),
+            run_config: None,
+            secrets: Default::default(),
+            choice: choice.map(str::to_owned),
+            choice_reason: StartReason::Flag,
+            only: None,
+            variable: None,
+            set: Vec::new(),
+            off: Default::default(),
+        }
+    }
+
+    fn write_log(dir: &Path, id: &str, endpoint: &str, external: bool) {
+        let store = JsonlStore::open(dir).unwrap();
+        let mut event = serde_json::json!({
+            "schema_version": LOG_SCHEMA_VERSION,
+            "seq": 0,
+            "at": "2026-10-25T10:00:00Z",
+            "type": "session_started",
+            "session_id": id,
+            "wisp_version": "0.1.0",
+            "model": if external { "" } else { "claude-opus-5-5" },
+            "effort": "medium",
+            "cache_ttl": "one_hour",
+            "endpoint": if external { "" } else { "http://127.0.0.1:9" },
+            "endpoint_name": endpoint,
+            "credential_source": if external {
+                serde_json::json!({"mode":{"billing":"antigravity_plan","source":"app"}})
+            } else {
+                serde_json::json!("environment")
+            },
+        });
+        if external {
+            event["external"] = serde_json::json!(EXTERNAL_ANTIGRAVITY);
+        }
+        std::fs::write(store.path(id), format!("{event}\n")).unwrap();
+    }
+
+    async fn try_open(
+        dir: &Path,
+        sources: endpoints::Sources,
+        id: Option<&str>,
+        explicit: Option<&str>,
+    ) -> Result<(String, bool, Option<String>), String> {
+        let keychain = Arc::new(Keychain::off());
+        let setup = Setup {
+            flags: Vec::new(),
+            endpoint: explicit.map(str::to_owned),
+        };
+        let inputs = Inputs {
+            config: None,
+            mcp_config: None,
+            env_file: None,
+            keychain: &keychain,
+            setup: &setup,
+            resume: id.map(|id| resume::Request {
+                id: Some(id),
+                unlocked: false,
+            }),
+            session_id: None,
+            at: None,
+            asks: false,
+            tool_rule: ToolRule::Configured,
+            full_screen: false,
+            restarted: false,
+            forced: Vec::new(),
+            voice: false,
+            sessions: Some(dir.to_path_buf()),
+            presets: Default::default(),
+            picked: Picked::default(),
+        };
+        match open_loaded(inputs, setup.clone(), sources, None).await {
+            Ok(opened) => Ok((
+                opened.book.start.to_string(),
+                opened.moved.is_some(),
+                opened.new_chats,
+            )),
+            Err(Stop::Failed(line)) => Err(line),
+            Err(Stop::Ask(_)) => Err("asked".to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_handles_unavailable_default_and_explicit_account_crossings() {
+        let scratch = crate::scratch_dir("resume-agy-open");
+        let dir = &scratch.root;
+        let same_agy_id = "01a167d6-0000-7000-8000-000000000001";
+        let renamed_agy = "01a167d6-0000-7000-8000-000000000002";
+        let ordinary = "01a167d6-0000-7000-8000-000000000003";
+        write_log(dir, same_agy_id, "agy-new", true);
+        write_log(dir, renamed_agy, "antigravity", true);
+        write_log(dir, ordinary, "work", false);
+
+        for (has_default, fresh_want) in [
+            (true, "the default account \"work\" is unavailable"),
+            (false, "no account chosen"),
+        ] {
+            let sources = || {
+                let mut s = make_sources("agy-new", None, false);
+                if !has_default {
+                    s.config.as_mut().unwrap().as_mut().unwrap().default = None;
+                }
+                s
+            };
+            let same = try_open(dir, sources(), Some(same_agy_id), None)
+                .await
+                .unwrap();
+            assert_eq!(same, ("agy-new".to_owned(), false, None));
+
+            let moved = try_open(dir, sources(), Some(renamed_agy), None)
+                .await
+                .unwrap();
+            assert_eq!(moved, ("agy-new".to_owned(), true, None));
+
+            let ord_err = try_open(dir, sources(), Some(ordinary), None)
+                .await
+                .unwrap_err();
+            assert!(
+                ord_err.contains("authentication required for saved account work"),
+                "{ord_err}"
+            );
+
+            let fresh_err = try_open(dir, sources(), None, None).await.unwrap_err();
+            assert!(fresh_err.contains(fresh_want), "{fresh_err}");
+        }
+
+        let expect = |ext, kind, name| format!("wisp: {}", crossing(ext, kind, name).unwrap());
+        let ord_ok = try_open(
+            dir,
+            make_sources("antigravity", Some("work"), true),
+            Some(ordinary),
+            Some("work"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ord_ok.0, "work");
+
+        let ext_ok = try_open(
+            dir,
+            make_sources("antigravity", Some("antigravity"), true),
+            Some(renamed_agy),
+            Some("antigravity"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ext_ok.0, "antigravity");
+
+        let cross_in = try_open(
+            dir,
+            make_sources("antigravity", Some("antigravity"), true),
+            Some(ordinary),
+            Some("antigravity"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            cross_in,
+            expect(false, ProviderKind::Antigravity, "antigravity")
+        );
+
+        let cross_out = try_open(
+            dir,
+            make_sources("antigravity", Some("work"), true),
+            Some(renamed_agy),
+            Some("work"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(cross_out, expect(true, ProviderKind::Anthropic, "work"));
+    }
 }

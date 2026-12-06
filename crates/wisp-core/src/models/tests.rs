@@ -1270,7 +1270,7 @@ fn the_row_field_lists_are_the_registrys() {
 fn each_default_model_names_a_listed_shipped_row_of_its_provider() {
     use crate::endpoints::ProviderKind;
     let table = ModelTable::shipped().unwrap();
-    for kind in ProviderKind::ALL {
+    for kind in ProviderKind::ALL.into_iter().filter(|k| !k.external()) {
         let id = kind.default_model();
         let row = table.find(id).unwrap();
         assert_eq!(row.id, id);

@@ -511,6 +511,26 @@ fn session_records(
     wisp_core::session::parse_jsonl(text).unwrap()
 }
 
+fn external_session_records(name: &str) -> Vec<LogRecord> {
+    let source = serde_json::json!({"mode":{"billing":"antigravity_plan","source":"app"}});
+    let event = serde_json::json!({
+        "schema_version": wisp_protocol::log::LOG_SCHEMA_VERSION,
+        "seq": 0,
+        "at": "2026-10-25T10:00:00Z",
+        "type": "session_started",
+        "session_id": "01a167d6-0000-7000-8000-000000000000",
+        "wisp_version": "0.1.0",
+        "model": "",
+        "effort": "medium",
+        "cache_ttl": "one_hour",
+        "endpoint": "",
+        "endpoint_name": name,
+        "credential_source": source,
+        "external": wisp_protocol::log::EXTERNAL_ANTIGRAVITY,
+    });
+    wisp_core::session::parse_jsonl(format!("{event}\n")).unwrap()
+}
+
 fn spawned(
     mut records: Vec<LogRecord>,
     agents: &[(&str, &str, Option<&str>, &str)],
@@ -599,6 +619,13 @@ fn account(name: &str, kind: &str) -> (EndpointName, Availability) {
         "openai-api" => {
             endpoint.provider = ProviderKind::OpenAi;
             endpoint.base_url = ProviderKind::OpenAi.default_url().to_owned();
+        }
+        "antigravity" => {
+            endpoint.provider = ProviderKind::Antigravity;
+            endpoint.base_url.clear();
+            endpoint.credential = Credential::App;
+            endpoint.source = wisp_core::provider::credential::Source::App;
+            endpoint.key_env = None;
         }
         _ => {}
     }
@@ -1242,6 +1269,129 @@ fn a_gone_account_whose_provider_cant_be_told_asks_before_another_provider() {
     }
 }
 
+#[test]
+fn antigravity_marker_keeps_resumes_from_crossing() {
+    use wisp_core::endpoints::goes::crossing;
+    let expect = |ext, kind, name| format!("wisp: {}", crossing(ext, kind, name).unwrap());
+
+    let ordinary = billing_records("environment".into(), wisp_protocol::Billing::Metered);
+    let ord_logged = LoggedSession::read(&ordinary).unwrap();
+    let renamed_in = entries(&[("work", "antigravity")]);
+    let selected = select_endpoint(
+        &ordinary,
+        &ord_logged,
+        "work",
+        &renamed_in,
+        Some("work"),
+        false,
+    );
+    let Selected::Refuse(line) = selected else {
+        panic!("ordinary chat moved onto Antigravity");
+    };
+    assert_eq!(line, expect(false, ProviderKind::Antigravity, "work"));
+
+    let only_agy = entries(&[("antigravity", "antigravity")]);
+    let selected = select_endpoint(
+        &ordinary,
+        &ord_logged,
+        "work",
+        &only_agy,
+        Some("antigravity"),
+        false,
+    );
+    assert!(matches!(selected, Selected::Refuse(_)));
+
+    let mut unready_agy = entries(&[("direct", "claude-api")]);
+    unready_agy.insert(
+        EndpointName::parse("work").unwrap(),
+        Availability::Unavailable(wisp_core::endpoints::Unready::new(
+            "unavailable".to_owned(),
+            ProviderKind::Antigravity,
+        )),
+    );
+    let question = question_of(select_endpoint(
+        &ordinary,
+        &ord_logged,
+        "work",
+        &unready_agy,
+        Some("direct"),
+        false,
+    ));
+    assert_eq!(question.choices, ["direct"]);
+
+    let external = external_session_records("antigravity");
+    let ext_logged = LoggedSession::read(&external).unwrap();
+    let renamed_out = entries(&[("antigravity", "claude-subscription")]);
+    let selected = select_endpoint(
+        &external,
+        &ext_logged,
+        "antigravity",
+        &renamed_out,
+        Some("antigravity"),
+        false,
+    );
+    let Selected::Refuse(line) = selected else {
+        panic!("Antigravity chat moved onto an ordinary account");
+    };
+    assert_eq!(line, expect(true, ProviderKind::Anthropic, "antigravity"));
+
+    let only_ordinary = entries(&[
+        ("claude-subscription", "claude-subscription"),
+        ("direct", "claude-api"),
+    ]);
+    let selected = select_endpoint(
+        &external,
+        &ext_logged,
+        "antigravity",
+        &only_ordinary,
+        Some("claude-subscription"),
+        false,
+    );
+    assert!(matches!(selected, Selected::Refuse(_)));
+
+    let renamed_agy = entries(&[
+        ("claude-subscription", "claude-subscription"),
+        ("agy-new", "antigravity"),
+    ]);
+    let (name, line) = line_of(select_endpoint(
+        &external,
+        &ext_logged,
+        "antigravity",
+        &renamed_agy,
+        Some("claude-subscription"),
+        false,
+    ));
+    assert_eq!(name, "agy-new");
+    assert_eq!(
+        line.as_deref(),
+        Some("wisp: session 01a167d6-0000 ran on antigravity; continuing on agy-new.")
+    );
+
+    let same_agy = entries(&[("antigravity", "antigravity")]);
+    let selected = select_endpoint(
+        &external,
+        &ext_logged,
+        "antigravity",
+        &same_agy,
+        Some("antigravity"),
+        false,
+    );
+    assert_eq!(line_of(selected), ("antigravity".to_owned(), None));
+
+    let mut env_keys = entries(&[("claude-api", "claude-api")]);
+    env_keys.insert(
+        EndpointName::env(),
+        Availability::SameAs(EndpointName::parse("claude-api").unwrap()),
+    );
+    let ext_env = external_session_records("env");
+    let ext_env_logged = LoggedSession::read(&ext_env).unwrap();
+    let selected = select_endpoint(&ext_env, &ext_env_logged, "env", &env_keys, None, false);
+    let Selected::Refuse(line) = selected else {
+        panic!("Antigravity chat moved onto the keys-file account");
+    };
+    assert_eq!(line, expect(true, ProviderKind::Anthropic, "claude-api"));
+}
+
 fn said_of(note: Option<wisp_tui::app::resumed::StartNote>) -> Option<String> {
     match note? {
         wisp_tui::app::resumed::StartNote::Said(said) => Some(said.plain()),
@@ -1421,6 +1571,25 @@ fn a_plain_start_whose_start_account_is_gone_starts_by_the_rule() {
     chosen.choice = Some("direct".to_owned());
     assert!(start_gone(&chosen, true).is_none());
     assert!(start_gone(&sources_with(api), true).is_none());
+
+    let mut agy_only = sources_with(
+        "default = \"claude-work\"\n[endpoints.claude-work]\nauth = \"api_key\"\nkey_env = \"WORK_KEY\"\n",
+    );
+    let agy = EndpointName::parse("antigravity").unwrap();
+    agy_only
+        .config
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .endpoints
+        .insert(agy.clone(), wisp_core::test_support::antigravity_entry());
+    assert!(matches!(
+        agy_only.entries().unwrap().get(&agy),
+        Some(Availability::Ready(_))
+    ));
+    assert!(start_gone(&agy_only, false).is_none());
+    assert!(start_gone(&agy_only, true).is_none());
 
     let models = crate::tui::models(&[]);
     for (typed, id) in [

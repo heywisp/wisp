@@ -141,11 +141,29 @@ fn renamed(inputs: Vec<Input>, turn: u64, from: usize) -> Vec<Input> {
 }
 
 impl Agent {
-    pub(super) fn child_move_refused(&self, index: usize) -> Option<String> {
-        if !self.is_child() || index == self.endpoint {
+    pub(super) fn chat_external(&self) -> bool {
+        let accepted = self
+            .leave_account
+            .as_ref()
+            .or_else(|| self.child_resume.destination());
+        match accepted.map(|account| account.kind) {
+            Some(crate::agents::endpoints::LoggedKind::Known(kind)) => kind.external(),
+            _ => self.provider().kind().external(),
+        }
+    }
+
+    pub(super) fn move_refused(&self, index: usize) -> Option<String> {
+        let target = self.connections.get(index)?;
+        if let Some(reason) = crate::endpoints::goes::crossing(
+            self.chat_external(),
+            target.provider.kind(),
+            &target.name,
+        ) {
+            return Some(reason);
+        }
+        if index == self.endpoint || !self.is_child() {
             return None;
         }
-        let target = self.connections.get(index)?;
         if self.agents.endpoint_gone(&target.name) {
             return Some(crate::agents::endpoints::gone_text(&target.name));
         }
@@ -179,7 +197,7 @@ impl Agent {
             let Ok(endpoint) = self.find_endpoint(&choice.endpoint) else {
                 continue;
             };
-            if self.child_move_refused(endpoint).is_some() {
+            if self.move_refused(endpoint).is_some() {
                 continue;
             }
             let propose = |agent: &Agent| {
@@ -211,7 +229,7 @@ impl Agent {
                 pair = updated;
             }
             let (to, check_model) = pair;
-            if self.child_move_refused(endpoint).is_some() || !can_move(self, &to) {
+            if self.move_refused(endpoint).is_some() || !can_move(self, &to) {
                 continue;
             }
             let Ok(to) = self.checked_pair(to, check_model, choice.effort) else {
@@ -236,7 +254,7 @@ impl Agent {
     fn retry_endpoints_from(&self, endpoint: usize) -> Endpoints {
         let current = self.connection_name(endpoint);
         let gone = |name: &str| self.gone.iter().any(|(n, _)| n == name);
-        let allowed = |index: usize| self.child_move_refused(index).is_none();
+        let allowed = |index: usize| self.move_refused(index).is_none();
         let others = self
             .connections
             .iter()
@@ -471,7 +489,7 @@ impl Agent {
             Some(name) => self.find_endpoint(name)?,
             None => self.next_endpoint(),
         };
-        if let Some(reason) = self.child_move_refused(target) {
+        if let Some(reason) = self.move_refused(target) {
             return Err(reason);
         }
         let same = target == offered.failed.endpoint;

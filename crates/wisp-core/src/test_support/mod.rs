@@ -1,9 +1,20 @@
 pub mod rooted;
 
+pub fn antigravity_entry() -> crate::endpoints::EndpointConfig {
+    use crate::endpoints::{AuthKind, EndpointConfig, KeyFrom, PricingMode, ProviderKind};
+    EndpointConfig {
+        provider: ProviderKind::Antigravity,
+        auth: AuthKind::AntigravityApp,
+        key: KeyFrom::Store(crate::secrets::StoreKind::File),
+        url: None,
+        url_env: None,
+        pricing: PricingMode::List,
+        client_version: None,
+    }
+}
+
 pub fn with_antigravity_app_inputs(config: &mut crate::endpoints::ConfigFile) {
-    use crate::endpoints::{
-        AuthKind, EndpointConfig, EndpointName, KeyFrom, PricingMode, ProviderKind,
-    };
+    use crate::endpoints::{EndpointConfig, EndpointName, KeyFrom, PricingMode};
     use crate::secrets::{StoreKind, VariableName};
     for (alias, key, url, url_env) in [
         ("ag-ring", KeyFrom::Store(StoreKind::Keyring), None, None),
@@ -24,13 +35,11 @@ pub fn with_antigravity_app_inputs(config: &mut crate::endpoints::ConfigFile) {
             config.endpoints.insert(
                 name,
                 EndpointConfig {
-                    provider: ProviderKind::Antigravity,
-                    auth: AuthKind::AntigravityApp,
                     key,
                     url: url.map(str::to_owned),
                     url_env,
                     pricing: PricingMode::None,
-                    client_version: None,
+                    ..antigravity_entry()
                 },
             );
         }

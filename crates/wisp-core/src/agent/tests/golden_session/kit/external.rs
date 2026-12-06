@@ -1547,3 +1547,93 @@ async fn external_chat_starts_agy_in_the_workspace_root() {
     assert_completed(&seen, true);
     assert!(!method_frames(&env, "session/prompt").is_empty());
 }
+
+#[tokio::test]
+async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_targets() {
+    use crate::endpoints::ProviderKind;
+    use crate::endpoints::goes::crossing;
+    use wisp_protocol::settings::SwitchTarget;
+
+    let env = Env::new("ext-no-switch");
+    fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
+    fs::write(env.work().join("acp-scenario"), "hello").unwrap();
+    let agy = Fake::with(
+        Knobs {
+            kind: Some(ProviderKind::Antigravity),
+            external: Some(external_launch(&env.work())),
+            ..Knobs::default()
+        },
+        Vec::new(),
+    );
+    let ordinary = Fake::new(Vec::new());
+    let store = MemoryStore::default();
+    let mut kit = kit_with(agy.clone(), &env, &store);
+    let ready = vec![
+        Connection {
+            name: "antigravity".into(),
+            provider: agy.clone(),
+            context: log_context(),
+            priced: false,
+        },
+        Connection {
+            name: "work".into(),
+            provider: ordinary.clone(),
+            context: log_context(),
+            priced: true,
+        },
+    ];
+    let active_provider = agy.clone();
+    kit.connect = Arc::new(move |path: &str| {
+        assert_eq!(path, kit::ROOT);
+        Ok(kit::Connected {
+            provider: active_provider.clone(),
+            ready: ready.clone(),
+            unavailable: Vec::new(),
+            active: "antigravity".into(),
+            env_account: None,
+        })
+    });
+    let built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
+    let targets = built.agent.switch_targets(&built.agent.next_pair());
+    let names = |t: &SwitchTarget, account: &str| match t {
+        SwitchTarget::Endpoint(n) | SwitchTarget::Pair { endpoint: n, .. } => n == account,
+        _ => false,
+    };
+    assert!(targets.iter().any(|(t, ..)| names(t, "antigravity")));
+    let has_work = targets.iter().any(|(t, ..)| names(t, "work"));
+    assert!(!has_work, "{targets:?}");
+    let mut session = Session::start(built.agent);
+    let first = session.turn("u1", "one").await;
+    assert_completed(&first, true);
+    assert_eq!(method_frames(&env, "initialize").len(), 1);
+
+    let cmd = ClientCommand::shortcut(RequestId(1), Some("work".into()), None, None);
+    session.send(cmd).await;
+    let is_refusal = |e: &AgentEvent| match e {
+        AgentEvent::Rejected { request, .. } => *request == Some(RequestId(1)),
+        _ => false,
+    };
+    let seen = session.until(is_refusal).await;
+    let refused = pick!(
+        &seen,
+        AgentEvent::Rejected {
+            request: Some(RequestId(1)),
+            reason,
+            ..
+        } => reason.as_str()
+    );
+    let want = crossing(true, ProviderKind::Anthropic, "work").unwrap();
+    assert_eq!(refused, [want.as_str()]);
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::SettingsChanged { .. }))
+    );
+
+    let second = session.turn("u2", "two").await;
+    session.finish().await;
+    assert_completed(&second, true);
+    assert_eq!(method_frames(&env, "initialize").len(), 1);
+    assert!(ordinary.sent().is_empty());
+    assert!(agy.sent().is_empty());
+}
