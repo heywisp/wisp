@@ -91,6 +91,12 @@ fn ask(id: Value, allow_only: bool, reverse: bool) -> Result<Value, serde_json::
     Ok(frame)
 }
 
+fn ask_titled(id: Value, title: &str) -> Result<Value, serde_json::Error> {
+    let mut frame = ask(id, false, false)?;
+    frame["params"]["toolCall"]["title"] = json!(title);
+    Ok(frame)
+}
+
 fn init_response(scenario: &str, id: &Value) -> Result<Value, serde_json::Error> {
     let mut frame = match scenario {
         "resume" | "resume-missing" => fixture!("initialize_response_resume")?,
@@ -100,6 +106,9 @@ fn init_response(scenario: &str, id: &Value) -> Result<Value, serde_json::Error>
         "version-2" => frame["result"]["protocolVersion"] = json!(2),
         "auth" => frame["result"]["authMethods"] = json!([{"id": "google", "name": "Google"}]),
         "neither" => frame["result"]["agentCapabilities"]["loadSession"] = json!(false),
+        "no-images" => {
+            frame["result"]["agentCapabilities"]["promptCapabilities"]["image"] = json!(false);
+        }
         "resume-missing" => {
             frame["result"]["agentCapabilities"]["sessionCapabilities"]["resume"]["vendorFlag"] =
                 json!(true);
@@ -112,15 +121,26 @@ fn init_response(scenario: &str, id: &Value) -> Result<Value, serde_json::Error>
 fn maybe_finish(
     out: &mut impl Write,
     scenario: &str,
+    sid: &str,
     pending: &mut Option<Value>,
     waiting: &[Value],
     saw_cancel: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if waiting.is_empty()
-        && scenario != "close-after-answer"
+        && !matches!(
+            scenario,
+            "close-after-answer" | "cancel-grace" | "cancel-race-end"
+        )
         && (scenario != "cancel" || saw_cancel)
         && let Some(pid) = pending.take()
     {
+        if matches!(
+            scenario,
+            "perm-ask" | "perm-busy" | "perm-unsafe" | "perm-dup"
+        ) && !saw_cancel
+        {
+            send(out, &chunk(sid, false, "perm done"))?;
+        }
         let mut done = prompt_done(&pid, (scenario == "cancel").then_some("cancelled"))?;
         if scenario == "unknown-and-method" {
             done["envelopeExtra"] = json!(7);
@@ -149,6 +169,57 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
             ask(json!("ask-4"), true, false)?,
         ],
         ("load", _) => vec![chunk(sid, true, "live")],
+        ("no-images", _) => vec![chunk(sid, false, "got note")],
+        ("set-option-refused" | "set-option-then-update", _) => vec![chunk(sid, false, "ok")],
+        ("perm-ask", 1) => {
+            let title = fs::read_to_string("acp-ask-title")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Run cargo test".into());
+            let mut frame = ask_titled(json!("perm-1"), &title)?;
+            if let Some(opts) = frame["params"]["options"].as_array_mut() {
+                opts.insert(
+                    1,
+                    json!({
+                        "optionId": "allow-always",
+                        "name": "Always allow",
+                        "kind": "allow_always",
+                    }),
+                );
+            }
+            vec![frame]
+        }
+        ("perm-ask", _) => vec![chunk(sid, false, "follow done")],
+        ("perm-busy", _) => vec![
+            ask_titled(json!("busy-1"), "First command")?,
+            ask_titled(json!("busy-2"), "Second command")?,
+        ],
+        ("perm-dup", _) => vec![
+            ask_titled(json!("dup-1"), "First dup")?,
+            ask_titled(json!("dup-1"), "First dup")?,
+            ask_titled(json!("dup-2"), "Second ask")?,
+        ],
+        ("perm-unsafe", _) => {
+            let mut all_bad = ask_titled(json!("unsafe-all-opts"), "Safe title")?;
+            if let Some(opts) = all_bad["params"]["options"].as_array_mut() {
+                opts.truncate(1);
+                opts[0]["name"] = json!("Allow sk-ant-CANARY9876543210abcdefghijkl");
+            }
+            let mut mixed = ask_titled(json!("mixed-opts"), "Mixed options")?;
+            if let Some(opts) = mixed["params"]["options"].as_array_mut() {
+                opts.reverse();
+                opts[0]["name"] = json!("Allow sk-ant-CANARY1111222233334444555566");
+            }
+            vec![
+                ask_titled(
+                    json!("unsafe-title"),
+                    "Run sk-ant-CANARY0123456789abcdefghijklmn",
+                )?,
+                all_bad,
+                mixed,
+            ]
+        }
         ("cards", _) => vec![
             chunk(sid, false, "before"),
             update(
@@ -378,7 +449,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sid = String::from("sess-0");
     let mut pending: Option<Value> = None;
     let mut waiting: Vec<Value> = Vec::new();
-    let (mut saw_cancel, mut repeated_ask, mut prompts) = (false, false, 0u32);
+    let (mut saw_cancel, mut repeated_ask, mut reopened, mut prompts) = (false, false, false, 0u32);
 
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -397,6 +468,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if scenario == "cancel" {
                     send(&mut out, &ask(json!(6), false, false)?)?;
                     waiting.push(json!(6));
+                } else if matches!(scenario.as_str(), "cancel-grace" | "cancel-race-end")
+                    && let Some(pid) = pending.take()
+                {
+                    if scenario == "cancel-grace" {
+                        send(&mut out, &chunk(&sid, false, " more"))?;
+                    }
+                    let stop = (scenario == "cancel-grace").then_some("cancelled");
+                    send(&mut out, &prompt_done(&pid, stop)?)?;
                 }
             } else if let Some(id) = msg.get("id")
                 && let Some(pos) = waiting.iter().position(|w| w == id)
@@ -407,7 +486,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     send(&mut out, &ask(json!("ask-2"), false, true)?)?;
                 }
             }
-            maybe_finish(&mut out, &scenario, &mut pending, &waiting, saw_cancel)?;
+            maybe_finish(
+                &mut out,
+                &scenario,
+                &sid,
+                &mut pending,
+                &waiting,
+                saw_cancel,
+            )?;
             continue;
         }
         let Some(id) = msg.get("id") else {
@@ -456,7 +542,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     replayed["params"]["_meta"] = json!({"k": "v"});
                     send(&mut out, &replayed)?;
                 }
-                send(&mut out, &result(id, json!({})))?;
+                reopened = true;
+                let reply = if method == "session/load" {
+                    fixture!("session_load_response")?
+                } else {
+                    fixture!("session_resume_response")?
+                };
+                send(&mut out, &with_id(reply, id))?;
             }
             "session/new" => {
                 let mut reply = match scenario.as_str() {
@@ -475,6 +567,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     reply["result"]["sessionId"] =
                         json!("sess-CANARY-acp-session-late-0123456789-tail");
                 }
+                if let Ok(custom) = fs::read_to_string("acp-session-id") {
+                    let custom = custom.trim();
+                    if !custom.is_empty() {
+                        reply["result"]["sessionId"] = json!(custom);
+                    }
+                }
                 if let Some(new_id) = reply["result"]["sessionId"].as_str() {
                     sid = new_id.to_owned();
                 }
@@ -486,6 +584,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::thread::sleep(Duration::from_secs(60));
                 }
             }
+            "session/set_config_option" if scenario == "set-option-refused" => {
+                let mut reply = err(id, -32602, "CANARY-model-refused");
+                reply["error"]["data"] = json!({"secret": "CANARY-model-data"});
+                send(&mut out, &reply)?;
+            }
             "session/set_config_option" => {
                 let body = if scenario == "unknown-and-method" {
                     json!({"configOptions": [], "optExtra": "x"})
@@ -493,6 +596,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     json!({"configOptions": []})
                 };
                 send(&mut out, &result(id, body))?;
+                if scenario == "set-option-then-update" {
+                    let mut upd = fixture!("update_config_option_update")?;
+                    upd["params"]["update"]["configOptions"][1]["currentValue"] = json!("model-1");
+                    send(&mut out, &upd)?;
+                }
             }
             "session/prompt" if scenario == "crash" => std::process::exit(7),
             "session/prompt" if scenario == "malformed" => {
@@ -606,14 +714,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     _ => (false, "in flight"),
                 };
                 send(&mut out, &chunk(&sid, thought, text))?;
-                wait_file("acp-release");
-                send(&mut out, &prompt_done(id, None)?)?;
+                if scenario != "gate-prompt" || reopened {
+                    wait_file("acp-release");
+                    send(&mut out, &prompt_done(id, None)?)?;
+                }
             }
             "session/prompt" if scenario == "stall-ask" => {
                 let big = json!("p".repeat(2 * 1024 * 1024));
                 send(&mut out, &ask(big, true, false)?)?;
                 send(&mut out, &chunk(&sid, false, "waiting on ask"))?;
                 std::thread::sleep(Duration::from_secs(60));
+            }
+            "session/prompt" if matches!(scenario.as_str(), "perm-end" | "perm-exit") => {
+                send(&mut out, &ask_titled(json!(scenario), "Open ask")?)?;
+                wait_file("acp-release");
+                if scenario == "perm-exit" {
+                    std::process::exit(7);
+                }
+                send(&mut out, &chunk(&sid, false, "ended"))?;
+                send(&mut out, &prompt_done(id, None)?)?;
+            }
+            "session/prompt" if matches!(scenario.as_str(), "cancel-grace" | "cancel-race-end") => {
+                prompts += 1;
+                if prompts == 1 {
+                    send(&mut out, &chunk(&sid, false, "partial"))?;
+                    pending = Some(id.clone());
+                } else {
+                    send(&mut out, &chunk(&sid, false, "after cancel"))?;
+                    send(&mut out, &prompt_done(id, None)?)?;
+                }
+            }
+            "session/prompt" if scenario == "perm-late" => {
+                send(&mut out, &chunk(&sid, false, "done"))?;
+                send(&mut out, &prompt_done(id, None)?)?;
+                send(&mut out, &ask_titled(json!("late-1"), "Late ask")?)?;
             }
             "session/prompt" if scenario == "empty-text" || scenario.starts_with("stop-") => {
                 let stop = scenario.strip_prefix("stop-");
@@ -633,7 +767,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     send(&mut out, &frame)?;
                 }
                 pending = Some(id.clone());
-                maybe_finish(&mut out, &scenario, &mut pending, &waiting, saw_cancel)?;
+                maybe_finish(
+                    &mut out,
+                    &scenario,
+                    &sid,
+                    &mut pending,
+                    &waiting,
+                    saw_cancel,
+                )?;
             }
             _ => send(&mut out, &err(id, -32601, "method not found"))?,
         }

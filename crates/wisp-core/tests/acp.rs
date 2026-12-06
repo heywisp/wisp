@@ -947,6 +947,8 @@ fn acp_v1_contract_fixtures_match_wire_types_and_extra_fields() {
     for name in [
         "session_new_response",
         "session_new_response_config_options",
+        "session_load_response",
+        "session_resume_response",
     ] {
         check_fixture::<wire::SessionResponse>(name, "result", &[], &[]);
     }

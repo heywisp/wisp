@@ -27,6 +27,7 @@ pub enum AcpError {
     Stopped(Option<ExitStatus>),
     MalformedFrame,
     Rpc { code: i64 },
+    ModelRefused { code: i64 },
     Spawn,
 }
 
@@ -53,6 +54,9 @@ impl fmt::Display for AcpError {
             }
             Self::MalformedFrame => f.write_str("Antigravity sent a reply Wisp couldn't read."),
             Self::Rpc { code } => write!(f, "Antigravity reported an error (code {code})."),
+            Self::ModelRefused { code } => {
+                write!(f, "Antigravity refused that model (code {code}).")
+            }
             Self::Spawn => f.write_str("Antigravity couldn't be started."),
         }
     }
@@ -99,6 +103,7 @@ enum Ask {
 
 enum AskAction {
     Live,
+    Duplicate,
     Cancel,
     Ignore,
 }
@@ -124,7 +129,7 @@ impl AskState {
         }
         if let Some((_, state)) = self.asks.iter_mut().find(|(seen, _)| seen == id) {
             return match std::mem::replace(state, Ask::Settled) {
-                Ask::Open(_) => AskAction::Cancel,
+                Ask::Open(_) => AskAction::Duplicate,
                 Ask::Settled => AskAction::Ignore,
             };
         }
@@ -390,7 +395,7 @@ impl Link {
         };
         let init = tokio::time::timeout_at(
             start_deadline,
-            link.control.peer.request("initialize", init_req),
+            link.control.peer.request("initialize", init_req, None),
         )
         .await
         .unwrap_or(Err(AcpError::SlowStart))
@@ -441,7 +446,8 @@ impl Link {
             cwd: self.cwd.clone(),
             mcp_servers: Vec::new(),
         };
-        let Response::Session(response) = self.control.peer.request(method, req).await? else {
+        let Response::Session(response) = self.control.peer.request(method, req, None).await?
+        else {
             return Err(AcpError::MalformedFrame);
         };
         let final_id = session_id
@@ -490,7 +496,7 @@ impl Link {
             peer: &self.control.peer,
             armed: true,
         };
-        let result = self.control.peer.request("session/prompt", req).await;
+        let result = self.control.peer.request("session/prompt", req, None).await;
         guard.armed = false;
         match result? {
             Response::Prompt(response) => Ok(response),
@@ -508,10 +514,11 @@ impl Link {
             config_id: config_id.to_owned(),
             value: value.to_owned(),
         };
+        let applied = Some((config_id.to_owned(), value.to_owned()));
         match self
             .control
             .peer
-            .request("session/set_config_option", req)
+            .request("session/set_config_option", req, applied)
             .await?
         {
             Response::SetOption(response) => Ok(response),
@@ -567,13 +574,19 @@ pub(super) async fn dispatch_incoming(
                     let mut locked = lock(asks);
                     let action = locked.accept(&id, allowed, item.replay);
                     let rx = match action {
-                        AskAction::Cancel => enqueue_cancels(peer, vec![id.clone()]).ok(),
+                        AskAction::Duplicate | AskAction::Cancel => {
+                            enqueue_cancels(peer, vec![id.clone()]).ok()
+                        }
                         AskAction::Live | AskAction::Ignore => None,
                     };
                     (action, rx)
                 };
                 let rx = match action {
                     AskAction::Ignore => return,
+                    AskAction::Duplicate => {
+                        let _ = events_tx.send(Event::PermissionSettled { id });
+                        rx
+                    }
                     AskAction::Cancel => rx,
                     AskAction::Live => {
                         if events_tx

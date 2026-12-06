@@ -94,6 +94,16 @@ impl Answer {
     pub fn is_skipped(&self) -> bool {
         self.chosen.is_empty() && self.own.is_none()
     }
+
+    pub fn single_choice(&self, options: usize) -> Option<usize> {
+        if self.own.is_some() {
+            return None;
+        }
+        match self.chosen.as_slice() {
+            [index] => usize::try_from(*index).ok().filter(|&i| i < options),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,12 +152,7 @@ pub fn check_answers(questions: &[Question], answers: &[Answer]) -> Result<(), S
         let n = n + 1;
         let options = question.options.len();
         if question.choice_only() {
-            let valid = answer.own.is_none()
-                && matches!(
-                    answer.chosen.as_slice(),
-                    [index] if usize::try_from(*index).ok().is_some_and(|i| i < options)
-                );
-            if !valid {
+            if answer.single_choice(options).is_none() {
                 return Err(format!("question {n} takes exactly one of its options"));
             }
             continue;

@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::pin::Pin;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use wisp_protocol::log::{LogEvent, UnknownKind};
+use wisp_protocol::subscription_auth::SubscriptionProvider;
 use wisp_protocol::{
-    AgentEvent, ClientCommand, ContentBlock, ErrorKind, InputId, Message, OutputKind, Role,
+    AgentEvent, AskedBy, ClientCommand, ContentBlock, ErrorKind, HistoryChange, ImageSource,
+    InputId, Message, OutputKind, Question, QuestionEnd, QuestionOption, QuestionSource, Role,
     StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose,
     TurnOutcome,
 };
@@ -15,19 +17,29 @@ use super::{
     Agent, Captured, Durability, LiveTail, LogWrite, Pending, emit, mask_live, millis, naming,
     output_view, todo_provenance, translate, withdraw,
 };
-use crate::acp::{self, AcpError, Control, Link, wire};
+use crate::acp::{self, AcpError, Control, Link, OpenSource, wire};
 use crate::provider::{Assembler, Delta, MODEL_CANT_TAKE, ProviderEvent};
+use crate::tool::AskReply;
 
 const ACP_STEP_TOOL: &str = "acp_step";
+
+struct ModelOffer {
+    id: String,
+    current: Option<String>,
+    values: Vec<String>,
+}
 
 pub(super) struct Acp {
     link: Link,
     events: mpsc::UnboundedReceiver<acp::Event>,
+    offer: Option<ModelOffer>,
+    cancel_limit: Duration,
 }
 
 enum Wait<T> {
     Done(T, Option<AcpError>),
     Cancelled,
+    TimedOut,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,10 +48,23 @@ enum ChunkKind {
     Thinking,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AskPhase {
+    Open,
+    Drain,
+}
+
 struct Card {
     call_id: String,
     opened: Instant,
     finished: bool,
+}
+
+struct OpenAsk {
+    rpc_id: Value,
+    call_id: String,
+    options: Vec<String>,
+    reply: oneshot::Receiver<AskReply>,
 }
 
 #[derive(Default)]
@@ -48,7 +73,52 @@ struct LiveStream {
     tails: BTreeMap<usize, LiveTail>,
     open: Option<(usize, ChunkKind)>,
     next_index: usize,
+    next_ask: usize,
     cards: BTreeMap<String, Card>,
+    ask: Option<OpenAsk>,
+    cancelling: bool,
+}
+
+struct AcpIo<'a> {
+    rx: &'a mut mpsc::UnboundedReceiver<acp::Event>,
+    control: Option<&'a Control>,
+    offer: Option<&'a mut Option<ModelOffer>>,
+    stream: Option<&'a mut LiveStream>,
+}
+
+impl<'a> AcpIo<'a> {
+    fn bare(rx: &'a mut mpsc::UnboundedReceiver<acp::Event>) -> Self {
+        Self {
+            rx,
+            control: None,
+            offer: None,
+            stream: None,
+        }
+    }
+
+    fn of(
+        rx: &'a mut mpsc::UnboundedReceiver<acp::Event>,
+        control: &'a Control,
+        offer: &'a mut Option<ModelOffer>,
+    ) -> Self {
+        Self {
+            control: Some(control),
+            offer: Some(offer),
+            ..Self::bare(rx)
+        }
+    }
+
+    fn live(
+        rx: &'a mut mpsc::UnboundedReceiver<acp::Event>,
+        control: &'a Control,
+        offer: &'a mut Option<ModelOffer>,
+        stream: &'a mut LiveStream,
+    ) -> Self {
+        Self {
+            stream: Some(stream),
+            ..Self::of(rx, control, offer)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -91,8 +161,33 @@ fn error_kind(error: &AcpError) -> ErrorKind {
         | AcpError::UnsupportedVersion(_) => ErrorKind::Other,
         AcpError::MalformedFrame => ErrorKind::InvalidResponse,
         AcpError::SlowStart => ErrorKind::Timeout,
-        AcpError::Rpc { .. } => ErrorKind::Server,
+        AcpError::Rpc { .. } | AcpError::ModelRefused { .. } => ErrorKind::Server,
     }
+}
+
+async fn ask_reply(
+    stream: &mut Option<&mut LiveStream>,
+) -> Result<AskReply, oneshot::error::RecvError> {
+    match stream.as_mut().and_then(|s| s.ask.as_mut()) {
+        Some(ask) => (&mut ask.reply).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn chosen_option(
+    reply: Result<AskReply, oneshot::error::RecvError>,
+    options: &[String],
+) -> Option<&str> {
+    let Ok(AskReply::Answered { answers }) = reply else {
+        return None;
+    };
+    let [answer] = answers.as_slice() else {
+        return None;
+    };
+    answer
+        .single_choice(options.len())
+        .and_then(|i| options.get(i))
+        .map(String::as_str)
 }
 
 fn card_outcome(status: Option<&str>) -> Option<ToolOutcome> {
@@ -125,7 +220,7 @@ impl Agent {
             return;
         };
         acp.link.close().await;
-        let _ = self.drain_acp(&mut acp.events, None, None, events).await;
+        let _ = self.drain_acp(AcpIo::bare(&mut acp.events), events).await;
     }
 
     pub(super) fn run_external(
@@ -146,13 +241,17 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) -> TurnOutcome {
         let live = match self.acp.take() {
-            Some(mut acp) => match self.drain_acp(&mut acp.events, None, None, events).await {
-                None => Some(acp),
-                Some(_) => {
-                    self.settle_acp(acp, false, events).await;
-                    None
+            Some(mut acp) => {
+                let control = acp.link.control();
+                let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                match self.drain_acp(io, events).await {
+                    None => Some(acp),
+                    Some(_) => {
+                        self.settle_acp(acp, false, events).await;
+                        None
+                    }
                 }
-            },
+            }
             None => None,
         };
         let mut acp = match live {
@@ -162,6 +261,10 @@ impl Agent {
                 Err(outcome) => return *outcome,
             },
         };
+        if let Err((err, keep)) = self.apply_model(&mut acp, commands, events).await {
+            self.settle_acp(acp, keep, events).await;
+            return self.stop_outcome(err);
+        }
 
         let step = {
             let track = self.track();
@@ -169,7 +272,7 @@ impl Agent {
             track.step
         };
         self.track().step_accepted = false;
-        let blocks = self.stage_input(&mut pending, step);
+        let blocks = self.stage_input(&mut pending, step, acp.link.supports_images());
         emit(events, AgentEvent::StepStarted { step }).await;
         if !ids.is_empty() {
             self.log_delivered(&ids, step, events).await;
@@ -178,45 +281,79 @@ impl Agent {
 
         let mut stream = LiveStream::default();
         let control = acp.link.control();
+        let cancel_limit = acp.cancel_limit;
         #[cfg(test)]
         hit_gate(&BEFORE_PROMPT_GATE, &acp.events).await;
-        let waited = self
-            .wait_acp(
-                acp.link.prompt(blocks),
-                (&mut acp.events, Some(&control)),
-                Some(&mut stream),
-                commands,
-                events,
-            )
-            .await;
+        let (waited, esc_cancelled) = {
+            let prompt = acp.link.prompt(blocks);
+            tokio::pin!(prompt);
+            let mut begun = false;
+            let first = {
+                let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                let work = std::future::poll_fn(|cx| {
+                    begun = true;
+                    prompt.as_mut().poll(cx)
+                });
+                self.wait_acp(work, io, None, commands, events).await
+            };
+            match first {
+                Wait::Cancelled if !self.closed && begun => {
+                    let deadline = tokio::time::Instant::now() + cancel_limit;
+                    self.close_ask(Some(&mut stream), QuestionEnd::Interrupted, events)
+                        .await;
+                    stream.cancelling = true;
+                    let cancel_work = async {
+                        let (_, reply) = tokio::join!(control.cancel(), prompt.as_mut());
+                        reply
+                    };
+                    let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                    let second = self
+                        .wait_acp(cancel_work, io, Some(deadline), commands, events)
+                        .await;
+                    (second, true)
+                }
+                other => (other, false),
+            }
+        };
 
+        let ask_end = if esc_cancelled {
+            QuestionEnd::Interrupted
+        } else {
+            QuestionEnd::Stopped
+        };
         let (err, keep) = match waited {
             Wait::Done(Ok(response), ended) => {
                 #[cfg(test)]
                 hit_gate(&AFTER_PROMPT_GATE, &acp.events).await;
-                let drained = self
-                    .drain_acp(&mut acp.events, Some(&control), Some(&mut stream), events)
-                    .await;
-                if response.stop_reason != wire::StopReason::Cancelled {
+                let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                let drained = self.drain_acp(io, events).await;
+                self.close_ask(Some(&mut stream), ask_end, events).await;
+                let stop_reason = if esc_cancelled {
+                    wire::StopReason::Cancelled
+                } else {
+                    response.stop_reason
+                };
+                if stop_reason != wire::StopReason::Cancelled {
                     self.close_block(&mut stream, events).await;
                 }
                 self.settle_cards(&mut stream, events).await;
                 let alive = ended.is_none() && drained.is_none();
                 self.settle_acp(acp, alive, events).await;
                 return self
-                    .finish_prompt(response.stop_reason, &mut pending, &stream.asm, events)
+                    .finish_prompt(stop_reason, &mut pending, &stream.asm, events)
                     .await;
             }
-            Wait::Cancelled => (None, false),
+            Wait::Cancelled | Wait::TimedOut => (None, false),
+            Wait::Done(Err(_), _) if esc_cancelled => (None, false),
             Wait::Done(Err(err), ended) => {
-                let drained = self
-                    .drain_acp(&mut acp.events, Some(&control), Some(&mut stream), events)
-                    .await;
+                let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                let drained = self.drain_acp(io, events).await;
                 let keep =
                     ended.is_none() && drained.is_none() && matches!(err, AcpError::Rpc { .. });
                 (Some(err), keep)
             }
         };
+        self.close_ask(Some(&mut stream), ask_end, events).await;
         self.settle_acp(acp, keep, events).await;
         self.settle_cards(&mut stream, events).await;
         self.restore(&mut pending);
@@ -233,11 +370,12 @@ impl Agent {
         let Some(launch) = self.provider().external() else {
             return Err(Box::new(self.failed_acp(&AcpError::Spawn)));
         };
+        let cancel_limit = launch.cancel_limit;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let started = self
             .wait_acp(
                 Link::start(launch, acp::process_env, tx),
-                (&mut rx, None),
+                AcpIo::bare(&mut rx),
                 None,
                 commands,
                 events,
@@ -245,32 +383,55 @@ impl Agent {
             .await;
         let err = match started {
             Wait::Done(Ok(link), None) => {
-                let mut acp = Acp { link, events: rx };
+                let mut acp = Acp {
+                    link,
+                    events: rx,
+                    offer: None,
+                    cancel_limit,
+                };
                 let control = acp.link.control();
-                let opened = self
-                    .wait_acp(
-                        acp.link.open(None),
-                        (&mut acp.events, Some(&control)),
-                        None,
-                        commands,
-                        events,
-                    )
-                    .await;
+                let (logged_id, stale_id) = match self.acp_session_id.as_deref() {
+                    Some(id) if self.display_text_is_safe(id) => (Some(id.to_owned()), false),
+                    Some(_) => (None, true),
+                    None => (None, false),
+                };
+                let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                let work = acp.link.open(logged_id.as_deref());
+                let opened = self.wait_acp(work, io, None, commands, events).await;
                 let err = match opened {
                     Wait::Done(Ok(opened), ended) => {
-                        let drained = self
-                            .drain_acp(&mut acp.events, Some(&control), None, events)
-                            .await;
+                        let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                        let drained = self.drain_acp(io, events).await;
                         match ended.or(drained) {
                             Some(err) => Some(err),
                             None => {
-                                self.log_acp_session(opened.session_id, events).await;
-                                return Ok(acp);
+                                let changed = stale_id
+                                    || self.acp_session_id.as_deref()
+                                        != Some(opened.session_id.as_str());
+                                let refused = changed
+                                    && !self.log_acp_session(opened.session_id, events).await;
+                                if refused && logged_id.is_some() {
+                                    Some(AcpError::MalformedFrame)
+                                } else {
+                                    if refused {
+                                        self.acp_session_id = None;
+                                    }
+                                    if stale_id
+                                        || opened.source == OpenSource::FreshAfterReopenFailed
+                                    {
+                                        let event = AgentEvent::HistoryAdapted {
+                                            endpoint_name: None,
+                                            change: HistoryChange::AgentStartedFresh,
+                                        };
+                                        emit(events, event).await;
+                                    }
+                                    return Ok(acp);
+                                }
                             }
                         }
                     }
                     Wait::Done(Err(err), _) => Some(err),
-                    Wait::Cancelled => None,
+                    Wait::Cancelled | Wait::TimedOut => None,
                 };
                 self.settle_acp(acp, false, events).await;
                 return Err(Box::new(self.stop_outcome(err)));
@@ -280,17 +441,55 @@ impl Agent {
                 Some(err)
             }
             Wait::Done(Err(err), _) => Some(err),
-            Wait::Cancelled => None,
+            Wait::Cancelled | Wait::TimedOut => None,
         };
-        let _ = self.drain_acp(&mut rx, None, None, events).await;
+        let _ = self.drain_acp(AcpIo::bare(&mut rx), events).await;
         Err(Box::new(self.stop_outcome(err)))
+    }
+
+    async fn apply_model(
+        &mut self,
+        acp: &mut Acp,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), (Option<AcpError>, bool)> {
+        let Some((id, model)) = acp.offer.as_ref().and_then(|offer| {
+            let model = self.session.model.as_str();
+            (offer.current.as_deref() != Some(model)
+                && offer.values.iter().any(|value| value == model))
+            .then(|| (offer.id.clone(), model.to_owned()))
+        }) else {
+            return Ok(());
+        };
+        let control = acp.link.control();
+        let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+        let work = acp.link.set_option(&id, &model);
+        let waited = self.wait_acp(work, io, None, commands, events).await;
+        match waited {
+            Wait::Done(Ok(_), ended) => {
+                let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                let drained = self.drain_acp(io, events).await;
+                match ended.or(drained) {
+                    Some(err) => Err((Some(err), false)),
+                    None => Ok(()),
+                }
+            }
+            Wait::Done(Err(AcpError::Rpc { code }), ended) => {
+                let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                let drained = self.drain_acp(io, events).await;
+                let keep = ended.is_none() && drained.is_none();
+                Err((Some(AcpError::ModelRefused { code }), keep))
+            }
+            Wait::Done(Err(err), _) => Err((Some(err), false)),
+            Wait::Cancelled | Wait::TimedOut => Err((None, false)),
+        }
     }
 
     async fn wait_acp<T>(
         &mut self,
         work: impl Future<Output = T>,
-        (rx, control): (&mut mpsc::UnboundedReceiver<acp::Event>, Option<&Control>),
-        mut stream: Option<&mut LiveStream>,
+        mut io: AcpIo<'_>,
+        deadline: Option<tokio::time::Instant>,
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Wait<T> {
@@ -300,6 +499,11 @@ impl Agent {
         let mut rx_open = true;
         let mut ended = None;
         loop {
+            let ask_open = io.stream.as_ref().is_some_and(|s| s.ask.is_some());
+            if ask_open {
+                self.message_instead(events).await;
+            }
+            let ask_end = self.ask_deadline();
             tokio::select! {
                 biased;
                 command = commands.recv() => {
@@ -310,16 +514,44 @@ impl Agent {
                 done = self.queue.done() => self.finish(done, events).await,
                 () = processes.changed() => self.drain_processes(events).await,
                 () = mailbox.arrived() => self.accept_mail(events).await,
+                () = tokio::time::sleep_until(ask_end.unwrap_or_else(tokio::time::Instant::now)), if ask_end.is_some() => {
+                    Box::pin(self.time_up(events)).await;
+                }
+                reply = ask_reply(&mut io.stream), if ask_open => {
+                    if let Some(open) = io.stream.as_mut().and_then(|s| s.ask.take()) {
+                        let choice = chosen_option(reply, &open.options);
+                        if ended.is_none()
+                            && let Some(control) = io.control
+                        {
+                            let _ = control.queue_permission(&open.rpc_id, choice);
+                        }
+                    }
+                }
+                () = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+                    return Wait::TimedOut;
+                }
                 output = &mut work => return Wait::Done(output, ended),
-                event = rx.recv(), if rx_open => match event {
+                event = io.rx.recv(), if rx_open => match event {
                     Some(acp::Event::Ended(err)) => {
                         ended.get_or_insert(err);
-                    }
-                    Some(event) => {
-                        self.handle_acp(event, control, stream.as_deref_mut(), events)
+                        self.close_ask(io.stream.as_deref_mut(), QuestionEnd::Stopped, events)
                             .await;
                     }
-                    None => rx_open = false,
+                    Some(event) => {
+                        self.handle_acp(
+                            event,
+                            io.control,
+                            io.offer.as_deref_mut(),
+                            io.stream.as_deref_mut().map(|s| (s, AskPhase::Open)),
+                            events,
+                        )
+                        .await;
+                    }
+                    None => {
+                        rx_open = false;
+                        self.close_ask(io.stream.as_deref_mut(), QuestionEnd::Stopped, events)
+                            .await;
+                    }
                 },
             }
         }
@@ -327,24 +559,22 @@ impl Agent {
 
     async fn drain_acp(
         &mut self,
-        rx: &mut mpsc::UnboundedReceiver<acp::Event>,
-        control: Option<&Control>,
-        mut stream: Option<&mut LiveStream>,
+        mut io: AcpIo<'_>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<AcpError> {
-        let count = rx.len();
+        let count = io.rx.len();
         let mut queued = Vec::with_capacity(count);
         for _ in 0..count {
-            let Ok(event) = rx.try_recv() else {
+            let Ok(event) = io.rx.try_recv() else {
                 break;
             };
             queued.push(event);
         }
         #[cfg(test)]
-        if stream.is_none() {
-            hit_gate(&AFTER_SNAPSHOT_GATE, rx).await;
+        if io.stream.is_none() {
+            hit_gate(&AFTER_SNAPSHOT_GATE, io.rx).await;
         }
-        let disconnected = rx.is_closed() && rx.is_empty();
+        let disconnected = io.rx.is_closed() && io.rx.is_empty();
         let mut ended = None;
         for event in queued {
             match event {
@@ -352,8 +582,14 @@ impl Agent {
                     ended.get_or_insert(err);
                 }
                 other => {
-                    self.handle_acp(other, control, stream.as_deref_mut(), events)
-                        .await;
+                    self.handle_acp(
+                        other,
+                        io.control,
+                        io.offer.as_deref_mut(),
+                        io.stream.as_deref_mut().map(|s| (s, AskPhase::Drain)),
+                        events,
+                    )
+                    .await;
                 }
             }
         }
@@ -368,7 +604,8 @@ impl Agent {
         &mut self,
         event: acp::Event,
         control: Option<&Control>,
-        stream: Option<&mut LiveStream>,
+        offer: Option<&mut Option<ModelOffer>>,
+        stream: Option<(&mut LiveStream, AskPhase)>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
         match event {
@@ -377,8 +614,14 @@ impl Agent {
                 replay,
                 in_prompt,
             } => {
-                self.map_update(update, replay, in_prompt, stream, events)
-                    .await;
+                self.map_update(
+                    update,
+                    (replay, in_prompt),
+                    offer,
+                    stream.map(|(s, _)| s),
+                    events,
+                )
+                .await;
             }
             acp::Event::Unknown {
                 kind,
@@ -390,21 +633,150 @@ impl Agent {
                 let record = unknown_log(kind, request, replay, known_method, &raw);
                 self.log(events, record).await;
             }
-            acp::Event::Permission { id, .. } => {
-                if let Some(control) = control {
+            acp::Event::Permission { id, request } => {
+                if let Some((stream, AskPhase::Open)) = stream
+                    && !stream.cancelling
+                    && stream.ask.is_none()
+                    && self.can_open_question()
+                    && let Some((question, options)) = self.permission_question(&request)
+                {
+                    stream.next_ask += 1;
+                    let turn = self.track().index;
+                    let call_id = format!("acp-perm-{turn}-{}", stream.next_ask);
+                    let (tx, reply) = oneshot::channel();
+                    self.open_question(&call_id, vec![question], tx, events)
+                        .await;
+                    stream.ask = Some(OpenAsk {
+                        rpc_id: id,
+                        call_id,
+                        options,
+                        reply,
+                    });
+                } else if let Some(control) = control {
                     let _ = control.queue_permission(&id, None);
+                }
+            }
+            acp::Event::PermissionSettled { id } => {
+                if let Some((stream, _)) = stream
+                    && stream.ask.as_ref().is_some_and(|open| open.rpc_id == id)
+                {
+                    self.close_ask(Some(stream), QuestionEnd::Stopped, events)
+                        .await;
+                }
+            }
+            acp::Event::ConfigOptions { options, applied } => {
+                if let Some(offer) = offer {
+                    match (options.is_empty(), applied) {
+                        (false, _) => *offer = self.model_offer(&options),
+                        (true, None) => *offer = None,
+                        (true, Some((id, value))) => {
+                            if let Some(current) = offer.as_mut().filter(|o| o.id == id) {
+                                current.current = Some(value);
+                            }
+                        }
+                    }
                 }
             }
             acp::Event::Ended(_) => {}
         }
     }
 
-    async fn log_acp_session(&mut self, session_id: String, events: &mpsc::Sender<AgentEvent>) {
+    fn model_offer(&self, options: &[wire::ConfigOption]) -> Option<ModelOffer> {
+        let option = options
+            .iter()
+            .find(|opt| opt.category.as_deref() == Some("model"))?;
+        let safe = |text: &str| !text.is_empty() && self.display_text_is_safe(text);
+        let values = option
+            .options
+            .iter()
+            .flat_map(|choice| match choice {
+                wire::ConfigChoice::Value(item) => std::slice::from_ref(item),
+                wire::ConfigChoice::Group { options, .. } => options.as_slice(),
+            })
+            .filter(|item| safe(&item.value))
+            .map(|item| item.value.clone())
+            .collect();
+        let current = &option.current_value;
+        let current = safe(current).then(|| current.clone());
+        Some(ModelOffer {
+            id: option.id.clone(),
+            current,
+            values,
+        })
+    }
+
+    fn permission_question(
+        &self,
+        request: &wire::PermissionRequest,
+    ) -> Option<(Question, Vec<String>)> {
+        let title = request
+            .tool_call
+            .title
+            .as_deref()
+            .filter(|title| !title.is_empty() && self.display_text_is_safe(title))?;
+        let (options, ids): (Vec<_>, Vec<_>) = request
+            .options
+            .iter()
+            .filter(|opt| !opt.name.is_empty() && self.display_text_is_safe(&opt.name))
+            .map(|opt| {
+                (
+                    QuestionOption {
+                        label: opt.name.clone(),
+                        description: String::new(),
+                    },
+                    opt.option_id.clone(),
+                )
+            })
+            .unzip();
+        if options.is_empty() {
+            return None;
+        }
+        let question = Question {
+            header: "Permission".to_owned(),
+            question: title.to_owned(),
+            options,
+            multi_select: false,
+            source: Some(QuestionSource {
+                asked_by: AskedBy::Agent {
+                    name: SubscriptionProvider::Antigravity.title().to_owned(),
+                },
+                typed: false,
+            }),
+        };
+        Some((question, ids))
+    }
+
+    async fn close_ask(
+        &mut self,
+        stream: Option<&mut LiveStream>,
+        how: QuestionEnd,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let Some(open) = stream.and_then(|stream| stream.ask.take()) else {
+            return;
+        };
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|question| question.call_id == open.call_id)
+        {
+            self.close_question(how, events).await;
+        }
+    }
+
+    async fn log_acp_session(
+        &mut self,
+        session_id: String,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> bool {
         self.publish_spend(events).await;
+        let home = self.secret_check_home();
+        let mut logged = false;
         let result = self.with_log_writer(|agent, mut writer| {
             loop {
                 let (held, generation) = crate::session::held_with_generation();
-                if held.has_secret_check_match(&session_id) {
+                if !crate::tool::display_text_is_safe_with_held(&session_id, home.as_deref(), &held)
+                {
                     break LogWrite::unlogged();
                 }
                 let record = LogEvent::AcpSession {
@@ -416,17 +788,29 @@ impl Agent {
                     Durability::Flush,
                     Some(generation),
                 ) {
+                    logged = true;
                     break result;
                 }
             }
         });
+        if logged {
+            self.acp_session_id = Some(session_id);
+        }
         if let Some(reason) = result.failure {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
+        logged
     }
 
-    fn stage_input(&mut self, pending: &mut Pending, step: u32) -> Vec<wire::PromptBlock> {
-        self.withdraw(pending, MODEL_CANT_TAKE, step);
+    fn stage_input(
+        &mut self,
+        pending: &mut Pending,
+        step: u32,
+        supports_images: bool,
+    ) -> Vec<wire::PromptBlock> {
+        if !supports_images {
+            self.withdraw(pending, MODEL_CANT_TAKE, step);
+        }
         pending
             .user
             .iter()
@@ -436,6 +820,12 @@ impl Agent {
                     let text = text.clone();
                     Some(wire::PromptBlock::Text { text })
                 }
+                ContentBlock::Image {
+                    source: ImageSource::Base64 { media_type, data },
+                } if supports_images => Some(wire::PromptBlock::Image {
+                    data: data.as_ref().to_owned(),
+                    mime_type: media_type.as_str().to_owned(),
+                }),
                 _ => None,
             })
             .collect()
@@ -455,21 +845,19 @@ impl Agent {
     async fn map_update(
         &mut self,
         update: wire::SessionUpdate,
-        replay: bool,
-        in_prompt: bool,
+        (replay, in_prompt): (bool, bool),
+        offer: Option<&mut Option<ModelOffer>>,
         stream: Option<&mut LiveStream>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
         use ChunkKind::{Text, Thinking};
         use wire::{ChunkContent, SessionUpdate, TextBlock};
 
-        let live = stream.filter(|_| in_prompt);
         if replay {
-            if live.is_none() {
-                self.log_update(&update, replay, events).await;
-            }
+            self.log_update(&update, replay, events).await;
             return;
         }
+        let live = stream.filter(|_| in_prompt);
         match (update, live) {
             (
                 SessionUpdate::AgentMessageChunk {
@@ -496,6 +884,11 @@ impl Agent {
             (ref update @ SessionUpdate::SessionInfoUpdate { ref title, .. }, _) => {
                 if !self.apply_session_info(title.as_deref(), events).await {
                     self.log_update(update, replay, events).await;
+                }
+            }
+            (SessionUpdate::ConfigOptionUpdate { config_options }, _) => {
+                if let Some(offer) = offer {
+                    *offer = self.model_offer(&config_options);
                 }
             }
             (other, _) => self.log_update(&other, replay, events).await,
@@ -739,7 +1132,7 @@ impl Agent {
             self.acp = Some(acp);
         } else {
             acp.link.stop().await;
-            let _ = self.drain_acp(&mut acp.events, None, None, events).await;
+            let _ = self.drain_acp(AcpIo::bare(&mut acp.events), events).await;
         }
     }
 
@@ -837,8 +1230,75 @@ mod tests {
             (AcpError::MalformedFrame, ErrorKind::InvalidResponse),
             (AcpError::SlowStart, ErrorKind::Timeout),
             (AcpError::Rpc { code: -32005 }, ErrorKind::Server),
+            (AcpError::ModelRefused { code: -32602 }, ErrorKind::Server),
         ] {
             assert_eq!(error_kind(&error), want, "{error:?}");
         }
+    }
+
+    #[test]
+    fn model_offer_flattens_groups_drops_unsafe_and_launch_sets_cancel_limit() {
+        let launch = acp::Launch::agy("/workspace/p");
+        assert_eq!(launch.cancel_limit, acp::CANCEL_LIMIT);
+        let agent = Agent::new(
+            crate::agent::testing::Fake::new(Vec::new()),
+            crate::agent::default_session(),
+        );
+        let item = |value: &str, name: &str| wire::ConfigOptionValue {
+            value: value.into(),
+            name: name.into(),
+            description: None,
+        };
+        let opt = wire::ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: Some("model".into()),
+            kind: "select".into(),
+            current_value: "sk-ant-CANARY0123456789abcdefghijklmn".into(),
+            options: vec![
+                wire::ConfigChoice::Value(item("model-a", "A")),
+                wire::ConfigChoice::Group {
+                    group: "g".into(),
+                    name: "Group".into(),
+                    options: vec![
+                        item("sk-ant-CANARY9876543210abcdefghijkl", "Bad"),
+                        item("model-b", "B"),
+                    ],
+                },
+            ],
+        };
+        let offer = agent.model_offer(&[opt]).unwrap();
+        assert_eq!((offer.id.as_str(), offer.current), ("model", None));
+        assert_eq!(offer.values, ["model-a", "model-b"]);
+    }
+
+    #[tokio::test]
+    async fn replayed_update_during_live_prompt_logs_replay_without_showing_or_committing() {
+        let store = crate::session::MemoryStore::default();
+        let log = crate::session::SessionLog::new(Box::new(store.clone()), "s1");
+        let mut agent = Agent::new(
+            crate::agent::testing::Fake::new(Vec::new()),
+            crate::agent::default_session(),
+        )
+        .with_log(log, crate::test_guard::log_context());
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut stream = LiveStream::default();
+        let update = wire::SessionUpdate::AgentMessageChunk {
+            content: wire::ChunkContent::Text(wire::TextBlock::Text {
+                text: "replayed".into(),
+            }),
+        };
+        agent
+            .map_update(update, (true, true), None, Some(&mut stream), &tx)
+            .await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(stream.asm.blocks().count(), 0);
+        assert!(agent.history().is_empty());
+        let logged = crate::test_guard::log_events(&store);
+        assert!(matches!(
+            logged.as_slice(),
+            [LogEvent::AcpUnknown(r)] if r.kind == UnknownKind::UnknownUpdate && r.replay
+        ));
     }
 }

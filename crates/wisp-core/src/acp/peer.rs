@@ -32,6 +32,7 @@ pub(super) struct Incoming {
 
 struct Pending {
     method: &'static str,
+    applied: Option<(String, String)>,
     tx: oneshot::Sender<Result<Response, AcpError>>,
 }
 
@@ -281,10 +282,18 @@ async fn handle_frame(peer: &Peer, frame: Value) -> Result<(), ()> {
         }
         return Ok(());
     }
-    let entry = lock(&peer.inner.state).pending.remove(&num);
-    let Some(entry) = entry else {
+    let Some(entry) = lock(&peer.inner.state).pending.remove(&num) else {
         return Ok(());
     };
+    let config = match &result {
+        Ok(Response::Session(r)) => r.config_options.clone().map(|o| (o, None)),
+        Ok(Response::SetOption(r)) => Some((r.config_options.clone(), entry.applied)),
+        _ => None,
+    };
+    if let Some((options, applied)) = config {
+        let event = Event::ConfigOptions { options, applied };
+        let _ = peer.inner.events_tx.send(event);
+    }
     let _ = entry.tx.send(result);
     Ok(())
 }
@@ -320,6 +329,7 @@ impl Peer {
         &self,
         method: &'static str,
         params: impl Serialize,
+        applied: Option<(String, String)>,
     ) -> Result<Response, AcpError> {
         let params = serde_json::to_value(params).map_err(|_| AcpError::MalformedFrame)?;
         let (tx, rx) = oneshot::channel();
@@ -333,7 +343,14 @@ impl Peer {
             }
             let id = locked.next_id;
             locked.next_id += 1;
-            locked.pending.insert(id, Pending { method, tx });
+            locked.pending.insert(
+                id,
+                Pending {
+                    method,
+                    applied,
+                    tx,
+                },
+            );
             id
         };
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});

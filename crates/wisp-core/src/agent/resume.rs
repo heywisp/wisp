@@ -668,6 +668,15 @@ impl Agent {
         self.compaction.plan_unknown = logged.compaction_plan_unknown;
         let ledgers = self.replay_notes(&kept);
         records.iter().for_each(|r| self.naming.see(&r.event));
+        self.acp_session_id = records
+            .iter()
+            .rev()
+            .find_map(|r| match &r.event {
+                LogEvent::AcpSession { session_id } => Some(session_id.as_str()),
+                _ => None,
+            })
+            .filter(|id| self.display_text_is_safe(id))
+            .map(str::to_owned);
 
         self.turns = logged.turns_seen;
         self.queue.lane.seed(records);

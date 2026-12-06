@@ -148,6 +148,7 @@ content!(Warmth, redactions, {
 
 content!(HistoryChange, redactions, {
     Self::SearchesAsText { thinking_cut: _ } | Self::ThinkingRefused => [],
+    Self::AgentStartedFresh => [],
     Self::ThinkingDropped { count: _, reason } => [reason],
     Self::AttachmentsAsNotes { model, images: _, files: _ } => [model] models [model],
 });

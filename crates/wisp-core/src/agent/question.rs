@@ -162,7 +162,7 @@ impl PostedFold {
 
 #[derive(Debug)]
 pub(super) struct OpenQuestion {
-    call_id: String,
+    pub(super) call_id: String,
     questions: Vec<Question>,
     reply: oneshot::Sender<AskReply>,
     asked: Asked,
@@ -929,6 +929,13 @@ impl Agent {
         self.question.is_some() || self.secret_request.is_some()
     }
 
+    pub(super) fn can_open_question(&self) -> bool {
+        self.screen
+            && !self.request_open()
+            && self.process_box.is_none()
+            && !self.posted.as_ref().is_some_and(Posted::is_open)
+    }
+
     pub(super) async fn stop_requests(&mut self, events: &mpsc::Sender<AgentEvent>) {
         self.screen_report = None;
         self.close_question(QuestionEnd::Stopped, events).await;
@@ -958,10 +965,10 @@ impl Agent {
         let seq = self.log_event(events, &event, Some(turn)).await;
         self.sync_log(events).await;
         self.note_event(&event, seq);
-        super::emit(events, event).await;
+        self.publish_event(events, event).await;
     }
 
-    async fn open_question(
+    pub(super) async fn open_question(
         &mut self,
         call_id: &str,
         questions: Vec<Question>,
@@ -1020,7 +1027,9 @@ impl Agent {
         answers: Vec<Answer>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        let mut close_bad = false;
         let checked = if let Some(open) = self.question.as_ref().filter(|q| q.call_id == call_id) {
+            close_bad = open.questions.iter().any(Question::choice_only);
             check_answers(&open.questions, &answers)
                 .map(|()| true)
                 .map_err(|why| (RejectKind::BadAnswer, Some(why)))
@@ -1044,6 +1053,9 @@ impl Agent {
                     request: None,
                 };
                 self.emit(events, event).await;
+                if close_bad {
+                    self.close_question(QuestionEnd::Stopped, events).await;
+                }
             }
             Ok(true) => {
                 self.close_question(QuestionEnd::Answered { answers }, events)
@@ -1175,7 +1187,7 @@ impl Agent {
         };
         match posted.state {
             PostedState::Open => {
-                super::emit(
+                self.publish_event(
                     events,
                     AgentEvent::QuestionAsked {
                         call_id: posted.call_id,

@@ -19,7 +19,11 @@ pub(super) struct IdleWake {
 impl Agent {
     pub(super) fn idle_wake_at(&self) -> Option<Instant> {
         let delay = self.agents.wake_when_stuck()?;
-        if !self.path().is_root() || !self.agents.in_tree() || !todos::open(&self.todos) {
+        if self.external()
+            || !self.path().is_root()
+            || !self.agents.in_tree()
+            || !todos::open(&self.todos)
+        {
             return None;
         }
         let recheck = Some(Instant::now() + delay);

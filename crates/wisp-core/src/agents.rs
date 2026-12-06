@@ -35,7 +35,7 @@ pub(crate) use service::{
     OnAccount, ROOT_COMMANDS, ROOT_EVENTS, still_working, warm_mark, warm_ttl,
 };
 #[cfg(test)]
-pub(crate) use service::{attach_test_tree, test_root_next};
+pub(crate) use service::{attach_test_tree, attach_test_tree_stuck, test_root_next};
 pub mod state;
 #[cfg(test)]
 pub(crate) mod testing;

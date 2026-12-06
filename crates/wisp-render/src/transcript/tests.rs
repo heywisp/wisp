@@ -5421,6 +5421,15 @@ fn attachments_sent_as_notes_are_a_muted_notice_naming_the_model() {
 }
 
 #[test]
+fn agent_started_fresh_is_a_muted_notice() {
+    let line = "Antigravity couldn't reopen this chat, so it starts without the earlier turns.";
+    assert_eq!(
+        adapted_notice(None, wisp_protocol::HistoryChange::AgentStartedFresh),
+        (line.to_owned(), Token::TextMuted)
+    );
+}
+
+#[test]
 fn native_replay_items_create_no_transcript_cell() {
     let mut transcript = Transcript::new(config());
     transcript.apply(

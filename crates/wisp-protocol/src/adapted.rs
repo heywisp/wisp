@@ -17,4 +17,5 @@ pub enum HistoryChange {
         images: usize,
         files: usize,
     },
+    AgentStartedFresh,
 }
