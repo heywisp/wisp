@@ -974,9 +974,15 @@ impl AgentsService {
             ),
         };
         let mut choices = choices(request, preset.as_ref(), name);
+        let named_fallbacks = choices.len() > 1;
+        if external(tree, view, &choices[0].endpoint) {
+            choices.truncate(1);
+        } else {
+            choices.retain(|choice| !external(tree, view, &choice.endpoint));
+        }
         let cascading = choices.len() > 1;
         let adopted = match fixed {
-            Fixed::Preset(_) if !cascading => fallback(tree, view, name, caller),
+            Fixed::Preset(_) if !named_fallbacks => fallback(tree, view, name, caller),
             _ => None,
         };
         let fixed = if let Some(target) = adopted {
@@ -1014,6 +1020,9 @@ impl AgentsService {
                     continue;
                 }
             };
+            if target.kind().external() {
+                return Err(crate::acp::OWN_CHAT.to_owned());
+            }
             let landing = self.land(
                 choice,
                 target,
@@ -2090,19 +2099,34 @@ fn choices(
         .collect()
 }
 
+fn external(tree: &Tree, view: &EndpointView, name: &str) -> bool {
+    let kind = match tree.gone.get(name) {
+        Some(gone) => gone.provider,
+        None => view
+            .ready(name)
+            .map(Ready::kind)
+            .or_else(|| view.unavailable_provider(name)),
+    };
+    kind.is_some_and(crate::endpoints::ProviderKind::external)
+}
+
 fn fallback<'v>(
     tree: &Tree,
     view: &'v EndpointView,
     name: &str,
     caller: &Caller,
 ) -> Option<&'v Ready> {
+    if external(tree, view, name) {
+        return None;
+    }
     let missing = tree.gone.contains_key(name)
         || (view.ready(name).is_none() && view.unavailable(name).is_none());
     let inherited = caller.inherited_endpoint()?;
-    let parent = view
-        .ready(inherited)
-        .filter(|_| missing && !tree.gone.contains_key(inherited))?;
-    let from = tree.gone.get(name).copied().flatten();
+    let parent = view.ready(inherited)?;
+    if !missing || tree.gone.contains_key(inherited) || parent.kind().external() {
+        return None;
+    }
+    let from = tree.gone.get(name).and_then(|gone| gone.billing);
     (!wisp_protocol::starts_charging(from, parent.billing())).then_some(parent)
 }
 
@@ -2763,9 +2787,17 @@ impl AgentsHandle {
         (presets.collect(), places.collect())
     }
 
-    pub(crate) fn forget_endpoint(&self, name: &str, billing: Option<wisp_protocol::Billing>) {
+    pub(crate) fn forget_endpoint(
+        &self,
+        name: &str,
+        billing: Option<wisp_protocol::Billing>,
+        provider: Option<crate::endpoints::ProviderKind>,
+    ) {
         if let Some(service) = &self.service {
-            service.tree().gone.insert(name.to_owned(), billing);
+            let mut tree = service.tree();
+            let slot = tree.gone.entry(name.to_owned()).or_default();
+            slot.billing = billing.or(slot.billing);
+            slot.provider = provider.or(slot.provider);
         }
     }
 

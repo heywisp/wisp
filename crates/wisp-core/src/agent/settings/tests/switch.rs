@@ -110,7 +110,7 @@ struct Setup {
     b: Side,
     order: Order,
     closed_b: bool,
-    unavailable: Vec<(String, String)>,
+    unavailable: Vec<crate::agents::endpoints::Unavailable>,
 }
 
 impl Setup {
@@ -354,10 +354,11 @@ async fn a_switch_sent_between_tool_steps_waits_for_the_next_turn() {
 #[tokio::test]
 async fn unknown_unavailable_and_invalid_endpoints_are_refused_with_nothing_pending() {
     let mut setup = Setup::new(Side::official(), Side::official());
-    setup.unavailable = vec![(
-        "work".to_owned(),
-        "WORK_KEY is not set in the environment".to_owned(),
-    )];
+    setup.unavailable = vec![crate::agents::endpoints::Unavailable {
+        name: "work".to_owned(),
+        reason: "WORK_KEY is not set in the environment".to_owned(),
+        provider: Some(crate::endpoints::ProviderKind::Anthropic),
+    }];
     let mut duo = Duo::new(setup, OPUS, Effort::Medium, answer, answer).await;
     let mut reasons = Vec::new();
     for name in ["work", "nowhere", "Bad Name\u{1b}[31m"] {

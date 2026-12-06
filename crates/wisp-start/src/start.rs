@@ -606,7 +606,7 @@ async fn refresh_start_model(
     typed: &str,
     models: &[ModelFacts],
     ready: &[Connection],
-    unavailable: &[(String, String)],
+    unavailable: &[wisp_core::agents::endpoints::Unavailable],
     folder: &Path,
 ) -> Option<LiveCatalog> {
     let book = sources.book().ok()?;

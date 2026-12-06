@@ -2368,7 +2368,7 @@ mod tests {
     fn session_facts(
         book: &EndpointBook,
         chosen: tui::Chosen<'_>,
-        refused: &[(String, String)],
+        refused: &[wisp_core::agents::endpoints::Unavailable],
         ready: &[wisp_core::agent::Connection],
     ) -> SessionFacts {
         wisp_start::models::session_facts(
@@ -2937,6 +2937,7 @@ mod tests {
 
     #[test]
     fn an_endpoint_whose_provider_cannot_be_built_is_shown_unavailable() {
+        use wisp_core::endpoints::ProviderKind;
         let config = "default = \"ok\"\n[endpoints.bad]\nauth = \"api_key\"\nkey_env = \"BAD\"\n[endpoints.ok]\nauth = \"api_key\"\nkey_env = \"OK\"\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"GW\"\nurl = \"https://gw.example.com\"\n[endpoints.ctl]\nauth = \"api_key\"\nkey_env = \"CTL\"\n";
         let book = book(
             &[
@@ -2949,15 +2950,19 @@ mod tests {
         );
         let (ready, mut refused) = endpoints::connections(&book.entries, None);
         assert_eq!(
-            refused.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
-            ["ctl"],
+            refused
+                .iter()
+                .map(|u| (u.name.as_str(), u.provider))
+                .collect::<Vec<_>>(),
+            [("ctl", Some(ProviderKind::Anthropic))],
             "a key that can't go in a header never reaches a connection"
         );
         assert!(ready.iter().any(|c| c.name == "bad"));
-        refused.push((
-            "bad".to_owned(),
-            "BAD can't be sent: the HTTP client could not start".to_owned(),
-        ));
+        refused.push(wisp_core::agents::endpoints::Unavailable {
+            name: "bad".to_owned(),
+            reason: "BAD can't be sent: the HTTP client could not start".to_owned(),
+            provider: Some(ProviderKind::Anthropic),
+        });
         let facts = session_facts(&book, chosen(&book), &refused, &[]);
         let bad = facts.endpoint_facts("bad").unwrap();
         assert_eq!(

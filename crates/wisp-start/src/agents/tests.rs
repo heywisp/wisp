@@ -34,7 +34,11 @@ fn connection(name: &str) -> Connection {
 fn view() -> EndpointView {
     EndpointView::new(
         &[connection("env"), connection("direct")],
-        &[("gpt".into(), "no key in /opt/keys/gpt.env".into())],
+        &[wisp_core::agents::endpoints::Unavailable {
+            name: "gpt".into(),
+            reason: "no key in /opt/keys/gpt.env".into(),
+            provider: Some(wisp_core::endpoints::ProviderKind::OpenAi),
+        }],
         None,
     )
 }

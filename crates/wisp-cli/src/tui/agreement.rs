@@ -399,7 +399,11 @@ impl Harness {
             .map(|c| c.provider.clone())
             .unwrap();
         let reach = sides.iter().find(|(n, _)| *n == start).unwrap().1;
-        let unavailable = vec![(UNAVAILABLE.to_owned(), "WORK_KEY is not set".to_owned())];
+        let unavailable = vec![wisp_core::agents::endpoints::Unavailable {
+            name: UNAVAILABLE.to_owned(),
+            reason: "WORK_KEY is not set".to_owned(),
+            provider: Some(wisp_core::endpoints::ProviderKind::Anthropic),
+        }];
         let mut h = Harness::build(first, reach, model, effort, |agent| {
             agent.with_connections(connections, unavailable, start)
         });

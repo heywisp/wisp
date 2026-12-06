@@ -319,7 +319,11 @@ async fn a_plan_child_never_moves_onto_a_metered_endpoint() {
         run,
         Setup {
             endpoints: vec![openai("api", Billing::Metered)],
-            unavailable: vec![("chatgpt", "sign in again with wisp login")],
+            unavailable: vec![unavailable(
+                "chatgpt",
+                "sign in again with wisp login",
+                Some(crate::endpoints::ProviderKind::OpenAi),
+            )],
             root_model: GPT,
             ..Setup::default()
         },

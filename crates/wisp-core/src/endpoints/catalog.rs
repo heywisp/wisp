@@ -156,8 +156,8 @@ impl LiveCatalog {
                 Some((connection.name.clone(), connection.provider.generation()?))
             })
             .collect();
-        for (alias, _) in &connected.unavailable {
-            generations.entry(alias.clone()).or_default();
+        for entry in &connected.unavailable {
+            generations.entry(entry.name.clone()).or_default();
         }
         Self {
             shared: Arc::new(Mutex::new(State {
@@ -419,13 +419,13 @@ impl CatalogChange {
         );
         refreshed
             .unavailable
-            .retain(|(name, _)| name == &self.alias);
+            .retain(|entry| entry.name == self.alias);
         refreshed.unavailable.extend(
             state
                 .connected
                 .unavailable
                 .iter()
-                .filter(|(name, _)| name != &self.alias)
+                .filter(|entry| entry.name != self.alias)
                 .cloned(),
         );
         let mut summaries = state.endpoints.clone();
@@ -452,7 +452,7 @@ impl CatalogChange {
             .sort_by(|left, right| left.name.cmp(&right.name));
         refreshed
             .unavailable
-            .sort_by(|left, right| left.0.cmp(&right.0));
+            .sort_by(|left, right| left.name.cmp(&right.name));
         refreshed
             .endpoints
             .sort_by(|left, right| left.name.cmp(&right.name));

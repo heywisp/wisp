@@ -779,7 +779,7 @@ async fn an_account_saved_or_edited_inside_a_chat_follows_the_chats_off_set() {
                     assert!(
                         view.unavailable
                             .iter()
-                            .any(|(alias, reason)| alias == name && reason == "gemini is off"),
+                            .any(|entry| entry.name == *name && entry.reason == "gemini is off"),
                         "{:?}",
                         view.unavailable
                     );
@@ -831,7 +831,7 @@ async fn an_account_saved_or_edited_inside_a_chat_follows_the_chats_off_set() {
             reloaded
                 .unavailable
                 .iter()
-                .any(|(name, reason)| name == "g1" && reason == "gemini is off")
+                .any(|entry| entry.name == "g1" && entry.reason == "gemini is off")
         );
         assert!(matches!(
             place.host(Keychain::off()).sources().entries().unwrap()

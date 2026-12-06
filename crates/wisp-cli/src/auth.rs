@@ -481,7 +481,7 @@ impl SessionAuth {
                     view.ready
                         .iter()
                         .any(|connection| connection.name == *alias)
-                        || view.unavailable.iter().any(|(name, _)| name == alias)
+                        || view.unavailable.iter().any(|entry| entry.name == *alias)
                 });
                 Some((alias.clone(), exists))
             }

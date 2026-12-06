@@ -59,6 +59,8 @@ fn the_endpoints_the_tui_is_told_about_equal_what_a_start_shows() {
     let sources = Sources::load(&flags, None, Some(root.clone()));
     let book = sources.book().unwrap();
     let (_, refused) = endpoints::connections(&book.entries, None);
+    let missing = refused.iter().find(|u| u.name == "missing").unwrap();
+    assert_eq!(missing.provider, Some(ProviderKind::Anthropic));
     let list = listed(&[
         ("gpt-6.1-sol", "list", "low"),
         ("gpt-reserve", "hide", "medium"),

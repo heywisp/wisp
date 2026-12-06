@@ -1012,7 +1012,7 @@ pub struct Agent {
     usage_generations: BTreeMap<String, crate::plan_usage::Generation>,
     connections: Vec<Connection>,
     endpoint: usize,
-    unavailable: Vec<(String, String)>,
+    unavailable: Vec<crate::agents::endpoints::Unavailable>,
     gone: Vec<(String, String)>,
     connected: bool,
     catalog_revision: u64,
@@ -1465,7 +1465,7 @@ impl Agent {
     pub fn with_connections(
         mut self,
         ready: Vec<Connection>,
-        unavailable: Vec<(String, String)>,
+        unavailable: Vec<crate::agents::endpoints::Unavailable>,
         active: &str,
     ) -> Self {
         let Some(index) = ready.iter().position(|c| c.name == active) else {

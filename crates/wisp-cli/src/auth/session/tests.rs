@@ -1529,8 +1529,11 @@ async fn saved_accounts_reload_even_when_the_original_startup_account_is_missing
             .iter()
             .any(|connection| connection.name == "api")
     );
-    assert!(view().unavailable.iter().any(|(name, reason)| name == "api"
-        && reason == "saved, not usable yet; retry loading this account"));
+    assert!(view().unavailable.iter().any(|entry| {
+        entry.name == "api"
+            && entry.reason == "saved, not usable yet; retry loading this account"
+            && entry.provider == Some(wisp_core::endpoints::ProviderKind::Anthropic)
+    }));
     assert_eq!(
         summary("api")
             .and_then(|summary| summary.unavailable)
@@ -1713,7 +1716,7 @@ async fn another_windows_changes_reach_this_one_only_through_the_watch() {
         );
     };
     let spare =
-        |catalog: &LiveCatalog| catalog.view().unavailable.iter().any(|(n, _)| n == "spare");
+        |catalog: &LiveCatalog| catalog.view().unavailable.iter().any(|u| u.name == "spare");
     let held = ["sk-test-CANARY-one x", "sk-test-CANARY-two xx"];
     let outcome = save(&elsewhere, "spare").await;
     assert!(matches!(outcome, SaveOutcome::Saved(_)), "{outcome:?}");

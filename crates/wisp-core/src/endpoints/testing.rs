@@ -56,7 +56,11 @@ impl AccountsWatch for Elsewhere {
                 let reason = crate::plugin::registry::off_words(provider.as_str(), *removed);
                 prints.insert(connection.name.clone(), Print::of([reason.as_bytes()]));
                 view.unavailable
-                    .push((connection.name.clone(), reason.clone()));
+                    .push(crate::agents::endpoints::Unavailable {
+                        name: connection.name.clone(),
+                        reason: reason.clone(),
+                        provider: Some(provider),
+                    });
                 if let Some(summary) = view
                     .endpoints
                     .iter_mut()

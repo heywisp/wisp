@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use wisp_core::agent::{Connection, account_listing};
-use wisp_core::agents::endpoints::EndpointView;
+use wisp_core::agents::endpoints::{EndpointView, Unavailable};
 use wisp_core::config::{MCP_CONFIG_FILE, McpServer, mcp_servers_in};
 use wisp_core::endpoints::catalog::LiveCatalog;
 use wisp_core::endpoints::{
@@ -482,7 +482,7 @@ pub const ENV_FILE_REFUSED: &str = "--env-file supplies variables, which Wisp do
 pub fn connections(
     entries: &BTreeMap<EndpointName, Availability>,
     models: Option<&Path>,
-) -> (Vec<Connection>, Vec<(String, String)>) {
+) -> (Vec<Connection>, Vec<Unavailable>) {
     let mut ready = Vec::new();
     let mut unavailable = Vec::new();
     wisp_core::session::register(&wisp_core::endpoints::held_secrets(entries));
@@ -500,11 +500,19 @@ pub fn connections(
                         &endpoint.credential,
                         &endpoint.base_url,
                     ));
-                    unavailable.push((name.to_string(), e.to_string()));
+                    unavailable.push(Unavailable {
+                        name: name.to_string(),
+                        reason: e.to_string(),
+                        provider: Some(endpoint.provider),
+                    });
                 }
             },
             Availability::Unavailable(why) => {
-                unavailable.push((name.to_string(), why.reason.clone()));
+                unavailable.push(Unavailable {
+                    name: name.to_string(),
+                    reason: why.reason.clone(),
+                    provider: Some(why.provider),
+                });
             }
             Availability::SameAs(_) => {}
         }
@@ -577,7 +585,7 @@ pub async fn fetch_due(fetches: Vec<BoxFuture<'static, ()>>, deadline: Duration)
 pub fn view(
     entries: &BTreeMap<EndpointName, Availability>,
     ready: &[Connection],
-    unavailable: &[(String, String)],
+    unavailable: &[Unavailable],
 ) -> EndpointView {
     let env_account = wisp_core::endpoints::env_account(entries);
     EndpointView::new(ready, unavailable, env_account.map(EndpointName::as_str))
@@ -613,14 +621,14 @@ pub fn expired(endpoint: &ResolvedEndpoint) -> bool {
 fn entry_summary(
     name: &EndpointName,
     entry: &Availability,
-    refused: &[(String, String)],
+    refused: &[Unavailable],
 ) -> Option<EndpointSummary> {
     match entry {
         Availability::Ready(r) => {
             let reason = refused
                 .iter()
-                .find(|(refused, _)| *refused == name.as_str())
-                .map(|(_, why)| why.clone());
+                .find(|entry| entry.name == name.as_str())
+                .map(|entry| entry.reason.clone());
             Some(EndpointSummary {
                 mark: None,
                 models: Vec::new(),
@@ -670,7 +678,7 @@ fn entry_summary(
 pub fn entry_facts(
     name: &EndpointName,
     entry: &Availability,
-    refused: &[(String, String)],
+    refused: &[Unavailable],
 ) -> Option<EndpointFacts> {
     entry_summary(name, entry, refused)
         .as_ref()
@@ -680,7 +688,7 @@ pub fn entry_facts(
 pub fn endpoint_facts(
     entries: &BTreeMap<EndpointName, Availability>,
     marks: &BTreeMap<EndpointName, u8>,
-    refused: &[(String, String)],
+    refused: &[Unavailable],
     ready: &[Connection],
 ) -> Vec<EndpointFacts> {
     summaries(entries, marks, refused, None, ready)
@@ -692,7 +700,7 @@ pub fn endpoint_facts(
 pub fn summaries(
     entries: &BTreeMap<EndpointName, Availability>,
     marks: &BTreeMap<EndpointName, u8>,
-    refused: &[(String, String)],
+    refused: &[Unavailable],
     default: Option<&str>,
     ready: &[Connection],
 ) -> Vec<EndpointSummary> {

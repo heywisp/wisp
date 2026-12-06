@@ -7,7 +7,11 @@ fn view_with(env_account: Option<&str>) -> EndpointView {
             connection("claude-api", None),
             connection("direct", Some(&["claude-haiku-4-5", "claude-ghost-1"])),
         ],
-        &[("gpt".into(), "no key in /opt/keys/gpt.env".into())],
+        &[Unavailable {
+            name: "gpt".into(),
+            reason: "no key in /opt/keys/gpt.env".into(),
+            provider: Some(ProviderKind::OpenAi),
+        }],
         env_account,
     )
 }
@@ -23,11 +27,10 @@ fn the_view_lists_ready_endpoints_by_name_with_their_provider_and_never_a_gone_o
         view.listed(&Gone::new()),
         "claude-api (Claude API), direct (Claude API)"
     );
-    assert_eq!(
-        view.listed(&Gone::from([("direct".to_owned(), None)])),
-        "claude-api (Claude API)"
-    );
+    let direct_gone = Gone::from([("direct".to_owned(), GoneAccount::default())]);
+    assert_eq!(view.listed(&direct_gone), "claude-api (Claude API)");
     assert_eq!(view.unavailable("gpt"), Some("no key in /opt/keys/gpt.env"));
+    assert_eq!(view.unavailable_provider("gpt"), Some(ProviderKind::OpenAi));
     assert!(view.ready("gpt").is_none());
     assert_eq!(
         view.serving("claude-opus-5-5").map(|r| r.name.as_str()),
@@ -46,14 +49,37 @@ fn the_view_lists_ready_endpoints_by_name_with_their_provider_and_never_a_gone_o
     }
     let gone = EndpointView::new(
         &[connection("direct", None)],
-        &[("gateway".into(), "ANTHROPIC_AUTH_TOKEN is not set".into())],
+        &[Unavailable {
+            name: "gateway".into(),
+            reason: "ANTHROPIC_AUTH_TOKEN is not set".into(),
+            provider: Some(ProviderKind::Anthropic),
+        }],
         Some("gateway"),
     );
     assert_eq!(
         gone.unavailable("env"),
         Some("ANTHROPIC_AUTH_TOKEN is not set")
     );
+    assert_eq!(
+        gone.unavailable_provider("env"),
+        Some(ProviderKind::Anthropic)
+    );
     assert!(gone.ready("env").is_none());
+    let ready = [connection("direct", None)];
+    let unavailable = [Unavailable {
+        name: "gpt".into(),
+        reason: "no key".into(),
+        provider: Some(ProviderKind::OpenAi),
+    }];
+    assert_eq!(
+        kind_of(&ready, &unavailable, "direct"),
+        Some(ProviderKind::Anthropic)
+    );
+    assert_eq!(
+        kind_of(&ready, &unavailable, "gpt"),
+        Some(ProviderKind::OpenAi)
+    );
+    assert_eq!(kind_of(&ready, &unavailable, "other"), None);
 }
 
 #[test]

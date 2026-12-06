@@ -391,10 +391,7 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
     table(&spare, Table::OpenAi);
     let agy_dir = crate::test_guard::ScratchDir::new("wisp-core-", "guarantee-agy");
     let agy = scripted([]);
-    agy.knobs(|k| {
-        k.kind = Some(crate::endpoints::ProviderKind::Antigravity);
-        k.external = Some(crate::test_guard::external_launch(&agy_dir.root));
-    });
+    antigravity_in(&agy, &agy_dir.root);
     let second = scripted([uses(&[report_call("r1", "done")])]);
     let host = crate::endpoints::testing::AuthHost::with(agent::Connection {
         name: ENV.into(),
@@ -752,7 +749,11 @@ async fn a_move_refused_after_its_choice_sends_the_failed_notice() {
     within("the moving pause", moving.wait()).await;
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint("second", None);
+        .forget_endpoint(
+            "second",
+            None,
+            Some(crate::endpoints::ProviderKind::Anthropic),
+        );
     moving.wait().await;
     run.until("the root to wake", |e| {
         matches!(e, AgentEvent::TurnStarted { .. })

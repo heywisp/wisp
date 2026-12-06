@@ -392,7 +392,11 @@ async fn an_agent_whose_account_cant_be_read_goes_to_the_start_account_only() {
                 subscription("claude-work"),
                 subscription("claude-subscription"),
             ],
-            unavailable: vec![("claude-team", "its keychain can't be read")],
+            unavailable: vec![unavailable(
+                "claude-team",
+                "its keychain can't be read",
+                Some(crate::endpoints::ProviderKind::Anthropic),
+            )],
             start: Some("claude-subscription"),
             ..Setup::default()
         },
@@ -444,7 +448,11 @@ async fn an_agent_whose_account_cant_be_read_goes_to_the_start_account_only() {
         ),
         (
             vec![subscription("claude-work")],
-            vec![("claude-subscription", "its keychain can't be read")],
+            vec![unavailable(
+                "claude-subscription",
+                "its keychain can't be read",
+                Some(crate::endpoints::ProviderKind::Anthropic),
+            )],
             "claude-subscription",
         ),
     ];
@@ -455,7 +463,11 @@ async fn an_agent_whose_account_cant_be_read_goes_to_the_start_account_only() {
             &[("claude-team", "/coder")],
         )
         .await;
-        let mut unavailable = vec![("claude-team", "its sign-in expired")];
+        let mut unavailable = vec![unavailable(
+            "claude-team",
+            "its sign-in expired",
+            Some(crate::endpoints::ProviderKind::Anthropic),
+        )];
         unavailable.extend(more);
         let back = resume(
             run,

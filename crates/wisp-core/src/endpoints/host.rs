@@ -75,14 +75,14 @@ pub enum RemoveOutcome {
 #[derive(Debug, Clone, Default)]
 pub struct Reconnected {
     pub ready: Vec<Connection>,
-    pub unavailable: Vec<(String, String)>,
+    pub unavailable: Vec<crate::agents::endpoints::Unavailable>,
     pub endpoints: Vec<EndpointSummary>,
 }
 
 impl Reconnected {
     pub(crate) fn lists(&self, alias: &str) -> bool {
         self.ready.iter().any(|connection| connection.name == alias)
-            || self.unavailable.iter().any(|(name, _)| name == alias)
+            || self.unavailable.iter().any(|entry| entry.name == alias)
             || self.endpoints.iter().any(|endpoint| endpoint.name == alias)
     }
 }

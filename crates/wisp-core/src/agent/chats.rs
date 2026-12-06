@@ -22,7 +22,7 @@ impl Agent {
                     .ready
                     .into_iter()
                     .map(|c| c.name)
-                    .chain(view.unavailable.into_iter().map(|(name, _)| name))
+                    .chain(view.unavailable.into_iter().map(|entry| entry.name))
                     .collect();
                 (known, view.endpoints)
             }
