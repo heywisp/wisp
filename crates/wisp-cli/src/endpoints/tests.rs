@@ -793,6 +793,26 @@ fn on_a_keychain_machine_doctor_scans_the_env_file_for_names_only() {
     assert!(!off.text.contains("--store keyring moves it"));
     assert!(!off.text.contains("environment   "));
     assert_clean(&off.text);
+
+    let held = format!("org-{}", "q".repeat(20));
+    home.write(
+        ".config/wisp/config.toml",
+        &config(Some(ID), &["direct", &held]),
+    );
+    home.write(
+        ".config/wisp/credentials.json",
+        &credentials(&[(ID, &[("direct", None), (&held, None)])]),
+    );
+    let text = home
+        .doctor_with(&crate::keychain::Keychain::available_down(), None, None)
+        .text;
+    assert!(
+        text.contains(
+            " \u{b7} a keychain is available: wisp account edit NAME --store keyring moves it\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains(&format!("edit {held}")), "{text}");
 }
 
 #[test]
@@ -861,6 +881,16 @@ fn the_url_advice_follows_the_source_and_the_machine() {
     assert_eq!(
         super::url_advice(&name, false, true, "~/.config/wisp/.env"),
         "store the key and URL with wisp account import"
+    );
+    let held = format!("org-{}", "q".repeat(20));
+    assert_eq!(
+        super::url_advice(
+            &wisp_core::endpoints::EndpointName::parse(&held).unwrap(),
+            true,
+            true,
+            "~/.config/wisp/.env"
+        ),
+        "store the URL with the key instead: run wisp account edit NAME and change the URL"
     );
 }
 

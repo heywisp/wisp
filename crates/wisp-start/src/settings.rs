@@ -94,7 +94,7 @@ fn example_path(spec: &'static SettingSpec) -> String {
     SitePath::new(place, spec).shown()
 }
 
-fn endpoint_of(target: &Target) -> String {
+pub fn endpoint_of(target: &Target) -> String {
     match target {
         Target::Path(SitePath {
             place: Place::Endpoint(e) | Place::EndpointModel { endpoint: e, .. },
@@ -104,11 +104,10 @@ fn endpoint_of(target: &Target) -> String {
     }
 }
 
-pub fn secret_refusal(target: &Target, by: &str) -> String {
+pub fn secret_refusal(target: &Target, by: &str, account: &str) -> String {
     format!(
-        "{} is a secret, so {by} doesn't change it; use wisp account edit {}.",
-        target_key(target),
-        endpoint_of(target)
+        "{} is a secret, so {by} doesn't change it; use wisp account edit {account}.",
+        target_key(target)
     )
 }
 
@@ -156,7 +155,7 @@ pub fn flag_layer(typed: Vec<Flag>, sets: &[String]) -> Result<Vec<Given>, Strin
             Secrecy::Secret => {
                 return Err(format!(
                     "{}\n{KEY_ON_COMMAND_LINE}",
-                    secret_refusal(&target, "--set")
+                    secret_refusal(&target, "--set", &endpoint_of(&target))
                 ));
             }
             Secrecy::Hidden => {

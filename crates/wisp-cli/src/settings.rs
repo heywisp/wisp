@@ -21,8 +21,9 @@ use wisp_protocol::settings::{
 
 use wisp_protocol::{CONFIG_FILE, CacheTtl};
 
+use crate::auth::{hide, hold, hold_name, typed};
 use crate::endpoints::{self, note_words};
-use crate::manage::{self, KEY_ON_COMMAND_LINE};
+use crate::manage::{self, KEY_ON_COMMAND_LINE, fail, usage_fail};
 use crate::usage::USAGE_EXIT;
 pub(crate) use wisp_start::settings::*;
 
@@ -100,21 +101,25 @@ pub(crate) struct Command<'a> {
 impl Command<'_> {
     fn target(&self, text: &str) -> Result<Target, String> {
         let endpoints: Vec<&str> = self.endpoints.iter().map(String::as_str).collect();
-        target_among(text, &endpoints)
+        let target = target_among(text, &endpoints)?;
+        hold_name(&endpoint_of(&target));
+        Ok(target)
     }
 }
 
-fn usage_fail(message: impl std::fmt::Display) -> ExitCode {
-    eprintln!("wisp: {message}");
-    ExitCode::from(USAGE_EXIT)
+fn say(text: impl std::fmt::Display) {
+    println!("{}", hide(&text.to_string()));
 }
 
-fn fail(message: impl std::fmt::Display) -> ExitCode {
-    eprintln!("wisp: {message}");
-    ExitCode::FAILURE
+fn warn(text: impl std::fmt::Display) {
+    eprintln!("{}", hide(&text.to_string()));
 }
 
 pub(crate) fn run(command: &ConfigCommand, cx: &Command<'_>) -> ExitCode {
+    hold(cx.manage);
+    if let Some(name) = &cx.endpoint {
+        hold_name(name);
+    }
     match command {
         ConfigCommand::List { filter, json } => list(filter.as_deref(), *json, cx),
         ConfigCommand::Get {
@@ -306,7 +311,7 @@ fn list(filter: Option<&str>, json: bool, cx: &Command<'_>) -> ExitCode {
             }
             rows.push(json!({"name": spec.name, "value": value, "source": source, "saved": saved}));
         }
-        println!("{}", Value::Array(rows));
+        say(Value::Array(rows));
         return ExitCode::SUCCESS;
     }
     let mut text = String::new();
@@ -336,9 +341,9 @@ fn list(filter: Option<&str>, json: bool, cx: &Command<'_>) -> ExitCode {
         }
     }
     if text.is_empty() {
-        println!("no setting matches; see wisp config list");
+        say("no setting matches; see wisp config list");
     } else {
-        print!("{text}");
+        say(text.trim_end_matches('\n'));
     }
     ExitCode::SUCCESS
 }
@@ -395,17 +400,14 @@ fn get(name: &str, explain: bool, json: bool, cx: &Command<'_>) -> ExitCode {
             None => spec.name.to_owned(),
         };
         if json {
-            println!(
-                "{}",
-                json!({"name": key, "value": state, "source": "account"})
-            );
+            say(json!({"name": key, "value": state, "source": "account"}));
         } else if explain {
-            println!(
+            say(format!(
                 "{key} = {state}\n  a secret; wisp account edit {} changes it",
-                endpoint.unwrap_or("NAME")
-            );
+                typed(endpoint.unwrap_or("NAME"))
+            ));
         } else {
-            println!("{state}");
+            say(state);
         }
         return ExitCode::SUCCESS;
     }
@@ -434,14 +436,13 @@ fn get(name: &str, explain: bool, json: bool, cx: &Command<'_>) -> ExitCode {
                 })
             })
             .collect();
-        println!(
-            "{}",
-            json!({"name": target_key(&target), "value": value, "source": source, "layers": layers})
+        say(
+            json!({"name": target_key(&target), "value": value, "source": source, "layers": layers}),
         );
         return ExitCode::SUCCESS;
     }
     if !explain {
-        println!("{value}");
+        say(value);
         return ExitCode::SUCCESS;
     }
     let mut text = format!("{} = {value}\n", header(spec, &here));
@@ -469,7 +470,7 @@ fn get(name: &str, explain: bool, json: bool, cx: &Command<'_>) -> ExitCode {
         };
         text.push_str(&format!("  {:<9} {words}\n", Layer::Default.source()));
     }
-    print!("{text}");
+    say(text.trim_end_matches('\n'));
     ExitCode::SUCCESS
 }
 
@@ -490,7 +491,7 @@ fn per_site(target: &Target, cx: &Command<'_>) -> Result<SitePath, String> {
             "{} is set per account; give its path, such as '{}'",
             spec.name,
             SitePath::new(
-                Place::Endpoint(cx.endpoint.clone().unwrap_or_else(|| "NAME".to_owned())),
+                Place::Endpoint(cx.endpoint.as_deref().map_or("NAME", typed).to_owned()),
                 spec
             )
         )),
@@ -505,7 +506,13 @@ enum Refusal {
 fn plain_path(target: &Target, cx: &Command<'_>) -> Result<SitePath, Refusal> {
     let spec = target.spec();
     match spec.secrecy {
-        Secrecy::Secret => return Err(Refusal::Usage(secret_refusal(target, "wisp config"))),
+        Secrecy::Secret => {
+            return Err(Refusal::Usage(secret_refusal(
+                target,
+                "wisp config",
+                typed(&endpoint_of(target)),
+            )));
+        }
         Secrecy::Hidden => {
             return Err(Refusal::Usage(format!(
                 "{} is written by Wisp, so wisp config doesn't change it",
@@ -542,7 +549,7 @@ fn save_failure(error: &SaveError, home: Option<&str>) -> ExitCode {
     match error {
         SaveError::Busy(notes) | SaveError::Lock(_, notes) => {
             for note in notes {
-                eprintln!("note: {}", note_words(note, home));
+                warn(format!("note: {}", note_words(note, home)));
             }
         }
         _ => {}
@@ -555,10 +562,10 @@ fn save_failure(error: &SaveError, home: Option<&str>) -> ExitCode {
 
 fn print_notes(outcome: &SaveOutcome, file: &Path, shown: PathShown, home: Option<&str>) {
     if outcome.created {
-        println!("{}", created_words(file, shown, home));
+        say(created_words(file, shown, home));
     }
     for note in &outcome.notes {
-        eprintln!("note: {}", note_words(note, home));
+        warn(format!("note: {}", note_words(note, home)));
     }
 }
 
@@ -590,7 +597,7 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
         Ok(path) => path,
         Err(Refusal::Usage(e)) => {
             if value.is_some() && target.spec().secrecy == Secrecy::Secret {
-                eprintln!("wisp: {e}\n{KEY_ON_COMMAND_LINE}");
+                warn(format!("wisp: {e}\n{KEY_ON_COMMAND_LINE}"));
                 return ExitCode::from(USAGE_EXIT);
             }
             return usage_fail(e);
@@ -657,9 +664,11 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
                 Err(e) => return save_failure(&e, home.as_deref()),
             }
         }
-        println!("Saved {shown_path} as the default (was {was}), so new tools come on too.");
+        say(format!(
+            "Saved {shown_path} as the default (was {was}), so new tools come on too."
+        ));
         if says_when {
-            println!("{APPLIES_NEXT}");
+            say(APPLIES_NEXT);
         }
         return ExitCode::SUCCESS;
     }
@@ -672,23 +681,23 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
         Ok(outcome) => outcome,
         Err(e) => return save_failure(&e, home.as_deref()),
     };
-    println!(
+    say(format!(
         "Saved {shown_path} = {} (was {}).",
         shown(spec, &parsed),
         old_value(before.as_ref(), &path)
-    );
+    ));
     print_notes(&outcome, &file, shown_as, home.as_deref());
     if says_when {
-        println!("{APPLIES_NEXT}");
+        say(APPLIES_NEXT);
     }
     for note in compaction_notes(&path, &file, cx).into_iter().flatten() {
-        eprintln!("wisp: {note}");
+        warn(format!("wisp: {note}"));
     }
     if let Some(note) = removed_plugin_note(spec, before.as_ref()) {
-        eprintln!("wisp: {note}");
+        warn(format!("wisp: {note}"));
     }
     for warning in warnings {
-        eprintln!("wisp: {warning}");
+        warn(format!("wisp: {warning}"));
     }
     ExitCode::SUCCESS
 }
@@ -725,7 +734,8 @@ fn unset(name: &str, cx: &Command<'_>) -> ExitCode {
         Err(Refusal::Usage(e)) => return usage_fail(e),
         Err(Refusal::Edit(endpoint, _, shown_path)) => {
             return usage_fail(format!(
-                "{shown_path} is part of how Wisp reaches {endpoint}; change it with wisp account edit {endpoint}"
+                "{shown_path} is part of how Wisp reaches {endpoint}; change it with wisp account edit {}",
+                typed(&endpoint)
             ));
         }
     };
@@ -743,14 +753,14 @@ fn unset(name: &str, cx: &Command<'_>) -> ExitCode {
     }
     let was = old_value(config.as_ref(), &path);
     if config.is_none() || was == "not set" {
-        println!("{shown_path} isn't saved; nothing to remove.");
+        say(format!("{shown_path} isn't saved; nothing to remove."));
         return ExitCode::SUCCESS;
     }
     match save(&file, shown_as, &[SiteEdit::Unset(path)], LOCK_WAIT) {
         Ok(outcome) => {
-            println!("Removed {shown_path} (was {was}).");
+            say(format!("Removed {shown_path} (was {was})."));
             print_notes(&outcome, &file, shown_as, home.as_deref());
-            println!("{APPLIES_NEXT}");
+            say(APPLIES_NEXT);
             ExitCode::SUCCESS
         }
         Err(e) => save_failure(&e, home.as_deref()),
@@ -763,11 +773,11 @@ fn path(cx: &Command<'_>) -> ExitCode {
         Err(e) => return fail(e),
     };
     if shown_as == PathShown::Given {
-        println!("{GIVEN_CONFIG}");
+        say(GIVEN_CONFIG);
         return ExitCode::SUCCESS;
     }
     let home = cx.manage.home.as_ref().map(|h| h.display().to_string());
-    println!("{}", path_words(&file, home.as_deref()));
+    say(path_words(&file, home.as_deref()));
     ExitCode::SUCCESS
 }
 
