@@ -3724,9 +3724,13 @@ impl Presenter {
         if !self.aimed(command, at) {
             return false;
         }
+        let signed = self.authentication.signed_alias.as_ref();
+        let label = endpoint
+            .as_deref()
+            .map(|alias| super::subscription_login::SignedAlias::label(signed, alias).to_owned());
         (self.shown_parts().tracker).asked_settings(
             request,
-            endpoint.as_deref(),
+            label.as_deref(),
             model.as_deref(),
             effort,
         );

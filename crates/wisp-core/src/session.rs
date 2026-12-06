@@ -21,13 +21,30 @@ use wisp_protocol::{BlobRef, ImageType, MediaSource, Mime, valid_id};
 mod redaction;
 
 pub(crate) use redaction::{
-    Content, HookAudit, agent_hook_audit, compaction_terminal_message, hook_blocked_tool_fields,
-    hook_compaction_error_kind, log_needs_home, redact_changes, redact_display, redact_outcome,
-    redact_shown, scrub_hook_failure, turn_hook_audit,
+    Content, HookAudit, agent_hook_audit, compaction_terminal_message, drop_held, held_window,
+    hook_blocked_tool_fields, hook_compaction_error_kind, log_needs_home, redact_changes,
+    redact_display, redact_outcome, redact_shown, redact_shown_text, scrub_hook_failure,
+    turn_hook_audit,
 };
 
 use crate::runtime::in_parallel;
 use crate::secrets::scan::is_token_char;
+
+pub fn shown_label(label: &str) -> String {
+    let mut label = label.to_owned();
+    redact_shown(&mut label, &held().above_log_only());
+    label
+}
+
+pub fn shown_said(mut said: wisp_protocol::opening::Said) -> wisp_protocol::opening::Said {
+    redact_shown(&mut said, &held().above_log_only());
+    said
+}
+
+pub fn shown_opening(mut opening: wisp_protocol::Opening) -> wisp_protocol::Opening {
+    redact_shown(&mut opening, &held().above_log_only());
+    opening
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {

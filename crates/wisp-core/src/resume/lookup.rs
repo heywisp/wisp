@@ -504,7 +504,12 @@ pub fn chat_rows(
     mark: impl Fn(&str) -> Option<u8>,
 ) -> io::Result<Vec<ChatRow>> {
     let store = JsonlStore::open(dir)?;
-    Ok(list(&store, here, leave_out)?.rows(now, known, mark))
+    let mut rows = list(&store, here, leave_out)?.rows(now, known, mark);
+    let held = crate::session::held().above_log_only();
+    for row in &mut rows {
+        crate::session::redact_shown(row, &held);
+    }
+    Ok(rows)
 }
 
 fn latest(store: &JsonlStore, here: &str) -> Result<Found, String> {

@@ -4797,6 +4797,37 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
         (finished, &["/result", "/output/tail", "/notes/0"]),
         (notice.clone(), &["/text"]),
     ]);
+    let mut resumed = fixture("event_session_resumed");
+    let mut gone = fixture("event_accounts_gone");
+    gone["ways"][0]["origins"]["/"] = json!({"account":"work","model":"base","effort":"high"});
+    gone["moved"][0]["from"] = json!({"account":"work","state":"missing"});
+    resumed["moved"] = gone["moved"].clone();
+    resumed["stay"] = gone["stay"].clone();
+    let mut leave = fixture("event_leave_needs");
+    leave["with_followers"] = leave["ways"].clone();
+    let endpoint = json!({"alias":"work","provider":"claude","is_default":true,"state":"working"});
+    let auth =
+        |outcome| json!({"type":"subscription_auth","event":{"request":1,"outcome":outcome}});
+    rows.extend([
+        (gone.clone(), &["/names/0", "/moved/0/model", "/moved/0/from/account", "/moved/0/from/state", "/moved/0/to", "/stay/0/account", "/ways/0/chat", "/ways/0/origins/~1/account", "/ways/0/origins/~1/model"][..]),
+        (leave, &["/ways/0/chat", "/with_followers/0/chat"]),
+        (fixture("event_followers_moved"), &["/to", "/moved/0/model"]),
+        (resumed, &["/moved/0/model", "/stay/0/account"]),
+        (auth(json!({"outcome":"challenge","challenge":{"login":1,"provider":"claude","alias":"work","kind":"manual_code","authorization_url":"https://example.invalid/auth","expires_in_secs":60}})), &["/event/outcome/challenge/alias"]),
+        (auth(json!({"outcome":"ready","endpoint":endpoint,"previous_cleanup_pending":false})), &["/event/outcome/endpoint/alias"]),
+        (auth(json!({"outcome":"saved_not_ready","endpoint":endpoint,"previous_cleanup_pending":false})), &["/event/outcome/endpoint/alias"]),
+        (auth(json!({"outcome":"status","endpoints":[endpoint]})), &["/event/outcome/endpoints/0/alias"]),
+        (auth(json!({"outcome":"logged_out","alias":"work","remote_revoked":true,"cleanup_pending":false,"also":["work"],"left_sign_ins":["work"],"left_keys":["work"],"moved":gone["moved"],"stay":gone["stay"],"presets":[{"preset":"p","account":"work"}]})), &["/event/outcome/alias", "/event/outcome/also/0", "/event/outcome/left_sign_ins/0", "/event/outcome/left_keys/0", "/event/outcome/new_start", "/event/outcome/moved/0/model", "/event/outcome/stay/0/account", "/event/outcome/stopped", "/event/outcome/presets/0/account"]),
+        (auth(json!({"outcome":"logout_needs","deletes_keys_of":["work"],"ways":gone["ways"],"presets":[{"preset":"p","account":"work"}]})), &["/event/outcome/deletes_keys_of/0", "/event/outcome/ways/0/chat", "/event/outcome/new_start", "/event/outcome/presets/0/preset"]),
+        (auth(json!({"outcome":"failed","kind":"unavailable","message":"no"})), &["/event/outcome/message", "/event/outcome/same_account"]),
+        (json!({"type":"command_done","answers":1,"outcome":{"type":"note"}}), &["/outcome/text"]),
+    ]);
+    let spend_maps: &[(&str, &[&str])] = &[
+        ("agent_state_changed", &[""]),
+        ("spend_changed", &[""]),
+        ("spend_listed", &["/days/0", "/window"]),
+        ("agents_snapshot", &["/agents/0"]),
+    ];
     let plant = |value: &mut Value, path: &str, name: &str| {
         let (parent, field) = path.rsplit_once('/').unwrap();
         let parent = value
@@ -4843,6 +4874,31 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
             }
             values.push(event(data));
         }
+        for (kind, paths) in spend_maps {
+            let mut spend = fixture(&format!("event_{kind}"));
+            for path in *paths {
+                spend.pointer_mut(path).unwrap()["accounts"] = json!({
+                    "safe":{"usd":2.0,"plan_usd":1.0},
+                    (&name):{"usd":7.0,"plan_usd":3.0}
+                });
+            }
+            values.push(event(spend));
+        }
+        let mut windows = [
+            window.clone(),
+            window.clone(),
+            window.clone(),
+            window.clone(),
+        ];
+        windows[0]["key"] = json!(name);
+        windows[1]["key"] = json!("a");
+        windows[1]["label"] = json!(name);
+        windows[2]["key"] = json!("b");
+        windows[2]["scope"] = json!({"model_family":name});
+        values.push(event(
+            json!({"type":"plan_usage_changed","request":2,"endpoint":name,
+            "state":{"snapshot":{"windows":windows},"loading":false,"stale":false}}),
+        ));
         let mut settings = fixture("event_settings_snapshot");
         let path = format!("models.\"{name}\".context_window");
         settings["saved"][0] = json!({"path":path,
@@ -4879,6 +4935,18 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
         opened["data"]["now"]["model"] = json!(name);
         values.push(opened);
     }
+    let warning = |window, threshold| {
+        event(
+            json!({"type":"plan_usage_warning","endpoint":"work","window":window,"threshold":threshold}),
+        )
+    };
+    let mut hidden_window = window.clone();
+    hidden_window["key"] = json!(SHORT);
+    values.extend([
+        warning(window.clone(), 60),
+        warning(hidden_window, 70),
+        warning(window.clone(), 80),
+    ]);
     let split = format!("{}\u{200b}{}", &LONG[..8], &LONG[8..]);
     let embedded = format!("nightly{}\u{200b}{}build", &SHORT[..4], &SHORT[4..]);
     for name in [&embedded, &format!("{}…", &LONG[..8])] {
@@ -4898,6 +4966,13 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
     })
     .unwrap();
     register_secrets([LONG.to_owned(), SHORT.to_owned()]);
+    let before: Vec<_> = before
+        .iter()
+        .filter(|line| {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            frame["data"]["type"] != "plan_usage_warning" || frame["data"]["threshold"] != 70
+        })
+        .collect();
     let sent = with_scrubbed_link_frames(&mut frames, None, None, |out| {
         assert_eq!(out.len(), before.len());
         out.iter()
@@ -4912,6 +4987,31 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
                 let original: Value = serde_json::from_str(before).unwrap();
                 let shown: Value = serde_json::from_str(&encoded).unwrap();
                 assert_eq!(signature(&original), signature(&shown));
+                let (raw_event, event) = (&original["data"], &shown["data"]);
+                if let Some((_, paths)) = spend_maps.iter().find(|(kind, _)| event["type"] == *kind)
+                {
+                    for path in *paths {
+                        let raw = raw_event.pointer(path).unwrap();
+                        let clean = event.pointer(path).unwrap();
+                        assert_eq!(clean["total"], raw["total"]);
+                        assert_eq!(clean["spent_usd"], raw["spent_usd"]);
+                        if let Some(safe) = raw["accounts"].get("safe") {
+                            assert_eq!(clean["accounts"], json!({"safe":safe}));
+                        }
+                    }
+                }
+                if event["type"] == "plan_usage_changed" {
+                    let keep = raw_event["state"]["snapshot"]["windows"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|w| w["key"] == "limit")
+                        .unwrap();
+                    assert_eq!(event["state"]["snapshot"]["windows"], json!([keep]));
+                }
+                if event["type"] == "plan_usage_warning" {
+                    assert_eq!(event, raw_event);
+                }
                 if shown["data"]["type"] == "settings_snapshot" {
                     assert!(shown["data"]["saved"].is_null());
                     let (account, reason) = (
@@ -4994,4 +5094,31 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
         );
     })
     .unwrap();
+}
+
+#[test]
+fn a_cut_held_value_hides_a_title_but_not_a_finished_result() {
+    use wisp_protocol::link::ToClient;
+
+    let key = "sk-CANARYCutThroughShownResultwxyz";
+    let body = "OPENAI_API_KEY=sk-…wxyz\nKeep the second line.";
+    let mut finished: Value = serde_json::from_str(include_str!(
+        "../../../../wisp-protocol/tests/fixtures/event_tool_call_finished_result.json"
+    ))
+    .unwrap();
+    finished["result"] = json!(body);
+    let mut frames = [
+        ToClient::event(serde_json::from_value(finished).unwrap()),
+        ToClient::event(AgentEvent::SessionNamed {
+            name: Some("sk-…wxyz".into()),
+            cost: None,
+        }),
+    ];
+    crate::session::register_secrets([key.to_owned()]);
+    crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |out| {
+        let ToClient::Event(result) = &out[0] else { panic!("missing result") };
+        assert!(matches!(result.as_ref(), AgentEvent::ToolCallFinished { result: Some(text), .. } if text == body));
+        let ToClient::Event(title) = &out[1] else { panic!("missing title") };
+        assert!(matches!(title.as_ref(), AgentEvent::SessionNamed { name: Some(name), .. } if name == "[redacted]"));
+    }).unwrap();
 }

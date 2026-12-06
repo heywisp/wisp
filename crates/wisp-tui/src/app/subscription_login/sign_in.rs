@@ -159,8 +159,12 @@ impl SignIn {
         if let Some(index) = self.opens.iter().position(|(sent, _)| *sent == request) {
             let (_, login) = self.opens.remove(index);
             match outcome {
-                AuthOutcome::Challenge { challenge } => {
-                    self.wizard.reopened(challenge.login, challenge.opened);
+                AuthOutcome::Challenge { challenge }
+                    if challenge.login == login
+                        && self.wizard.provider_matches(challenge.provider) =>
+                {
+                    self.wizard
+                        .reopened(login, challenge.opened, Some(&challenge.alias));
                 }
                 AuthOutcome::Failed { .. } => self.wizard.open_failed(login),
                 _ => {}
@@ -169,12 +173,11 @@ impl SignIn {
         }
         let wizard = &mut self.wizard;
         let intent = match outcome {
-            AuthOutcome::Challenge { challenge }
-                if wizard.selection_matches(&challenge.alias, challenge.provider) =>
-            {
+            AuthOutcome::Challenge { challenge } if wizard.provider_matches(challenge.provider) => {
                 wizard.challenged(
                     request,
                     challenge.login,
+                    &challenge.alias,
                     challenge.kind,
                     challenge.authorization_url.clone(),
                     challenge.opened,
@@ -185,26 +188,28 @@ impl SignIn {
             AuthOutcome::Ready {
                 endpoint,
                 previous_cleanup_pending,
-            } if wizard.selection_matches(&endpoint.alias, endpoint.provider) => {
+            } if wizard.provider_matches(endpoint.provider) => {
                 let reauthorizing = wizard.reauthorizing();
                 return wizard
-                    .ready(request, *previous_cleanup_pending)
+                    .ready(request, &endpoint.alias, *previous_cleanup_pending)
                     .then(|| Reaction::Ready {
-                        alias: endpoint.alias.clone(),
+                        alias: wizard.alias().to_owned(),
                         reauthorizing,
                     });
             }
             AuthOutcome::SavedNotReady {
                 endpoint,
                 previous_cleanup_pending,
-            } if wizard.selection_matches(&endpoint.alias, endpoint.provider) => {
-                wizard.saved_not_ready(
-                    request,
-                    endpoint.storage.clone(),
-                    endpoint.is_default,
-                    *previous_cleanup_pending,
-                );
-                return Some(Reaction::Saved(endpoint.alias.clone()));
+            } if wizard.provider_matches(endpoint.provider) => {
+                return wizard
+                    .saved_not_ready(
+                        request,
+                        &endpoint.alias,
+                        endpoint.storage.clone(),
+                        endpoint.is_default,
+                        *previous_cleanup_pending,
+                    )
+                    .then(|| Reaction::Saved(wizard.alias().to_owned()));
             }
             AuthOutcome::Failed {
                 kind,

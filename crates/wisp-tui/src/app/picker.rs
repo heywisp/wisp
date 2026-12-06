@@ -95,16 +95,14 @@ impl Account {
         effort: Option<Effort>,
         glyphs: &Glyphs,
     ) -> (Choice, Head, String) {
-        let effort = shown_effort(facts, model, effort).map_or("", Effort::as_str);
+        let effort = shown_effort(facts, model, effort);
         let (detail, head) = self.head(at, glyphs);
         let choice = Choice {
             current: self.name == tracker.wanted().endpoint,
             label: account::marked(&self.name, self.mark, glyphs),
             mark: self.mark,
             detail,
-            effect: format!("{} {effort}", short_model(model))
-                .trim_end()
-                .to_owned(),
+            effect: effect(model, effort),
             enabled: self.usable(),
             ..Choice::default()
         };
@@ -1520,6 +1518,13 @@ pub(crate) fn display_effort(facts: &Facts, model: &str, effort: Option<Effort>)
         effort_levels(facts, model),
         effort,
     )
+}
+
+pub(crate) fn effect(model: &str, effort: Option<Effort>) -> String {
+    let effort = effort.map_or("", Effort::as_str);
+    format!("{} {effort}", short_model(model))
+        .trim_end()
+        .to_owned()
 }
 
 pub(crate) fn shown_effort(facts: &Facts, model: &str, effort: Option<Effort>) -> Option<Effort> {

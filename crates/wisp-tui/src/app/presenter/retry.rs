@@ -36,6 +36,7 @@ impl Presenter {
         }
         let act = {
             let cx = Ctx {
+                signed_alias: self.authentication.signed_alias.as_ref(),
                 facts: &self.facts,
                 tracker: &self.tracker,
                 at,
@@ -83,6 +84,7 @@ impl Presenter {
             return self.send_retry(Some(account.to_owned()), at);
         }
         let cx = Ctx {
+            signed_alias: self.authentication.signed_alias.as_ref(),
             facts: &self.facts,
             tracker: &self.tracker,
             at,
@@ -102,6 +104,7 @@ impl Presenter {
             return;
         }
         let cx = Ctx {
+            signed_alias: self.authentication.signed_alias.as_ref(),
             facts: &self.facts,
             tracker: &self.tracker,
             at,
@@ -174,6 +177,7 @@ impl Presenter {
         }
         let seen = {
             let cx = Ctx {
+                signed_alias: self.authentication.signed_alias.as_ref(),
                 facts: &self.facts,
                 tracker: &self.tracker,
                 at,
@@ -214,6 +218,7 @@ impl Presenter {
         let retries = self.transcript.set_retries(self.retry.cell(), armed);
         let shown = {
             let cx = Ctx {
+                signed_alias: self.authentication.signed_alias.as_ref(),
                 facts: &self.facts,
                 tracker: &self.tracker,
                 at,
@@ -267,6 +272,7 @@ impl Presenter {
             Some(Docked::Opener) => self.opener_view(room, chrome).lines,
             Some(Docked::Retry) | None => {
                 let cx = Ctx {
+                    signed_alias: self.authentication.signed_alias.as_ref(),
                     facts: &self.facts,
                     tracker: &self.tracker,
                     at,

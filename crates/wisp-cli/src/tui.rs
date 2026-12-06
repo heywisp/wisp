@@ -213,7 +213,9 @@ fn report(result: Result<Exit, LaunchError>) -> (RunEnd, Option<String>) {
                 forced,
                 ..RunEnd::code(0)
             },
-            Some(setup_saved(&wisp_render::text::sanitize(&name))),
+            Some(setup_saved(&wisp_render::text::sanitize(
+                &wisp_core::session::shown_label(&name),
+            ))),
         ),
         Ok(Exit::SaveAbandoned) => (
             RunEnd {

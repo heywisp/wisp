@@ -464,6 +464,72 @@ async fn each_answer_echoes_its_request_and_the_first_save_starts_the_session() 
 }
 
 #[tokio::test]
+async fn an_admitted_setup_key_is_held_as_sent_and_checked_before_the_save_answer() {
+    const TYPED: &str = "typed-canary-setup-key-029";
+    let name = format!("my-{TYPED}");
+    let padded = format!("{TYPED}\n");
+    let why = format!("an account named \"{name}\" already exists; choose another name");
+    let host = Scripted::with(vec![
+        Err(HostError(why)),
+        Ok(SaveOutcome::Saved(Saved {
+            name: name.clone(),
+            store: StoreKind::File,
+            check: CheckResult::of(CheckKind::Ok),
+            notes: vec![format!("saved {name}")],
+        })),
+    ]);
+    let command = |request, endpoint| ClientCommand::SaveEndpoint {
+        request: RequestId(request),
+        endpoint,
+        key: Secret::new(&padded),
+        check: false,
+    };
+    let encode = |command| serde_json::from_str(&serde_json::to_string(&command).unwrap()).unwrap();
+    let (commands, server_commands) = mpsc::channel(16);
+    let (server_events, events) = mpsc::channel(16);
+    let (started, _) = oneshot::channel();
+    let endpoint = EndpointSpec { name, ..spec() };
+    commands
+        .send(encode(command(
+            1,
+            EndpointSpec {
+                name: "env".into(),
+                ..endpoint.clone()
+            },
+        )))
+        .await
+        .unwrap();
+    commands
+        .send(encode(command(2, endpoint.clone())))
+        .await
+        .unwrap();
+    commands.send(encode(command(3, endpoint))).await.unwrap();
+    commands.send(start_on(4, &[])).await.unwrap();
+    assert_eq!(
+        serve(
+            &host,
+            server_commands,
+            server_events,
+            started,
+            async |_, _| { Ok((session_start(), ())) }
+        )
+        .await,
+        Some(())
+    );
+    let events = drain(events).await;
+    assert!(matches!(events.as_slice(), [
+        AgentEvent::Rejected { request: Some(RequestId(1)), reason: invalid, .. },
+        AgentEvent::Rejected { request: Some(RequestId(2)), reason, .. },
+        AgentEvent::EndpointSaved { answers: RequestId(3), name, notes, .. },
+    ] if invalid.starts_with("that name is reserved")
+        && reason == "an account named \"my-[redacted]\" already exists; choose another name"
+        && name == "my-[redacted]" && notes == &["saved my-[redacted]"]));
+    assert_eq!(host.cancelled.lock().unwrap().len(), 2);
+    assert_eq!(wisp_start::scrub::shown(TYPED), "[redacted]");
+    assert_eq!(wisp_start::scrub::shown(&padded), "[redacted]");
+}
+
+#[tokio::test]
 async fn a_start_that_fails_hands_its_error_over() {
     let host = Scripted::with(vec![Ok(saved())]);
     let (commands, server_commands) = mpsc::channel(16);

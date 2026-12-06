@@ -325,6 +325,62 @@ fn a_fallback_picks_the_endpoint_and_model_of_the_kept_turns() {
 }
 
 #[test]
+fn startup_chat_rows_project_the_title_account_and_model_but_keep_the_id() {
+    use serde_json::{Value, json};
+    use wisp_core::session::{SessionStore, register_secrets};
+
+    let dir = &crate::scratch_dir("held-chat-labels").root;
+    let mut store = JsonlStore::open(dir).unwrap();
+    let id = "01a167d6-0000-7000-8000-000000000000";
+    let mut start: Value = serde_json::from_str(STARTED).unwrap();
+    start["cwd"] = json!("/project");
+    let ended: Value = serde_json::from_str(include_str!(
+        "../../../wisp-protocol/tests/fixtures/log_turn_ended.json"
+    ))
+    .unwrap();
+    for (seq, mut event) in [
+        start,
+        json!({"type":"turn_started","turn":1,"text":"one","model":"claude-opus-5-5","effort":"medium","endpoint_name":"work"}),
+        ended,
+        json!({"type":"session_named","name":"RenameQ after the chat"}),
+    ].into_iter().enumerate() {
+        event["seq"] = json!(seq);
+        event["at"] = json!("2026-10-25T10:00:00Z");
+        event["schema_version"] = json!(wisp_protocol::log::LOG_SCHEMA_VERSION);
+        store.append(id, &serde_json::from_value(event).unwrap()).unwrap();
+    }
+    let row = || {
+        wisp_core::resume::chat_rows(
+            dir.clone(),
+            "/project",
+            None,
+            jiff::Timestamp::now(),
+            |_| true,
+            |_| Some(4),
+        )
+        .unwrap()
+        .remove(0)
+    };
+    let raw = row();
+    assert_eq!(raw.name.as_deref(), Some("RenameQ after the chat"));
+    register_secrets(["RenameQ".into(), "work".into(), "opus-5".into()]);
+    let masked = row();
+    assert_eq!((&masked.id, masked.mark), (&raw.id, raw.mark));
+    assert_eq!(masked.account.as_deref(), Some("[redacted]"));
+    assert_eq!(masked.model.as_deref(), Some("claude-[redacted]-5"));
+    let title_of = wisp_render::chrome::title_of;
+    assert_eq!(title_of(&masked), "[redacted] after the chat");
+    for (seq, title) in [(4, "Rename\u{200b}Q after the chat"), (5, "Rename…")] {
+        let named = json!({"type":"session_named","name":title,"seq":seq,"at":"2026-10-25T10:00:00Z",
+            "schema_version":wisp_protocol::log::LOG_SCHEMA_VERSION});
+        store
+            .append(id, &serde_json::from_value(named).unwrap())
+            .unwrap();
+        assert_eq!(title_of(&row()), "[redacted]");
+    }
+}
+
+#[test]
 fn the_resumed_screen_lists_the_processes_from_before_the_restart() {
     use wisp_core::session::SessionStore;
     let process = r#"{"schema_version":27,"seq":1,"at":"2026-10-25T10:01:00Z","type":"process_started","turn":1,"id":1,"call_id":"c1","reason":"started","tty":false,"stdin":false,"pid":999999,"sid":999999,"start_ticks":1,"boot_id":"not-this-boot"}"#;
@@ -743,7 +799,6 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         Vec::new(),
     );
     let ways: Vec<_> = question
-        .clone()
         .asked(facts, &view, None)
         .ways
         .into_iter()
@@ -842,15 +897,68 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         "claude-subscription's sign-in expired"
     );
     assert_eq!(question.left.state, Some(State::Expired));
+    book.entries = expired.clone();
+    let (facts, view) = crate::ask_facts(
+        &book,
+        &question.left.name,
+        "claude-opus-5-5",
+        wisp_protocol::Effort::High,
+        wisp_protocol::CacheTtl::OneHour,
+        Vec::new(),
+    );
+    let glyphs = wisp_render::theme::glyphs::GlyphSet::Unicode;
+    let before = question.asked(facts.clone(), &view, None);
+    assert_eq!(before.again.as_deref(), Some("claude-subscription"));
+    let model = |ask: &wisp_tui::app::setup::Ask| {
+        ask.rows(glyphs)
+            .into_iter()
+            .find(|row| row.chat == "claude-api")
+            .unwrap()
+            .model
+    };
+    assert_eq!(model(&before), "opus-5-5 high");
     wisp_core::session::register_secrets(["claude-work".into()]);
     assert_eq!(
         many_ways.script(),
         "wisp: session 01a167d6-0000 ran on chatgpt; rerun with --account and one of claude-subscription or claude-api"
     );
+    wisp_core::session::register_secrets(["claude-opus".into()]);
+    assert_eq!(
+        model(&question.asked(before.facts.clone(), &view, None)),
+        "[redacted]-5-5 high"
+    );
     wisp_core::session::register_secrets(["claude-api".into()]);
     assert_eq!(
         one_way.script(),
         "wisp: session 01a167d6-0000 ran on claude-subscription; rerun with --account NAME"
+    );
+
+    let stop = crate::Stop::from(wisp_start::start::Stop::Ask(Box::new(
+        wisp_start::start::Asking {
+            question: one_way,
+            book,
+            model: "claude-opus-5-5".into(),
+            effort: wisp_protocol::Effort::High,
+            cache_ttl: wisp_protocol::CacheTtl::OneHour,
+            size: None,
+            on_accounts: Vec::new(),
+        },
+    )));
+    assert!(
+        matches!(stop, crate::Stop::Failed(line) if line == "wisp: session 01a167d6-0000 ran on claude-subscription; rerun with --account NAME")
+    );
+    wisp_core::session::register_secrets(["claude-subscription".into()]);
+    let shown = question.asked(facts, &view, None);
+    assert_eq!(shown.lead.plain(), "[redacted]'s sign-in expired");
+    assert!(shown.again.is_none());
+    assert_eq!(
+        shown.ways,
+        before
+            .ways
+            .into_iter()
+            .filter(|way| way.chat.as_deref() != Some("claude-work")
+                && way.chat.as_deref() != Some("claude-api"))
+            .collect::<Vec<_>>()
     );
 }
 

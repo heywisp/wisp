@@ -13,8 +13,8 @@ use super::choice::{Accepted, CANCELLED, SESSION_ENDED};
 use super::settings::{Projected, Verdict};
 use super::view::UNREAD;
 use crate::endpoints::host::{
-    EditOutcome, EndpointHost, Reconnected, RemoveOutcome, SAVE_WORST, SaveOutcome, check_edit,
-    check_name, check_spec,
+    EditOutcome, EndpointHost, Reconnected, RemoveOutcome, SAVE_WORST, SaveOutcome, admit_save,
+    check_edit, check_name,
 };
 use crate::secrets::LOCK_WAIT;
 use crate::settings::host::{HostError, SavedFile, SavedRead, SettingsHost};
@@ -603,7 +603,7 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) {
         let request = save.request;
-        if let Err(reason) = check_spec(&save.endpoint, &save.key) {
+        if let Err(reason) = admit_save(&save.endpoint, &save.key) {
             self.emit(events, AgentEvent::endpoint_refused(Some(request), reason))
                 .await;
             return;
@@ -613,7 +613,6 @@ impl Agent {
             self.emit(events, event).await;
             return;
         };
-        crate::session::register_secrets([save.key.expose().to_owned()]);
         let cancel = self.queue.never.subscribe();
         self.queue.start(worst, async move {
             let result = host.save(save.endpoint, save.key, save.check, cancel).await;

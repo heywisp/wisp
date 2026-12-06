@@ -177,12 +177,27 @@ enum Choice {
     NotNow,
 }
 
+#[derive(Debug)]
+pub struct SignedAlias {
+    pub alias: String,
+    pub shown: String,
+}
+
+impl SignedAlias {
+    pub(crate) fn label<'a>(signed: Option<&'a Self>, alias: &'a str) -> &'a str {
+        signed
+            .filter(|s| s.alias == alias)
+            .map_or(alias, |s| s.shown.as_str())
+    }
+}
+
 pub struct Wizard {
     phase: Phase,
     endpoints: Vec<Endpoint>,
     provider: Option<SubscriptionProvider>,
     kind: Option<ChallengeKind>,
     alias: String,
+    shown_alias: String,
     explicit_alias: bool,
     reauthorize: bool,
     pick: Pick,
@@ -261,6 +276,7 @@ impl Wizard {
             provider,
             kind: None,
             alias: alias.unwrap_or_default(),
+            shown_alias: String::new(),
             explicit_alias,
             reauthorize: existing_alias,
             pick: Pick {
@@ -318,6 +334,7 @@ impl Wizard {
         if self.phase == Phase::Starting {
             self.login = request;
             self.pending = request;
+            self.shown_alias.clear();
         }
     }
     pub fn deadline(&self) -> Option<Duration> {
@@ -352,13 +369,16 @@ impl Wizard {
         }
         self.selected().ok().flatten()
     }
-    pub fn reopened(&mut self, login: RequestId, opened: bool) {
+    pub fn reopened(&mut self, login: RequestId, opened: bool, alias: Option<&str>) {
         if login == self.login && self.url.is_some() {
             self.opened = opened;
+            if let Some(alias) = alias {
+                alias.clone_into(&mut self.shown_alias);
+            }
         }
     }
     pub fn open_failed(&mut self, login: RequestId) {
-        self.reopened(login, false);
+        self.reopened(login, false, None);
     }
     pub fn take_copy(&mut self) -> Option<String> {
         if !std::mem::take(&mut self.copy_due) {
@@ -660,6 +680,7 @@ impl Wizard {
         &mut self,
         request: RequestId,
         login: RequestId,
+        alias: &str,
         kind: ChallengeKind,
         url: Secret,
         opened: bool,
@@ -669,6 +690,7 @@ impl Wizard {
         if self.phase != Phase::Starting || request != self.pending || login != self.login {
             return None;
         }
+        alias.clone_into(&mut self.shown_alias);
         self.message.clear();
         self.kind = Some(kind);
         self.link_text = link_text(url.expose());
@@ -723,11 +745,12 @@ impl Wizard {
             Intent::Close
         }
     }
-    pub fn ready(&mut self, request: RequestId, cleanup_pending: bool) -> bool {
+    pub fn ready(&mut self, request: RequestId, alias: &str, cleanup_pending: bool) -> bool {
         if request != self.pending || !matches!(self.phase, Phase::Finishing | Phase::Reloading) {
             return false;
         }
         self.wipe();
+        alias.clone_into(&mut self.shown_alias);
         self.message.clear();
         self.phase = Phase::Done;
         self.pick.focus = Some(0);
@@ -747,6 +770,10 @@ impl Wizard {
         &self.alias
     }
 
+    pub(super) fn shown_alias(&self) -> &str {
+        &self.shown_alias
+    }
+
     pub fn mark(&self) -> Option<u8> {
         let own = self.endpoints.iter().find(|e| e.alias == self.alias);
         own.and_then(|endpoint| endpoint.mark)
@@ -759,7 +786,7 @@ impl Wizard {
         let signed_in = wisp_render::chrome::account::signed_in(
             self.reauthorize,
             AccountKind::from(provider),
-            &self.alias,
+            &self.shown_alias,
             mark,
             glyphs,
         );
@@ -773,17 +800,18 @@ impl Wizard {
     pub fn saved_not_ready(
         &mut self,
         request: RequestId,
+        alias: &str,
         store: Option<StoreKind>,
         is_default: bool,
         cleanup_pending: bool,
     ) -> bool {
-        if !self.ready(request, cleanup_pending) {
+        if !self.ready(request, alias, cleanup_pending) {
             return false;
         }
         self.phase = Phase::SavedNotReady;
         self.message = format!(
             "Saved: {} · {} · {} · {} · saved, not usable yet; Enter retries loading without signing in again{}",
-            self.alias,
+            self.shown_alias,
             self.provider
                 .map_or("subscription", SubscriptionProvider::title),
             storage(store),
@@ -800,8 +828,8 @@ impl Wizard {
         );
         true
     }
-    pub fn selection_matches(&self, alias: &str, provider: SubscriptionProvider) -> bool {
-        self.alias == alias && self.provider == Some(provider)
+    pub fn provider_matches(&self, provider: SubscriptionProvider) -> bool {
+        self.provider == Some(provider)
     }
 
     pub fn failure(
@@ -926,7 +954,10 @@ impl Wizard {
                 "",
             ),
             Choice::Use => (
-                format!("Use {} for this chat", marked(&self.alias, mark, glyphs)),
+                format!(
+                    "Use {} for this chat",
+                    marked(&self.shown_alias, mark, glyphs)
+                ),
                 "",
             ),
             Choice::NotNow => ("Not now".into(), ""),
@@ -960,7 +991,7 @@ impl Wizard {
         let (options, option_marks) = self.options(layout, mark);
         let account = self.provider.map(|provider| FormAccount {
             kind: AccountKind::from(provider),
-            name: &self.alias,
+            name: &self.shown_alias,
             mark,
         });
         let title = self

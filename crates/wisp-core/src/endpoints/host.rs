@@ -249,6 +249,19 @@ pub fn check_edit(
 pub const NOT_HTTP: &str = "the URL isn't an http or https URL (it isn't shown)";
 
 pub fn check_spec(spec: &EndpointSpec, key: &Secret) -> Result<ProviderKind, String> {
+    checked_spec(spec, key).map(|(provider, _)| provider)
+}
+
+pub fn admit_save(spec: &EndpointSpec, key: &Secret) -> Result<ProviderKind, String> {
+    let (provider, checked) = checked_spec(spec, key)?;
+    crate::session::register_secrets([checked.to_owned(), key.expose().to_owned()]);
+    Ok(provider)
+}
+
+fn checked_spec<'a>(
+    spec: &EndpointSpec,
+    key: &'a Secret,
+) -> Result<(ProviderKind, &'a str), String> {
     match EndpointName::parse(&spec.name) {
         Some(name) if name.is_env() => return Err(reserved_name()),
         Some(_) => {}
@@ -283,8 +296,8 @@ pub fn check_spec(spec: &EndpointSpec, key: &Secret) -> Result<ProviderKind, Str
     if auth.requires_oauth() {
         return Err(provider_login_hint(auth));
     }
-    check_key(key.expose()).map_err(|problem| problem.to_string())?;
-    Ok(provider)
+    let checked = check_key(key.expose()).map_err(|problem| problem.to_string())?;
+    Ok((provider, checked))
 }
 
 fn provider_login_hint(auth: super::AuthKind) -> String {

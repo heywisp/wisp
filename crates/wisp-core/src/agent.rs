@@ -7308,6 +7308,8 @@ enum SensitiveEvent<'a> {
     },
     HeldText(&'a mut String),
     Shown(&'a mut dyn crate::session::Content),
+    ShownLong(&'a mut dyn crate::session::Content),
+    Spend(&'a mut BTreeMap<String, wisp_protocol::AccountSpend>),
     Changes(&'a mut Vec<wisp_protocol::settings::AppliedChange>),
     Outcome(&'a mut TurnOutcome),
 }
@@ -7408,7 +7410,7 @@ fn visit_sensitive_event<'a>(
                     .as_ref()
                     .is_some_and(|from| from.kind == wisp_protocol::MailKind::Notice)
             {
-                shown([text], visit)
+                visit(SensitiveEvent::ShownLong(text))
             } else if from.is_none() && checklist_spans.is_empty() {
                 ControlFlow::Continue(())
             } else {
@@ -7552,7 +7554,10 @@ fn visit_sensitive_event<'a>(
             store: _,
             check,
             notes,
-        } => shown([name, check, notes], visit),
+        } => {
+            shown([name, check], visit)?;
+            visit(SensitiveEvent::ShownLong(notes))
+        }
         AgentEvent::EndpointNotSaved {
             answers: _,
             name,
@@ -7564,7 +7569,10 @@ fn visit_sensitive_event<'a>(
             kept_item: _,
             default_cleared: _,
             notes,
-        } => shown([name, notes], visit),
+        } => {
+            shown([name], visit)?;
+            visit(SensitiveEvent::ShownLong(notes))
+        }
         AgentEvent::EndpointsChanged { endpoints } => shown([endpoints], visit),
         AgentEvent::HistoryAdapted {
             endpoint_name,
@@ -7588,6 +7596,63 @@ fn visit_sensitive_event<'a>(
             resend: _,
             busy: _,
         } => shown([reason, detail, model], visit),
+        AgentEvent::AgentStateChanged {
+            plan_usd: _,
+            billing: _,
+            agent: _,
+            state: _,
+            activity: _,
+            spent_usd: _,
+            lower_bound: _,
+            accounts,
+            since_ms: _,
+        }
+        | AgentEvent::SpendChanged { total: _, accounts } => visit(SensitiveEvent::Spend(accounts)),
+        AgentEvent::SpendListed {
+            request: _,
+            days,
+            window,
+        } => shown([days, window], visit),
+        AgentEvent::PlanUsageChanged {
+            request: _,
+            endpoint,
+            state,
+        } => shown([endpoint, state], visit),
+        AgentEvent::PlanUsageWarning {
+            endpoint,
+            window: _,
+            threshold: _,
+        } => shown([endpoint], visit),
+        AgentEvent::AccountsGone {
+            names,
+            moved,
+            stay,
+            ways,
+        } => shown([names, moved, stay, ways], visit),
+        AgentEvent::LeaveNeeds {
+            request: _,
+            ways,
+            with_followers,
+        } => shown([ways, with_followers], visit),
+        AgentEvent::FollowersMoved {
+            request: _,
+            to,
+            moved,
+        } => shown([to, moved], visit),
+        AgentEvent::SessionResumed {
+            turns: _,
+            moved,
+            stay,
+        } => shown([moved, stay], visit),
+        AgentEvent::SubscriptionAuth { event } => shown([event], visit),
+        AgentEvent::CommandDone {
+            answers: _,
+            outcome,
+            args_safe_to_echo: _,
+        } => match outcome {
+            wisp_protocol::plugin::CommandOutcome::Note { text } => shown([text], visit),
+            _ => ControlFlow::Continue(()),
+        },
         AgentEvent::AgentsSnapshot { request: _, agents } => shown([agents], visit),
         AgentEvent::AgentSpawned {
             request: _,
@@ -7617,9 +7682,7 @@ fn visit_sensitive_event<'a>(
         AgentEvent::RewindPoints { answers: _, points } => points
             .iter_mut()
             .try_for_each(|point| shown([&mut point.quote.warm], visit)),
-        AgentEvent::ChatsListed { request: _, chats } => chats.iter_mut().try_for_each(|chat| {
-            shown([&mut chat.name, &mut chat.account, &mut chat.model], visit)
-        }),
+        AgentEvent::ChatsListed { request: _, chats } => shown([chats], visit),
         AgentEvent::InstructionsWarning { diagnostic } => shown([diagnostic], visit),
         AgentEvent::InstructionsLoaded {
             turn: _,
@@ -7698,9 +7761,10 @@ fn visit_sensitive_event<'a>(
             }?;
             match (hook_result, result) {
                 (true, Some(text)) => visit(formatted(text)),
-                (_, result) => shown([result], visit),
+                (_, result) => visit(SensitiveEvent::ShownLong(result)),
             }?;
-            shown([&mut output.tail, notes], visit)
+            visit(SensitiveEvent::ShownLong(&mut output.tail))?;
+            visit(SensitiveEvent::ShownLong(notes))
         }
         AgentEvent::QuestionAsked {
             call_id: _,
@@ -7747,13 +7811,7 @@ fn visit_sensitive_event<'a>(
 
         other_events!(
             ReadyToRestart,
-            SubscriptionAuth,
             Voice,
-            AccountsGone,
-            LeaveNeeds,
-            FollowersMoved,
-            PlanUsageWarning,
-            PlanUsageChanged,
             InputHeld,
             InputUnheld,
             InputDelivered,
@@ -7767,12 +7825,9 @@ fn visit_sensitive_event<'a>(
             ModelAsked,
             WakeHeld,
             AgentRenamed,
-            AgentStateChanged,
-            SpendChanged,
             KeepWarmChanged,
             AgentReported,
             LogDisabled,
-            SessionResumed,
             StepStarted,
             RequestAdmitted,
             ToolCallStarted,
@@ -7797,13 +7852,11 @@ fn visit_sensitive_event<'a>(
             SlotContent,
             SlotFailed,
             HookRan,
-            CommandDone,
             CommandDeferred,
             HookApplied,
             CompactionStarted,
             Compacted,
             CompactionPrepared,
-            SpendListed,
             Rewound,
         ) => match crate::session::agent_hook_audit(event) {
             Some(audit) => visit(SensitiveEvent::Hook(audit)),
@@ -7944,6 +7997,12 @@ fn collect_sensitive_changes<'a>(
                 content,
                 shown.get_or_insert_with(|| held.above_log_only()),
             ),
+            SensitiveEvent::ShownLong(content) => crate::session::redact_shown_text(
+                content,
+                shown.get_or_insert_with(|| held.above_log_only()),
+                true,
+            ),
+            SensitiveEvent::Spend(accounts) => crate::session::drop_held(accounts, held),
             SensitiveEvent::Changes(changes) => crate::session::redact_changes(
                 changes,
                 shown.get_or_insert_with(|| held.above_log_only()),
@@ -7974,6 +8033,17 @@ fn frame_targets_mut(frame: &mut wisp_protocol::link::ToClient) -> (bool, &mut [
         | ToClient::Restarting
         | ToClient::Ended { .. } => (false, &mut []),
     }
+}
+
+fn withheld(mut event: &AgentEvent, held: &mut Option<(Redactions, u64)>) -> bool {
+    while let AgentEvent::Agent { event: inner, .. } = event {
+        event = inner;
+    }
+    let AgentEvent::PlanUsageWarning { window, .. } = event else {
+        return false;
+    };
+    let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
+    crate::session::held_window(window, held, crate::session::RedactionKind::Held)
 }
 
 pub fn with_scrubbed_link_frames<R>(
@@ -8017,6 +8087,12 @@ pub fn with_scrubbed_link_frames<R>(
                     }
                 }
                 _ => {}
+            }
+            if let ToClient::Event(event) = frame
+                && withheld(event, &mut held)
+            {
+                replacements.push((idx, Vec::new()));
+                continue;
             }
             let (opened, events) = frame_targets_mut(frame);
             for event in events {
@@ -8131,6 +8207,7 @@ fn sensitive_changes<'a>(
     event: &'a mut AgentEvent,
     home: Option<&Path>,
     resolve: ResolveOwner<'_>,
+    mut held: Option<(Redactions, u64)>,
 ) -> (Vec<BriefChange<'a>>, Option<u64>) {
     let target = FrameTarget {
         frame: 0,
@@ -8139,7 +8216,6 @@ fn sensitive_changes<'a>(
         reply: snapshot_reply(event),
     };
     let mut found = Vec::new();
-    let mut held = None;
     collect_sensitive_changes(
         event,
         home,
@@ -8214,7 +8290,13 @@ async fn send_scrubbed_from(
         };
         let (changes, generation) = match ahead.take() {
             Some(Scrubbed(generation)) => (Vec::new(), generation),
-            None => sensitive_changes(&mut event, home, &resolve),
+            None => {
+                let mut held = None;
+                if withheld(&event, &mut held) {
+                    return;
+                }
+                sensitive_changes(&mut event, home, &resolve, held)
+            }
         };
         if changes.is_empty() {
             let Some(generation) = generation else {

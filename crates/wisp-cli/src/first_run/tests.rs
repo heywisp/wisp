@@ -75,6 +75,47 @@ fn setup_opens_only_on_a_fresh_full_screen_start() {
 }
 
 #[test]
+fn first_run_notes_and_import_offer_hide_names_before_a_session() {
+    let plain = sources_with(START_ACCOUNTS[3]);
+    assert_eq!(
+        notes(&plain),
+        (Some("claude-work's key is missing.".into()), Vec::new())
+    );
+    let sources = sources_with(concat!(
+        "default = \"my-fixture-key\"\n",
+        "[endpoints.my-fixture-key]\nauth = \"api_key\"\nkey_env = \"WORK_KEY\"\n",
+        "[endpoints.refused-fixture-key]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n",
+        "[endpoints.off-fixture-key]\nprovider = \"gemini\"\nauth = \"api_key\"\nkey_env = \"TEST_KEY\"\n",
+        "[plugins.gemini]\nenabled = false\n",
+    ));
+    let config = sources.config.as_ref().unwrap().as_ref().unwrap();
+    let presence = Presence::of(
+        [wisp_protocol::VariableName::parse("TEST_KEY").unwrap()].into(),
+        Default::default(),
+        Some(config),
+    );
+    let raw_offer = presence.offer_lines(&sources.file_words());
+    assert!(
+        raw_offer
+            .iter()
+            .any(|line| line.contains("off-fixture-key"))
+    );
+    let (lead, refused) = notes(&sources);
+    assert!(lead.unwrap().ends_with("my-[redacted]'s key is missing."));
+    assert!(
+        refused
+            .iter()
+            .any(|line| line.starts_with("refused-[redacted] isn't loaded: "))
+    );
+    assert!(
+        raw_offer
+            .iter()
+            .map(|line| wisp_start::scrub::shown(line))
+            .any(|line| line == "off-[redacted] in config.toml, with its key in your environment")
+    );
+}
+
+#[test]
 fn a_found_endpoint_or_key_never_opens_setup() {
     let found = Facts {
         nothing_found: false,

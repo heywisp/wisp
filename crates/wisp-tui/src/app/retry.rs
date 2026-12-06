@@ -13,6 +13,7 @@ use wisp_render::transcript::{Choice as Shown, ChoiceRow, copy};
 
 use super::picker::{FOLDED_MODELS_FROM, accounts, display_effort, model_on, shown_effort};
 use super::settings::{Chosen, Tracker};
+use super::subscription_login::SignedAlias;
 use crate::app::list::{ListCursor, next_enabled};
 use crate::term::{Key, KeyCode};
 
@@ -134,8 +135,15 @@ pub enum Act {
 struct Sent {
     request: RequestId,
     on: Option<String>,
+    label: String,
     cost: String,
     account_bound: Vec<String>,
+}
+
+impl Sent {
+    fn used(&self) -> String {
+        copy::retried(self.on.as_ref().map(|_| self.label.as_str()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +180,7 @@ pub struct Choice {
 pub struct Ctx<'a> {
     pub facts: &'a Facts,
     pub tracker: &'a Tracker,
+    pub signed_alias: Option<&'a SignedAlias>,
     pub at: Duration,
     pub wall: i64,
     pub set: GlyphSet,
@@ -350,7 +359,7 @@ impl Choice {
         let next = cx.tracker.wanted().endpoint;
         let moved = next != failed.endpoint;
         let detail = if moved {
-            copy::on_endpoint(&next)
+            copy::on_endpoint(SignedAlias::label(cx.signed_alias, &next))
         } else {
             failed
                 .step()
@@ -372,7 +381,7 @@ impl Choice {
     pub fn shown(&self, cx: &Ctx<'_>, dimmed: bool) -> Option<Shown> {
         let failed = self.failed.as_ref()?;
         match self.stage.as_ref()? {
-            Stage::Sent(sent) => Some(Shown::Used(copy::retried(sent.on.as_deref()))),
+            Stage::Sent(sent) => Some(Shown::Used(sent.used())),
             Stage::Open => {
                 let rows = self.rows_of(cx);
                 if rows.is_empty() {
@@ -503,8 +512,12 @@ impl Choice {
                     return MenuChoice::default();
                 };
                 let model = model_on(cx.facts, &failed.endpoint, name, &failed.model);
-                let (choice, head, model) =
+                let (mut choice, head, model) =
                     a.folded(cx.facts, cx.tracker, i, &model, failed.effort, &glyphs);
+                let label = SignedAlias::label(cx.signed_alias, name);
+                if label != name {
+                    choice.label = account::marked(label, choice.mark, &glyphs);
+                }
                 heads.push(head);
                 let rewrite = cx.rewrite(name, &model);
                 let price = if pick.checking.is_some() {
@@ -521,7 +534,11 @@ impl Choice {
                             mark: None,
                             first: Vec::new(),
                             parts: vec![rewrite.parts(cx.set, false)],
-                            after: a.no_carry(from).into_iter().collect(),
+                            after: a
+                                .no_carry(from)
+                                .map(|_| account::no_carry(label))
+                                .into_iter()
+                                .collect(),
                         },
                     ));
                 }
@@ -650,10 +667,12 @@ impl Choice {
         } else {
             cx.switch_cost(&target, &model)
         };
+        let label = SignedAlias::label(cx.signed_alias, &target).to_owned();
         self.pick = None;
         self.stage = Some(Stage::Sent(Sent {
             request,
             on: (!same).then_some(target),
+            label,
             cost,
             account_bound: Vec::new(),
         }));
@@ -669,8 +688,13 @@ impl Choice {
         } else {
             shown_effort(cx.facts, &model, failed.effort)
         };
-        let mut parts =
-            copy::retrying_on(failed.step(), endpoint, &model, effort.map(Effort::as_str)).to_vec();
+        let mut parts = copy::retrying_on(
+            failed.step(),
+            &sent.label,
+            &model,
+            effort.map(Effort::as_str),
+        )
+        .to_vec();
         parts.push(sent.cost.clone());
         if !sent.account_bound.is_empty() {
             let names: Vec<String> = sent.account_bound.iter().map(|m| model_name(m)).collect();
@@ -702,7 +726,7 @@ impl Choice {
             } if self.sent_request() == Some(*answers) => {
                 let seen = match &self.stage {
                     Some(Stage::Sent(sent)) => Seen::Retried {
-                        used: copy::retried(sent.on.as_deref()),
+                        used: sent.used(),
                         note: self.note(sent, cx),
                     },
                     _ => Seen::Nothing,
@@ -718,14 +742,13 @@ impl Choice {
             } if let Some(failed) = &self.failed => {
                 let on = cx.tracker.session();
                 let effort = display_effort(cx.facts, &on.model, on.effort);
+                let label = SignedAlias::label(cx.signed_alias, &on.endpoint);
                 let seen = Seen::Retried {
-                    used: copy::retried(
-                        Some(on.endpoint.as_str()).filter(|e| *e != failed.endpoint),
-                    ),
+                    used: copy::retried((on.endpoint != failed.endpoint).then_some(label)),
                     note: Some(
                         copy::retrying_on(
                             failed.step(),
-                            &on.endpoint,
+                            label,
                             &on.model,
                             effort.map(Effort::as_str),
                         )

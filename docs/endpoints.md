@@ -833,6 +833,11 @@ On a machine with a keychain, the first match wins:
 5. Otherwise first-run setup, or the [Keychain first](#keychain-first)
    message.
 
+The account chooser leaves out accounts whose names contain a held value,
+including the sign-in-again row. Its heading and row model labels show
+`[redacted]` where the value stood, after choosing the model on the real ID.
+If no choice is left, Wisp prints the script's `rerun with --account NAME` line.
+
 ## First run
 
 `wisp` asks you to set up an endpoint when all of these hold:
@@ -844,6 +849,11 @@ On a machine with a keychain, the first match wins:
 - none of `--config`, `--env-file`, `--account` or `WISP_ACCOUNT` is
   given, since those mean scripted use;
 - stdin, stdout and stderr are terminals and the output is the full screen.
+
+First-run notes, setup answers and the saved line hide held values. A key
+entered in that window is held before a validated save is answered, both as
+sent and as checked. Values under three characters are never held or masked
+(see [session log](session-log.md)).
 
 On a machine with a keychain, setup first offers to store keys it found where
 it won't read them (names and places only, never values):

@@ -17,7 +17,7 @@ fn spec(name: &str, url: Option<&str>) -> EndpointSpec {
 fn a_good_spec_passes_and_names_its_provider() {
     let key = Secret::new("sk-ant-CANARYKEY0001");
     assert_eq!(
-        check_spec(&spec("work", Some("https://gw.example.com/v1")), &key),
+        admit_save(&spec("work", Some("https://gw.example.com/v1")), &key),
         Ok(ProviderKind::Anthropic)
     );
 }
@@ -46,13 +46,13 @@ fn every_refusal_is_worded_without_echoing_what_was_sent() {
         ),
     ];
     for (spec, key) in cases {
-        let Err(reason) = check_spec(&spec, &key) else {
+        let Err(reason) = admit_save(&spec, &key) else {
             panic!("{spec:?} passed");
         };
         assert!(!reason.contains("CANARY"), "{reason}");
     }
     assert_eq!(
-        check_spec(&spec("env", None), &key),
+        admit_save(&spec("env", None), &key),
         Err("that name is reserved for the keys-file account; choose another".to_owned())
     );
 }
