@@ -188,10 +188,7 @@ pub(crate) struct AddArgs {
     pricing: Option<PricingMode>,
     #[arg(long, help = "Make it the default account")]
     default: bool,
-    #[arg(
-        long,
-        help = "Save without the provider check (the local key check still runs)"
-    )]
+    #[arg(long, help = no_check_help("Save"))]
     no_check: bool,
     #[arg(
         long,
@@ -581,6 +578,10 @@ fn name_help() -> String {
         "A label for the account: {}. It is shown in lists, so never a key",
         wisp_protocol::endpoint_name_rule()
     )
+}
+
+fn no_check_help(verb: &str) -> String {
+    format!("{verb} without the provider check (the local key check still runs)")
 }
 
 fn parse_name(text: &str) -> Result<EndpointName, String> {
