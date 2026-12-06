@@ -17,7 +17,7 @@ use crate::app::pager::{Scroll, render};
 use crate::app::selection::{
     self, Click, EDGE_STEP, MULTI_CLICK, Point, REFOCUS, Selection, within_drift, word_at,
 };
-use crate::app::view::{Origin, Paint, Source};
+use crate::app::view::{CellId, Origin, Paint, Source};
 use crate::term::clipboard::{Clipboard, Done, Outcome, Purpose, Sender, code_label, toast};
 use crate::term::scrollback;
 use crate::term::{Console, Key, KeyCode, Mouse, MouseKind, Written};
@@ -90,7 +90,7 @@ struct Drafted {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FoldPress {
-    cell: usize,
+    cell: CellId,
     column: u16,
     row: u16,
     opens: Opens,
@@ -100,7 +100,7 @@ struct FoldPress {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PendingOpen {
-    cell: usize,
+    cell: CellId,
     due: Duration,
 }
 
@@ -146,7 +146,7 @@ pub(super) struct Selecting {
     copy_on_release: bool,
     copier: Sender,
     toast_until: Option<Duration>,
-    marked: Option<usize>,
+    marked: Option<CellId>,
     hinting: bool,
     handed_off: bool,
 }
@@ -233,13 +233,14 @@ impl Selecting {
     }
 
     pub(super) fn drop_open_from(&mut self, cut: usize) {
-        if self.pending.is_some_and(|p| p.cell >= cut) {
+        let cut = |id: CellId| id.tail().is_some_and(|cell| cell >= cut);
+        if self.pending.is_some_and(|p| cut(p.cell)) {
             self.pending = None;
         }
-        if self.fold.is_some_and(|f| f.cell >= cut) {
+        if self.fold.is_some_and(|f| cut(f.cell)) {
             self.fold = None;
         }
-        if self.marked.is_some_and(|cell| cell >= cut) {
+        if self.marked.is_some_and(cut) {
             self.marked = None;
         }
     }
@@ -394,17 +395,15 @@ impl Presenter {
         }
     }
 
-    fn opens_at(&mut self, point: Point, at: Duration) -> Option<(usize, Opens)> {
+    fn opens_at(&mut self, point: Point, at: Duration) -> Option<(CellId, Opens)> {
         if self.pager.is_some() || self.processes.attached().is_some() || self.chat.is_some() {
             return None;
         }
-        let Some(Source::Cell(cell)) = self.view.source(point.item).cloned() else {
-            return None;
-        };
+        let id = self.view.source(point.item).and_then(Source::cell_id)?;
         let rows = self.line_rows(point.item, at);
         rows.get(point.row)
             .and_then(|row| row.opens)
-            .map(|opens| (cell, opens))
+            .map(|opens| (id, opens))
     }
 
     pub(super) fn selection_painted(&self) -> bool {
@@ -451,10 +450,8 @@ impl Presenter {
             return;
         }
         self.select.pending = None;
-        let tool = self
-            .transcript
-            .cells()
-            .get(pending.cell)
+        let tool = (self.earlier.of(&self.transcript, pending.cell))
+            .and_then(|page| page.cells().get(pending.cell.cell()))
             .is_some_and(|c| c.kind() == CellKind::Tool);
         if tool {
             self.open_reader(pending.cell);
@@ -694,8 +691,10 @@ impl Presenter {
             }
             if fold.opens == Opens::Copy {
                 self.clear_selection();
-                let code = self.transcript.tool_code(fold.cell).unwrap_or_default();
-                return self.copy_text(console, code.to_owned(), Purpose::Code(fold.cell), at);
+                let page = self.earlier.of(&self.transcript, fold.cell);
+                let code = page.and_then(|page| page.tool_code(fold.cell.cell()));
+                let code = code.unwrap_or_default().to_owned();
+                return self.copy_text(console, code, Purpose::Code(fold.cell), at);
             }
             self.select.pending = Some(PendingOpen {
                 cell: fold.cell,
@@ -809,13 +808,19 @@ impl Presenter {
         selection::text(&rows, layout.width_mode, layout.gutter())
     }
 
-    fn mark_code(&mut self, now: Option<(usize, CopyLabel)>) {
+    fn mark_code(&mut self, now: Option<(CellId, CopyLabel)>) {
         if let Some(old) = self.select.marked.take() {
-            self.transcript.mark_copy(old, CopyLabel::Copy);
+            self.mark_copy(old, CopyLabel::Copy);
         }
-        if let Some((cell, label)) = now {
-            self.transcript.mark_copy(cell, label);
-            self.select.marked = Some(cell);
+        if let Some((id, label)) = now {
+            self.mark_copy(id, label);
+            self.select.marked = Some(id);
+        }
+    }
+
+    fn mark_copy(&mut self, id: CellId, label: CopyLabel) {
+        if let Some(page) = self.earlier.of_mut(&mut self.transcript, id) {
+            page.mark_copy(id.cell(), label);
         }
     }
 

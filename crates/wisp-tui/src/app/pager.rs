@@ -14,7 +14,7 @@ use wisp_render::text::{sanitize, width as text_width};
 use wisp_render::transcript::{CellRows, Detail, Page, RowsVersion, ToolState, Transcript, copy};
 
 use super::find::{self, MAX_QUERY, Origin, Search, Target, search_key};
-use super::view::{KEEP_SCREENS, first_blank};
+use super::view::{CellId, KEEP_SCREENS, first_blank};
 use crate::term::{Key, KeyCode, contain};
 use crate::widgets::line_edit::{LineEdit, cleaned, printable};
 
@@ -94,7 +94,7 @@ pub enum Content {
     #[default]
     Transcript,
     Help(Vec<HelpSection>),
-    Cell(usize),
+    Cell(CellId),
     Section(String),
 }
 
@@ -466,7 +466,7 @@ pub struct Stamp {
 impl Stamp {
     pub fn of(transcript: &Transcript, content: &Content) -> Stamp {
         let cell = match content {
-            Content::Cell(index) => transcript.cells().get(*index).map(|c| c.version()),
+            Content::Cell(id) => transcript.cells().get(id.cell()).map(|c| c.version()),
             Content::Transcript | Content::Help(_) | Content::Section(_) => None,
         };
         Stamp {
@@ -656,7 +656,7 @@ impl Pager {
         }
     }
 
-    pub fn reader(cell: usize, seek: Seek) -> Pager {
+    pub fn reader(cell: CellId, seek: Seek) -> Pager {
         Pager {
             content: Content::Cell(cell),
             ..Pager::opening(seek)
@@ -681,7 +681,7 @@ impl Pager {
         &self.content
     }
 
-    pub fn reader_cell(&self) -> Option<usize> {
+    pub fn reader_cell(&self) -> Option<CellId> {
         match self.content {
             Content::Cell(cell) => Some(cell),
             Content::Transcript | Content::Help(_) | Content::Section(_) => None,

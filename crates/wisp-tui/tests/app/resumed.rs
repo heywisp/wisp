@@ -6,23 +6,29 @@ use wisp_protocol::settings::CACHE_KEPT;
 use wisp_protocol::{
     AgentEvent, AgentPath, AgentState, BlockKind, ClientCommand, DeliveryMode, ErrorKind, InputId,
     MailKind, OutputKind, RejectKind, RequestId, RetryFocus, RetryOffer, SessionView, ToolAction,
-    ToolOutcome,
+    ToolOutcome, ToolOutputView,
 };
 use wisp_render::theme::glyphs::{ASCII, GlyphSet};
 use wisp_render::transcript::copy;
-use wisp_tui::app::highlight::Start;
+use wisp_tui::app::highlight::{Start, default_feed};
+use wisp_tui::app::pager::return_keys;
 use wisp_tui::app::resumed::{EARLIER_UNREAD_REASON, Resumed, Returned, StartNote};
 use wisp_tui::app::{Options, SessionFacts};
 use wisp_tui::term::{KeyCode, MouseKind};
 
+use super::folds::click;
+use super::processes::in_reader;
+use super::select::Fake;
 use super::steering::{Agent, agent_session, cancelled, position, row_with};
-use super::{Screen, facts, options, wheel};
-use crate::Drive;
+use super::{SCRATCH, Screen, facts, options, wheel};
 use crate::events::{
-    Changed, End, Ending, Finished, Requested, cost, settings_changed, tool_finished,
-    tool_requested, turn_ended,
+    Changed, End, Ending, Finished, Requested, cost, settings_changed, show_finished,
+    show_requested, tool_finished, tool_requested, turn_ended,
 };
+use crate::scratch::ScratchDir;
 use crate::shared::offer;
+use crate::spots::{fold_spot, row_spot};
+use crate::{Drive, eventually};
 
 const NOTICE: &str = "Resumed session 01a167d6 (2 turns, $0.05, last active 2 h ago).";
 
@@ -421,7 +427,6 @@ fn a_key_and_the_live_reply_are_handled_while_a_page_folds() {
 async fn the_start_of_the_chat_shows_the_welcome_with_no_marker_and_asks_no_more() {
     use super::agents::{mail, mail_id};
     use super::live_display::{applied, changed, kept, value_of};
-    use crate::events::{show_finished, show_requested};
     let mail = || {
         mail(
             "m1",
@@ -440,25 +445,16 @@ async fn the_start_of_the_chat_shows_the_welcome_with_no_marker_and_asks_no_more
         call_id: "earlier-tool".into(),
         text: "Example command output\n".into(),
     });
-    older.extend([
-        show_requested(
-            "code",
-            "Code example",
-            None,
-            wisp_protocol::ToolView::Code {
-                language: Some("rust".into()),
-                code: "fn earlier_example() {}".into(),
-            },
-        ),
-        AgentEvent::call_started("code", "~"),
-        show_finished("code", vec![], "One line of Rust."),
-    ]);
+    older.extend(code_shown("fn earlier_example() {}"));
     older.extend(reply("Earlier reply"));
     older.push(completed());
     let kept = kept(&[]);
     let mut opts = kept.options(&kept.resolve());
     assert!(opts.mouse);
     opts.code = Start::Stalled;
+    let fake = Fake::new("part-copy");
+    opts.clipboard = fake.clipboard();
+    opts.copy_on_release = false;
     agent_session(
         Screen::new(36, 80),
         opts,
@@ -471,12 +467,12 @@ async fn the_start_of_the_chat_shows_the_welcome_with_no_marker_and_asks_no_more
             a.emit(page_of(request, None, older)).await;
             a.key(KeyCode::Home);
             let top = a.settle().await;
-            let no_code_copy = |lines: &[String]| {
+            let code_copy = |lines: &[String], drawn: bool| {
                 let border = position(lines, "─ rust ─");
-                assert!(!lines[border].contains(copy::COPY_WORD), "{lines:#?}");
+                assert_eq!(lines[border].contains(copy::COPY_WORD), drawn, "{lines:#?}");
                 position(lines, "fn earlier_example() {}");
             };
-            no_code_copy(&top);
+            code_copy(&top, true);
             assert!(
                 position(&top, "~/project") < position(&top, "Earlier question"),
                 "{top:#?}"
@@ -511,16 +507,174 @@ async fn the_start_of_the_chat_shows_the_welcome_with_no_marker_and_asks_no_more
                 1
             );
             position(&detail, "Example command output");
-            no_code_copy(&detail);
+            code_copy(&detail, false);
             a.emit(changed(None, applied(name, Some(value_of(name, "off")))))
                 .await;
-            no_code_copy(&a.settle().await);
+            let plain = a.settle().await;
+            code_copy(&plain, true);
+            let border = position(&plain, "─ rust ─");
+            let (column, _) = row_spot(&plain[border..=border], copy::COPY_WORD).unwrap();
+            click(&a, column, u16::try_from(border).unwrap());
+            assert!(eventually(|| fake.copies().len() == 1).await);
+            assert_eq!(fake.copies(), ["fn earlier_example() {}"]);
+            a.screen
+                .until("the border reading copied", |rows| {
+                    let bare = rows[border].trim_end_matches(['\u{256e}', '\u{2500}', ' ']);
+                    bare.ends_with(copy::COPIED_WORD) && !bare.ends_with(copy::NOT_COPIED_WORD)
+                })
+                .await;
             a.nothing_sent().await;
         },
     )
     .await
     .exit
     .unwrap();
+}
+
+fn code_shown(code: &str) -> [AgentEvent; 3] {
+    [
+        show_requested(
+            "code",
+            "Code example",
+            None,
+            wisp_protocol::ToolView::Code {
+                language: Some("rust".into()),
+                code: code.into(),
+            },
+        ),
+        AgentEvent::call_started("code", "~"),
+        show_finished("code", vec![], "One line of Rust."),
+    ]
+}
+
+fn earlier_work(path: &str) -> Vec<AgentEvent> {
+    let text: String = (1..=10)
+        .map(|i| format!("Placeholder thought line {i}.\n"))
+        .collect();
+    let mut events = turn(1, "Earlier question");
+    events.extend(thought(&text));
+    let mut build = build_running("earlier-build");
+    if let Some(AgentEvent::ToolCallStarted { file, .. }) = build.last_mut() {
+        *file = Some(path.to_owned());
+    }
+    events.extend(build);
+    events.push(tool_finished(Finished {
+        call_id: "earlier-build".to_owned(),
+        output: ToolOutputView {
+            tail: "file line 500 of 500\n".to_owned(),
+            lines: 500,
+            file: Some(path.to_owned()),
+            inlined: false,
+            ..ToolOutputView::default()
+        },
+        duration_ms: 1_000,
+        ..Finished::default()
+    }));
+    events.extend(reply("Earlier reply"));
+    events.push(completed());
+    events
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_click_on_a_loaded_parts_thought_or_tool_row_opens_its_reader_until_a_rewind_cuts_it() {
+    let dir = ScratchDir::new(SCRATCH, "part-reader");
+    let file: String = (1..=500)
+        .map(|i| format!("file line {i} of 500\n"))
+        .collect();
+    let path = dir
+        .write("0001-shell.out", &file)
+        .to_string_lossy()
+        .into_owned();
+    resumed(
+        tail_view(1, labelled_turns("Recent", 2..=2)),
+        facts(),
+        |mut a| async move {
+            a.key(KeyCode::Home);
+            let request = history_asked(&mut a, 1).await;
+            a.emit(page_of(request, None, earlier_work(&path))).await;
+            a.key(KeyCode::Home);
+            let top = a.settle().await;
+            let (column, row) = fold_spot(&top, "Thought").unwrap();
+            click(&a, column, row);
+            let thought = a.settle().await;
+            assert!(in_reader(&thought), "{thought:#?}");
+            assert!(thought[0].contains("Thought"), "{thought:#?}");
+            a.key(KeyCode::Char('q'));
+            let back = a.settle().await;
+            assert!(!in_reader(&back), "{back:#?}");
+            let open_build = || async {
+                let (column, row) = row_spot(&a.settle().await, "cargo build").unwrap();
+                click(&a, column, row);
+                sleep(Duration::from_millis(450)).await;
+                a.screen
+                    .until("the output file", |rows| {
+                        in_reader(rows) && row_with(rows, "file line 1 of 500").is_some()
+                    })
+                    .await
+            };
+            let build = open_build().await;
+            assert!(build[0].contains("cargo build"), "{build:#?}");
+            a.ctrl('o');
+            let whole = a.settle().await;
+            let hint = whole.last().unwrap();
+            assert!(hint.contains(&return_keys().text()), "{whole:#?}");
+            position(&whole, "cargo build");
+            assert!(
+                row_with(&whole, "file line 1 of 500").is_none(),
+                "{whole:#?}"
+            );
+            a.key(KeyCode::Char('q'));
+            assert!(!in_reader(&a.settle().await));
+            open_build().await;
+            a.emit(super::rewind::rewound(RequestId(0), 1, Vec::new()))
+                .await;
+            let cut = a.settle().await;
+            assert!(!in_reader(&cut), "{cut:#?}");
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn code_in_a_loaded_part_is_coloured_as_in_the_recent_turns() {
+    let fence = "```rust\nfn older() {\n    println!(\"older\");\n}\n```\n";
+    let mut older = turn(1, "Earlier question");
+    older.extend(code_shown("fn viewed() { let x = 1; }"));
+    older.extend(reply(fence));
+    older.push(completed());
+    let recent = finished_turn(2, "Recent question", "Recent reply");
+    let (arrive, later) = std::sync::mpsc::channel();
+    let code = Start::Later(later, default_feed());
+    resumed_with(tail_view(1, recent), facts(), code, |mut a| async move {
+        a.key(KeyCode::Home);
+        let request = history_asked(&mut a, 1).await;
+        a.ctrl('o');
+        let page = |rows: &[String]| {
+            rows.last()
+                .is_some_and(|r| r.contains(&return_keys().text()))
+        };
+        a.screen.until("transcript mode", page).await;
+        a.emit(page_of(request, None, older)).await;
+        let colours = |needle: &str| a.screen.colours_of(needle).len();
+        a.until("the part in transcript mode", |rows| {
+            a.key(KeyCode::Home);
+            row_with(rows, "Earlier question").is_some()
+        })
+        .await;
+        let plain = colours("fn older()");
+        arrive.send(super::grammars()).unwrap();
+        a.until("the part's code coloured in transcript mode", |_| {
+            colours("fn older()") > plain
+        })
+        .await;
+        a.key(KeyCode::Char('q'));
+        a.until("the part's code coloured", |_| {
+            a.key(KeyCode::Home);
+            colours("fn viewed()") > 2
+        })
+        .await;
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -2270,7 +2424,7 @@ async fn a_resumed_sessions_code_fences_end_up_highlighted() {
         },
         ..Default::default()
     };
-    let code = Start::Worker(wisp_tui::app::highlight::default_feed());
+    let code = Start::Worker(default_feed());
     resumed_with(shown, resumed_facts(), code, |a| async move {
         let lines = a
             .until("both fences highlighted", |_| {

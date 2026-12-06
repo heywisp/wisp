@@ -18,6 +18,7 @@ use wisp_render::transcript::copy::{self, grouped};
 
 use super::caps::{Choice, Env};
 use super::host::wsl_root;
+use crate::app::view::CellId;
 
 pub const SELECT_KEY: &str = "shift-drag";
 pub const SELECT_KEY_REMOTE: &str = "shift-drag (option-drag on macOS)";
@@ -601,7 +602,7 @@ pub enum Outcome {
 pub enum Purpose {
     Selection,
     Link,
-    Code(usize),
+    Code(CellId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

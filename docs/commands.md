@@ -167,8 +167,10 @@ On the help screen:
 ## Folded rows, the ctrl-o picker and the reader
 
 You can read and select earlier turns loaded by scrolling, and they follow the
-transcript detail setting. The reader, ctrl-o picker, transcript mode
-(including search), and syntax colours cover the recent turns only.
+transcript detail setting. They draw and click like the recent turns: a click on
+a tool row or a fold row opens the reader, a click on a code box's `copy` copies
+the code, and code has syntax colours. The ctrl-o picker covers the recent turns
+only.
 
 A row that hides something ends in `▸` (`>` with ASCII glyphs, in `text.faint`), and no cell names a key:
 
@@ -180,7 +182,7 @@ A row that hides something ends in `▸` (`>` with ASCII glyphs, in `text.faint`
 
 The `▸` keeps its place at any width; the label shortens with `…` before it. It sits outside the row's copy range, so a copy of the row never contains it. Each folded cell has exactly one such row.
 
-**Opening.** A click on a `▸` row opens that cell alone in the reader. The press records the row's cell, and the release opens it unless the pointer moved two or more columns from the press, or off its row, or the wheel turned in between; a click that slips by one column still opens it, even when streaming moved the row while the button was down. A drag that starts there selects as usual, a click on the cell's other rows never opens it, and a right-click on it copies or pastes as it does everywhere. Opening clears the click history, so the second press of a double-click lands in the reader as a fresh click. With a picker open, a click outside it only closes it. Shift-drag (Option-drag on macOS) still gives the terminal's own selection under mouse capture; with capture off (`display.mouse = off`, `WISP_MOUSE=0`) the rows are inert and the ctrl-o picker reaches every cell.
+**Opening.** A click on a `▸` row opens that cell alone in the reader. The press records the row's cell, and the release opens it unless the pointer moved two or more columns from the press, or off its row, or the wheel turned in between; a click that slips by one column still opens it, even when streaming moved the row while the button was down. A drag that starts there selects as usual, a click on the cell's other rows never opens it, and a right-click on it copies or pastes as it does everywhere. Opening clears the click history, so the second press of a double-click lands in the reader as a fresh click. With a picker open, a click outside it only closes it. Shift-drag (Option-drag on macOS) still gives the terminal's own selection under mouse capture; with capture off (`display.mouse = off`, `WISP_MOUSE=0`) the rows are inert and the ctrl-o picker reaches every cell of the recent turns.
 
 **The ctrl-o picker.** ctrl-o in the main view docks a list of everything you can open above the composer, like `/model`'s:
 

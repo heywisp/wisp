@@ -494,7 +494,9 @@ hasn't shown yet.
 
 The TUI asks for earlier history when an upward scroll reaches the marker.
 It asks for one page at a time, keeps every loaded part, and folds each part
-alone, without replaying its events into the live transcript. It shows each
+alone, without replaying its events into the live transcript. A part draws and
+clicks like the recent turns: it has their code key, so its code is coloured,
+and a click on its tool or fold rows opens the reader. It shows each
 letter where the oldest held part that drew it shows it, hiding newer copies.
 The rows already on screen stay in place when a part lands. Once the start
 is loaded, the marker goes away and the welcome is reachable. The TUI rewinds
