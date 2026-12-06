@@ -6,7 +6,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use agent::{describe, page_call, page_done, port, snapshot};
@@ -30,6 +30,7 @@ use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use tokio_tungstenite::tungstenite::{Error, Message};
+use wisp_protocol::settings::{SettingChange, SettingsSnapshot, scrubbed_with};
 use wisp_protocol::voice::{
     AudioFormat, AudioFrame, CallId, CallOutcome, VoiceCommand, VoiceEvent,
 };
@@ -95,7 +96,15 @@ async fn start_after(
     accounts: &[Value],
     replayed: Vec<AgentEvent>,
 ) -> Result<Running, String> {
-    start_masking(setup, brain, accounts, replayed, str::to_owned).await
+    start_masking(
+        setup,
+        brain,
+        accounts,
+        replayed,
+        str::to_owned,
+        Clone::clone,
+    )
+    .await
 }
 
 async fn start_masking(
@@ -104,6 +113,7 @@ async fn start_masking(
     accounts: &[Value],
     replayed: Vec<AgentEvent>,
     redact: impl Fn(&str) -> String + Send + Sync + 'static,
+    project: impl Fn(&SettingsSnapshot) -> SettingsSnapshot + Send + Sync + 'static,
 ) -> Result<Running, String> {
     let (commands, mut asked) = mpsc::channel(8);
     let (events, mut agent) = mpsc::channel(64);
@@ -131,7 +141,7 @@ async fn start_masking(
             let _ = stopped.await;
         };
         let lane = (lane_up, lane_down);
-        let replayed = (replayed.as_slice(), redact);
+        let replayed = (replayed.as_slice(), redact, project);
         learn_web::serve(setup, replayed, commands, &mut agent, lane, stop, show).await
     });
     let Ok(line) = address.await else {
@@ -418,7 +428,7 @@ async fn a_late_secret_is_masked_in_the_kept_and_live_calls_a_screen_gets() {
         page_done("old", false),
     ];
     let accounts = [account("home", false)];
-    let running = start_masking(plain(), "home", &accounts, replayed, redact).await;
+    let running = start_masking(plain(), "home", &accounts, replayed, redact, Clone::clone).await;
     let running = running.unwrap();
     let mut first = screen(running.port).await;
     assert_eq!(next_text(&mut first).await, Some(requested("old", &raw)));
@@ -702,6 +712,91 @@ async fn the_rows_group_each_signed_in_accounts_models_and_voices() {
     };
     assert_eq!(changes.len(), 2);
     assert!(!save);
+}
+
+#[tokio::test]
+async fn new_and_queued_settings_rows_are_projected_when_written() {
+    const ACCOUNT: &str = "work-webholdq";
+    const MODEL: &str = "opus-webholdq";
+    let mut hidden = account(ACCOUNT, false);
+    hidden["models"] = json!([{"id": MODEL, "listed": 0}]);
+    hidden["voice_model"] = json!(MODEL);
+    let mut visible = account("home", false);
+    visible["models"] = json!([{"id": MODEL, "listed": 0}, {"id": "m", "listed": 1}]);
+    let accounts = [hidden, visible];
+    let state = Arc::new(AtomicU8::new(0));
+    let on_event = Arc::clone(&state);
+    let redact = move |line: &str| {
+        if line.contains("spend_changed") {
+            on_event.store(2, Ordering::SeqCst);
+        }
+        line.replace("groups", "[redacted]")
+    };
+    let projection = Arc::clone(&state);
+    let project = move |snapshot: &SettingsSnapshot| {
+        scrubbed_with(snapshot, |name| match projection.load(Ordering::SeqCst) {
+            1 => ["groups", "items", "model"].contains(&name),
+            2 => name.contains("webholdq"),
+            _ => false,
+        })
+    };
+    let mut running = start_masking(plain(), ACCOUNT, &accounts, Vec::new(), redact, project)
+        .await
+        .unwrap();
+    let host = format!("127.0.0.1:{}", running.port);
+    let origin = format!("http://{host}");
+    let mut first = open(running.port, &host, Some(&origin)).await.unwrap();
+    let baseline = first.next().await.unwrap().unwrap().into_text().unwrap();
+    let rows: Value = serde_json::from_str(&baseline).unwrap();
+    assert!(
+        baseline.contains(ACCOUNT) && baseline.contains(MODEL),
+        "{baseline}"
+    );
+    let kept = rows["rows"]["brain"]["groups"][1]["items"][1].clone();
+    let changes: Vec<SettingChange> = serde_json::from_value(kept["changes"].clone()).unwrap();
+    assert_eq!(changes.len(), 2);
+    let assess = |rows: Value| {
+        assert!(!rows.to_string().contains("webholdq"), "{rows}");
+        assert!(rows["rows"]["brain"]["account"].is_null(), "{rows}");
+        let groups = rows["rows"]["brain"]["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["items"], json!([kept]));
+    };
+    state.store(1, Ordering::SeqCst);
+    let mut second = open(running.port, &host, Some(&origin)).await.unwrap();
+    assert_eq!(
+        second.next().await.unwrap().unwrap().into_text().unwrap(),
+        baseline
+    );
+    state.store(2, Ordering::SeqCst);
+    let mut third = open(running.port, &host, Some(&origin)).await.unwrap();
+    assess(next_text(&mut third).await.unwrap());
+
+    state.store(0, Ordering::SeqCst);
+    next_text(&mut first).await.unwrap();
+    first
+        .send(Message::text(r#"{"type":"describe_settings","request":8}"#))
+        .await
+        .unwrap();
+    let Some(ClientCommand::DescribeSettings { request }) = running.passed.recv().await else {
+        panic!("no describe");
+    };
+    running
+        .events
+        .try_send(AgentEvent::SpendChanged {
+            total: AccountSpend::default(),
+            accounts: Default::default(),
+        })
+        .unwrap();
+    running
+        .events
+        .try_send(snapshot(request.0, ACCOUNT, &accounts))
+        .unwrap();
+    assert_eq!(
+        next_text(&mut first).await.unwrap()["type"],
+        "spend_changed"
+    );
+    assess(next_text(&mut first).await.unwrap());
 }
 
 #[tokio::test]

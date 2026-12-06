@@ -15,7 +15,7 @@ pub use wisp_protocol::{KeyProblem, Secret, check_key};
 use crate::config_file::link_count;
 pub use crate::endpoints::PathShown;
 use crate::endpoints::{ConfigFile, EndpointName, KeyFrom, url_redactions};
-use crate::session::Redactions;
+use crate::session::{RedactionKind, Redactions, read_held};
 
 mod change;
 pub(crate) use change::apply_checked;
@@ -735,6 +735,22 @@ pub fn write_atomic(target: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         }
     }
     replace_atomic(target, bytes, mode, || Ok(()))
+}
+
+pub fn write_atomic_with_unheld_names<'a>(
+    target: &Path,
+    bytes: &[u8],
+    mode: u32,
+    names: impl IntoIterator<Item = &'a str>,
+) -> io::Result<()> {
+    let held = read_held();
+    if names
+        .into_iter()
+        .any(|name| held.has_match(name, RedactionKind::Held))
+    {
+        return Ok(());
+    }
+    write_atomic(target, bytes, mode)
 }
 
 pub(crate) fn replace_atomic(

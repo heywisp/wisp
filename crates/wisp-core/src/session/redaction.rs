@@ -5,7 +5,9 @@ use serde_json::Value;
 use wisp_plugin_api::manifest::{is_id, is_name};
 use wisp_protocol::log::LogEvent;
 use wisp_protocol::plan_usage::{UsageScope, UsageWindow};
-use wisp_protocol::settings::{LoggedChange, LoggedTarget, SettingTarget};
+use wisp_protocol::settings::{
+    AppliedChange, LoggedChange, LoggedTarget, SettingTarget, scrub_changes,
+};
 use wisp_protocol::{
     AgentEvent, CompactionFailure, ErrorKind, HookChange, HookOutcome, NOT_SHOWN, RejectKind,
     ToolOutcome, ToolView, TurnOutcome, WithdrawnBy, model_looks_like_key, model_withheld,
@@ -562,6 +564,13 @@ pub(crate) fn redact_shown(content: &mut dyn Content, held: &Redactions) {
         hook_audited: false,
         shown: true,
     });
+}
+
+pub(crate) fn redact_changes(changes: &mut Vec<AppliedChange>, held: &Redactions) {
+    scrub_changes(changes, |name| held.has_match(name, RedactionKind::Held));
+    for change in changes {
+        redact_shown(change, held);
+    }
 }
 
 pub(crate) fn redact_outcome(

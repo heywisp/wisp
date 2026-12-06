@@ -12,6 +12,9 @@ Open http://127.0.0.1:8443 on this computer · ctrl-c stops
 - A start continues the last lesson: the newest one with a turn, whichever folder `learn` starts in, with its last page on the board. `learn --new` starts a fresh lesson on an empty board. A last lesson still open in another `learn` stops the start: `learn: the last lesson is open in another learn; close that one, or start fresh with learn --new`.
 - The host listens on `127.0.0.1` at `--port` (8443 when not given). Open the printed address in a browser on the same computer. `--account NAME` starts the brain on that account for this run, as `wisp --account` does.
 - The lesson runs on the user's own Wisp config (`~/.config/wisp/config.toml`, with its accounts and keys) with the flow's settings over it: `flows/interactive_education/settings.toml`, read in place, gives the brain its preset and its one tool, no project instructions and the voice's instructions; its effort, low, is the preset's, so an effort saved in the config or picked in Settings wins over it. A flag wins over the flow's values, and a Settings pick wins over both. The flow's file names no account: one there, `default` and `voice.endpoint` included, stops the start with `learn: the flow's settings can't hold accounts`.
+- The browser's Settings leave out hidden account and model names, including
+  when a new browser opens the lesson or a settings reply is waiting to be sent.
+  A switch or withdrawal with a hidden name leaves the earlier pick untouched.
 - Lessons are kept in their own folder, `~/.local/share/learn/sessions/`, apart from Wisp's chats.
 - Start warnings go to stderr. Each failed turn of the main agent adds one line to stderr, `The brain couldn't answer: ` and the turn's error, sanitized, with key-shaped model ids hidden as the TUI hides them.
 - ctrl-c stops the host and ends the lesson.

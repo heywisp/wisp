@@ -39,7 +39,7 @@ use wisp_protocol::settings::{
 use wisp_protocol::voice::{AudioFrame, CallEnd, CallId, CallOutcome, VoiceCommand, VoiceEvent};
 use wisp_protocol::{
     AccountSpend, AgentEvent, Billing, ClientCommand, RequestId, ToolOutcome, TurnOutcome,
-    format_usd, marked_amount, shown_model,
+    format_usd, marked_amount, valid_endpoint_name, valid_model_id,
 };
 use wisp_render::chrome::Credential;
 use wisp_render::chrome::account::{
@@ -217,7 +217,13 @@ struct Board {
 #[derive(Clone, Debug)]
 struct Line {
     to: To,
-    text: Arc<str>,
+    body: LineBody,
+}
+
+#[derive(Clone, Debug)]
+enum LineBody {
+    Text(Arc<str>),
+    Rows,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -239,7 +245,7 @@ impl To {
 
 #[derive(Debug, Default)]
 struct Known {
-    rows: Option<Arc<str>>,
+    rows: Option<Arc<SettingsSnapshot>>,
     spend: Option<Arc<str>>,
     asked: BTreeMap<RequestId, Asked>,
 }
@@ -253,6 +259,7 @@ struct Asked {
 struct Sheet {
     known: Mutex<Known>,
     next: AtomicU64,
+    project: Box<dyn Fn(&SettingsSnapshot) -> SettingsSnapshot + Send + Sync>,
 }
 
 struct Calling {
@@ -280,9 +287,10 @@ pub fn failed_turn(event: &AgentEvent, model: &str) -> Option<String> {
 
 pub async fn serve(
     setup: WebSetup,
-    (replayed, redact): (
+    (replayed, redact, project): (
         &[AgentEvent],
         impl Fn(&str) -> String + Send + Sync + 'static,
+        impl Fn(&SettingsSnapshot) -> SettingsSnapshot + Send + Sync + 'static,
     ),
     commands: mpsc::Sender<ClientCommand>,
     events: &mut mpsc::Receiver<AgentEvent>,
@@ -319,6 +327,7 @@ pub async fn serve(
     let sheet = Arc::new(Sheet {
         known: Mutex::new(known),
         next: AtomicU64::new(START.0 + 1),
+        project: Box::new(project),
     });
     let mut board = Board::default();
     replayed.iter().for_each(|event| board.heard(event));
@@ -464,17 +473,19 @@ fn line(value: Map<String, Value>) -> Option<Arc<str>> {
 fn fan_out(out: &broadcast::Sender<Line>, sheet: &Sheet, event: &AgentEvent) {
     let send = |to, value| {
         if let Some(text) = line(value) {
-            let _ = out.send(Line { to, text });
+            let _ = out.send(Line {
+                to,
+                body: LineBody::Text(text),
+            });
         }
     };
     if let AgentEvent::SettingsSnapshot(snapshot) = event {
         let mut known = sheet.known();
         known.described(snapshot);
-        if let (Some(asked), Some(text)) = (known.asked.remove(&snapshot.answers), &known.rows) {
-            let to = To::Only(asked.screen);
+        if let Some(asked) = known.asked.remove(&snapshot.answers) {
             let _ = out.send(Line {
-                to,
-                text: Arc::clone(text),
+                to: To::Only(asked.screen),
+                body: LineBody::Rows,
             });
         }
         return;
@@ -551,9 +562,20 @@ fn spent(total: &AccountSpend) -> String {
     }
 }
 
+fn voice_model(account: &EndpointSummary) -> Option<&str> {
+    account
+        .voice_model
+        .as_deref()
+        .filter(|id| valid_model_id(id))
+}
+
 fn rows(snapshot: &SettingsSnapshot) -> Map<String, Value> {
     let context = &snapshot.context;
-    let account = |name: &str| snapshot.endpoints.iter().find(|a| a.name == name);
+    let account = |name: &str| {
+        valid_endpoint_name(name)
+            .then(|| snapshot.endpoints.iter().find(|a| a.name == name))
+            .flatten()
+    };
     let effort = snapshot
         .settings
         .iter()
@@ -573,7 +595,8 @@ fn rows(snapshot: &SettingsSnapshot) -> Map<String, Value> {
         efforts
     });
     let listed = offers(&snapshot.models);
-    let at = snapshot.models.iter().find(|m| m.id == context.model);
+    let model = valid_model_id(&context.model).then_some(context.model.as_str());
+    let at = model.and_then(|id| snapshot.models.iter().find(|m| m.id == id));
     let chat = Chat {
         provider: at.and_then(|m| m.provider.as_deref()),
         model: &context.model,
@@ -581,44 +604,44 @@ fn rows(snapshot: &SettingsSnapshot) -> Map<String, Value> {
     let signed_in = snapshot
         .endpoints
         .iter()
-        .filter(|a| a.unavailable.is_none());
+        .filter(|a| a.unavailable.is_none() && valid_endpoint_name(&a.name));
     let models = signed_in.clone().map(|a| {
-        let models = offered(&listed, a.landing(), chat).into_iter().map(|id| {
-            let on = a.name == context.endpoint && id == context.model;
-            item(
-                shown_model(&id),
-                on,
-                &[(names::ENDPOINT, &a.name), (names::MODEL, &id)],
-            )
-        });
+        let models = offered(&listed, a.landing(), chat)
+            .into_iter()
+            .filter(|id| valid_model_id(id))
+            .map(|id| {
+                let on = a.name == context.endpoint && id == context.model;
+                item(&id, on, &[(names::ENDPOINT, &a.name), (names::MODEL, &id)])
+            });
         group(heading(a), models)
     });
-    let brain = json!({"model": shown_model(&context.model),
+    let brain = json!({"model": model,
         "account": account(&context.endpoint).map(heading), "effort": effort,
         "groups": efforts.into_iter().chain(models).collect::<Vec<_>>()});
     let chosen = snapshot.voice_account().ok();
     let calls = chosen.as_deref().and_then(account);
     let voices = signed_in.filter_map(|a| {
         let on = chosen.as_deref() == Some(a.name.as_str());
-        let model = item(
-            a.voice_model.as_ref()?,
-            on,
-            &[(names::VOICE_ENDPOINT, &a.name)],
-        );
+        let model = item(voice_model(a)?, on, &[(names::VOICE_ENDPOINT, &a.name)]);
         Some(group(heading(a), [model]))
     });
-    let voice = json!({"model": calls.and_then(|a| a.voice_model.as_deref()),
+    let voice = json!({"model": calls.and_then(voice_model),
         "account": calls.map(heading), "groups": voices.collect::<Vec<_>>()});
     Map::from_iter([("rows".to_owned(), json!({"brain": brain, "voice": voice}))])
 }
 
 impl Known {
     fn described(&mut self, snapshot: &SettingsSnapshot) {
-        self.rows = line(rows(snapshot));
+        self.rows = Some(Arc::new(snapshot.clone()));
     }
 }
 
 impl Sheet {
+    fn rows(&self) -> Option<Arc<str>> {
+        let snapshot = self.known().rows.clone()?;
+        line(rows(&(self.project)(&snapshot)))
+    }
+
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1034,11 +1057,8 @@ async fn talk(
     kept: Vec<Arc<str>>,
 ) {
     let (mut sink, mut frames) = ws.split();
-    let first: Vec<Arc<str>> = {
-        let known = host.sheet.known();
-        known.rows.iter().chain(&known.spend).cloned().collect()
-    };
-    for text in first {
+    let spend = host.sheet.known().spend.clone();
+    for text in host.sheet.rows().into_iter().chain(spend) {
         if !sent(&mut sink, Message::text(text.as_ref())).await {
             return;
         }
@@ -1056,7 +1076,10 @@ async fn talk(
     loop {
         let reply = tokio::select! {
             line = out.recv() => match line {
-                Ok(line) if line.to.reaches(me) => Some(Message::text((host.redact)(&line.text))),
+                Ok(line) if line.to.reaches(me) => match line.body {
+                    LineBody::Text(text) => Some(Message::text((host.redact)(&text))),
+                    LineBody::Rows => host.sheet.rows().map(|text| Message::text(text.as_ref())),
+                },
                 Ok(_) | Err(RecvError::Lagged(_)) => None,
                 Err(RecvError::Closed) => return,
             },

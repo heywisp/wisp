@@ -1,8 +1,8 @@
-use wisp_protocol::CONFIG_FILE;
 use wisp_protocol::settings::{
     Applies, Form, HELD_BY_KEEP_WARM, Kind, Layer, NEW_CHATS, Place, Section, SettingValue,
     TokensOrPercent, TtlPicks, names,
 };
+use wisp_protocol::{CONFIG_FILE, model_hidden, valid_endpoint_name};
 use wisp_render::chrome::KeyHint;
 use wisp_render::chrome::config_screen::{
     Check, Detail, EditView, LayerLine, SAVED, THIS_CHAT, WISPS_OWN,
@@ -189,7 +189,14 @@ pub fn reset_value(row: &Row) -> Option<Option<SettingValue>> {
         {
             return None;
         }
-        row.new_chat.clone().map(Some)
+        let value = row.new_chat.as_ref()?;
+        let kind = row.spec.kind;
+        if value.model_values(kind).iter().any(|id| model_hidden(id))
+            || matches!((kind, value), (Kind::EndpointName, SettingValue::Text(name)) if !valid_endpoint_name(name))
+        {
+            return None;
+        }
+        Some(Some(value.clone()))
     } else {
         Some(None)
     }

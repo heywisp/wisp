@@ -22,8 +22,8 @@ mod redaction;
 
 pub(crate) use redaction::{
     Content, HookAudit, agent_hook_audit, compaction_terminal_message, hook_blocked_tool_fields,
-    hook_compaction_error_kind, log_needs_home, redact_display, redact_outcome, redact_shown,
-    scrub_hook_failure, turn_hook_audit,
+    hook_compaction_error_kind, log_needs_home, redact_changes, redact_display, redact_outcome,
+    redact_shown, scrub_hook_failure, turn_hook_audit,
 };
 
 use crate::runtime::in_parallel;

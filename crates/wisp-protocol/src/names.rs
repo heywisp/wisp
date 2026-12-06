@@ -294,16 +294,20 @@ pub fn hide_models<'a>(text: &str, models: impl IntoIterator<Item = &'a str>) ->
 }
 
 pub fn hide_quoted_models(text: &str) -> String {
+    hide_quoted_models_with(text, &model_hidden)
+}
+
+pub(crate) fn hide_quoted_models_with(text: &str, hidden: &impl Fn(&str) -> bool) -> String {
     let (prefix, path) = text
         .strip_prefix("--set ")
         .map_or(("", text), |path| ("--set ", path));
     if let Some((left, quoted)) = path.split_once('"')
         && let Some((model, right)) = quoted.split_once('"')
-        && model_hidden(model)
     {
         let masked = format!("{left}\"{MODEL_PLACEHOLDER}\"{right}");
         if crate::settings::site_path(&masked)
             .is_some_and(|path| path.place.model() == Some(MODEL_PLACEHOLDER))
+            && hidden(model)
         {
             return format!("{prefix}{masked}");
         }

@@ -469,6 +469,30 @@ fn d_returns_a_chat_value_to_new_chats_without_changing_what_is_saved() {
             flag.then(|| SettingValue::Text("utc".to_owned()))
         );
     }
+    for (name, destination, flag) in [
+        ("model", "nightly-resetq-build", "claude-opus-5-5"),
+        ("endpoint", "work-resetq-east", "public"),
+    ] {
+        let mut settings = defaults();
+        put(&mut settings, name, Layer::Config, destination, name);
+        put(&mut settings, name, Layer::Flag, flag, "a start flag");
+        let snap = snapshot(settings, Vec::new(), ok());
+        let snap = wisp_protocol::settings::scrubbed_with(&snap, |name| name.contains("resetq"));
+        let mut screen = Screen::opening(RequestId(1), name);
+        assert!(screen.answered(&snap, &Display::default()));
+        let row = screen.selected().unwrap();
+        assert!(chat_only(row), "{name}");
+        assert_eq!(
+            row.new_chat,
+            Some(SettingValue::Text(wisp_protocol::NOT_SHOWN.into()))
+        );
+        assert_eq!(reset_value(row), None, "{name}");
+        assert!(
+            reset_key(row, &Quote::default(), context(None)).is_none(),
+            "{name}"
+        );
+        assert_eq!(press(&mut screen, KeyCode::Char('d')), Act::Stay, "{name}");
+    }
     for (name, saved_value, flag, window) in [
         ("tools", None, "run", None),
         ("endpoint", None, "work", None),
@@ -1887,17 +1911,57 @@ fn a_key_as_the_model_offers_no_place_under_it_and_locks_its_rows() {
             crate::app::config_screen::edit::HIDDEN_MODEL_LOCK
         )]
     );
-    assert!(
-        pane.layers
-            .iter()
-            .any(|l| l.origin.starts_with("models.\"MODEL\".context_window")),
-        "{pane:?}"
-    );
+    assert!(pane.layers.is_empty(), "{pane:?}");
     let all = format!("{screen:?} {pane:?} {stored}");
     assert!(!all.contains("CANARY"), "{all}");
     let mut time = Screen::opening(RequestId(1), "time");
     assert!(time.answered(&given, &Display::default()));
     assert_eq!(press(&mut time, KeyCode::Char('e')), Act::Stay);
+}
+
+#[test]
+fn a_hidden_account_cannot_be_opened_or_used_as_a_setting_site() {
+    use crate::app::config_screen::edit::{HIDDEN_ACCOUNT_LOCK, names_hidden};
+    let account = "work-holdq-east";
+    let mut shot = snapshot(defaults(), Vec::new(), ok());
+    shot.context.endpoint = account.into();
+    shot.endpoints
+        .push(wisp_protocol::settings::EndpointSummary {
+            name: account.into(),
+            ..Default::default()
+        });
+    let shot = wisp_protocol::settings::scrubbed_with(&shot, |name| name.contains("holdq"));
+    let mut screen = Screen::opening(RequestId(1), "");
+    assert!(screen.answered(&shot, &Display::default()));
+    screen.open_page(Page::Accounts);
+    assert_eq!(
+        screen.selected_spot(),
+        Some(&Spot::Endpoint(wisp_protocol::NOT_SHOWN.into()))
+    );
+    for key in [KeyCode::Enter, KeyCode::Right, KeyCode::Char('d')] {
+        assert_eq!(press(&mut screen, key), Act::Hint(HIDDEN_ACCOUNT_LOCK));
+        assert!(screen.opened().is_none());
+    }
+    let mut pricing = Screen::opening(RequestId(1), "pricing");
+    assert!(pricing.answered(&shot, &Display::default()));
+    assert_eq!(
+        press(&mut pricing, KeyCode::Enter),
+        Act::Hint(HIDDEN_ACCOUNT_LOCK)
+    );
+    let mut compact = Screen::opening(RequestId(1), "compact_at");
+    assert!(compact.answered(&shot, &Display::default()));
+    assert!(
+        sites(compact.selected().unwrap(), &shot)
+            .iter()
+            .all(|site| site.path.place.endpoint().is_none())
+    );
+    assert_eq!(
+        names_hidden(&Place::EndpointModel {
+            endpoint: shot.context.endpoint,
+            model: shot.context.model
+        }),
+        Some(HIDDEN_ACCOUNT_LOCK)
+    );
 }
 
 #[test]
