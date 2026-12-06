@@ -1004,3 +1004,75 @@ async fn a_remembered_landing_sends_what_naming_that_pair_sends_and_a_resume_kee
     turn_with(&mut resumed, "go", None).await;
     assert_eq!(provider.sent()[0].body(), sent[0]);
 }
+
+#[tokio::test]
+async fn an_ordinary_chat_refuses_switching_to_antigravity_and_omits_it_from_switch_targets() {
+    use crate::endpoints::ProviderKind;
+    use crate::endpoints::goes::crossing;
+    use wisp_protocol::settings::SwitchTarget;
+
+    let agy_dir = ScratchDir::new("wisp-core-", "settings-queue-agy");
+    let direct = scripted(vec![done("still direct")]);
+    let work = scripted(Vec::new());
+    let agy = scripted(Vec::new());
+    agy.knobs(|k| {
+        k.kind = Some(ProviderKind::Antigravity);
+        k.external = Some(test_guard::external_launch(&agy_dir.root));
+    });
+    let source = direct.clone();
+    let spare = work.clone();
+    let target = agy.clone();
+    let mut live = Live::with(source.clone(), None, move |agent| {
+        let agent = agent
+            .with_connections(
+                vec![
+                    connection("direct", source),
+                    connection("work", spare),
+                    connection("antigravity", target),
+                ],
+                Vec::new(),
+                "direct",
+            )
+            .with_start_layers(StartLayers {
+                endpoints: vec![
+                    summary("direct", true),
+                    summary("work", false),
+                    summary("antigravity", false),
+                ],
+                ..StartLayers::default()
+            });
+        let targets = agent.switch_targets(&agent.next_pair());
+        let names = |t: &SwitchTarget, account: &str| match t {
+            SwitchTarget::Endpoint(n) | SwitchTarget::Pair { endpoint: n, .. } => n == account,
+            _ => false,
+        };
+        assert!(targets.iter().any(|(t, ..)| names(t, "work")));
+        let has_agy = targets.iter().any(|(t, ..)| names(t, "antigravity"));
+        assert!(!has_agy, "{targets:?}");
+        agent
+    });
+    let cmd = ClientCommand::shortcut(RequestId(1), Some("antigravity".into()), None, None);
+    live.send(cmd).await;
+    let is_refusal = |e: &AgentEvent| match e {
+        AgentEvent::Rejected { request, .. } => *request == Some(RequestId(1)),
+        _ => false,
+    };
+    let events = live.until(is_refusal).await;
+    assert_eq!(answers(&events), [(1, false)]);
+    let want = crossing(false, ProviderKind::Antigravity, "antigravity").unwrap();
+    assert_eq!(reasons(&events), [want]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::SettingsChanged { .. }))
+    );
+    live.send(send("tui-1", "stay")).await;
+    let _ = live
+        .until(|e| matches!(e, AgentEvent::TurnEnded { .. }))
+        .await;
+    assert_eq!(direct.sent().len(), 1);
+    assert!(work.sent().is_empty());
+    assert!(agy.sent().is_empty());
+    assert!(!agy_dir.root.join("acp-received.jsonl").exists());
+    live.end().await;
+}

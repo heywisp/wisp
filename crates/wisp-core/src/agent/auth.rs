@@ -439,12 +439,13 @@ impl Agent {
                 .iter()
                 .find(|e| e.default)
                 .map(|e| e.name.as_str());
+            let parsed = origin
+                .provider
+                .as_deref()
+                .and_then(crate::endpoints::ProviderKind::parse);
             let from = Leaving {
                 name: &origin.account,
-                provider: origin
-                    .provider
-                    .as_deref()
-                    .and_then(crate::endpoints::ProviderKind::parse),
+                provider: crate::endpoints::goes::leaving_side(self.chat_external(), parsed),
                 billing: origin.billing,
             };
             match chat_goes(&left, &from, start) {
@@ -1460,6 +1461,140 @@ mod tests {
                 .is_none()
         );
         assert!(api.sent().is_empty());
+        agent
+            .change_settings(Some("source".to_owned()), None, None, &events)
+            .await;
+        assert!(agent.binding_problem().is_none());
+
+        let openai = Fake::with(
+            Knobs {
+                kind: Some(ProviderKind::OpenAi),
+                ..Knobs::default()
+            },
+            [],
+        );
+        *host.next_provider.lock().unwrap() = Some(openai);
+        host.load("source");
+        agent.sync_catalog(&events).await;
+        assert!(agent.binding_problem().is_some());
+        agent
+            .change_settings(
+                Some("source".to_owned()),
+                Some("gpt-6.2-sol".to_owned()),
+                None,
+                &events,
+            )
+            .await;
+        assert!(agent.binding_problem().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_in_place_crossing_replacement_keeps_the_chats_original_side() {
+        use crate::endpoints::goes::crossing;
+        use wisp_protocol::Billing;
+
+        for chat_external in [false, true] {
+            let dir = crate::test_guard::ScratchDir::new("wisp-core-", "in-place-crossing");
+            let (start_kind, other_kind) = if chat_external {
+                (ProviderKind::Antigravity, ProviderKind::Anthropic)
+            } else {
+                (ProviderKind::Anthropic, ProviderKind::Antigravity)
+            };
+            let (start_bill, other_bill) = if chat_external {
+                (Billing::AntigravityPlan, Billing::AnthropicPlan)
+            } else {
+                (Billing::AnthropicPlan, Billing::AntigravityPlan)
+            };
+            let make = |kind: ProviderKind, billing: Billing| {
+                let external = kind
+                    .external()
+                    .then(|| crate::test_guard::external_launch(&dir.root));
+                Fake::with(
+                    Knobs {
+                        kind: Some(kind),
+                        billing: Some(billing),
+                        external,
+                        ..Knobs::default()
+                    },
+                    [],
+                )
+            };
+            let conn = |name: &str, provider: Arc<Fake>| crate::agent::Connection {
+                provider,
+                ..crate::agents::testing::connection(name, None)
+            };
+            let source = make(start_kind, start_bill);
+            let same_spare = make(start_kind, start_bill);
+            let other_spare = make(other_kind, other_bill);
+            let host = AuthHost::with_connections(
+                conn("source", source),
+                vec![
+                    conn("same-spare", same_spare.clone()),
+                    conn("other-spare", other_spare.clone()),
+                ],
+            );
+            let connected = host.catalog.connect("/").unwrap();
+            let mut session = crate::agent::default_session();
+            if chat_external {
+                session.model.clear();
+            }
+            let mut agent = Agent::new(connected.provider, session)
+                .with_connections(connected.ready, connected.unavailable, "source")
+                .with_endpoint_host(host.clone());
+            let replaced = make(other_kind, other_bill);
+            *host.next_provider.lock().unwrap() = Some(replaced.clone());
+            host.load("source");
+            let (events, mut received) = mpsc::channel(64);
+            agent.sync_catalog(&events).await;
+            while received.try_recv().is_ok() {}
+
+            assert!(
+                agent
+                    .binding_problem()
+                    .unwrap()
+                    .contains("no longer available as chosen")
+            );
+            assert_eq!(agent.chat_external(), chat_external);
+
+            agent
+                .change_settings(Some("source".to_owned()), None, None, &events)
+                .await;
+            let want_self = crossing(chat_external, other_kind, "source").unwrap();
+            let mut reasons = Vec::new();
+            while let Ok(event) = received.try_recv() {
+                assert!(!matches!(event, AgentEvent::SettingsChanged { .. }));
+                if let AgentEvent::Rejected { reason, .. } = event {
+                    reasons.push(reason);
+                }
+            }
+            assert_eq!(reasons, [want_self]);
+            assert!(agent.binding_problem().is_some());
+            assert!(agent.settings.pending.is_none());
+
+            let other_idx = agent.find_endpoint("other-spare").unwrap();
+            let same_idx = agent.find_endpoint("same-spare").unwrap();
+            assert_eq!(
+                agent.move_refused(other_idx),
+                crossing(chat_external, other_kind, "other-spare")
+            );
+            assert_eq!(agent.move_refused(same_idx), None);
+
+            let plan = agent.departure(&["source".to_owned()], None);
+            assert_eq!(plan.dest.as_deref(), Some("same-spare"));
+            assert!(plan.ways.is_empty());
+
+            agent
+                .change_settings(Some("same-spare".to_owned()), None, None, &events)
+                .await;
+            assert_eq!(agent.next_pair().endpoint, same_idx);
+            agent.apply_pending_binding().unwrap();
+            assert_eq!(agent.endpoint_name(), "same-spare");
+            assert!(agent.binding_problem().is_none());
+            assert!(replaced.sent().is_empty());
+            assert!(other_spare.sent().is_empty());
+            assert!(same_spare.sent().is_empty());
+            assert!(!dir.root.join("acp-received.jsonl").exists());
+        }
     }
 
     #[tokio::test]
@@ -2345,5 +2480,56 @@ mod tests {
             assert_eq!(provider.refreshes(), usize::from(expected != high));
             assert!(provider.model_list().unwrap().find(high).is_some());
         }
+    }
+
+    #[test]
+    fn departure_never_crosses_between_antigravity_and_ordinary_accounts() {
+        use wisp_protocol::Billing;
+        let make = |name: &str, kind: ProviderKind, billing| {
+            let provider = Fake::with(
+                Knobs {
+                    kind: Some(kind),
+                    billing: Some(billing),
+                    ..Knobs::default()
+                },
+                [],
+            );
+            crate::agent::Connection {
+                name: name.into(),
+                provider,
+                context: crate::test_guard::log_context(),
+                priced: false,
+            }
+        };
+        let claude = Billing::AnthropicPlan;
+        let agy_plan = Billing::AntigravityPlan;
+        let first = make("first", ProviderKind::Anthropic, claude);
+        let agy = make("agy", ProviderKind::Antigravity, agy_plan);
+        let agy2 = make("agy2", ProviderKind::Antigravity, agy_plan);
+        let agent = |ready: Vec<crate::agent::Connection>, active: &str| {
+            let provider = ready
+                .iter()
+                .find(|c| c.name == active)
+                .unwrap()
+                .provider
+                .clone();
+            let built = Agent::new(provider, crate::agent::default_session());
+            built.with_connections(ready, Vec::new(), active)
+        };
+
+        let ordinary = agent(vec![first.clone(), agy.clone()], "first");
+        let plan = ordinary.departure(&["first".into()], None);
+        assert_eq!(plan.dest, None);
+        assert!(plan.ways.is_empty());
+
+        let external = agent(vec![agy.clone(), first.clone()], "agy");
+        let plan = external.departure(&["agy".into()], None);
+        assert_eq!(plan.dest, None);
+        assert!(plan.ways.is_empty());
+
+        let renamed = agent(vec![agy, first, agy2], "agy");
+        let plan = renamed.departure(&["agy".into()], None);
+        assert_eq!(plan.dest.as_deref(), Some("agy2"));
+        assert!(plan.ways.is_empty());
     }
 }

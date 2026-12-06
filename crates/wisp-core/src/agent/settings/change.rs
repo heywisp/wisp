@@ -1311,7 +1311,7 @@ impl Agent {
             .connections
             .iter()
             .enumerate()
-            .filter(|(_, c)| !self.is_gone(&c.name) && self.may_move_to(&c.name))
+            .filter(|(index, c)| !self.is_gone(&c.name) && self.move_refused(*index).is_none())
             .collect();
         let listing = self.account_listing(self.connection_name(pair.endpoint));
         let mut ids: Vec<&str> = entries.iter().map(|m| m.id.as_str()).collect();
@@ -1369,7 +1369,7 @@ impl Agent {
 
     fn may_move_to(&self, name: &str) -> bool {
         let index = self.connections.iter().position(|c| c.name == name);
-        !self.is_child() || index.is_some_and(|index| self.child_move_refused(index).is_none())
+        !self.is_child() || index.is_some_and(|index| self.move_refused(index).is_none())
     }
 
     pub(in crate::agent) fn restate_session(&mut self, name: &str, value: SettingValue) {

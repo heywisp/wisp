@@ -3142,3 +3142,49 @@ fn unavailable_words_match_the_error_for_named_and_keys_file_accounts() {
         assert_eq!(unavailable_words(&name, "gemini is off"), error.to_string());
     }
 }
+
+#[test]
+fn an_external_account_is_never_chosen_as_the_only_account() {
+    let agy = name("antigravity");
+    let agy_entry = crate::test_support::antigravity_entry();
+    let empty = env_of(&[]);
+    for with_keychain in [false, true] {
+        let keys = if with_keychain {
+            Keychain::Available(ENV_PATH)
+        } else {
+            absent(&empty, None, false)
+        };
+        let mut only = config("");
+        only.endpoints.insert(agy.clone(), agy_entry.clone());
+        let err = EndpointBook::resolve(Some(&only), &NoSecrets, &keys, None).unwrap_err();
+        let EndpointError::NoEndpointChosen { available } = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!((available.len(), available.first()), (1, Some(&agy)));
+
+        let flag = Choice {
+            name: "antigravity",
+            reason: StartReason::Flag,
+        };
+        let explicit = EndpointBook::resolve(Some(&only), &NoSecrets, &keys, Some(flag)).unwrap();
+        assert_eq!(explicit.start, agy);
+        assert_eq!(explicit.start_reason, StartReason::Flag);
+
+        let mut defaulted = only.clone();
+        defaulted.default = Some(agy.clone());
+        let book = EndpointBook::resolve(Some(&defaulted), &NoSecrets, &keys, None).unwrap();
+        assert_eq!(book.start, agy);
+        assert_eq!(book.start_reason, StartReason::Default);
+
+        let mut with_unready =
+            config("[endpoints.work]\nauth = \"api_key\"\nkey_env = \"WORK_KEY\"\n");
+        with_unready
+            .endpoints
+            .insert(agy.clone(), agy_entry.clone());
+        let err = EndpointBook::resolve(Some(&with_unready), &NoSecrets, &keys, None).unwrap_err();
+        let EndpointError::NoEndpointChosen { available } = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!((available.len(), available.first()), (1, Some(&agy)));
+    }
+}
