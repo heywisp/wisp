@@ -107,11 +107,13 @@ impl Agent {
         }
         let provider = self.provider_at(target).kind().as_str();
         if going.contains_key(&provider.to_owned()) {
+            let external = self.chat_external();
             let origin = self.way_origin(&self.next_pair());
             let candidates = self
                 .live_destinations()
                 .into_iter()
-                .filter(|c| !off.contains_key(c.provider.kind().as_str()));
+                .filter(|c| !off.contains_key(c.provider.kind().as_str()))
+                .filter(|c| goes::crossing(external, c.provider.kind(), &c.name).is_none());
             let mut candidates: Vec<_> = candidates.collect();
             let start = self
                 .settings
@@ -139,7 +141,9 @@ impl Agent {
                     )
                 })
                 .collect();
-            return Err(if ways.is_empty() {
+            return Err(if ways.is_empty() && external {
+                goes::stays_while_off().into()
+            } else if ways.is_empty() {
                 goes::no_other_account().into()
             } else {
                 Refusal {

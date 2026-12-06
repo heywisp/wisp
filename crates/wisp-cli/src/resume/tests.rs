@@ -1347,7 +1347,37 @@ fn antigravity_marker_keeps_resumes_from_crossing() {
         Some("claude-subscription"),
         false,
     );
-    assert!(matches!(selected, Selected::Refuse(_)));
+    let Selected::Refuse(line) = selected else {
+        panic!("Antigravity chat moved onto an ordinary account");
+    };
+    assert_eq!(
+        line,
+        "wisp: This chat stays on Antigravity, and antigravity is gone. Add it back with: wisp account add antigravity --provider antigravity"
+    );
+
+    let mut not_ready = only_ordinary;
+    not_ready.insert(
+        EndpointName::parse("antigravity").unwrap(),
+        Availability::Unavailable(wisp_core::endpoints::Unready::new(
+            "agy not found on PATH".to_owned(),
+            ProviderKind::Antigravity,
+        )),
+    );
+    let selected = select_endpoint(
+        &external,
+        &ext_logged,
+        "antigravity",
+        &not_ready,
+        Some("claude-subscription"),
+        false,
+    );
+    let Selected::Refuse(line) = selected else {
+        panic!("Antigravity chat moved past an unready Antigravity account");
+    };
+    assert_eq!(
+        line,
+        "wisp: This chat stays on Antigravity, and antigravity isn't ready: agy not found on PATH"
+    );
 
     let renamed_agy = entries(&[
         ("claude-subscription", "claude-subscription"),
