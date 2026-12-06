@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 use wisp_core::endpoints::ConfigFile;
 #[cfg(test)]
@@ -79,10 +80,10 @@ impl<'a> Output<'a> {
         let aliases = Redactions::log_only(
             name.into_iter()
                 .chain(configured)
-                .filter(|name| scrub_field(name, home, &held) != *name)
+                .filter(|name| flagged(name, home, &held))
                 .map(str::to_owned),
         );
-        let lines = held.union([&aliases]);
+        let lines = held.above_log_only().union([&aliases]);
         Self { home, held, lines }
     }
 
@@ -95,9 +96,54 @@ impl<'a> Output<'a> {
     }
 
     fn error(&self, error: &str) {
-        let lines = self.lines.union([&wisp_core::session::held()]);
+        let lines = self
+            .lines
+            .union([&wisp_core::session::held().above_log_only()]);
         eprintln!("{}", lines.scrub(&format!("wisp: {error}")));
     }
+}
+
+fn flagged(name: &str, home: Option<&Path>, held: &Redactions) -> bool {
+    scrub_field(name, home, held) != name
+}
+
+fn mask() -> &'static RwLock<Redactions> {
+    static MASK: OnceLock<RwLock<Redactions>> = OnceLock::new();
+    MASK.get_or_init(RwLock::default)
+}
+
+fn keep(more: &Redactions) {
+    let mut mask = mask().write().unwrap_or_else(PoisonError::into_inner);
+    *mask = mask.union([more]);
+}
+
+fn held_now() -> Redactions {
+    let mask = mask().read().unwrap_or_else(PoisonError::into_inner);
+    wisp_core::session::held().above_log_only().union([&*mask])
+}
+
+pub(crate) fn hold(ctx: &Context<'_>) {
+    let sources = ctx.unread_sources();
+    keep(&Output::new(ctx.home.as_deref(), &sources, None, None).lines);
+}
+
+pub(crate) fn hold_name(typed: &str) {
+    let name = typed.trim().to_ascii_lowercase();
+    if is_masked(&name) {
+        keep(&Redactions::log_only([name]));
+    }
+}
+
+pub(crate) fn is_masked(name: &str) -> bool {
+    flagged(name, None, &held_now())
+}
+
+pub(crate) fn hide(text: &str) -> String {
+    held_now().scrub(text)
+}
+
+pub(crate) fn typed(name: &str) -> &str {
+    if is_masked(name) { "NAME" } else { name }
 }
 
 fn write_json_line(line: &str) -> Result<(), String> {
@@ -345,6 +391,19 @@ mod tests {
             assert!(edit.make_default);
         }
     }
+    #[test]
+    fn a_held_name_is_hidden_in_lines_and_never_typed_as_an_argument() {
+        let name = format!("org-{}", "q".repeat(20));
+        let line = format!("Saved \"{name}\".");
+        assert!(is_masked(&name) && !is_masked("work"));
+        assert_eq!((typed(&name), typed("work")), ("NAME", "work"));
+        assert_eq!(hide(&line), line);
+        hold_name(&name.to_ascii_uppercase());
+        assert_eq!(hide(&line), "Saved \"[redacted]\".");
+        hold_name("work");
+        assert_eq!(hide("Saved \"work\"."), "Saved \"work\".");
+    }
+
     #[test]
     fn explicit_new_login_config_is_allowed() {
         let dir = crate::scratch_dir("login-config");

@@ -128,12 +128,13 @@ pub(crate) fn start(ctx: &Context<'_>, endpoint: Option<&str>, mode: OutputMode)
             let config = sources.config.as_ref().ok().and_then(Option::as_ref);
             let presence = Presence::scan(&sources.inputs, config);
             if sources.inputs.available() && presence.any_importable() {
+                crate::auth::hold(ctx);
                 if lead.is_none() {
                     eprintln!("{WELCOME_UNSET}");
                     eprintln!();
                 } else {
                     for line in &refused {
-                        eprintln!("wisp: {line}");
+                        eprintln!("wisp: {}", crate::auth::hide(line));
                     }
                 }
                 match offer(ctx, &presence, &sources.file_words()) {
@@ -211,7 +212,7 @@ pub(crate) enum Offered {
 pub(crate) fn offer(ctx: &Context<'_>, presence: &Presence, file_words: &str) -> Offered {
     eprintln!("{OFFER_LEAD}");
     for line in presence.offer_lines(file_words) {
-        eprintln!("  {}", wisp_start::scrub::shown(&line));
+        eprintln!("  {}", crate::auth::hide(&line));
     }
     let prompter = ctx.prompter(SETUP.cancel());
     match manage::confirm(
@@ -290,12 +291,10 @@ pub(crate) fn command(ctx: &Context<'_>) -> ExitCode {
         eprintln!("wisp: {NEEDS_TERMINAL}");
         return ExitCode::FAILURE;
     }
+    crate::auth::hold(ctx);
     let fresh = match ctx.target(false) {
         Ok((path, _)) => ctx.config.is_some() && std::fs::symlink_metadata(path).is_err(),
-        Err(e) => {
-            eprintln!("wisp: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return manage::fail(e),
     };
     if let Some(code) = offer_on_command(ctx) {
         return code;
@@ -307,10 +306,7 @@ pub(crate) fn command(ctx: &Context<'_>) -> ExitCode {
     };
     let accounts = match accounts {
         Ok(accounts) => accounts,
-        Err(e) => {
-            eprintln!("wisp: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return manage::fail(e),
     };
     let first = !ctx
         .sources()
@@ -320,7 +316,10 @@ pub(crate) fn command(ctx: &Context<'_>) -> ExitCode {
         .is_some_and(|config| config.default.is_some() || config.refused_default);
     if accounts.list.is_empty() {
         for name in &accounts.refused {
-            eprintln!("wisp: {}", wisp_core::endpoints::refused_notice(name));
+            eprintln!(
+                "wisp: {}",
+                crate::auth::hide(&wisp_core::endpoints::refused_notice(name))
+            );
         }
         eprintln!("{WELCOME}");
         eprintln!();
@@ -334,8 +333,7 @@ pub(crate) fn command(ctx: &Context<'_>) -> ExitCode {
         stream,
         crate::auth::accounts::StatusOptions::default(),
     ) {
-        eprintln!("wisp: {e}");
-        return ExitCode::FAILURE;
+        return manage::fail(e);
     }
     let prompter = ctx.prompter(SETUP.cancel());
     match manage::confirm(&prompter, "Add another?", false) {

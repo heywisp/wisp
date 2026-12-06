@@ -229,12 +229,14 @@ fn final_account_snapshot_holds_new_aliases_and_masks_cells_before_layout() {
     assert_eq!(before.scrub(KEY), KEY);
     assert_eq!(before.scrub(&host_key), "[redacted]");
     let mut final_sources = crate::resume::tests::sources_with(&format!(
-        "[endpoints.{KEY}]\nauth = 'api_key'\nkey_env = 'TEST_KEY'\nurl = 'http://{host_key}.test'\n"
+        "[endpoints.{KEY}]\nauth = 'api_key'\nkey_env = 'TEST_KEY'\nurl = 'http://{host_key}.test/wisp'\n"
     ));
     final_sources.inputs = final_sources
         .inputs
         .with_env(&|name| (name == "TEST_KEY").then(|| KEY.to_owned()));
     let (accounts, output) = gather_output(&ctx, final_sources, None, Some(&before)).unwrap();
+    let path = "~/.config/wisp/credentials.json";
+    assert_eq!(output.line(path), path);
     let cache = PlanUsageCache::default();
     let looked = Looked::new();
     let json = json::status_line(

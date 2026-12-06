@@ -1295,6 +1295,66 @@ fn result_lines_and_help_at_three_widths() {
 }
 
 #[test]
+fn a_held_name_is_hidden_in_sign_in_and_sign_out_lines_and_never_a_command_argument() {
+    let held = format!("org-{}", "q".repeat(20));
+    crate::auth::hold_name(&held);
+    let glyphs = Glyphs::of(GlyphSet::Unicode);
+    let done = Done {
+        name: held.clone(),
+        mark: None,
+        ready: false,
+        cleanup_pending: false,
+    };
+    let lines = result_lines(AccountKind::ChatGpt, &done, false, false, &glyphs, 80);
+    let mut text = texts(&lines).join("\n");
+    let mut outcome = signed_out_of(&[&held, "work"]);
+    if let AuthOutcome::LoggedOut {
+        left_keys,
+        new_start,
+        ..
+    } = &mut outcome
+    {
+        left_keys.push(held.clone());
+        *new_start = Some(held.clone());
+    }
+    let set = accounts(vec![claude(&held), claude("work")]);
+    let (lines, _) = super::super::logout::result_lines(&outcome, &set, &glyphs, 80).unwrap();
+    text.push_str(&texts(&lines).join("\n"));
+    assert!(!text.contains(&held), "{text}");
+    assert!(text.contains("wisp status NAME shows why"), "{text}");
+    assert!(
+        text.contains("run wisp account remove NAME to delete it"),
+        "{text}"
+    );
+    assert!(text.contains("New chats now start on"), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+    let Goal::Refuse(refusal) = route(
+        Some("key"),
+        None,
+        Some(&held),
+        None,
+        &accounts(vec![claude(&held)]),
+    ) else {
+        panic!("a subscription account is not a key");
+    };
+    assert!(refusal.contains("wisp login NAME"), "{refusal}");
+    let same = SameAccount {
+        provider: SubscriptionProvider::ChatGpt,
+        name: held.clone(),
+        mark: None,
+        surface: Surface::Terminal,
+        short: true,
+    };
+    let same = texts(&same_account_lines(&same, 100, &glyphs)).join("\n");
+    assert!(same.contains("same ChatGPT account as"), "{same}");
+    assert!(
+        same.contains("NAME.") && same.contains("wisp login NAME"),
+        "{same}"
+    );
+    assert!(!same.contains(&held), "{same}");
+}
+
+#[test]
 fn a_kept_detail_sits_under_its_label_when_it_does_not_fit_beside_it() {
     let detail = "Claude API \u{b7} moves this chat from your subscription to the API";
     let rows = |keep_detail: bool| {

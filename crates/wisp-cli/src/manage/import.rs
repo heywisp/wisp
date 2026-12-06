@@ -17,7 +17,7 @@ use wisp_tui::term::prompt::{PromptError, Prompter};
 use super::{
     Applied, Asked, BOTH_SOURCES, Context, Draft, Fallback, Origin, Picked, Saving, StoreChoice,
     VarSource, apply_change, cancelled, choose, confirm, credentials_words, early_store_check,
-    fail, pick_store, probe, probe_endpoint, report, save_stored, store_words, stores,
+    fail, hide, pick_store, probe, probe_endpoint, report, save_stored, store_words, stores,
     suggested_name, usage_fail, var_source,
 };
 use crate::endpoints::short;
@@ -115,7 +115,9 @@ fn ask_name(
             return Asked::Answer(suggested.clone());
         }
         match super::parse_name(answer) {
-            Ok(name) if taken.contains(&name) => eprintln!("\"{name}\" is taken; choose another."),
+            Ok(name) if taken.contains(&name) => {
+                eprintln!("{}", hide(&format!("\"{name}\" is taken; choose another.")));
+            }
             Ok(name) => return Asked::Answer(name),
             Err(e) => eprintln!("{e}"),
         }
@@ -344,11 +346,14 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
     if !findings.found.is_empty() {
         println!("Found:");
         for found in &findings.found {
-            println!("  {}", label(found, &words));
+            println!("  {}", hide(&label(found, &words)));
         }
     }
     for skipped in &findings.skipped {
-        println!("Skipped {}: {}", skipped.what, skipped.reason);
+        println!(
+            "{}",
+            hide(&format!("Skipped {}: {}", skipped.what, skipped.reason))
+        );
     }
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let prompter = ctx.prompter("Cancelled; nothing more was imported.");
@@ -364,7 +369,7 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
     for found in findings.found {
         let shown_label = label(&found, &words);
         if let Some(warning) = &found.warning {
-            eprintln!("warning: {warning}");
+            eprintln!("{}", hide(&format!("warning: {warning}")));
             let go = match prompter {
                 Some(prompter) => match confirm(prompter, "Use the provider's own URL?", false) {
                     Asked::Answer(go) => go,
@@ -375,7 +380,7 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
                 None => args.no_url,
             };
             if !go {
-                println!("Skipped {shown_label}: {warning}");
+                println!("{}", hide(&format!("Skipped {shown_label}: {warning}")));
                 failed |= prompter.is_none();
                 continue;
             }
@@ -405,7 +410,7 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
         let key = match check_key(found.key.expose()) {
             Ok(key) => key.to_owned(),
             Err(problem) => {
-                println!("Skipped {shown_label}: {problem}");
+                println!("{}", hide(&format!("Skipped {shown_label}: {problem}")));
                 failed = true;
                 continue;
             }
@@ -418,7 +423,7 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
                     }
                 }
                 Asked::Answer(Verdict::Skip(why)) => {
-                    println!("Skipped {shown_label}: {why}");
+                    println!("{}", hide(&format!("Skipped {shown_label}: {why}")));
                     failed = true;
                     continue;
                 }
@@ -478,9 +483,12 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
             Err(code) => return code,
         };
         println!(
-            "Imported \"{name}\" ({}) into {}.",
-            found.names(),
-            store_words(kind, &file_words)
+            "{}",
+            hide(&format!(
+                "Imported \"{name}\" ({}) into {}.",
+                found.names(),
+                store_words(kind, &file_words)
+            ))
         );
         if let Outcome::Added { created: true, .. } = applied.outcome
             && shown == wisp_core::endpoints::PathShown::Given
@@ -499,7 +507,10 @@ fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun
         };
         match apply_change(&path, shown, change, home, keys) {
             Ok(applied) => {
-                println!("\"{first}\" is now the default account.");
+                println!(
+                    "{}",
+                    hide(&format!("\"{first}\" is now the default account."))
+                );
                 failed |= report(&applied, ctx, &path) != ExitCode::SUCCESS;
             }
             Err(code) => return code,
