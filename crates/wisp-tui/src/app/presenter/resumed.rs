@@ -176,6 +176,7 @@ impl Presenter {
             self.transcript.note(&note);
         }
         self.view.sync(self.transcript.cells().len());
+        self.marked();
         self.frames.mark();
     }
 

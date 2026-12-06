@@ -494,6 +494,72 @@ async fn a_selection_stays_on_its_text_through_streaming_scrolling_and_height_ch
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_selection_and_the_opener_keep_their_place_when_a_page_lands() {
+    use super::resumed::{finished_turn, history_asked, page_of, tail_view, turn};
+    let fake = Fake::new("earlier-history");
+    let mut tail = turn(3, "Recent question");
+    tail.extend(thinking_turn().into_iter().skip(1));
+    steering::agent_session(
+        Screen::new(24, 60),
+        copying(&fake, false),
+        facts(),
+        Some(tail_view(2, tail)),
+        without_terminal(64),
+        |mut a| async move {
+            a.key(KeyCode::Home);
+            let first = history_asked(&mut a, 2).await;
+            let run = Run {
+                screen: a.screen.clone(),
+                inputs: a.inputs.clone(),
+            };
+            select_word(&run, "Recent").await;
+            assert_eq!(tinted(&a.screen), ["Recent"]);
+            a.emit(page_of(
+                first,
+                Some(1),
+                finished_turn(2, "Earlier question", "Earlier reply"),
+            ))
+            .await;
+            a.settle().await;
+            assert_eq!(tinted(&a.screen), ["Recent"]);
+            a.key(KeyCode::PageUp);
+            let second = history_asked(&mut a, 1).await;
+            a.settle().await;
+            let copied = copy_rows_between(&run, &fake, "Earlier reply", "Recent question").await;
+            assert!(
+                copied.contains("Earlier reply") && copied.contains("Recent question"),
+                "{copied:?}"
+            );
+            a.key(KeyCode::Esc).key(KeyCode::Home);
+            a.nothing_sent().await;
+            let before = a.settle().await;
+            assert!(before[0].contains(copy::EARLIER_LOADING), "{before:#?}");
+            a.ctrl('o');
+            let opened = a.settle().await;
+            assert!(
+                opened.iter().any(|row| row.contains(copy::FULL_TRANSCRIPT)),
+                "{opened:#?}"
+            );
+            a.emit(page_of(
+                second,
+                None,
+                finished_turn(1, "Oldest question", "Oldest reply"),
+            ))
+            .await;
+            a.settle().await;
+            a.key(KeyCode::Esc);
+            let returned = a.settle().await;
+            assert!(returned[0].contains("$0.02"), "{returned:#?}");
+            let recent = steering::position(&before, "Recent question");
+            assert_eq!(&returned[1..=recent], &before[1..=recent]);
+        },
+    )
+    .await
+    .exit
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn esc_typing_and_a_click_elsewhere_clear_a_selection() {
     let fake = Fake::new("clears");
     let screen = Screen::new(24, 60);

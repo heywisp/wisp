@@ -16,6 +16,8 @@ use super::inputs::{unkept, user_tag};
 use super::mail::MailBook;
 use super::picker::display_effort;
 
+pub const EARLIER_UNREAD_REASON: &str = "couldn't read the session log";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resumed {
     pub view: SessionView,

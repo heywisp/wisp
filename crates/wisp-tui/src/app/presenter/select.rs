@@ -17,7 +17,7 @@ use crate::app::pager::{Scroll, render};
 use crate::app::selection::{
     self, Click, EDGE_STEP, MULTI_CLICK, Point, REFOCUS, Selection, within_drift, word_at,
 };
-use crate::app::view::{Origin, Paint, Source};
+use crate::app::view::{Origin, Paint, Shift, Source};
 use crate::term::clipboard::{Clipboard, Done, Outcome, Purpose, Sender, code_label, toast};
 use crate::term::scrollback;
 use crate::term::{Console, Key, KeyCode, Mouse, MouseKind, Written};
@@ -204,6 +204,16 @@ impl Selecting {
         self.pending = None;
     }
 
+    pub(super) fn moved(&mut self, shift: &Shift) {
+        if let Some(selection) = &mut self.selection {
+            selection.anchor.item = shift.item(selection.anchor.item);
+            selection.head.item = shift.item(selection.head.item);
+        }
+        for (item, _) in self.origins.iter_mut().flatten() {
+            *item = shift.item(*item);
+        }
+    }
+
     pub(super) fn shown_origins(&self) -> &[Origin] {
         &self.origins
     }
@@ -337,7 +347,7 @@ impl Presenter {
         let banner = self.banner_rows(at, layout);
         let mut paint = Paint {
             transcript: &mut self.transcript,
-            earlier: &mut [],
+            earlier: &mut self.earlier.parts,
             layout,
             banner: &banner,
             banner_live: !self.banner_done,
