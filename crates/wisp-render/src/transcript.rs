@@ -2209,9 +2209,13 @@ impl Transcript {
         self.cut_at.take()
     }
 
+    pub fn turn_cell(&self, turn: u64) -> Option<usize> {
+        self.turn_cells.range(turn..).next().map(|(_, &at)| at)
+    }
+
     fn rewind(&mut self, turn: u64, dropped: &[u64]) {
         self.close_all(self.now);
-        if let Some((_, &at)) = self.turn_cells.range(turn..).next() {
+        if let Some(at) = self.turn_cell(turn) {
             self.cut(at);
             self.cut_at = Some(self.cut_at.map_or(at, |was| was.min(at)));
         }

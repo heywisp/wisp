@@ -3,8 +3,7 @@ use std::time::Duration;
 
 use wisp_media::{decode_base64, dimensions, tokens};
 use wisp_protocol::{
-    AgentEvent, AgentPath, ClientCommand, NOTHING_TO_REWIND, REWIND_EARLIER, RejectKind,
-    ReturnedInput, RewindPoint,
+    AgentEvent, AgentPath, ClientCommand, NOTHING_TO_REWIND, RejectKind, ReturnedInput, RewindPoint,
 };
 use wisp_render::chrome::{
     RewindView, SuggestRows, docked_lines, rewind_dock, rewind_loading, rewind_menu, rewind_panel,
@@ -26,6 +25,14 @@ fn image_label(n: usize, data: &str, set: GlyphSet) -> String {
     match size {
         Some((width, height)) => copy::image_chip(n, (width, height), tokens(width, height), set),
         None => copy::returned_image(n),
+    }
+}
+
+pub(super) fn running_turn_line(agent: Option<&AgentPath>) -> &'static str {
+    if agent.is_some() {
+        copy::REWIND_AFTER_TURN
+    } else {
+        copy::REWIND_BETWEEN_TURNS
     }
 }
 
@@ -59,11 +66,8 @@ impl Presenter {
             return;
         }
         if super::busy(parts.status, parts.inputs) {
-            let between = match self.chat {
-                Some(_) => copy::REWIND_AFTER_TURN,
-                None => copy::REWIND_BETWEEN_TURNS,
-            };
-            self.hint(between, at);
+            let agent = self.chat.as_ref().map(|chat| &chat.path);
+            self.hint(running_turn_line(agent), at);
             return;
         }
         if self.card_picker_refused(at) {
@@ -99,15 +103,21 @@ impl Presenter {
 
     fn send_rewind(&mut self, to: RewindPoint, at: Duration) {
         self.rewind = None;
-        if self.chat.is_none() && !self.earlier.rewinds_to(&to) {
-            self.transcript.not_rewound(REWIND_EARLIER);
+        if self.chat.is_none() {
+            self.earlier.rewind = Some(to);
+            self.rewind_next(at);
             return;
         }
+        let here = self.here();
+        self.rewind_from(&here, to, at);
+    }
+
+    pub(super) fn rewind_from(&mut self, path: &AgentPath, to: RewindPoint, at: Duration) {
         let request = self.next_request();
-        if self.aimed(ClientCommand::Rewind { to, request }, at) {
+        if self.send_to(path, ClientCommand::Rewind { to, request }, at) {
             self.rewind_sent = Some(request);
             let sending = copy::ongoing(copy::REWIND_SENT, &Glyphs::of(self.glyphs));
-            self.hint(&sending, at);
+            self.parts_mut(Some(path)).status.hint(&sending, at, None);
         }
     }
 
@@ -143,8 +153,7 @@ impl Presenter {
                 let sent = self.rewind_sent.take_if(|sent| sent == request).is_some();
                 let listed = self.rewind.take_if(|r| r.request() == *request).is_some();
                 let reason = match kind {
-                    Some(RejectKind::TurnRunning) if agent.is_some() => copy::REWIND_AFTER_TURN,
-                    Some(RejectKind::TurnRunning) => copy::REWIND_BETWEEN_TURNS,
+                    Some(RejectKind::TurnRunning) => running_turn_line(agent),
                     _ => reason,
                 };
                 let parts = self.parts_mut(agent);
@@ -186,9 +195,15 @@ impl Presenter {
                     }
                 }
             }
-            AgentEvent::Rewound { returned, .. } => {
+            AgentEvent::Rewound {
+                point, returned, ..
+            } => {
                 self.rewind = None;
                 self.rewind_sent = None;
+                if agent.is_none() {
+                    self.earlier.rewind = None;
+                    self.earlier_cut(point.turn());
+                }
                 let set = self.glyphs;
                 let returned: Vec<_> = returned
                     .iter()
