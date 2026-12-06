@@ -18,6 +18,7 @@ mod scratch;
 
 use std::path::PathBuf;
 
+pub(crate) use events::Ending;
 pub(crate) use raw::{Raw, WAIT};
 use scratch::ScratchDir;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
@@ -349,7 +350,13 @@ impl Drop for Script {
 }
 
 pub(crate) fn end() -> AgentEvent {
-    events::turn_ended(events::End::default())
+    end_with(Ending::Completed)
+}
+pub(crate) fn end_with(ending: Ending) -> AgentEvent {
+    events::turn_ended(events::End {
+        ending,
+        ..events::End::default()
+    })
 }
 pub(crate) fn text(value: &str) -> AgentEvent {
     AgentEvent::TextDelta {

@@ -17,8 +17,8 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use script::duplicate;
 use script::{
-    Raw, Script, WAIT, accepted, change, changed, end, event, hello, receipt, receipt_of,
-    refused_change, reopening, text,
+    Ending, Raw, Script, WAIT, accepted, change, changed, end, end_with, event, hello, receipt,
+    receipt_of, refused_change, reopening, text,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -28,7 +28,8 @@ use wisp_protocol::Pair;
 use wisp_protocol::link::{self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost};
 use wisp_protocol::settings::{SettingChange, SettingValue, names};
 use wisp_protocol::{
-    AgentEvent, ClientCommand, EARLIER_NOT_NEXT, InputId, RejectKind, RequestId, SessionView,
+    AgentEvent, ClientCommand, EARLIER_NOT_NEXT, ErrorKind, InputId, RejectKind, RequestId,
+    SessionView, jsonl,
 };
 use wispd::Host;
 
@@ -94,7 +95,7 @@ async fn opening_orders_view_state_since_cut_and_live_and_preserves_an_input_bef
     assert!(link.opening.start.is_none());
     assert!(link.now.is_some());
     for expected in [
-        state,
+        state.clone(),
         refused,
         accepted,
         AgentEvent::turn_started(2),
@@ -105,6 +106,45 @@ async fn opening_orders_view_state_since_cut_and_live_and_preserves_an_input_bef
     script.events.send(text("live")).await.unwrap();
     assert_eq!(event(&mut link).await, text("live"));
     script.close(&mut link, false).await;
+
+    let window_open = jsonl::line(&ToClient::WindowOpen).unwrap();
+    let state_frame = ToClient::event(state.clone());
+    for (ending, trailing_window_open) in [
+        (Ending::Completed, false),
+        (Ending::Cancelled, false),
+        (Ending::Error(ErrorKind::Server), false),
+        (Ending::CompletedUnknownUsage, true),
+    ] {
+        let view = SessionView {
+            events: vec![AgentEvent::turn_started(1), end_with(ending)],
+            ..Default::default()
+        };
+        let mut script = Script::with(view.clone(), 16, Host::new).await;
+        let mut first = script.window().await;
+        if trailing_window_open {
+            assert_eq!(first.text().await, window_open);
+        }
+        let live = text("live");
+        script.events.send(live.clone()).await.unwrap();
+        let live = ToClient::event(live);
+        assert_eq!(first.next::<ToClient>().await, live);
+        drop(first);
+        assert_eq!(script.command().await, ClientCommand::WindowGone);
+        let mut second = script.hello().await;
+        second.send(&ToHost::Open).await;
+        let request = script.describe().await;
+        script.snapshot(request, view, vec![state.clone()]).await;
+        assert!(matches!(
+            second.next::<ToClient>().await,
+            ToClient::Opened { .. }
+        ));
+        if trailing_window_open {
+            assert_eq!(second.text().await, window_open);
+        }
+        assert_eq!(second.next::<ToClient>().await, state_frame);
+        assert_eq!(second.next::<ToClient>().await, live);
+        script.ended(&mut second).await;
+    }
 }
 
 #[tokio::test]
