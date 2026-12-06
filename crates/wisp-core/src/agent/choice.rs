@@ -152,6 +152,17 @@ impl Agent {
         }
     }
 
+    pub(super) fn stays_words(&self, name: &str, reason: Option<&str>) -> Option<String> {
+        if !self.path().is_root() || !self.chat_external() {
+            return None;
+        }
+        let other = |c: &super::Connection| c.name != name && c.provider.kind().external();
+        if self.live_destinations().iter().any(other) {
+            return None;
+        }
+        Some(crate::endpoints::goes::stays(name, reason))
+    }
+
     pub(super) fn move_refused(&self, index: usize) -> Option<String> {
         let target = self.connections.get(index)?;
         if let Some(reason) = crate::endpoints::goes::crossing(

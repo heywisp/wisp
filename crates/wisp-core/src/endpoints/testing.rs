@@ -145,6 +145,8 @@ impl AuthHost {
     pub(crate) fn elsewhere(&self, removed: &[&str], signed_in: &[&str]) {
         let mut view = self.catalog.view();
         view.ready.retain(|c| !removed.contains(&c.name.as_str()));
+        view.unavailable
+            .retain(|e| !removed.contains(&e.name.as_str()));
         view.endpoints
             .retain(|e| !removed.contains(&e.name.as_str()));
         for alias in signed_in {
@@ -158,7 +160,7 @@ impl AuthHost {
         *stamp += 1;
         let mut prints = self.elsewhere.prints.lock().unwrap();
         let fresh = |name: &str| Print::of([name.as_bytes(), &stamp.to_le_bytes()]);
-        *prints = view
+        let mut next: Prints = view
             .ready
             .iter()
             .map(|c| {
@@ -169,6 +171,11 @@ impl AuthHost {
                 (c.name.clone(), print)
             })
             .collect();
+        for entry in &view.unavailable {
+            let print = Print::of([&b"unavailable"[..], entry.reason.as_bytes()]);
+            next.entry(entry.name.clone()).or_insert(print);
+        }
+        *prints = next;
         *self.elsewhere.view.lock().unwrap() = Some(view.clone());
     }
 
@@ -284,6 +291,7 @@ impl EndpointHost for AuthHost {
                         let change = self.catalog.begin_logout(name).unwrap();
                         let mut view = self.catalog.view();
                         view.ready.retain(|connection| connection.name != *name);
+                        view.unavailable.retain(|entry| entry.name != *name);
                         view.endpoints.retain(|endpoint| endpoint.name != *name);
                         self.write(&view, &[]);
                         change.publish(view);

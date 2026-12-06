@@ -417,7 +417,8 @@ impl Agent {
 
     fn note_account_loss(&mut self, gone: &str) {
         self.binding_fault = Some(if self.path().is_root() {
-            super::NO_ACCOUNT_LEFT.to_owned()
+            let stays = self.stays_words(gone, None);
+            stays.unwrap_or_else(|| super::NO_ACCOUNT_LEFT.to_owned())
         } else {
             crate::agents::endpoints::gone_text(gone)
         });

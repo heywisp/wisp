@@ -159,28 +159,36 @@ impl Agent {
                     .unavailable
                     .iter()
                     .find(|entry| entry.name == connection.name)
-                    .map(|entry| &entry.reason);
+                    .map(|entry| entry.reason.as_str());
                 let name = EndpointName::parse(&connection.name).unwrap_or_else(EndpointName::env);
-                let words = reason.map_or_else(
-                    || gone_words(&connection.name),
-                    |reason| crate::endpoints::unavailable_words(&name, reason),
-                );
+                let stays = if connection.name == active {
+                    self.stays_words(&connection.name, reason)
+                } else {
+                    None
+                };
+                let stayed = stays.is_some();
+                let words = stays.unwrap_or_else(|| {
+                    reason.map_or_else(
+                        || gone_words(&connection.name),
+                        |reason| crate::endpoints::unavailable_words(&name, reason),
+                    )
+                });
                 if connection.name == active
                     && (self.binding_fault.is_none() || reason.is_some())
                     && self.next_endpoint() == self.endpoint
                 {
                     faulted = reason.is_some() && self.binding_fault.is_none();
                     self.binding_fault = Some(match reason {
-                        Some(_) if self.path().is_root() => format!(
+                        Some(_) if !stayed && self.path().is_root() => format!(
                             "{}; reload it or choose another account (/account OTHER)",
                             crate::endpoints::unavailable(&name, false)
                         ),
-                        Some(reason) => format!(
+                        Some(reason) if !stayed => format!(
                             "{} {}",
                             crate::endpoints::goes::shown(&connection.name),
                             crate::endpoints::cant_be_used(reason)
                         ),
-                        None => words.clone(),
+                        _ => words.clone(),
                     });
                 }
                 self.plan_usage.invalidate(&connection.name);
@@ -1033,7 +1041,8 @@ impl Agent {
         let plan = self.departure(&names, None);
         if plan.asks() {
             if let Some(name) = &plan.leaving {
-                self.binding_fault = Some(signed_out_elsewhere(name));
+                let stays = self.stays_words(name, None);
+                self.binding_fault = Some(stays.unwrap_or_else(|| signed_out_elsewhere(name)));
             }
             self.gone_elsewhere = Some(names.clone());
             let ways = plan.ways;
@@ -1046,7 +1055,8 @@ impl Agent {
         if !self.report_gone_result(names.clone(), result, events).await
             && let Some(name) = leaving
         {
-            self.binding_fault = Some(signed_out_elsewhere(&name));
+            let stays = self.stays_words(&name, None);
+            self.binding_fault = Some(stays.unwrap_or_else(|| signed_out_elsewhere(&name)));
             self.gone_elsewhere = Some(names);
             self.gone_auto_failed = true;
             self.hold_gone(events).await;
@@ -1202,7 +1212,7 @@ mod tests {
     use crate::kit::Connect;
     use crate::models::list::ModelList;
     use wisp_protocol::subscription_auth::SubscriptionProvider;
-    use wisp_protocol::{ClientCommand, DeliveryMode, Effort, InputId, RequestId, Secret};
+    use wisp_protocol::{Billing, ClientCommand, DeliveryMode, Effort, InputId, RequestId, Secret};
 
     fn provider_catalog() -> wisp_protocol::Catalog {
         use wisp_plugin_testkit::hooks as kit;
@@ -1211,6 +1221,79 @@ mod tests {
             kit::instantiate(kit::none(), kit::Calls::default()),
         )])
         .catalog
+    }
+
+    fn sides(external: bool) -> [(ProviderKind, Billing); 2] {
+        let mut pair = [
+            (ProviderKind::Anthropic, Billing::AnthropicPlan),
+            (ProviderKind::Antigravity, Billing::AntigravityPlan),
+        ];
+        if external {
+            pair.reverse();
+        }
+        pair
+    }
+
+    fn fake_on(
+        name: &str,
+        kind: ProviderKind,
+        billing: Billing,
+        launch: Option<&std::path::Path>,
+    ) -> (crate::agent::Connection, Arc<Fake>) {
+        let external = launch
+            .filter(|_| kind.external())
+            .map(crate::test_guard::external_launch);
+        let provider = Fake::with(
+            Knobs {
+                kind: Some(kind),
+                billing: Some(billing),
+                external,
+                ..Knobs::default()
+            },
+            [],
+        );
+        let connection = crate::agent::Connection {
+            provider: provider.clone(),
+            ..crate::agents::testing::connection(name, None)
+        };
+        (connection, provider)
+    }
+
+    struct OpenedChat {
+        agent: Agent,
+        host: Arc<AuthHost>,
+        events: mpsc::Sender<AgentEvent>,
+        received: mpsc::Receiver<AgentEvent>,
+    }
+
+    impl OpenedChat {
+        async fn sync(&mut self) {
+            self.agent.sync_catalog(&self.events).await;
+            while self.received.try_recv().is_ok() {}
+        }
+    }
+
+    fn chat_on(
+        source: crate::agent::Connection,
+        rest: Vec<crate::agent::Connection>,
+        external: bool,
+    ) -> OpenedChat {
+        let host = AuthHost::with_connections(source, rest);
+        let connected = host.catalog.connect("/").unwrap();
+        let mut session = crate::agent::default_session();
+        if external {
+            session.model.clear();
+        }
+        let agent = Agent::new(connected.provider, session)
+            .with_connections(connected.ready, connected.unavailable, "source")
+            .with_endpoint_host(host.clone());
+        let (events, received) = mpsc::channel(64);
+        OpenedChat {
+            agent,
+            host,
+            events,
+            received,
+        }
     }
 
     #[tokio::test]
@@ -1442,21 +1525,15 @@ mod tests {
     }
     #[tokio::test]
     async fn a_configured_root_refuses_an_in_place_api_replacement() {
-        let source = Fake::new([]);
-        source.knobs(|k| k.billing = Some(wisp_protocol::Billing::AnthropicPlan));
-        let host = AuthHost::with(crate::agent::Connection {
-            provider: source,
-            ..crate::agents::testing::connection("source", None)
-        });
-        let connected = host.catalog.connect("/").unwrap();
-        let mut agent = Agent::new(connected.provider, crate::agent::default_session())
-            .with_connections(connected.ready, connected.unavailable, "source")
-            .with_endpoint_host(host.clone());
+        let [(kind, billing), _] = sides(false);
+        let (source, _) = fake_on("source", kind, billing, None);
+        let chat = chat_on(source, Vec::new(), false);
+        let (mut agent, host, events) = (chat.agent, chat.host, chat.events);
+        let _received = chat.received;
         assert!(agent.leave_account.is_none());
         let api = Fake::new([]);
         *host.next_provider.lock().unwrap() = Some(api.clone());
         host.load("source");
-        let (events, _received) = mpsc::channel(32);
         agent.sync_catalog(&events).await;
         assert!(
             agent
@@ -1506,62 +1583,20 @@ mod tests {
     #[tokio::test]
     async fn an_in_place_crossing_replacement_keeps_the_chats_original_side() {
         use crate::endpoints::goes::crossing;
-        use wisp_protocol::Billing;
 
         for chat_external in [false, true] {
             let dir = crate::test_guard::ScratchDir::new("wisp-core-", "in-place-crossing");
-            let (start_kind, other_kind) = if chat_external {
-                (ProviderKind::Antigravity, ProviderKind::Anthropic)
-            } else {
-                (ProviderKind::Anthropic, ProviderKind::Antigravity)
-            };
-            let (start_bill, other_bill) = if chat_external {
-                (Billing::AntigravityPlan, Billing::AnthropicPlan)
-            } else {
-                (Billing::AnthropicPlan, Billing::AntigravityPlan)
-            };
-            let make = |kind: ProviderKind, billing: Billing| {
-                let external = kind
-                    .external()
-                    .then(|| crate::test_guard::external_launch(&dir.root));
-                Fake::with(
-                    Knobs {
-                        kind: Some(kind),
-                        billing: Some(billing),
-                        external,
-                        ..Knobs::default()
-                    },
-                    [],
-                )
-            };
-            let conn = |name: &str, provider: Arc<Fake>| crate::agent::Connection {
-                provider,
-                ..crate::agents::testing::connection(name, None)
-            };
-            let source = make(start_kind, start_bill);
-            let same_spare = make(start_kind, start_bill);
-            let other_spare = make(other_kind, other_bill);
-            let host = AuthHost::with_connections(
-                conn("source", source),
-                vec![
-                    conn("same-spare", same_spare.clone()),
-                    conn("other-spare", other_spare.clone()),
-                ],
-            );
-            let connected = host.catalog.connect("/").unwrap();
-            let mut session = crate::agent::default_session();
-            if chat_external {
-                session.model.clear();
-            }
-            let mut agent = Agent::new(connected.provider, session)
-                .with_connections(connected.ready, connected.unavailable, "source")
-                .with_endpoint_host(host.clone());
-            let replaced = make(other_kind, other_bill);
-            *host.next_provider.lock().unwrap() = Some(replaced.clone());
-            host.load("source");
-            let (events, mut received) = mpsc::channel(64);
-            agent.sync_catalog(&events).await;
-            while received.try_recv().is_ok() {}
+            let [(start_kind, start_bill), (other_kind, other_bill)] = sides(chat_external);
+            let launch = Some(dir.root.as_path());
+            let (source, _) = fake_on("source", start_kind, start_bill, launch);
+            let (same, same_spare) = fake_on("same-spare", start_kind, start_bill, launch);
+            let (other, other_spare) = fake_on("other-spare", other_kind, other_bill, launch);
+            let mut chat = chat_on(source, vec![same, other], chat_external);
+            let (_, replaced) = fake_on("source", other_kind, other_bill, launch);
+            *chat.host.next_provider.lock().unwrap() = Some(replaced.clone());
+            chat.host.load("source");
+            chat.sync().await;
+            let (mut agent, events, mut received) = (chat.agent, chat.events, chat.received);
 
             assert!(
                 agent
@@ -2507,28 +2542,10 @@ mod tests {
 
     #[test]
     fn departure_never_crosses_between_antigravity_and_ordinary_accounts() {
-        use wisp_protocol::Billing;
-        let make = |name: &str, kind: ProviderKind, billing| {
-            let provider = Fake::with(
-                Knobs {
-                    kind: Some(kind),
-                    billing: Some(billing),
-                    ..Knobs::default()
-                },
-                [],
-            );
-            crate::agent::Connection {
-                name: name.into(),
-                provider,
-                context: crate::test_guard::log_context(),
-                priced: false,
-            }
-        };
-        let claude = Billing::AnthropicPlan;
-        let agy_plan = Billing::AntigravityPlan;
-        let first = make("first", ProviderKind::Anthropic, claude);
-        let agy = make("agy", ProviderKind::Antigravity, agy_plan);
-        let agy2 = make("agy2", ProviderKind::Antigravity, agy_plan);
+        let [(claude_kind, claude), (agy_kind, agy_plan)] = sides(false);
+        let (first, _) = fake_on("first", claude_kind, claude, None);
+        let (agy, _) = fake_on("agy", agy_kind, agy_plan, None);
+        let (agy2, _) = fake_on("agy2", agy_kind, agy_plan, None);
         let agent = |ready: Vec<crate::agent::Connection>, active: &str| {
             let provider = ready
                 .iter()
@@ -2554,5 +2571,119 @@ mod tests {
         let plan = renamed.departure(&["agy".into()], None);
         assert_eq!(plan.dest.as_deref(), Some("agy2"));
         assert!(plan.ways.is_empty());
+
+        let off = |kind: ProviderKind| {
+            std::collections::BTreeMap::from([(kind.as_str().to_owned(), false)])
+        };
+        let refusal = ordinary
+            .provider_refusal(&off(ProviderKind::Anthropic), ordinary.endpoint)
+            .unwrap_err();
+        assert_eq!(
+            refusal.line,
+            "No other account for this chat to go to. Add one first (/login)."
+        );
+        assert!(refusal.ways.is_empty());
+
+        let refusal = external
+            .provider_refusal(&off(ProviderKind::Antigravity), external.endpoint)
+            .unwrap_err();
+        assert_eq!(
+            refusal.line,
+            "This chat stays on Antigravity. Turn Antigravity off from another chat."
+        );
+        assert!(refusal.ways.is_empty());
+    }
+
+    #[tokio::test]
+    async fn antigravity_chat_explains_how_to_restore_its_account_when_only_ordinary_remain() {
+        let open = |chat_external: bool, mut rest: Vec<crate::agent::Connection>| {
+            let [(start_kind, start_bill), (other_kind, other_bill)] = sides(chat_external);
+            rest.push(fake_on("other-spare", other_kind, other_bill, None).0);
+            let (source, _) = fake_on("source", start_kind, start_bill, None);
+            (chat_on(source, rest, chat_external), start_kind)
+        };
+        let gone = "This chat stays on Antigravity, and source is gone. Add it back with: wisp account add source --provider antigravity";
+        let not_ready =
+            "This chat stays on Antigravity, and source isn't ready: agy not found on PATH";
+
+        for chat_external in [false, true] {
+            let (mut chat, _) = open(chat_external, Vec::new());
+            chat.host.elsewhere(&["source"], &[]);
+            chat.sync().await;
+            if chat_external {
+                assert_eq!(chat.agent.binding_problem(), Some(gone));
+                assert_eq!(chat.agent.find_endpoint("source").unwrap_err(), gone);
+            } else {
+                assert_eq!(
+                    chat.agent.binding_problem(),
+                    Some("source was signed out in another window.")
+                );
+                assert_eq!(
+                    chat.agent.find_endpoint("source").unwrap_err(),
+                    "source is gone; /account chooses another."
+                );
+            }
+            chat.agent.lose_account("source", &chat.events).await;
+            while chat.received.try_recv().is_ok() {}
+            let lost = if chat_external {
+                gone
+            } else {
+                "No account is left; sign in to one first."
+            };
+            assert_eq!(chat.agent.binding_problem(), Some(lost));
+
+            let (mut chat, start_kind) = open(chat_external, Vec::new());
+            let mut view = chat.host.catalog.view();
+            view.ready.retain(|c| c.name != "source");
+            view.unavailable
+                .push(crate::agents::endpoints::Unavailable {
+                    name: "source".to_owned(),
+                    reason: "agy not found on PATH".to_owned(),
+                    provider: Some(start_kind),
+                });
+            chat.host.write(&view, &[]);
+            chat.sync().await;
+            if chat_external {
+                assert_eq!(chat.agent.binding_problem(), Some(not_ready));
+                assert_eq!(chat.agent.find_endpoint("source").unwrap_err(), not_ready);
+            } else {
+                assert_eq!(
+                    chat.agent.binding_problem(),
+                    Some(
+                        "account \"source\" is unavailable; reload it or choose another account (/account OTHER)"
+                    )
+                );
+                assert_eq!(
+                    chat.agent.find_endpoint("source").unwrap_err(),
+                    "account \"source\" is unavailable: agy not found on PATH"
+                );
+            }
+        }
+
+        let [(agy_kind, agy_bill), _] = sides(true);
+        let (same_spare, _) = fake_on("same-spare", agy_kind, agy_bill, None);
+        let (mut chat, _) = open(true, vec![same_spare]);
+        chat.host.elsewhere(&["source"], &[]);
+        chat.sync().await;
+        assert_eq!(chat.agent.endpoint_name(), "same-spare");
+        assert_eq!(chat.agent.binding_problem(), None);
+        assert_eq!(
+            chat.agent.find_endpoint("source").unwrap_err(),
+            "source is gone; /account chooses another."
+        );
+
+        let (mut child, _) = open(true, Vec::new());
+        let worker = wisp_protocol::AgentPath::new("/worker");
+        child.agent = child.agent.with_path(worker);
+        child.host.elsewhere(&["source"], &[]);
+        child.sync().await;
+        assert_eq!(
+            child.agent.binding_problem(),
+            Some("source is gone; /account chooses another.")
+        );
+        assert_eq!(
+            child.agent.find_endpoint("source").unwrap_err(),
+            "source is gone; /account chooses another."
+        );
     }
 }

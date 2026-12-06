@@ -1,3 +1,4 @@
+use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 pub use wisp_protocol::starts_charging;
 use wisp_protocol::{ACCOUNT_FLAG, Billing, CLAUDE_API, KEYS_FILE_ACCOUNT};
 
@@ -208,6 +209,11 @@ pub fn provider_in_use(name: &str) -> String {
     format!("This chat is on {name}. Switch account first (/account).")
 }
 
+fn stays_on() -> String {
+    let title = ProviderKind::Antigravity.title();
+    format!("This chat stays on {title}")
+}
+
 pub fn crossing(chat_external: bool, to: ProviderKind, to_name: &str) -> Option<String> {
     if chat_external == to.external() {
         return None;
@@ -219,9 +225,26 @@ pub fn crossing(chat_external: bool, to: ProviderKind, to_name: &str) -> Option<
     Some(if to.external() {
         format!("{OWN_CHAT} Start one with: wisp {ACCOUNT_FLAG} {name}")
     } else {
-        let title = ProviderKind::Antigravity.title();
-        format!("This chat stays on {title}. Start another with: wisp {ACCOUNT_FLAG} {name}")
+        let lead = stays_on();
+        format!("{lead}. Start another with: wisp {ACCOUNT_FLAG} {name}")
     })
+}
+
+pub fn stays(name: &str, reason: Option<&str>) -> String {
+    let lead = stays_on();
+    match reason {
+        Some(reason) => format!("{lead}, and {name} isn't ready: {reason}"),
+        None => {
+            let add = format!("wisp account add {name} --provider {PROVIDER_ANTIGRAVITY}");
+            format!("{lead}, and {name} is gone. Add it back with: {add}")
+        }
+    }
+}
+
+pub fn stays_while_off() -> String {
+    let lead = stays_on();
+    let title = ProviderKind::Antigravity.title();
+    format!("{lead}. Turn {title} off from another chat.")
 }
 
 pub fn no_other_account() -> String {

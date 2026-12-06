@@ -5,7 +5,7 @@ use wisp_core::agent::{Agent, Connection, account_listing};
 use wisp_core::endpoints::goes::{
     Account, Goes, Leaving, ModelGoes, billing_provider, chat_goes, crossing, leaving_side,
     model_goes, model_provider, shown as shown_name, start_asks, start_goes, start_order,
-    starts_charging,
+    starts_charging, stays,
 };
 use wisp_core::endpoints::{
     AuthKind, Availability, Cause, EndpointError, EndpointName, ProviderKind, StartReason,
@@ -108,14 +108,28 @@ fn accounts(entries: &BTreeMap<EndpointName, Availability>) -> Vec<Account<'_>> 
         .collect()
 }
 
-fn goes_to(entries: &BTreeMap<EndpointName, Availability>, goes: Goes<'_>, left: Left) -> Selected {
+fn goes_to(
+    entries: &BTreeMap<EndpointName, Availability>,
+    goes: Goes<'_>,
+    left: Left,
+    external: bool,
+) -> Selected {
     match goes {
         Goes::Continue(to) => Selected::Continue {
             name: to.to_owned(),
             left: Some(left),
         },
         Goes::Ask(names) if names.is_empty() => {
-            Selected::Refuse(format!("wisp: {}", authentication_required(&left.name)))
+            let line = if external {
+                let reason = match &left.why {
+                    Why::Unusable(reason) => Some(reason.as_str()),
+                    Why::Gone | Why::Lacks(_) => None,
+                };
+                stays(&left.name, reason)
+            } else {
+                authentication_required(&left.name).to_string()
+            };
+            Selected::Refuse(format!("wisp: {line}"))
         }
         Goes::Ask(names) => Selected::Ask(Question::new(left, &names, entries)),
     }
@@ -199,7 +213,8 @@ pub fn select_endpoint(
         .or_else(|| implicit(name))
         .or_else(|| billing_provider(mode))
         .or_else(|| model_provider(&logged.current.model));
-    let provider = leaving_side(external_marker(records), guessed);
+    let external = external_marker(records);
+    let provider = leaving_side(external, guessed);
     let leaving = Leaving {
         name,
         provider,
@@ -217,6 +232,7 @@ pub fn select_endpoint(
         entries,
         chat_goes(&accounts(entries), &leaving, start),
         left,
+        external,
     );
     placing(goes, records, entries)
 }
@@ -267,7 +283,8 @@ pub fn start_gone(sources: &crate::endpoints::Sources, asks: bool) -> Option<Sel
         let names = start_asks(&accounts, &leaving);
         return Some(Selected::Ask(Question::new(left, &names, &entries)));
     }
-    Some(goes_to(&entries, start_goes(&accounts, &leaving), left))
+    let goes = start_goes(&accounts, &leaving);
+    Some(goes_to(&entries, goes, left, false))
 }
 
 pub(crate) fn external_opener(sources: &crate::endpoints::Sources) -> Option<String> {

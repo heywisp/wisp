@@ -396,4 +396,16 @@ fn provider_switch_refusals_name_everyone_and_the_next_action() {
         crossing(true, Anthropic, "env").as_deref(),
         Some("This chat stays on Antigravity. Start another with: wisp --account claude-api")
     );
+    assert_eq!(
+        stays("antigravity", None),
+        "This chat stays on Antigravity, and antigravity is gone. Add it back with: wisp account add antigravity --provider antigravity"
+    );
+    assert_eq!(
+        stays("antigravity", Some("agy not found on PATH")),
+        "This chat stays on Antigravity, and antigravity isn't ready: agy not found on PATH"
+    );
+    assert_eq!(
+        stays_while_off(),
+        "This chat stays on Antigravity. Turn Antigravity off from another chat."
+    );
 }
