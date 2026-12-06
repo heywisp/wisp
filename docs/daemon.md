@@ -575,7 +575,7 @@ opening outlasts the shared 1 s write wait.
 A chat that runs inside the `wisp` process has no host, so it applies the same
 scrubbing where it hands events on: each JSONL line just before it is written
 (also while draining at exit), each event the window's relay sends, and the
-window's opening view once. Each is scrubbed against the secrets known at that
+window's opening and view once. Each is scrubbed against the secrets known at that
 moment, so a secret Wisp learns while an event is still queued is hidden from
 the fields the kernel's scrubber covers: checklist steps and sections, a
 starting brief's checklist steps, hook audits, tool call displays and inputs,
@@ -585,7 +585,13 @@ request's name and a server destination's command, compaction summaries, a
 withdrawn attachment's label, reason and note, and the `/context` report's item
 names (the rules are in `docs/session-log.md`, under "Checklist privacy" and
 "Hook audit redaction", and in `docs/agents.md`, under "Getting ready for a
-restart"). Other fields are not rescanned here. An event already handed on is
+restart"). The same boundary hides held values in account and model names and
+in the text that names them, including opening warnings, agent and account
+lists, refusal reasons and provider diagnostics. It blanks an opening model
+filter that holds a value and leaves out a typed usage window whose key is
+held. It hides held values in finished tool results, tails and notes, and in
+notices. Lines printed when a start fails also hide held values. The handshake
+and the receipt's selection rule are unchanged. An event already handed on is
 not revisited, as on a host: the one event waiting in the relay's slot, and a
 view already built for drawing. A JSONL line for such an event is written while
 the secret registry is held for reading, so a reader that stops reading the

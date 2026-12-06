@@ -948,6 +948,25 @@ async fn searchable(
     sources: Vec<(String, crate::plugin::Make)>,
     held: &[&str],
 ) -> Agent {
+    searchable_with(
+        provider,
+        env,
+        sources,
+        held,
+        &[],
+        &crate::plugin::PluginConfig::default(),
+    )
+    .await
+}
+
+pub(super) async fn searchable_with(
+    provider: Arc<Fake>,
+    env: &Env,
+    sources: Vec<(String, crate::plugin::Make)>,
+    held: &[&str],
+    preloaded: &[&str],
+    config: &crate::plugin::PluginConfig,
+) -> Agent {
     let echo = test_toolbox().get("echo").unwrap().tool().plugin().clone();
     let definitions = echo
         .describe(&wisp_plugin_api::tools::BuildContext {
@@ -973,8 +992,7 @@ async fn searchable(
         all.push((diff.manifest.to_owned(), make));
     }
     all.extend(sources);
-    let (registry, problems) =
-        crate::plugin::Registry::from_sources(all, &crate::plugin::PluginConfig::default());
+    let (registry, problems) = crate::plugin::Registry::from_sources(all, config);
     assert!(problems.is_empty(), "{problems:?}");
     let names = ["search", "use"]
         .into_iter()
@@ -982,17 +1000,22 @@ async fn searchable(
         .map(str::to_owned)
         .collect::<std::collections::BTreeSet<_>>();
     let started = registry
-        .start_exact(&names, Arc::new(crate::plugin::KernelHost::new()))
+        .start_child(
+            &names,
+            &config.switches,
+            Arc::new(crate::plugin::KernelHost::new()),
+        )
         .await;
     assert!(started.problems.is_empty(), "{:?}", started.problems);
-    let toolbox = if !held.is_empty() {
-        started.toolbox.clone().with_preload(
-            &["search".to_owned(), "use".to_owned()]
-                .into_iter()
-                .collect(),
-        )
-    } else {
+    let preloaded = ["search", "use"]
+        .into_iter()
+        .chain(preloaded.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    let toolbox = if held.is_empty() {
         started.toolbox.clone()
+    } else {
+        started.toolbox.clone().with_preload(&preloaded)
     };
     let sources = started
         .hooks
@@ -1010,11 +1033,7 @@ async fn searchable(
     let mut agent = agent_with(provider, env, toolbox, GRACE)
         .with_catalog(started.catalog)
         .with_hooks(started.hooks, started.host)
-        .with_started_tools(
-            ["search".to_owned(), "use".to_owned()]
-                .into_iter()
-                .collect(),
-        );
+        .with_started_tools(preloaded);
     agent.settings.session.push(crate::settings::Given {
         target: wisp_protocol::settings::Target::Name(
             wisp_protocol::settings::find("tools").unwrap(),
@@ -4612,4 +4631,289 @@ async fn emit_refused_tool_call_retries_when_single_or_multiline_secret_register
             );
         }
     }
+}
+
+#[test]
+fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
+    use wisp_protocol::link::{ToClient, read};
+
+    use crate::agent::with_scrubbed_link_frames;
+    use crate::session::register_secrets;
+
+    const LONG: &str = "CANARYOutboundMatrixLongName";
+    const SHORT: &str = "MatrixQ5";
+    let fixture = |name: &str| -> Value {
+        let path = crate::test_guard::protocol_fixtures().join(format!("{name}.json"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let line = |frame: &ToClient| serde_json::to_string(frame).unwrap();
+    let signature = |frame: &Value| {
+        [
+            "/type",
+            "/data/type",
+            "/data/event/type",
+            "/data/outcome/status",
+            "/data/outcome/kind",
+            "/data/kind",
+            "/data/usage",
+            "/data/cost",
+            "/data/outcome/usage",
+            "/data/outcome/cost",
+        ]
+        .map(|path| frame.pointer(path).cloned())
+    };
+    let mut opening = fixture("opening");
+    opening["models"][0]["variant"] = json!({"family":"family","effort":"high"});
+    opening["start_pick"] = json!({"query":"query","head":[{"starts_on":[{"account":["account",null]},"model",{"words":"other"}]}]});
+    opening["start"] = json!({"warnings":["one"],"note":{"sign_in":"account"},"continued":{"reason":{"text":"why"}}});
+    let window = json!({"key":"limit","label":"Hourly","scope":"all","observed_at":1800000000,"source":"error_body"});
+    let mut snapshot = fixture("event_session_snapshot");
+    snapshot["state"][0] = fixture("event_agents_snapshot");
+    let over = fixture("event_compaction_failed_error");
+    let mut finished = fixture("event_tool_call_finished_result");
+    finished["notes"] = json!(["note"]);
+    let mut invalid = finished.clone();
+    invalid["outcome"] = json!({"status":"invalid_input"});
+    let mut failure = finished.clone();
+    failure["outcome"] = json!({"status":"failed","before_start":false});
+    failure["result"] = Value::Null;
+    let mut blocked_result = finished.clone();
+    blocked_result["outcome"] = json!({"status":"failed","before_start":true});
+    blocked_result["result"] = json!("Blocked by aa/keep: reason");
+    let mut blocked_message = blocked_result.clone();
+    blocked_message["outcome"]["message"] = blocked_result["result"].clone();
+    let mut notice = fixture("event_input_accepted_mail");
+    notice["from"]["kind"] = json!("notice");
+    let mut rows = Vec::new();
+    for (name, paths) in [
+        (
+            "settings_changed_endpoint_switch_account_bound",
+            &["/endpoint", "/model", "/account_bound/0"][..],
+        ),
+        ("feature_state_changed_proven", &["/endpoint", "/model"]),
+        ("search_not_run", &["/endpoint_name", "/model"]),
+        ("request_queued", &["/endpoint"]),
+        ("endpoint_saved", &["/name", "/notes/0"]),
+        ("endpoint_edited_notes", &["/name", "/notes/0"]),
+        ("endpoint_removed_notes", &["/name", "/notes/0"]),
+        ("endpoint_not_saved_check", &["/name", "/why/check/reason"]),
+        (
+            "endpoints_changed",
+            &[
+                "/endpoints/0/name",
+                "/endpoints/2/models/0/id",
+                "/endpoints/2/default_model",
+            ],
+        ),
+        (
+            "retrying",
+            &[
+                "/reason",
+                "/model",
+                "/detail/model",
+                "/detail/model_limit/key",
+            ],
+        ),
+        (
+            "agents_snapshot",
+            &["/agents/0/model", "/agents/0/endpoint"],
+        ),
+        (
+            "agent_spawned",
+            &[
+                "/agent/model",
+                "/agent/endpoint",
+                "/config/choices/0/model",
+                "/config/choices/0/endpoint",
+            ],
+        ),
+        ("session_named", &["/name"]),
+        ("agent_refused", &["/reason"]),
+        ("rejected_unknown_endpoint", &["/reason"]),
+        ("context_report", &["/model", "/endpoint"]),
+        ("instructions_warning", &["/diagnostic/message"]),
+        ("instructions_loaded", &["/diagnostics/0/message"]),
+        ("cache_refreshed", &["/detail"]),
+        ("compaction_failed_error", &["/message"]),
+        ("input_transformations", &["/transformations/0/reason"]),
+        (
+            "session_snapshot",
+            &[
+                "/now/endpoint",
+                "/now/model",
+                "/now/next/model",
+                "/state/0/agents/0/model",
+            ],
+        ),
+    ] {
+        let mut item = fixture(&format!("event_{name}"));
+        match name {
+            "agent_spawned" => item["config"]["choices"] = json!([{"endpoint":"other"}]),
+            "retrying" => item["detail"]["model_limit"] = window.clone(),
+            "session_snapshot" => item = snapshot.clone(),
+            _ => {}
+        }
+        rows.push((item, paths));
+    }
+    let mut changed = fixture("event_instructions_changed");
+    changed["diagnostics"] = json!([{"kind":"large","message":"note"}]);
+    rows.extend([
+        (changed, &["/diagnostics/0/message"][..]),
+        (json!({"type":"window_lowered","tokens":10}), &["/endpoint", "/model"]),
+        (json!({"type":"past_compaction_point"}), &["/endpoint", "/model"]),
+        (json!({"type":"fallback"}), &["/from", "/to"]),
+        (json!({"type":"history_adapted","change":{"kind":"attachments_as_notes","images":1,"files":0}}), &["/endpoint_name", "/change/model"]),
+        (json!({"type":"rewind_points","answers":1,"points":[{"point":{"type":"turn","turn":1},"label":"turn","at":"","quote":{"prefix_tokens":1,"warm":{"type":"other_model"}}}]}), &["/points/0/quote/warm/model"]),
+        (json!({"type":"chats_listed","request":1,"chats":[{"id":"s1"}]}), &["/chats/0/name", "/chats/0/account", "/chats/0/model"]),
+        (json!({"type":"unknown_provider_event","provider":"anthropic","event":{}}), &["/event/message"]),
+        (json!({"type":"cache_diagnostics","diagnostics":{}}), &["/diagnostics/text"]),
+        (json!({"type":"turn_ended","stats":fixture("event_turn_ended_agents_cost")["stats"],"outcome":{"status":"completed","stop_reason":"end_turn","committed":true}}), &["/outcome/model"]),
+        (json!({"type":"turn_ended","stats":fixture("event_turn_ended_agents_cost")["stats"],"outcome":{"status":"error","kind":"overloaded","usage":over["usage"],"cost":over["cost"],"detail":fixture("event_retrying")["detail"],"offer":{"retry":true,"switch":true,"focus":"retry"}}}), &["/outcome/message", "/outcome/detail/model", "/outcome/offer/suggest"]),
+        (invalid, &["/outcome/message", "/result"]),
+        (failure, &["/outcome/message"]),
+        (blocked_result, &["/outcome/message", "/output/tail", "/notes/0"]),
+        (blocked_message, &["/result", "/output/tail", "/notes/0"]),
+        (finished, &["/result", "/output/tail", "/notes/0"]),
+        (notice.clone(), &["/text"]),
+    ]);
+    let plant = |value: &mut Value, path: &str, name: &str| {
+        let (parent, field) = path.rsplit_once('/').unwrap();
+        let parent = value
+            .pointer_mut(parent)
+            .unwrap_or_else(|| panic!("missing {path}"));
+        let name = json!(name);
+        if let Ok(index) = field.parse::<usize>() {
+            parent[index] = name;
+        } else {
+            parent[field] = name;
+        }
+    };
+    let mut values = Vec::new();
+    let event = |data| json!({"type":"event","data":data});
+    for name in [
+        LONG.to_owned(),
+        SHORT.to_owned(),
+        format!("nightly{SHORT}build"),
+        format!("nightly{LONG}build"),
+    ] {
+        let mut view = snapshot["view"].clone();
+        for (data, paths) in &rows {
+            let mut data = data.clone();
+            for path in *paths {
+                plant(&mut data, path, &name);
+            }
+            if matches!(
+                data["type"].as_str(),
+                Some("tool_call_finished" | "input_accepted" | "session_named")
+            ) {
+                values.push(event(json!({"type":"agent","agent":"/child","event":data})));
+                view["events"].as_array_mut().unwrap().push(data.clone());
+            }
+            values.push(event(data));
+        }
+        let mut opened =
+            json!({"type":"opened","data":{"opening":opening,"view":view,"now":snapshot["now"]}});
+        for path in [
+            "/model",
+            "/endpoint_name",
+            "/models/0/id",
+            "/models/0/variant/family",
+            "/on_accounts/0/account",
+            "/on_accounts/0/model",
+            "/endpoint_note",
+            "/endpoints/0/name",
+            "/next/endpoint",
+            "/search/pairs/0/model",
+            "/search/refused/0",
+            "/search/kept/1",
+            "/start_pick/query",
+            "/start_pick/head/0/starts_on/0/account/0",
+            "/start/warnings/0",
+            "/start/note/sign_in",
+            "/start/continued/reason/text",
+        ] {
+            plant(&mut opened["data"]["opening"], path, &name);
+        }
+        opened["data"]["now"]["model"] = json!(name);
+        values.push(opened);
+    }
+    let split = format!("{}\u{200b}{}", &LONG[..8], &LONG[8..]);
+    let embedded = format!("nightly{}\u{200b}{}build", &SHORT[..4], &SHORT[4..]);
+    for name in [&embedded, &format!("{}…", &LONG[..8])] {
+        values.push(event(json!({"type":"session_named","name":name})));
+    }
+    notice["text"] = json!(split);
+    values.push(event(notice));
+    let mut frames: Vec<ToClient> = values
+        .into_iter()
+        .map(|value| {
+            serde_json::from_value(value.clone()).unwrap_or_else(|err| panic!("{err}: {value}"))
+        })
+        .collect();
+    let before: Vec<_> = frames.iter().map(line).collect();
+    with_scrubbed_link_frames(&mut frames, None, None, |out| {
+        assert_eq!(out.iter().map(line).collect::<Vec<_>>(), before);
+    })
+    .unwrap();
+    register_secrets([LONG.to_owned(), SHORT.to_owned()]);
+    let sent = with_scrubbed_link_frames(&mut frames, None, None, |out| {
+        assert_eq!(out.len(), before.len());
+        out.iter()
+            .zip(&before)
+            .map(|(frame, before)| {
+                let encoded = line(frame);
+                assert!(
+                    !encoded.contains(LONG) && !encoded.contains(SHORT),
+                    "{encoded}"
+                );
+                assert_eq!(read::<ToClient>(&encoded).as_ref(), Some(frame));
+                let original: Value = serde_json::from_str(before).unwrap();
+                let shown: Value = serde_json::from_str(&encoded).unwrap();
+                assert_eq!(signature(&original), signature(&shown));
+                if shown["type"] == "opened" {
+                    assert_eq!(shown["data"]["opening"]["start_pick"]["query"], "");
+                }
+                encoded
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap();
+    assert!(
+        sent[sent.len() - 3..]
+            .iter()
+            .all(|line| line.contains("\"[redacted]\""))
+    );
+    assert!(
+        sent.iter()
+            .any(|line| line.contains("nightly[redacted]build"))
+    );
+    with_scrubbed_link_frames(&mut frames, None, None, |out| {
+        assert_eq!(out.iter().map(line).collect::<Vec<_>>(), sent);
+    })
+    .unwrap();
+    let mut message = fixture("event_input_accepted_mail");
+    message["from"]["kind"] = json!("message");
+    message["text"] = json!(LONG);
+    let mut embedded = message.clone();
+    embedded["text"] = json!(format!("nightly{SHORT}build"));
+    let mut blocked = fixture("event_tool_call_finished_result");
+    let reason = format!("Blocked by aa/keep: {LONG} {SHORT}");
+    blocked["outcome"] = json!({"status":"failed","before_start":true,"message":reason});
+    blocked["result"] = json!(reason);
+    let mut controls =
+        [message, embedded, blocked].map(|data| serde_json::from_value(event(data)).unwrap());
+    with_scrubbed_link_frames(&mut controls, None, None, |out| {
+        assert!(line(&out[0]).contains("[redacted]"));
+        assert!(line(&out[1]).contains(&format!("nightly{SHORT}build")));
+        let blocked: Value = serde_json::from_str(&line(&out[2])).unwrap();
+        assert_eq!(
+            blocked["data"]["outcome"]["message"],
+            "Blocked by aa/keep: [redacted]"
+        );
+        assert_eq!(
+            blocked["data"]["result"],
+            blocked["data"]["outcome"]["message"]
+        );
+    })
+    .unwrap();
 }

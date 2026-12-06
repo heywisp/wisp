@@ -42,21 +42,36 @@ impl Scrub {
         send_scrubbed_with_owners(to, event, self.home.as_deref(), &self.owners).await;
     }
 
-    pub fn opened_view(&self, opening: &Opening, view: SessionView) -> SessionView {
+    pub fn opened(
+        &self,
+        opening: &Opening,
+        view: Option<SessionView>,
+    ) -> (Opening, Option<SessionView>) {
+        let has_view = view.is_some();
         let mut frames = [ToClient::Opened {
             opening: Box::new(opening.clone()),
-            view,
+            view: view.unwrap_or_default(),
             now: None,
         }];
-        let kept = self.frames(&mut frames, |_| ()).is_some();
-        let [ToClient::Opened { mut view, .. }] = frames else {
-            return SessionView::default();
-        };
-        if !kept {
-            view.events.clear();
+        if self.frames(&mut frames, |_| ()).is_none() {
+            if let ToClient::Opened { view, .. } = &mut frames[0] {
+                view.events.clear();
+            }
+            self.frames(&mut frames, |_| ());
         }
-        view
+        let [ToClient::Opened { opening, view, .. }] = frames else {
+            return (opening.clone(), None);
+        };
+        (*opening, has_view.then_some(view))
     }
+}
+
+pub fn shown(text: &str) -> String {
+    wisp_core::session::held().above_log_only().scrub(text)
+}
+
+pub fn hidden(name: &str) -> bool {
+    shown(name) != name
 }
 
 #[cfg(feature = "test-support")]

@@ -688,6 +688,7 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         question.choices,
         ["claude-subscription", "claude-work", "claude-api",]
     );
+    let many_ways = question.clone();
     assert_eq!(
         question.left.continuing("claude-work"),
         "wisp: session 01a167d6-0000 ran on chatgpt; continuing on claude-work."
@@ -786,6 +787,7 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         question.script(),
         "wisp: session 01a167d6-0000 ran on claude-subscription; rerun with --account claude-api"
     );
+    let one_way = question.clone();
     let work = entries(&[
         ("chatgpt", "chatgpt"),
         ("claude-api", "claude-api"),
@@ -840,6 +842,16 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         "claude-subscription's sign-in expired"
     );
     assert_eq!(question.left.state, Some(State::Expired));
+    wisp_core::session::register_secrets(["claude-work".into()]);
+    assert_eq!(
+        many_ways.script(),
+        "wisp: session 01a167d6-0000 ran on chatgpt; rerun with --account and one of claude-subscription or claude-api"
+    );
+    wisp_core::session::register_secrets(["claude-api".into()]);
+    assert_eq!(
+        one_way.script(),
+        "wisp: session 01a167d6-0000 ran on claude-subscription; rerun with --account NAME"
+    );
 }
 
 #[test]
@@ -1402,6 +1414,30 @@ fn a_plain_start_whose_start_account_is_gone_starts_by_the_rule() {
     assert_eq!(
         model_on(&several, "openai-api", "claude-sonnet-5-5", &models, &[]).as_deref(),
         Some("gpt-6.2-sol")
+    );
+    use wisp_core::session::register_secrets;
+    register_secrets(["openai-api".into()]);
+    assert_eq!(
+        wisp_start::scrub::shown(&picked(&several, "opus-5-5").0),
+        "wisp: [redacted] doesn't offer opus-5-5; add --account claude-subscription, claude-work or claude-api to choose one."
+    );
+    register_secrets(["claude-work".into()]);
+    assert_eq!(
+        picked(&several, "opus-5-5").0,
+        "wisp: openai-api doesn't offer opus-5-5; add --account claude-subscription or claude-api to choose one."
+    );
+    register_secrets(["claude-subscription".into(), "claude-api".into()]);
+    assert_eq!(
+        picked(&several, "opus-5-5").0,
+        "wisp: openai-api doesn't offer opus-5-5; add --account NAME to use it."
+    );
+    register_secrets(["claude-opus-5-5".into(), "gpt-6.2-astra".into()]);
+    let line = picked(&several, "opus-55").0;
+    assert!(!line.contains("opus-5-5") && !line.contains("gpt-6.2-astra"));
+    register_secrets(models.iter().map(|model| model.id.clone()));
+    assert_eq!(
+        picked(&several, "opus-55").0,
+        "wisp: no account offers opus-55."
     );
 }
 

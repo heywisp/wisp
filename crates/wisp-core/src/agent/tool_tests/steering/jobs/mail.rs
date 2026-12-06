@@ -389,8 +389,12 @@ async fn peer_and_child_mail_at_the_last_step_wait_and_wake_one_turn_after_the_s
 #[tokio::test(start_paused = true)]
 async fn letters_hide_values_held_after_they_were_posted() {
     let value = "CANARY-held-after-posting-0001";
+    let early = "MailQEarly";
+    let late = "MailQLate";
+    let committed = "CANARYRegisteredAfterNoticeCommit";
+    crate::session::register_secrets([early.into()]);
     let message = Mail {
-        text: format!("note {value}"),
+        text: format!("note {value} {early} nightly{late}build {committed}"),
         ..letter("m1", SIBLING, true)
     };
     let report = Mail {
@@ -398,10 +402,16 @@ async fn letters_hide_values_held_after_they_were_posted() {
         text: format!("report {value}"),
         ..letter("m2", CHILD, true)
     };
-    let (mut h, mail) = mailed("mail-held-late", vec![done("woke")]);
+    let notice = Mail {
+        kind: MailKind::Notice,
+        id: MailId("m3".into()),
+        ..message.clone()
+    };
+    let (mut h, mail) = mailed("mail-held-late", vec![done("woke"), done("next")]);
     mail.send(message.clone()).unwrap();
     mail.send(report.clone()).unwrap();
-    crate::session::register_secrets([value.to_owned()]);
+    mail.send(notice.clone()).unwrap();
+    crate::session::register_secrets([value.to_owned(), late.into()]);
     let events = h.run(Vec::new(), 1).await;
     check_events(&events);
     let masked = |posted: &Mail| Mail {
@@ -410,9 +420,23 @@ async fn letters_hide_values_held_after_they_were_posted() {
     };
     ends_with(
         &last_texts(&h),
-        &[shown(&masked(&message)), shown(&masked(&report))],
+        &[
+            shown(&masked(&message)),
+            shown(&masked(&report)),
+            shown(&Mail {
+                text: masked(&notice)
+                    .text
+                    .replace(early, "[redacted]")
+                    .replace(late, "[redacted]"),
+                ..notice
+            }),
+        ],
     );
     assert!(!format!("{:?}", log_events(&h.store)).contains(value));
+    crate::session::register_secrets([committed.into()]);
+    h.run(vec![steer("again")], 1).await;
+    assert_each_request_extends_the_last(&h.requests());
+    assert_bodies_extend(&h.provider, &[(0, 1)]);
     h.assert_rebuilds();
 }
 

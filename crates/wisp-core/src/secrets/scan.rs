@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use std::{ffi::OsString, path::PathBuf};
 
 use regex::Regex;
-use wisp_protocol::{TextSpan, TodoItem};
+use wisp_protocol::{MailKind, TextSpan, TodoItem};
 
 use crate::session::{self, REDACTED};
 
@@ -76,12 +76,18 @@ pub(crate) fn scrub_checklist_spans(
 }
 
 pub(crate) fn scrub_letter(
+    kind: MailKind,
     text: &mut String,
     spans: &mut Vec<TextSpan>,
     home: Option<&Path>,
     held: &session::Redactions,
 ) -> bool {
-    scrub_spans_with(text, spans, home, held, |prose| held.mask(prose))
+    let shown = (kind == MailKind::Notice).then(|| held.above_log_only());
+    scrub_spans_with(text, spans, home, held, |prose| {
+        shown
+            .as_ref()
+            .map_or_else(|| held.mask(prose), |shown| shown.scrub(prose))
+    })
 }
 
 pub(crate) fn scrub_shown(

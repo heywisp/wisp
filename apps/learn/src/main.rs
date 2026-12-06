@@ -12,7 +12,7 @@ use wisp_core::endpoints::PathShown;
 use wisp_core::session::JsonlStore;
 use wisp_core::settings::{Given, START_ORIGIN};
 use wisp_protocol::settings::{Kind, Place, SettingTarget, SettingValue, Target, names};
-use wisp_protocol::{AgentEvent, Opening, SessionView};
+use wisp_protocol::{AgentEvent, SessionView};
 use wisp_render::text::sanitize;
 use wisp_start::endpoints::{READABLE, short};
 use wisp_start::paths::{home_dir, xdg_config_home, xdg_data_home};
@@ -128,15 +128,15 @@ async fn lesson(args: Args) -> Result<ExitCode, String> {
     let mut opened = match start::open(inputs).await {
         Ok(opened) => opened,
         Err(Stop::Failed(text)) => return Err(text),
-        Err(Stop::Ask(ask)) => return Err(ask.question.script()),
+        Err(Stop::Ask(ask)) => return Err(wisp_start::scrub::shown(&ask.question.script())),
     };
     let start = opened.book.start.as_str().to_owned();
     if let Some(account) = opened.unpicked.take().filter(|account| *account != start) {
         eprintln!(
             "{}",
-            sanitize(&format!(
+            sanitize(&wisp_start::scrub::shown(&format!(
                 "learn: {account}, picked in Settings, is no longer an account here; starting on {start}"
-            ))
+            )))
         );
     }
     let folder = own.as_ref().map(|own| own.join(FOLDER));
@@ -148,8 +148,8 @@ async fn lesson(args: Args) -> Result<ExitCode, String> {
     let Some(lane) = started.lane else {
         return Err("learn: this session has no voice layer".to_owned());
     };
-    for warning in started
-        .opening
+    let (opening, view) = started.scrub.opened(&started.opening, started.view);
+    for warning in opening
         .start
         .as_ref()
         .into_iter()
@@ -169,11 +169,11 @@ async fn lesson(args: Args) -> Result<ExitCode, String> {
         };
         serve(
             setup,
-            (started.view, &started.opening, started.scrub),
+            (view, started.scrub),
             started.channels,
             (lane.up, lane.down),
             stop,
-            reported(&started.opening.model, picks.as_deref()),
+            reported(&opening.model, picks.as_deref()),
         )
         .await
     }
@@ -313,8 +313,8 @@ fn redacted(line: &str) -> String {
     wisp_protocol::jsonl::line(&event).unwrap_or_default()
 }
 
-fn replayed(view: Option<SessionView>, opening: &Opening, scrub: &Scrub) -> Vec<AgentEvent> {
-    view.map_or_else(Vec::new, |view| scrub.opened_view(opening, view).events)
+fn replayed(view: Option<SessionView>) -> Vec<AgentEvent> {
+    view.map_or_else(Vec::new, |view| view.events)
 }
 
 fn scrubbed(mut events: mpsc::Receiver<AgentEvent>, scrub: Scrub) -> mpsc::Receiver<AgentEvent> {
@@ -349,7 +349,7 @@ fn reported<'a>(model: &'a str, picks: Option<&'a Path>) -> impl FnMut(Shown<'_>
 
 async fn serve(
     setup: WebSetup,
-    (view, opening, scrub): (Option<SessionView>, &Opening, Scrub),
+    (view, scrub): (Option<SessionView>, Scrub),
     channels: Channels,
     lane: (
         mpsc::Sender<wisp_protocol::voice::AudioFrame>,
@@ -358,7 +358,7 @@ async fn serve(
     stop: impl Future<Output = ()>,
     show: impl FnMut(Shown<'_>),
 ) -> Result<bool, String> {
-    let replayed = replayed(view, opening, &scrub);
+    let replayed = replayed(view);
     let Channels {
         commands,
         events,

@@ -2,7 +2,10 @@ use super::tokens::{is, tokens};
 
 #[test]
 fn log_model_fields_are_withheld() {
-    let source = include_str!("../../src/session/redaction.rs");
+    let source = concat!(
+        include_str!("../../src/session/redaction.rs"),
+        include_str!("../../src/session/redaction/shown.rs"),
+    );
     let fields = [
         "model",
         "default_model",

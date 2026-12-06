@@ -549,6 +549,28 @@ async fn a_finished_calls_attachment_is_sent_again_after_a_crash() {
         "[snap.pdf (application/pdf, pages 14-16) couldn't be processed: its saved copy was gone when Wisp resumed. \
 Check the requested range and try again, or omit the slice to read the whole file.]"
     );
+    let mut late = Resumed::new(&env, &cut);
+    late.agent
+        .targets
+        .insert("c1".into(), "CANARYGoneAttachmentLabel.pdf".into());
+    crate::session::BEFORE_CHECKED_RECORD.set(Some(|| {
+        crate::session::register_secrets(["CANARYGoneAttachmentLabel".into()])
+    }));
+    late.next().await;
+    let blocks = late.sent_blocks("c1");
+    let [
+        ContentBlock::Text { text },
+        ContentBlock::Text { text: note },
+    ] = blocks.as_slice()
+    else {
+        panic!("{blocks:?}")
+    };
+    assert!(matches!(&live_blocks[0], ContentBlock::Text { text: live } if live == text));
+    assert!(note.starts_with("[[redacted].pdf "), "{note}");
+    assert_eq!(
+        note.lines().last(),
+        Some(wisp_tool_text::output::HELD_KEY_NOTE)
+    );
 }
 
 #[tokio::test]

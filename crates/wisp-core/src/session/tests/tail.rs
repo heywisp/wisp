@@ -474,22 +474,22 @@ fn recovery_dropping_plain_records_cannot_seed_marks() {
 
 #[test]
 fn sparse_native_search_keeps_full_replay_model() {
-    search_model_case(4, 4).unwrap();
+    search_model_case(4, 4, true).unwrap();
 }
 
 #[test]
 fn old_search_model_record_cost_is_bounded() {
-    let small = search_model_case(4, 4).unwrap();
+    let small = search_model_case(4, 4, false).unwrap();
     assert!(small.bytes < MIB);
     for (model, reset) in [(12 * MIB, 4), (4, 12 * MIB), (5 * MIB, 5 * MIB)] {
         assert!(
-            search_model_case(model, reset).is_none(),
+            search_model_case(model, reset, false).is_none(),
             "{model}, {reset}"
         );
     }
 }
 
-fn search_model_case(model_bytes: usize, reset_bytes: usize) -> Option<ReadCount> {
+fn search_model_case(model_bytes: usize, reset_bytes: usize, project: bool) -> Option<ReadCount> {
     use crate::resume::{latest_mail, transcript_with_latest};
     use wisp_protocol::{AgentEvent, Feature};
 
@@ -559,10 +559,21 @@ fn search_model_case(model_bytes: usize, reset_bytes: usize) -> Option<ReadCount
     let tail = find(&log, &pairs)?;
     assert_eq!(tail.before, 2);
     let replay = |rows: &[LogRecord], first, tail| {
-        pick!(transcript_with_latest(rows, &latest_mail(rows), &crate::tool::Toolbox::default(), None, None, first, tail),
+        transcript_with_latest(
+            rows,
+            &latest_mail(rows),
+            &crate::tool::Toolbox::default(),
+            None,
+            None,
+            first,
+            tail,
+        )
+    };
+    let features = |events: Vec<AgentEvent>| {
+        pick!(events,
             AgentEvent::FeatureStateChanged { feature: Feature::NativeWebSearch, state: FeatureState::FallenBack, endpoint, model } => (endpoint, model))
     };
-    let expected = replay(&log.store.read(ID).unwrap(), 0, None);
+    let expected = features(replay(&log.store.read(ID).unwrap(), 0, None));
     assert_eq!(
         expected,
         [
@@ -574,7 +585,39 @@ fn search_model_case(model_bytes: usize, reset_bytes: usize) -> Option<ReadCount
         assert!(tail.ranges.contains(&(seq..seq + 1)));
     }
     let (rows, count) = count_log_reads(|| log.store.ranges(ID, &tail.ranges).unwrap()().unwrap());
-    assert_eq!(replay(&rows, tail.ranges.len() - 1, Some(&tail)), expected);
+    let sparse = replay(&rows, tail.ranges.len() - 1, Some(&tail));
+    assert_eq!(features(sparse.clone()), expected);
+    if project {
+        use wisp_protocol::link::ToClient;
+        let read = |name: &str| {
+            std::fs::read_to_string(crate::test_guard::protocol_fixtures().join(name)).unwrap()
+        };
+        let opening = serde_json::from_str(&read("opening.json")).unwrap();
+        let mut snapshot: AgentEvent =
+            serde_json::from_str(&read("event_session_snapshot.json")).unwrap();
+        let AgentEvent::SessionSnapshot { view, now, .. } = &mut snapshot else {
+            unreachable!()
+        };
+        view.events = sparse;
+        let mut frames = [
+            ToClient::Opened {
+                opening,
+                view: view.clone(),
+                now: Some(now.clone()),
+            },
+            ToClient::event(snapshot),
+        ];
+        crate::session::register_secrets(["CANARY-model-B".into(), "CANARY-model-C".into()]);
+        crate::agent::with_scrubbed_link_frames(&mut frames, None, None, |frames| {
+            let json = serde_json::to_string(frames).unwrap();
+            assert!(!json.contains("CANARY-model-") && json.contains("[redacted]"));
+            assert_eq!(
+                serde_json::from_str::<Vec<ToClient>>(&json).unwrap(),
+                frames
+            );
+        })
+        .unwrap();
+    }
     Some(count)
 }
 

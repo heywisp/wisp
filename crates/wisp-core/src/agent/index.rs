@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use wisp_protocol::AgentEvent;
+use wisp_protocol::{AgentEvent, Role};
 
-use super::Agent;
+use super::{Agent, tool_call};
 use crate::tool::{InvalidInput, Prepared, SEARCH_CAPABILITY, ToolEntry};
 
 impl Agent {
@@ -118,6 +118,35 @@ impl Agent {
                 .as_ref()
                 .and_then(|env| env.workspace.home.as_deref()),
         )
+    }
+
+    pub(super) fn names_tool(&self, name: &str) -> bool {
+        self.runnable_tool(name)
+            .is_none_or(|tool| crate::plugin::host::names_plugin(tool.tool().id()))
+    }
+
+    pub(super) fn names_call(&self, id: &str) -> bool {
+        let Some(reply) = self
+            .history
+            .last()
+            .filter(|reply| reply.role == Role::Assistant)
+        else {
+            return true;
+        };
+        let mut calls = reply
+            .content
+            .iter()
+            .filter_map(tool_call)
+            .filter(|(call, _, _)| *call == id);
+        let (Some((_, name, input)), None) = (calls.next(), calls.next()) else {
+            return true;
+        };
+        let caller = crate::plugin::caller::Caller::read_only_agent();
+        match caller.sync_scope(|| self.forward_call(name, input.as_ref())) {
+            Ok(Some((target, _))) => self.names_tool(&target),
+            Ok(None) => self.tool_forwards(name) || self.names_tool(name),
+            Err(_) => true,
+        }
     }
 
     pub(super) fn forward_call(

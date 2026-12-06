@@ -680,7 +680,12 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
         });
         assert!(polled.is_ready());
         assert_eq!(rx.try_recv().unwrap(), event);
-        assert_eq!((snapshots, reads), (0, 0));
+        let expected_loads = if matches!(event, AgentEvent::SessionSnapshot { .. }) {
+            (1, 2)
+        } else {
+            (0, 0)
+        };
+        assert_eq!((snapshots, reads), expected_loads);
     }
 
     let opening: Box<wisp_protocol::Opening> = serde_json::from_str(include_str!(
@@ -710,7 +715,6 @@ async fn scrub_event_todos_and_link_frames_load_held_lazily_and_reuse_one_snapsh
             contract: CONTRACT,
             wisp: "test".into(),
         },
-        opened(vec![checklist(vec![]), brief(canary, canary, false)]),
         ToClient::event(delta.clone()),
         ToClient::OpenedLive,
         ToClient::Taken,

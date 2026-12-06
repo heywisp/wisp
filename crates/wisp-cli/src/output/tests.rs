@@ -271,6 +271,30 @@ async fn a_sigint_delivered_while_rendering_still_cancels() {
 }
 
 #[test]
+fn jsonl_prints_the_projected_start_warning() {
+    let mut opening: Opening = serde_json::from_str(include_str!(
+        "../../../wisp-protocol/tests/fixtures/opening.json"
+    ))
+    .unwrap();
+    let long = "CANARYJsonlOpeningName";
+    let short = "JsonlQ5";
+    opening.start = Some(wisp_protocol::StartSaid {
+        warnings: vec![format!("{long} won't serve nightly{short}build")],
+        ..Default::default()
+    });
+    wisp_core::session::register_secrets([long.into(), short.into()]);
+    let view = SessionView {
+        input_ids: vec!["jsonl-41".into(), "tui-99".into()],
+        ..SessionView::default()
+    };
+    let (warnings, used) = jsonl_opening(opening, Some(view), &wisp_start::scrub::testing::scrub());
+    let mut out = Vec::new();
+    write_warnings(&mut out, warnings);
+    assert_eq!(out, b"[redacted] won't serve nightly[redacted]build\n");
+    assert_eq!(used, 41);
+}
+
+#[test]
 fn verbose_is_the_only_jsonl_warning() {
     let mut p = Presentation {
         presenter: Presenter::Jsonl,

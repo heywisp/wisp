@@ -411,6 +411,7 @@ enum BriefPlace {
 #[derive(Debug, Clone)]
 struct PendingBrief {
     id: InputId,
+    kind: wisp_protocol::MailKind,
     place: BriefPlace,
     spans: Vec<TextSpan>,
     logged_text: Option<String>,
@@ -458,9 +459,12 @@ fn collect_pending_briefs(inputs: &[Input], mut index: usize, in_after: bool) ->
     let mut briefs = Vec::new();
     for input in inputs {
         for slot in input_slots(input.images.len(), input.note.is_some()) {
-            if slot == Slot::Text && input.is_mail() {
+            if slot == Slot::Text
+                && let Some(letter) = &input.from
+            {
                 briefs.push(PendingBrief {
                     id: input.id.clone(),
+                    kind: letter.from.kind,
                     place: if in_after {
                         BriefPlace::After(index)
                     } else {
@@ -860,6 +864,7 @@ struct Call {
     prepared: Result<Prepared, String>,
 }
 
+#[derive(Clone)]
 struct Finished {
     outcome: ToolOutcome,
     text: String,
@@ -878,14 +883,17 @@ struct Finished {
 }
 
 impl Finished {
-    fn mask(&mut self, redactions: &Redactions) -> bool {
+    fn mask(&mut self, redactions: &Redactions, named: bool) -> bool {
+        let shown = named.then(|| redactions.above_log_only());
         let mut changed = false;
         for text in [&mut self.text, &mut self.view.tail]
             .into_iter()
             .chain(self.result.iter_mut())
             .chain(self.notes.iter_mut())
         {
-            let masked = redactions.mask(text);
+            let masked = shown
+                .as_ref()
+                .map_or_else(|| redactions.mask(text), |shown| shown.scrub(text));
             changed |= masked != *text;
             *text = masked;
         }
@@ -2225,7 +2233,7 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         turn: Option<u64>,
         mut build: impl FnMut(&mut Self) -> (AgentEvent, Option<u64>),
-    ) -> bool {
+    ) -> (bool, AgentEvent) {
         self.publish_spend(events).await;
         let (result, event) = self.with_log_writer(|agent, mut writer| {
             loop {
@@ -2248,7 +2256,7 @@ impl Agent {
             emit(events, AgentEvent::LogDisabled { reason }).await;
         }
         self.note_event(&event, result.seq);
-        result.persisted
+        (result.persisted, event)
     }
 
     async fn sync_log(&mut self, events: &mpsc::Sender<AgentEvent>) -> bool {
@@ -4023,7 +4031,8 @@ impl Agent {
                     brief.logged_text =
                         (!entry.revision_unlogged).then(|| entry.input.text.clone());
                 }
-                let scrubbed = scrub_letter(text, &mut brief.spans, home.as_deref(), &held);
+                let scrubbed =
+                    scrub_letter(brief.kind, text, &mut brief.spans, home.as_deref(), &held);
                 if scrubbed || updated {
                     let dirty = self.log.is_some() && (scrubbed || brief.logged_text.is_none());
                     self.sync_track_brief(&brief.id, text, &brief.spans, dirty);
@@ -5299,14 +5308,31 @@ impl Agent {
         let home = (!hook_blocks.is_empty())
             .then(|| self.secret_check_home())
             .flatten();
-        let held = (!hook_blocks.is_empty()).then(crate::session::read_held);
-        if let Some(held) = &held {
-            for &index in hook_blocks {
-                if let Some(ContentBlock::ToolResult { content, .. }) = content.get_mut(index)
-                    && let Some(ContentBlock::Text { text }) = content.first_mut()
-                {
-                    crate::session::scrub_hook_failure(text, home.as_deref(), held);
+        let (named, held) = loop {
+            let generation = crate::session::held_generation();
+            let named: Vec<_> = content.iter().map(|block| {
+                matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if self.names_call(tool_use_id))
+            }).collect();
+            #[cfg(test)]
+            if let Some(before) = crate::session::BEFORE_CHECKED_RECORD.take() {
+                before();
+            }
+            let held = crate::session::read_held();
+            if crate::session::held_generation() == generation {
+                break (named, held);
+            }
+        };
+        let shown = named.contains(&true).then(|| held.above_log_only());
+        for (index, (block, named)) in content.iter_mut().zip(named).enumerate() {
+            let ContentBlock::ToolResult { content, .. } = block else {
+                continue;
+            };
+            if hook_blocks.contains(&index) {
+                if let Some(ContentBlock::Text { text }) = content.first_mut() {
+                    crate::session::scrub_hook_failure(text, home.as_deref(), &held);
                 }
+            } else {
+                mask_result_texts(content, &held, shown.as_ref().filter(|_| named));
             }
         }
         let message = Message {
@@ -6318,7 +6344,8 @@ impl Agent {
             },
         };
         self.found_hits(&mut finished);
-        let masked = !finished.hook_blocked && finished.mask(&crate::session::held());
+        let named = self.names_call(&call.id);
+        let masked = !finished.hook_blocked && finished.mask(&crate::session::held(), named);
         let applied = self
             .after_tool(
                 (&call.id, &call.name, &input),
@@ -6338,10 +6365,6 @@ impl Agent {
             .await;
         let kept_hook = finished.text == hooked;
         let streamed = self.processes.take_masked(&call.id);
-        if (!finished.hook_blocked && finished.mask(&crate::session::held())) || masked || streamed
-        {
-            finished.masked_note();
-        }
         if kept_hook {
             for event in applied {
                 self.emit(events, event).await;
@@ -6357,20 +6380,16 @@ impl Agent {
                 }
             )
         });
-        let event = AgentEvent::ToolCallFinished {
-            call_id: call.id.clone(),
-            outcome: finished.outcome,
-            output: finished.view,
-            facts: finished.facts,
-            state: finished.state,
-            duration_ms: millis(started.elapsed()),
-            result: finished.result,
-            process: self.processes.take_number(&call.id),
-            attachments: attached.refs,
-            notes: finished.notes,
-            typed: finished.typed,
-        };
-        self.emit(events, event).await;
+        let text = self
+            .finish_tool_call(
+                events,
+                &call.id,
+                &finished,
+                millis(started.elapsed()),
+                &attached.refs,
+                masked || streamed,
+            )
+            .await;
         if let Some(items) = todos {
             let visible = call.model_visible.then(|| visible_strings(&call.input));
             self.todos_provenance = todo_provenance(&items, visible.as_ref());
@@ -6378,9 +6397,7 @@ impl Agent {
             self.emit_todos_updated(events, Some(call.id.clone())).await;
         }
         self.emit_notes(events).await;
-        let mut content = vec![ContentBlock::Text {
-            text: finished.text,
-        }];
+        let mut content = vec![ContentBlock::Text { text }];
         content.extend(attached.blocks);
         (
             ContentBlock::ToolResult {
@@ -6390,6 +6407,53 @@ impl Agent {
             },
             finished.hook_blocked,
         )
+    }
+
+    async fn finish_tool_call(
+        &mut self,
+        events: &mpsc::Sender<AgentEvent>,
+        id: &str,
+        finished: &Finished,
+        duration_ms: u64,
+        attachments: &[wisp_protocol::AttachmentRef],
+        noted: bool,
+    ) -> String {
+        let turn = self.running_turn();
+        let process = self.processes.take_number(id);
+        let mut text = String::new();
+        let (_, event) = self
+            .record_event_fresh(events, turn, |agent| {
+                let mut finished = finished.clone();
+                let mut changed = false;
+                let generation = (!finished.hook_blocked).then(|| {
+                    let (held, generation) = crate::session::held_with_generation();
+                    changed = finished.mask(&held, agent.names_call(id));
+                    generation
+                });
+                if noted || changed {
+                    finished.masked_note();
+                }
+                text = finished.text;
+                (
+                    AgentEvent::ToolCallFinished {
+                        call_id: id.to_owned(),
+                        outcome: finished.outcome,
+                        output: finished.view,
+                        facts: finished.facts,
+                        state: finished.state,
+                        duration_ms,
+                        result: finished.result,
+                        process,
+                        attachments: attachments.to_vec(),
+                        notes: finished.notes,
+                        typed: finished.typed,
+                    },
+                    generation,
+                )
+            })
+            .await;
+        self.publish_event(events, event).await;
+        text
     }
 
     #[allow(
@@ -7230,6 +7294,8 @@ enum SensitiveEvent<'a> {
         refused: bool,
     },
     HeldText(&'a mut String),
+    Shown(&'a mut dyn crate::session::Content),
+    Outcome(&'a mut TurnOutcome),
 }
 
 #[derive(Clone, Default)]
@@ -7280,6 +7346,19 @@ impl BriefChange<'_> {
     }
 }
 
+fn shown<'a, const N: usize>(
+    fields: [&'a mut dyn crate::session::Content; N],
+    visit: &mut impl FnMut(SensitiveEvent<'a>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    fields
+        .into_iter()
+        .try_for_each(|field| visit(SensitiveEvent::Shown(field)))
+}
+
+macro_rules! other_events {
+    ($($event:ident),+ $(,)?) => { $(AgentEvent::$event { .. })|+ };
+}
+
 fn visit_sensitive_event<'a>(
     event: &'a mut AgentEvent,
     path: Option<&wisp_protocol::AgentPath>,
@@ -7298,9 +7377,20 @@ fn visit_sensitive_event<'a>(
             text,
             checklist_spans,
             from,
-            ..
+            opening: _,
+            mode: _,
+            images: _,
+            replaces: _,
+            held: _,
+            front: _,
         } => {
-            if from.is_none() && checklist_spans.is_empty() {
+            if checklist_spans.is_empty()
+                && from
+                    .as_ref()
+                    .is_some_and(|from| from.kind == wisp_protocol::MailKind::Notice)
+            {
+                shown([text], visit)
+            } else if from.is_none() && checklist_spans.is_empty() {
                 ControlFlow::Continue(())
             } else {
                 visit(SensitiveEvent::Brief {
@@ -7342,9 +7432,6 @@ fn visit_sensitive_event<'a>(
             summary: Some(summary),
             ..
         } => visit(SensitiveEvent::HeldText(summary)),
-        AgentEvent::SessionNamed {
-            name: Some(name), ..
-        } => visit(SensitiveEvent::HeldText(name)),
         AgentEvent::ProcessEnded { end, .. } => failure_text(Some(end))
             .into_iter()
             .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
@@ -7363,25 +7450,326 @@ fn visit_sensitive_event<'a>(
             .filter_map(|destination| destination.command.as_mut())
             .chain([name, reason])
             .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
-        AgentEvent::ContextReport(report) => report
-            .categories
-            .iter_mut()
-            .flat_map(|category| &mut category.items)
-            .try_for_each(|item| visit(SensitiveEvent::HeldText(&mut item.name))),
+        AgentEvent::ContextReport(report) => {
+            shown([&mut report.model, &mut report.endpoint], visit)?;
+            report
+                .categories
+                .iter_mut()
+                .flat_map(|category| &mut category.items)
+                .try_for_each(|item| visit(SensitiveEvent::HeldText(&mut item.name)))
+        }
         AgentEvent::AttachmentsWithdrawn { items, .. } => items
             .iter_mut()
             .flat_map(|item| [&mut item.label, &mut item.reason, &mut item.note])
             .try_for_each(|text| visit(SensitiveEvent::HeldText(text))),
         AgentEvent::Agent { agent, event } => visit_sensitive_event(event, Some(agent), visit),
-        AgentEvent::SessionSnapshot { view, state, .. } => view
-            .events
+        AgentEvent::SessionSnapshot {
+            answers: _,
+            view,
+            now,
+            state,
+        } => {
+            shown([now], visit)?;
+            view.events
+                .iter_mut()
+                .chain(state)
+                .try_for_each(|event| visit_sensitive_event(event, path, visit))
+        }
+        AgentEvent::SettingsChanged {
+            answers: _,
+            endpoint,
+            model,
+            effort: _,
+            cache: _,
+            account_bound,
+            changes: _,
+            withdrawn: _,
+            restored: _,
+        } => shown([endpoint, model, account_bound], visit),
+        AgentEvent::FeatureStateChanged {
+            endpoint,
+            model,
+            feature: _,
+            state: _,
+        }
+        | AgentEvent::SearchNotRun {
+            endpoint_name: endpoint,
+            model,
+        }
+        | AgentEvent::WindowLowered {
+            endpoint,
+            model,
+            tokens: _,
+        }
+        | AgentEvent::PastCompactionPoint { endpoint, model }
+        | AgentEvent::Fallback {
+            from: endpoint,
+            to: model,
+        } => shown([endpoint, model], visit),
+        AgentEvent::RequestQueued {
+            step: _,
+            endpoint,
+            ahead: _,
+        } => shown([endpoint], visit),
+        AgentEvent::EndpointSaved {
+            answers: _,
+            name,
+            store: _,
+            check,
+            notes,
+        }
+        | AgentEvent::EndpointEdited {
+            answers: _,
+            name,
+            changed: _,
+            store: _,
+            check,
+            notes,
+        } => shown([name, check, notes], visit),
+        AgentEvent::EndpointNotSaved {
+            answers: _,
+            name,
+            why,
+        } => shown([name, why], visit),
+        AgentEvent::EndpointRemoved {
+            answers: _,
+            name,
+            kept_item: _,
+            default_cleared: _,
+            notes,
+        } => shown([name, notes], visit),
+        AgentEvent::EndpointsChanged { endpoints } => shown([endpoints], visit),
+        AgentEvent::HistoryAdapted {
+            endpoint_name,
+            change,
+        } => shown([endpoint_name, change], visit),
+        AgentEvent::TurnEnded { outcome, stats: _ } => visit(SensitiveEvent::Outcome(outcome)),
+        AgentEvent::Retrying {
+            attempt: _,
+            delay_ms: _,
+            reason,
+            step: _,
+            kind: _,
+            detail,
+            max_attempts: _,
+            discarded_blocks: _,
+            discarded_chars: _,
+            usage: _,
+            model,
+            cost_usd: _,
+            lower_bound: _,
+            resend: _,
+            busy: _,
+        } => shown([reason, detail, model], visit),
+        AgentEvent::AgentsSnapshot { request: _, agents } => shown([agents], visit),
+        AgentEvent::AgentSpawned {
+            request: _,
+            agent,
+            session_id: _,
+            config,
+        } => shown([agent, config], visit),
+        AgentEvent::AgentRefused {
+            by: _,
+            action: _,
+            reason,
+        } => shown([reason], visit),
+        AgentEvent::Rejected {
+            reason,
+            id: _,
+            kind,
+            request: _,
+        } => {
+            if *kind == Some(wisp_protocol::RejectKind::InputBlocked) {
+                visit(SensitiveEvent::Hook(crate::session::HookAudit::Formatted(
+                    reason,
+                )))
+            } else {
+                shown([reason], visit)
+            }
+        }
+        AgentEvent::RewindPoints { answers: _, points } => points
             .iter_mut()
-            .chain(state)
-            .try_for_each(|event| visit_sensitive_event(event, path, visit)),
-        _ => match crate::session::agent_hook_audit(event) {
+            .try_for_each(|point| shown([&mut point.quote.warm], visit)),
+        AgentEvent::ChatsListed { request: _, chats } => chats.iter_mut().try_for_each(|chat| {
+            shown([&mut chat.name, &mut chat.account, &mut chat.model], visit)
+        }),
+        AgentEvent::InstructionsWarning { diagnostic } => shown([diagnostic], visit),
+        AgentEvent::InstructionsLoaded {
+            turn: _,
+            chosen: _,
+            imports: _,
+            candidates: _,
+            diagnostics,
+        }
+        | AgentEvent::InstructionsChanged {
+            turn: _,
+            epoch: _,
+            retry_of: _,
+            ahead: _,
+            from: _,
+            to: _,
+            changed: _,
+            chosen: _,
+            imports: _,
+            candidates: _,
+            sent: _,
+            diagnostics,
+        } => shown([diagnostics], visit),
+        AgentEvent::SessionNamed { name, cost: _ } => shown([name], visit),
+        AgentEvent::CacheRefreshed {
+            outcome: _,
+            detail,
+            usage: _,
+            cost: _,
+        } => shown([detail], visit),
+        AgentEvent::CompactionFailed {
+            trigger: _,
+            engine: _,
+            kind,
+            message,
+            usage: _,
+            cost: _,
+            answers: _,
+            turn: _,
+            paused: _,
+            requested_by: _,
+        } => {
+            if crate::session::hook_compaction_error_kind(kind).is_some() {
+                visit(SensitiveEvent::Hook(crate::session::HookAudit::Formatted(
+                    message,
+                )))
+            } else {
+                shown([message], visit)
+            }
+        }
+        AgentEvent::UnknownProviderEvent { provider: _, event } => shown([event], visit),
+        AgentEvent::CacheDiagnostics { diagnostics } => shown([diagnostics], visit),
+        AgentEvent::InputTransformations {
+            provider: _,
+            transformations,
+        } => shown([transformations], visit),
+        AgentEvent::ToolCallFinished {
+            call_id: _,
+            outcome,
+            output,
+            facts: _,
+            state: _,
+            duration_ms: _,
+            result,
+            process: _,
+            attachments: _,
+            notes,
+            typed: _,
+        } => {
+            let (message, saved) =
+                crate::session::hook_blocked_tool_fields(outcome, result.as_deref());
+            let (hook_message, hook_result) = (message.is_some(), saved.is_some());
+            let formatted = |text| SensitiveEvent::Hook(crate::session::HookAudit::Formatted(text));
+            match (hook_message, outcome) {
+                (true, ToolOutcome::Failed { message, .. }) => visit(formatted(message)),
+                (_, outcome) => shown([outcome], visit),
+            }?;
+            match (hook_result, result) {
+                (true, Some(text)) => visit(formatted(text)),
+                (_, result) => shown([result], visit),
+            }?;
+            shown([&mut output.tail, notes], visit)
+        }
+
+        other_events!(
+            ReadyToRestart,
+            SubscriptionAuth,
+            Voice,
+            AccountsGone,
+            LeaveNeeds,
+            FollowersMoved,
+            PlanUsageWarning,
+            PlanUsageChanged,
+            InputHeld,
+            InputUnheld,
+            InputDelivered,
+            InputWithdrawn,
+            BlockStarted,
+            TextDelta,
+            ThinkingDelta,
+            BlockStopped,
+            CacheMiss,
+            CacheMissRepeated,
+            ModelAsked,
+            WakeHeld,
+            AgentRenamed,
+            AgentStateChanged,
+            SpendChanged,
+            KeepWarmChanged,
+            AgentReported,
+            LogDisabled,
+            SessionResumed,
+            StepStarted,
+            RequestAdmitted,
+            ToolCallStarted,
+            StepEnded,
+            ToolOutput,
+            QuestionAsked,
+            QuestionClosed,
+            ToolsChanged,
+            SettingsSnapshot,
+            SearchStarted,
+            SearchEnded,
+            Citations,
+            ContextChanged,
+            AutoCompactionHeld,
+            ProcessOutput,
+            ProcessResized,
+            ProcessAttached,
+            ProcessDetached,
+            ProcessNeedsInput,
+            ProcessNeedsInputCleared,
+            AttachRequestClosed,
+            SecretRequestClosed,
+            CatalogChanged,
+            PluginsChanged,
+            SlotContent,
+            SlotFailed,
+            HookRan,
+            CommandDone,
+            CommandDeferred,
+            HookApplied,
+            CompactionStarted,
+            Compacted,
+            CompactionPrepared,
+            SpendListed,
+            Rewound,
+        ) => match crate::session::agent_hook_audit(event) {
             Some(audit) => visit(SensitiveEvent::Hook(audit)),
             None => ControlFlow::Continue(()),
         },
+    }
+}
+
+fn mask_result_texts(content: &mut [ContentBlock], held: &Redactions, shown: Option<&Redactions>) {
+    use wisp_tool_text::output::{with_held_key_note, without_held_key_note};
+    let mut changed = false;
+    for block in content.iter_mut() {
+        if let ContentBlock::Text { text } = block {
+            let body = without_held_key_note(text);
+            let masked = shown.map_or_else(|| held.mask(&body), |shown| shown.scrub(&body));
+            if masked != body {
+                *text = masked;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let mut noted = false;
+        for block in content.iter_mut().rev() {
+            if let ContentBlock::Text { text } = block {
+                *text = if std::mem::replace(&mut noted, true) {
+                    without_held_key_note(text)
+                } else {
+                    with_held_key_note(text)
+                };
+            }
+        }
     }
 }
 
@@ -7444,6 +7832,7 @@ fn collect_sensitive_changes<'a>(
         scrub_view_metadata(view, home, held);
         ControlFlow::Continue(())
     });
+    let mut shown = None;
     let _ = visit_sensitive_event(event, None, &mut |field| {
         let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
         match field {
@@ -7485,6 +7874,16 @@ fn collect_sensitive_changes<'a>(
                 refused,
             } => crate::tool::scrub_tool_call(tool, input, display, home, held, refused),
             SensitiveEvent::HeldText(text) => crate::tool::scrub_held_in_place(text, held),
+            SensitiveEvent::Shown(content) => crate::session::redact_shown(
+                content,
+                shown.get_or_insert_with(|| held.above_log_only()),
+            ),
+            SensitiveEvent::Outcome(outcome) => crate::session::redact_outcome(
+                outcome,
+                home,
+                held,
+                shown.get_or_insert_with(|| held.above_log_only()),
+            ),
         }
         ControlFlow::Continue(())
     });
@@ -7536,9 +7935,16 @@ pub fn with_scrubbed_link_frames<R>(
                     let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
                     scrub_pair(pair, home, held);
                 }
-                ToClient::Opened { view, .. } if view_has_metadata(view) => {
+                ToClient::Opened {
+                    opening, now, view, ..
+                } => {
                     let (held, _) = held.get_or_insert_with(crate::session::held_with_generation);
-                    scrub_view_metadata(view, home, held);
+                    let shown = held.above_log_only();
+                    crate::session::redact_shown(opening, &shown);
+                    crate::session::redact_shown(now, &shown);
+                    if view_has_metadata(view) {
+                        scrub_view_metadata(view, home, held);
+                    }
                 }
                 _ => {}
             }

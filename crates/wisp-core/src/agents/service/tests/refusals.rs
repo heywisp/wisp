@@ -2,6 +2,13 @@ use super::rename::rename;
 use super::resume::{end_agent, list, streaming};
 use super::*;
 
+pub(super) const HELD_SPAWN_MODEL: &str = "nightlycanaryspawnmodelopaquenamebuild";
+pub(super) const HELD_SPAWN_ACCOUNT: &str = "nightlyspawnqbuild";
+
+pub(super) fn hold_spawn_names() {
+    crate::session::register_secrets(["canaryspawnmodelopaquename".into(), "spawnq".into()]);
+}
+
 pub(super) async fn refused(run: &mut Run, spawn: SpawnRequest) -> String {
     let request = run.spawn(spawn).await;
     let refusal = run
@@ -31,6 +38,7 @@ pub(super) async fn refused(run: &mut Run, spawn: SpawnRequest) -> String {
     assert_eq!(answered, Some(request));
     assert_eq!(kind, Some(RejectKind::Other(REFUSED.into())));
     assert_eq!(rejected_reason, reason);
+    assert!(!reason.contains(HELD_SPAWN_MODEL) && !reason.contains(HELD_SPAWN_ACCOUNT));
     reason
 }
 
@@ -421,5 +429,25 @@ async fn a_tools_off_refusal_names_only_tools_the_caller_has() {
         refused(&mut run, off("report")).await,
         "tools_off can't name report: every child keeps list_agents and report; use spawn: false to stop it spawning"
     );
+    let _ = run.quit().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn spawn_refusals_mask_held_names() {
+    let mut run = start("refusals-held-names", Setup::default(), Vec::new()).await;
+    hold_spawn_names();
+    for spawn in [
+        SpawnRequest {
+            model: Some(HELD_SPAWN_MODEL.into()),
+            ..spawn_request("a", "x")
+        },
+        SpawnRequest {
+            endpoint: Some(HELD_SPAWN_ACCOUNT.into()),
+            ..spawn_request("a", "x")
+        },
+    ] {
+        let reason = refused(&mut run, spawn).await;
+        assert!(reason.contains("nightly[redacted]build"), "{reason}");
+    }
     let _ = run.quit().await;
 }

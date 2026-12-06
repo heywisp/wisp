@@ -26,8 +26,21 @@ fn refusals_by(run: &Run, by: &str) -> usize {
 
 #[tokio::test(start_paused = true)]
 async fn spawn_agent_answers_at_once_and_each_refusal_is_a_tool_error_naming_its_rule() {
+    use super::refusals::{HELD_SPAWN_ACCOUNT, HELD_SPAWN_MODEL, hold_spawn_names};
+    use wisp_tool_text::output::HELD_KEY_NOTE;
+    hold_spawn_names();
     let fifty_one: Vec<String> = (0..51).map(|i| format!("step {i}")).collect();
     let refused: Vec<(&str, Value, &str)> = vec![
+        (
+            "held-model",
+            json!({"name":"c", "task":"x", "model":HELD_SPAWN_MODEL}),
+            "nightly[redacted]build",
+        ),
+        (
+            "held-account",
+            json!({"name":"c", "task":"x", "endpoint":HELD_SPAWN_ACCOUNT}),
+            "nightly[redacted]build",
+        ),
         (
             "b1",
             json!({"name": "Bad", "task": "x"}),
@@ -133,6 +146,22 @@ async fn spawn_agent_answers_at_once_and_each_refusal_is_a_tool_error_naming_its
         let (is_error, text) = result_of(&requests[2], id);
         assert!(is_error, "{id}: {text}");
         assert!(text.contains(rule), "{id}: {text} lacks {rule}");
+    }
+    for id in ["held-model", "held-account"] {
+        let (_, text) = result_of(&requests[2], id);
+        assert_eq!(text.lines().last(), Some(HELD_KEY_NOTE));
+        let event = run
+            .seen
+            .iter()
+            .find(|e| matches!(e, AgentEvent::ToolCallFinished { call_id, .. } if call_id == id))
+            .unwrap();
+        let line = serde_json::to_string(event).unwrap();
+        assert!(
+            line.contains(HELD_KEY_NOTE)
+                && !line.contains(HELD_SPAWN_MODEL)
+                && !line.contains(HELD_SPAWN_ACCOUNT),
+            "{line}"
+        );
     }
     let (is_error, text) = result_of(&requests[2], "b13");
     assert!(is_error);
