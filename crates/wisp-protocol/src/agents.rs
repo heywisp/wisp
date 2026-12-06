@@ -30,6 +30,7 @@ pub const LIST_AGENTS: &str = "list_agents";
 pub const REPORT: &str = "report";
 pub const WRITE_TODOS: &str = "write_todos";
 pub const NO_SUCH_AGENT: &str = "no_such_agent";
+pub const BUSY_KIND: &str = "busy";
 
 pub const AGENT_TOOLS: [&str; 6] = [
     LIST_AGENTS,

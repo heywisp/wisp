@@ -15,6 +15,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 use wisp_protocol::Pair;
+use wisp_protocol::agents::BUSY_KIND;
 use wisp_protocol::link::{
     self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost, Welcome,
 };
@@ -29,7 +30,6 @@ use store::Store;
 pub const WAITING: usize = 64 << 20;
 const BACKLOG: usize = 128;
 const BUSY: &str = "the chat is busy; send that command again";
-const BUSY_KIND: &str = "busy";
 const SETTINGS: &str = "settings";
 const WRITE_WAIT: Duration = Duration::from_secs(1);
 

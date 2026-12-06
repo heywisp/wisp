@@ -1424,7 +1424,7 @@ async fn a_tail_window_refuses_only_older_root_rewinds_until_a_full_takeover() {
         );
         tail.channels.commands.send(ask(4, 10)).await.unwrap();
         assert!(
-            matches!(event(&mut tail).await, AgentEvent::Rejected { request: Some(RequestId(10)), reason, .. } if reason == "the chat is busy; send that command again")
+            matches!(event(&mut tail).await, AgentEvent::Rejected { request: Some(RequestId(10)), reason, kind, .. } if reason == "the chat is busy; send that command again" && kind == Some(RejectKind::Other("busy".into())))
         );
         assert!(script.commands.try_recv().is_err());
         script.page(request, Some(2), vec![]).await;
@@ -1533,7 +1533,7 @@ async fn a_page_reaches_only_its_asker_and_can_be_asked_again() {
     assert_eq!(script.command().await, rewind);
     second.send(&ToHost::Command(ask(10, 14))).await;
     assert!(
-        matches!(second.next::<ToClient>().await, ToClient::Event(event) if matches!(&*event, AgentEvent::Rejected { request: Some(RequestId(14)), reason, .. } if reason == "the chat is busy; send that command again"))
+        matches!(second.next::<ToClient>().await, ToClient::Event(event) if matches!(&*event, AgentEvent::Rejected { request: Some(RequestId(14)), reason, kind, .. } if reason == "the chat is busy; send that command again" && *kind == Some(RejectKind::Other("busy".into()))))
     );
     script.events.send(refused_change(own)).await.unwrap();
     assert_eq!(
