@@ -1379,8 +1379,8 @@ fn every_sign_in_line_says_none_of_the_banned_words() {
         ),
     ]);
     let mut lines = vec![
-        super::super::accounts::no_such_account("work", &mixed),
-        super::super::accounts::no_such_account("work", &accounts(vec![])),
+        super::super::accounts::no_such_account("work", &mixed, str::to_owned),
+        super::super::accounts::no_such_account("work", &accounts(vec![]), str::to_owned),
         mixed.variable_line("claude-api", Ending::Change).unwrap(),
         mixed.variable_line("work-shell", Ending::Change).unwrap(),
         setup_token_line("claude-token"),

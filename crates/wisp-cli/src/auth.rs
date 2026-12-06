@@ -25,21 +25,24 @@ use wisp_core::subscription_login::login_change;
 
 use crate::manage::Context;
 
-fn run(future: impl std::future::Future<Output = Result<(), String>>) -> ExitCode {
+fn run(
+    output: &Output<'_>,
+    future: impl std::future::Future<Output = Result<(), String>>,
+) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
         Err(_) => {
-            eprintln!("wisp: could not start authentication");
+            output.error("could not start authentication");
             return ExitCode::FAILURE;
         }
     };
     match runtime.block_on(future) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("wisp: {error}");
+            output.error(&error);
             ExitCode::FAILURE
         }
     }
@@ -49,6 +52,52 @@ fn output_redactions(sources: &wisp_start::endpoints::Sources) -> Redactions {
     sources
         .held_redactions(None)
         .union([&wisp_core::session::held()])
+}
+
+struct Output<'a> {
+    home: Option<&'a Path>,
+    held: Redactions,
+    lines: Redactions,
+}
+
+impl<'a> Output<'a> {
+    fn new(
+        home: Option<&'a Path>,
+        sources: &wisp_start::endpoints::Sources,
+        name: Option<&str>,
+        before: Option<&Redactions>,
+    ) -> Self {
+        let held = output_redactions(sources).union(before);
+        let configured = sources
+            .config
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .into_iter()
+            .flat_map(|config| config.endpoints.keys().chain(&config.refused))
+            .map(|name| name.as_str());
+        let aliases = Redactions::log_only(
+            name.into_iter()
+                .chain(configured)
+                .filter(|name| scrub_field(name, home, &held) != *name)
+                .map(str::to_owned),
+        );
+        let lines = held.union([&aliases]);
+        Self { home, held, lines }
+    }
+
+    fn name(&self, name: &str) -> String {
+        scrub_field(name, self.home, &self.held)
+    }
+
+    fn line(&self, text: &str) -> String {
+        self.lines.scrub(text)
+    }
+
+    fn error(&self, error: &str) {
+        let lines = self.lines.union([&wisp_core::session::held()]);
+        eprintln!("{}", lines.scrub(&format!("wisp: {error}")));
+    }
 }
 
 fn write_json_line(line: &str) -> Result<(), String> {
@@ -62,9 +111,10 @@ struct Models {
 }
 
 pub(crate) fn models(ctx: &Context<'_>, name: &str, latest: bool, json: bool) -> ExitCode {
-    run(async {
-        let sources = ctx.sources_for(Some(name));
-        let book = sources.book().map_err(|error| error.to_string())?;
+    let sources = ctx.sources_for(Some(name));
+    let output = Output::new(ctx.home.as_deref(), &sources, Some(name), None);
+    run(&output, async {
+        let book = sources.book()?;
         let active = &book.active;
         let provider = active
             .provider
@@ -77,8 +127,9 @@ pub(crate) fn models(ctx: &Context<'_>, name: &str, latest: bool, json: bool) ->
         };
         let models = list_after_lookup(
             lookup,
-            active.name.as_str(),
+            &output.name(active.name.as_str()),
             active.client_version,
+            &output.lines,
             async || provider.model_ids().await,
         )
         .await?;
@@ -104,10 +155,11 @@ async fn list_after_lookup(
     lookup: Option<Lookup>,
     name: &str,
     pinned: Option<ClientVersion>,
+    held: &Redactions,
     list: impl AsyncFnOnce() -> Result<Vec<String>, wisp_core::provider::ProviderError>,
 ) -> Result<Vec<String>, String> {
     if let Some(lookup) = lookup {
-        eprintln!("{}", lookup_words(name, lookup, pinned)?);
+        eprintln!("{}", held.scrub(&lookup_words(name, lookup, pinned)?));
     }
     list().await.map_err(|error| error.to_string())
 }
@@ -162,11 +214,12 @@ mod tests {
     async fn a_release_check_says_what_the_account_reports_and_only_lists_on_success() {
         let assert_list = async |lookup, pin, lists| {
             let mut called = false;
-            let result = list_after_lookup(lookup, "chatgpt", pin, async || {
-                called = true;
-                Ok(vec!["model-a".to_owned()])
-            })
-            .await;
+            let result =
+                list_after_lookup(lookup, "chatgpt", pin, &Redactions::default(), async || {
+                    called = true;
+                    Ok(vec!["model-a".to_owned()])
+                })
+                .await;
             assert_eq!(called, lists, "{lookup:?}");
             assert_eq!(result.is_ok(), lists, "{lookup:?}");
         };

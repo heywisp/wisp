@@ -159,6 +159,55 @@ fn accounts_and_models_have_stable_json_and_models_keep_the_live_list() {
     let heads = server.heads();
     assert_eq!(heads.len(), 2);
     assert!(heads.iter().all(|head| head.starts_with("GET /v1/models")));
+
+    home.write(
+        CONFIG,
+        &format!(
+            "[endpoints.{key}]\nauth = 'api_key'\nkey_env = 'LOCAL_KEY'\nurl = {:?}\n",
+            server.url()
+        ),
+    );
+    let identity = format!("private{}example.test", '@');
+    let missing = "wisp: there's no account called [redacted]; yours is [redacted].\n";
+    for args in [
+        &["status", &identity, "--json"][..],
+        &["account", "list", &identity, "--json"][..],
+    ] {
+        let output = run(args);
+        assert_eq!(code(&output), 1);
+        assert!(output.stdout.is_empty());
+        assert_eq!(err(&output), missing);
+    }
+    for (name, words) in [
+        (
+            key.as_str(),
+            "wisp: [redacted] has no client release to look up\n",
+        ),
+        (
+            "missing",
+            "wisp: no account \"missing\" (available: [redacted])\n",
+        ),
+    ] {
+        let output = run(&["account", "models", name, "--latest", "--json"]);
+        assert_eq!(code(&output), 1);
+        assert!(output.stdout.is_empty());
+        assert_eq!(err(&output), words);
+    }
+    let panel = run(&["status", &key]);
+    assert_eq!(code(&panel), 0, "{}", err(&panel));
+    assert!(out(&panel).contains("[redacted]") && !out(&panel).contains(&key));
+    let unavailable = format!("org-{}", "q".repeat(20));
+    home.write(CONFIG, &format!("store_id = '0123456789abcdef'\n[endpoints.{unavailable}]\nauth = 'api_key'\nkey_store = 'file'\nurl = {:?}\n", server.url()));
+    let output = run(&["account", "models", &unavailable, "--latest", "--json"]);
+    assert_eq!(code(&output), 1);
+    assert!(output.stdout.is_empty());
+    let words = err(&output);
+    assert!(!words.contains(&unavailable));
+    assert!(
+        words.starts_with("wisp: account \"[redacted]\" is unavailable: no key for [redacted] in ")
+    );
+    assert!(words.ends_with("or run wisp account edit [redacted] --replace-key\n"));
+    assert_eq!(server.requests_received(), 2);
 }
 
 const COMMENTED: &str =
@@ -2744,4 +2793,16 @@ fn locked_antigravity_cli_paths_emit_notices_and_protect_toml() {
     }
     assert_eq!(home.read(CONFIG), locked_only);
     assert_eq!(home.read(CREDENTIALS), creds);
+
+    let held = "CANARYrefused".to_ascii_lowercase();
+    home.write(CONFIG, &format!("{}\n[endpoints.gateway]\nauth = 'api_key'\nkey_env = 'LOCAL_KEY'\nurl = 'http://127.0.0.1:9'\n", locked_only.replace("old-demo", &held)));
+    let run = |args: &[&str]| home.run_with(args, &[("LOCAL_KEY", &held)], "");
+    let notice = wisp_core::endpoints::refused_notice("[redacted]");
+    let one = run(&["status", &held, "--json"]);
+    assert_eq!(code(&one), 1);
+    assert!(one.stdout.is_empty());
+    assert_eq!(err(&one), format!("wisp: {notice}\n"));
+    let panel = run(&["status"]);
+    assert_eq!(code(&panel), 0);
+    assert!(joined(&out(&panel)).contains(&notice) && !out(&panel).contains(&held));
 }

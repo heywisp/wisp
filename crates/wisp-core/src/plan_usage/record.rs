@@ -9,7 +9,7 @@ use wisp_protocol::valid_endpoint_name;
 
 const LARGEST: u64 = 64 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Record {
     pub(super) reading: Option<PlanUsage>,
     pub(super) observed: Option<i64>,
@@ -17,6 +17,8 @@ pub(super) struct Record {
     pub(super) failures: u32,
     pub(super) failure: Option<Failure>,
     pub(super) checked: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) attempt_started: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

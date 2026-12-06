@@ -183,7 +183,7 @@ fn account_json_keeps_the_panels_order_and_usage_without_hosts() {
     let cache = PlanUsageCache::default();
     let held = wisp_core::session::Redactions::new([key.clone()]);
     let line = json::status_line(
-        &rows(&accounts, None, &looked, NOW),
+        &rows(&accounts, None, &looked, NOW, None),
         &looked,
         &cache,
         None,
@@ -205,6 +205,78 @@ fn account_json_keeps_the_panels_order_and_usage_without_hosts() {
     );
 }
 
+#[test]
+fn final_account_snapshot_holds_new_aliases_and_masks_cells_before_layout() {
+    let scratch = tempfile::tempdir().unwrap();
+    let keychain = crate::keychain::Keychain::off();
+    let config = scratch.path().join("config.toml");
+    let ctx = Context {
+        config: None,
+        ..crate::card::test_context(scratch.path(), &config, &keychain)
+    };
+    fn host_canary() -> String {
+        format!("canary{}", "h".repeat(54))
+    }
+    const KEY: &str = "canaryshorty";
+    let host_key = host_canary();
+    let mut initial = crate::resume::tests::sources_with(
+        "[endpoints.old]\nauth = 'api_key'\nkey_env = 'TEST_KEY'\n",
+    );
+    initial.inputs = initial
+        .inputs
+        .with_env(&|name| (name == "TEST_KEY").then(host_canary));
+    let before = super::super::output_redactions(&initial);
+    assert_eq!(before.scrub(KEY), KEY);
+    assert_eq!(before.scrub(&host_key), "[redacted]");
+    let mut final_sources = crate::resume::tests::sources_with(&format!(
+        "[endpoints.{KEY}]\nauth = 'api_key'\nkey_env = 'TEST_KEY'\nurl = 'http://{host_key}.test'\n"
+    ));
+    final_sources.inputs = final_sources
+        .inputs
+        .with_env(&|name| (name == "TEST_KEY").then(|| KEY.to_owned()));
+    let (accounts, output) = gather_output(&ctx, final_sources, None, Some(&before)).unwrap();
+    let cache = PlanUsageCache::default();
+    let looked = Looked::new();
+    let json = json::status_line(
+        &rows(&accounts, None, &looked, NOW, None),
+        &looked,
+        &cache,
+        output.home,
+        &output.held,
+    )
+    .unwrap();
+    assert!(json.contains(r#""name":"[redacted]""#) && !json.contains(KEY));
+    let glyphs = Glyphs::of(GlyphSet::Unicode);
+    let mut expected = accounts.clone();
+    expected.list[0].name = "[redacted]".to_owned();
+    expected.list[0].host = Some("[redacted].test".to_owned());
+    for (columns, intact) in [(40, false), (120, true)] {
+        let mut accounts = accounts.clone();
+        let short_host = format!("{KEY}.test");
+        if intact {
+            accounts.list[0].host = Some(short_host.clone());
+        }
+        let render = |accounts, output| {
+            panel(
+                accounts,
+                None,
+                &looked,
+                (columns, &glyphs, false),
+                NOW,
+                output,
+            )
+        };
+        let raw = text(&render(&accounts, None));
+        let shown = render(&accounts, Some(&output));
+        assert_eq!(shown, render(&expected, None));
+        if intact {
+            assert!(raw.contains(&short_host));
+        } else {
+            assert!(raw.contains(&host_key[..12]) && !raw.contains(&host_key));
+        }
+    }
+}
+
 fn text(lines: &[StyledLine]) -> String {
     trimmed(lines)
         .iter()
@@ -217,10 +289,9 @@ fn shown(accounts: &Accounts, only: Option<&str>, found: &Looked, room: usize) -
         accounts,
         only,
         found,
-        room,
-        &Glyphs::of(GlyphSet::Unicode),
-        true,
+        (room, &Glyphs::of(GlyphSet::Unicode), true),
         NOW,
+        None,
     ))
 }
 
@@ -276,7 +347,12 @@ fn status_lists_every_account_where_new_chats_start_and_each_next_step() {
             let mut all = String::new();
             for (accounts, found) in mockups() {
                 all.push_str(&text(&panel(
-                    &accounts, None, &found, width, &glyphs, true, NOW,
+                    &accounts,
+                    None,
+                    &found,
+                    (width, &glyphs, true),
+                    NOW,
+                    None,
                 )));
             }
             let (accounts, found) = &mockups()[1];
@@ -284,19 +360,17 @@ fn status_lists_every_account_where_new_chats_start_and_each_next_step() {
                 accounts,
                 Some("claude2"),
                 found,
-                width,
-                &glyphs,
-                true,
+                (width, &glyphs, true),
                 NOW,
+                None,
             )));
             all.push_str(&text(&panel(
                 &Accounts::default(),
                 None,
                 &Looked::new(),
-                width,
-                &glyphs,
-                true,
+                (width, &glyphs, true),
                 NOW,
+                None,
             )));
             for line in all.lines() {
                 assert!(line.chars().count() <= width, "{line}");
@@ -354,10 +428,9 @@ fn status_lists_every_account_where_new_chats_start_and_each_next_step() {
             &rounded,
             None,
             &looked(&[("claude1", Some(state))]),
-            80,
-            &Glyphs::of(GlyphSet::Unicode),
-            true,
+            (80, &Glyphs::of(GlyphSet::Unicode), true),
             NOW,
+            None,
         );
         let spans: Vec<_> = lines.iter().flat_map(|line| &line.spans).collect();
         let span = |text: &str| {
@@ -397,10 +470,9 @@ fn status_lists_every_account_where_new_chats_start_and_each_next_step() {
                 &rounded,
                 None,
                 &found,
-                columns,
-                &Glyphs::of(GlyphSet::Unicode),
-                true,
+                (columns, &Glyphs::of(GlyphSet::Unicode), true),
                 now,
+                None,
             ));
             assert!(shown.contains(reset), "{shown}");
             assert!(shown.contains(weekly), "{shown}");
@@ -445,11 +517,11 @@ fn a_stale_reading_keeps_its_windows_with_its_age_and_shows_no_passed_reset() {
 #[test]
 fn a_name_that_is_no_account_lists_the_accounts() {
     assert_eq!(
-        no_such_account("work", &example()),
+        no_such_account("work", &example(), str::to_owned),
         "there's no account called work; yours are claude-subscription, claude-work, chatgpt, claude-api, claude-api-2 and claude-token"
     );
     assert_eq!(
-        no_such_account("work", &Accounts::default()),
+        no_such_account("work", &Accounts::default(), str::to_owned),
         "there's no account called work; run wisp login to sign in"
     );
 }

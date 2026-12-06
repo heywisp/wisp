@@ -8,18 +8,21 @@ use wisp_core::endpoints::{Availability, ConfigFile, EndpointName, ResolvedEndpo
 use wisp_core::plan_usage::PlanUsageCache;
 use wisp_core::provider::Provider;
 use wisp_core::provider::credential::Source;
+use wisp_core::session::Redactions;
 use wisp_protocol::plan_usage::{PlanUsageError, UsageState};
 use wisp_protocol::settings::listed;
 use wisp_protocol::subscription_auth::{SubscriptionProvider, Unusable};
 use wisp_render::chrome::Endpoint;
 use wisp_render::chrome::account::{self, AccountKind, Ending, Surface, fit_command, login_again};
-use wisp_render::chrome::accounts::{AccountRow, Cells, accounts_panel};
+use wisp_render::chrome::accounts::{AccountRow, Cells, accounts_panel_with_names};
 use wisp_render::styled::{StyledLine, StyledSpan};
 use wisp_render::text::wrap_plain;
 use wisp_render::theme::glyphs::Glyphs;
+use wisp_start::endpoints::Sources;
 use wisp_tool_text::config;
 use wisp_tui::term::print::Stream;
 
+use super::Output;
 use crate::manage::Context;
 pub(crate) use wisp_start::resume::Health;
 
@@ -151,10 +154,14 @@ fn subscription_held(
 }
 
 pub(crate) fn gather(ctx: &Context<'_>) -> Result<Accounts, String> {
+    gather_from(ctx, || ctx.sources())
+}
+
+fn gather_from(ctx: &Context<'_>, sources: impl FnOnce() -> Sources) -> Result<Accounts, String> {
     if ctx.config.is_some_and(|path| !path.exists()) {
         return Ok(Accounts::default());
     }
-    let mut sources = ctx.sources();
+    let mut sources = sources();
     let off = std::mem::take(&mut sources.off);
     let entries = sources.entries()?;
     let config = sources.config.clone()?;
@@ -243,18 +250,26 @@ pub(crate) type Looked = BTreeMap<String, Option<UsageState>>;
 
 const LOOKUP_LIMIT: Duration = Duration::from_secs(3);
 
-fn cells<'a>(account: &Account, accounts: &Accounts, looked: &'a Looked) -> Cells<'a> {
+fn cells<'a>(
+    account: &Account,
+    accounts: &Accounts,
+    looked: &'a Looked,
+    output: Option<&Output<'_>>,
+) -> Cells<'a> {
+    let line = |text: &str| output.map_or_else(|| text.to_owned(), |output| output.line(text));
     if let Some((words, fix)) = &account.off {
         return Cells::Needs {
-            words: words.clone(),
-            fix: Some(fix.clone()),
+            words: line(words),
+            fix: Some(line(fix)),
         };
     }
     let needs = |words: &str, fix: bool| Cells::Needs {
-        words: words.to_owned(),
+        words: line(words),
         fix: fix.then(|| {
             let short = super::login::reaches(&account.name, accounts);
-            login_again(Surface::Terminal, &account.name, short)
+            let name =
+                output.map_or_else(|| account.name.clone(), |output| output.name(&account.name));
+            line(&login_again(Surface::Terminal, &name, short))
         }),
     };
     if let Some((words, fix)) = account.needs() {
@@ -290,6 +305,7 @@ fn rows<'a>(
     only: Option<&str>,
     looked: &'a Looked,
     now: i64,
+    output: Option<&Output<'_>>,
 ) -> Vec<AccountRow<'a>> {
     let start = accounts.default.clone().or_else(|| {
         (!accounts.refused_default)
@@ -304,7 +320,7 @@ fn rows<'a>(
         .iter()
         .filter(|account| only.is_none_or(|only| account.name == only))
         .map(|account| {
-            let cells = cells(account, accounts, looked);
+            let cells = cells(account, accounts, looked, output);
             let read = read_line(looked, &account.name, &cells, now);
             let resets = match cells {
                 Cells::Usage(found) => found
@@ -331,16 +347,40 @@ fn rows<'a>(
         .collect()
 }
 
-pub(crate) fn panel(
+pub(super) fn panel(
     accounts: &Accounts,
     only: Option<&str>,
     looked: &Looked,
-    room: usize,
-    glyphs: &Glyphs,
-    marked: bool,
+    (room, glyphs, marked): (usize, &Glyphs, bool),
     now: i64,
+    output: Option<&Output<'_>>,
 ) -> Vec<StyledLine> {
-    let rows = rows(accounts, only, looked, now);
+    let mut rows = rows(accounts, only, looked, now, output);
+    let shown = |name: &str| output.map_or_else(|| name.to_owned(), |output| output.name(name));
+    let line = |text: &str| output.map_or_else(|| text.to_owned(), |output| output.line(text));
+    let dynamic: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let usage = match &row.cells {
+                Cells::Usage(usage) if output.is_some() => {
+                    let mut shown = (*usage).clone();
+                    for window in &mut shown.windows {
+                        window.label = line(&window.label);
+                    }
+                    Some(shown)
+                }
+                _ => None,
+            };
+            (row.host.map(line), usage)
+        })
+        .collect();
+    for (row, (host, usage)) in rows.iter_mut().zip(&dynamic) {
+        row.host = host.as_deref();
+        if let Some(usage) = usage {
+            row.cells = Cells::Usage(usage);
+        }
+        row.read = row.read.as_deref().map(line);
+    }
     let plain = |line: String| StyledLine::new(vec![StyledSpan::plain(line)]);
     let mut lines = if rows.is_empty() {
         fit_command(
@@ -353,23 +393,32 @@ pub(crate) fn panel(
         .map(plain)
         .collect()
     } else {
-        accounts_panel(&rows, room, glyphs.set, marked)
+        accounts_panel_with_names(&rows, room, glyphs.set, marked, shown)
     };
     if only.is_none() {
-        if let Some(line) = &accounts.shadowed {
+        if let Some(shadowed) = &accounts.shadowed {
             lines.extend(
-                wrap_plain(line, room, "", "", glyphs)
+                wrap_plain(&line(shadowed), room, "", "", glyphs)
                     .into_iter()
                     .map(plain),
             );
         }
         for name in &accounts.refused {
-            let notice = wisp_core::endpoints::refused_notice(name);
+            let notice = line(&wisp_core::endpoints::refused_notice(shown(name)));
             lines.extend(
                 wrap_plain(&notice, room, "", "", glyphs)
                     .into_iter()
                     .map(plain),
             );
+        }
+    }
+    if let Some(output) = output {
+        for row in &mut lines {
+            let raw: String = row.spans.iter().map(|span| span.text.as_str()).collect();
+            let shown = output.line(&raw);
+            if shown != raw {
+                row.spans = vec![StyledSpan::plain(shown)];
+            }
         }
     }
     lines
@@ -424,8 +473,13 @@ pub(crate) async fn limits(
         .collect()
 }
 
-pub(crate) fn no_such_account(name: &str, accounts: &Accounts) -> String {
-    let names: Vec<&str> = accounts.list.iter().map(|a| a.name.as_str()).collect();
+pub(super) fn no_such_account(
+    name: &str,
+    accounts: &Accounts,
+    shown: impl Fn(&str) -> String,
+) -> String {
+    let name = shown(name);
+    let names: Vec<_> = accounts.list.iter().map(|a| shown(&a.name)).collect();
     match names.as_slice() {
         [] => format!("there's no account called {name}; run wisp login to sign in"),
         [one] => format!("there's no account called {name}; yours is {one}"),
@@ -442,6 +496,17 @@ pub(crate) struct StatusOptions {
     pub(crate) json: bool,
 }
 
+fn gather_output<'a>(
+    ctx: &'a Context<'_>,
+    sources: Sources,
+    only: Option<&str>,
+    before: Option<&Redactions>,
+) -> Result<(Accounts, Output<'a>), String> {
+    let output = Output::new(ctx.home.as_deref(), &sources, only, before);
+    let accounts = gather_from(ctx, || sources).map_err(|error| output.line(&error))?;
+    Ok((accounts, output))
+}
+
 pub(crate) fn show(
     ctx: &Context<'_>,
     accounts: &Accounts,
@@ -452,6 +517,7 @@ pub(crate) fn show(
     let runtime = wisp_core::runtime::build(&mut tokio::runtime::Builder::new_current_thread())
         .map_err(|e| format!("could not look up usage: {e}"))?;
     let sources = ctx.sources();
+    let before = super::output_redactions(&sources);
     let entries = sources.entries().unwrap_or_default();
     let connect = |name: &str| match entries.iter().find(|(key, _)| key.as_str() == name) {
         Some((_, Availability::Ready(ready))) => {
@@ -471,50 +537,62 @@ pub(crate) fn show(
         deadline,
     ));
     let now = SystemClock.now().as_second();
-    let written = gather(ctx).and_then(|accounts| {
-        if options.json {
-            let held = super::output_redactions(&sources);
-            let json = json::status_line(
-                &rows(&accounts, only, &looked, now),
+    let written =
+        gather_output(ctx, ctx.sources(), only, Some(&before)).and_then(|(accounts, output)| {
+            if options.json {
+                let json = json::status_line(
+                    &rows(&accounts, only, &looked, now, None),
+                    &looked,
+                    &cache,
+                    output.home,
+                    &output.held,
+                )?;
+                return super::write_json_line(&json);
+            }
+            let room = wisp_tui::term::prompt::terminal_columns();
+            let glyphs = Glyphs::of(ctx.caps.glyphs.value);
+            let marked = ctx.caps.depth_on(stream) != wisp_render::theme::Depth::None;
+            let lines = panel(
+                &accounts,
+                only,
                 &looked,
-                &cache,
-                ctx.home.as_deref(),
-                &held,
-            )?;
-            return super::write_json_line(&json);
-        }
-        let room = wisp_tui::term::prompt::terminal_columns();
-        let glyphs = Glyphs::of(ctx.caps.glyphs.value);
-        let marked = ctx.caps.depth_on(stream) != wisp_render::theme::Depth::None;
-        let lines = panel(&accounts, only, &looked, room, &glyphs, marked, now);
-        super::login::print_lines(&lines, &ctx.caps, stream, room)
-            .map_err(|e| format!("could not write the list: {e}"))
-    });
+                (room, &glyphs, marked),
+                now,
+                Some(&output),
+            );
+            super::login::print_lines(&lines, &ctx.caps, stream, room)
+                .map_err(|e| format!("could not write the list: {e}"))
+        });
     runtime.block_on(wisp_core::oauth::settle());
     written
 }
 
 pub(crate) fn status(ctx: &Context<'_>, name: Option<&str>, options: StatusOptions) -> ExitCode {
-    if let Some(name) = name
-        && let Some(parsed) = EndpointName::parse(name)
-        && let Ok((path, shown)) = ctx.target(false)
-        && let Ok(Some(config)) =
-            crate::endpoints::read_config(&path, shown == wisp_core::endpoints::PathShown::Given)
-        && config.is_refused(&parsed)
-    {
-        eprintln!("wisp: {}", wisp_core::endpoints::refused_notice(&parsed));
-        return ExitCode::FAILURE;
-    }
-    let shown = gather(ctx).and_then(|accounts| match name {
-        Some(name) if !accounts.taken(name) => {
-            Err(format!("{}.", no_such_account(name, &accounts)))
-        }
-        _ => show(ctx, &accounts, name, Stream::Stdout, options),
+    let refused = name.and_then(EndpointName::parse).filter(|name| {
+        let Ok((path, shown)) = ctx.target(false) else {
+            return false;
+        };
+        crate::endpoints::read_config(&path, shown == wisp_core::endpoints::PathShown::Given)
+            .is_ok_and(|config| config.is_some_and(|config| config.is_refused(name)))
     });
+    let sources = ctx.sources();
+    let output = Output::new(ctx.home.as_deref(), &sources, name, None);
+    let shown = match refused {
+        Some(name) => Err(wisp_core::endpoints::refused_notice(
+            output.name(name.as_str()),
+        )),
+        None => gather_from(ctx, || sources).and_then(|accounts| match name {
+            Some(name) if !accounts.taken(name) => Err(format!(
+                "{}.",
+                no_such_account(name, &accounts, |name| output.name(name))
+            )),
+            _ => show(ctx, &accounts, name, Stream::Stdout, options),
+        }),
+    };
     match shown {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("wisp: {error}");
+            output.error(&error);
             ExitCode::FAILURE
         }
     }

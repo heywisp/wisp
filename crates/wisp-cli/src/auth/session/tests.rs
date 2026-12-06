@@ -1344,10 +1344,13 @@ async fn a_missing_key_and_an_unset_variable_each_show_their_own_state() {
         &accounts,
         Some("claude-subscription"),
         &Default::default(),
-        80,
-        &wisp_render::theme::glyphs::Glyphs::of(wisp_render::theme::glyphs::GlyphSet::Unicode),
-        true,
+        (
+            80,
+            &wisp_render::theme::glyphs::Glyphs::of(wisp_render::theme::glyphs::GlyphSet::Unicode),
+            true,
+        ),
         0,
+        None,
     )
     .iter()
     .flat_map(|line| line.spans.iter().map(|span| span.text.clone()))
