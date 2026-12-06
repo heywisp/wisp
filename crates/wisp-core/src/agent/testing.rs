@@ -562,15 +562,17 @@ impl Provider for Fake {
                 .is_ok_and(|body| serde_json::to_vec(&body).is_ok()),
             Some(ProviderKind::Gemini) => crate::provider::gemini::build_body(request)
                 .is_ok_and(|body| serde_json::to_vec(&body).is_ok()),
-            None | Some(ProviderKind::Anthropic) => anthropic::build_body(request)
-                .ok()
-                .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-                .is_some_and(|body| {
-                    if misplaced_system(&body).is_some() {
-                        broken("a system message with content comes before a user message");
-                    }
-                    true
-                }),
+            None | Some(ProviderKind::Anthropic | ProviderKind::Antigravity) => {
+                anthropic::build_body(request)
+                    .ok()
+                    .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+                    .is_some_and(|body| {
+                        if misplaced_system(&body).is_some() {
+                            broken("a system message with content comes before a user message");
+                        }
+                        true
+                    })
+            }
         };
         if !valid_json {
             broken("the request body is not JSON");

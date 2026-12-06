@@ -1,5 +1,6 @@
 mod link;
 mod peer;
+mod provider;
 pub mod wire;
 
 use std::collections::BTreeSet;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 pub use link::{AcpError, Control, Link, OpenResult, OpenSource, extra_fields, update_of};
+pub use provider::AcpProvider;
 pub use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 
 type EnvReader = (&'static str, fn() -> Option<OsString>);
@@ -51,6 +53,7 @@ pub const NOT_SIGNED_IN: &str = "Antigravity isn't signed in. Sign in with the A
 pub const AGY_NOT_FOUND: &str =
     "Wisp couldn't find agy on PATH. Install Antigravity, then send again.";
 pub const SLOW_START: &str = "Antigravity didn't start within 30 s.";
+pub const OWN_CHAT: &str = "Antigravity runs in its own chat.";
 
 pub fn env_allow_list() -> impl Iterator<Item = &'static str> {
     ENV_READERS.iter().map(|&(name, _)| name)

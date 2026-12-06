@@ -6,17 +6,25 @@ pub enum AccountProvider {
     Anthropic,
     OpenAi,
     Gemini,
+    Antigravity,
 }
 
 impl AccountProvider {
-    pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Gemini];
+    pub const ALL: [Self; 4] = [
+        Self::Anthropic,
+        Self::OpenAi,
+        Self::Gemini,
+        Self::Antigravity,
+    ];
 }
 
 pub fn account_kind(provider: AccountProvider, subscription: bool, gateway: bool) -> &'static str {
     match (provider, subscription, gateway) {
         (AccountProvider::Anthropic, true, _) => "Claude subscription",
         (AccountProvider::OpenAi, true, _) => "ChatGPT subscription",
-        (AccountProvider::Gemini, true, _) => "Antigravity subscription",
+        (AccountProvider::Gemini, true, _) | (AccountProvider::Antigravity, _, _) => {
+            "Antigravity subscription"
+        }
         (_, false, true) => "Gateway, API",
         (AccountProvider::Anthropic, false, false) => "Claude API",
         (AccountProvider::OpenAi, false, false) => "OpenAI API",

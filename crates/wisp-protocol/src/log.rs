@@ -621,6 +621,7 @@ pub enum CredentialSource {
     EnvFile,
     Keyring,
     CredentialFile,
+    App,
     Mode {
         billing: crate::Billing,
         source: Box<CredentialSource>,

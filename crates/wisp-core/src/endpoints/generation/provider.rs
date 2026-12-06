@@ -217,6 +217,23 @@ impl Provider for Guarded {
 }
 
 #[cfg(test)]
+pub(in crate::endpoints) fn request(session: &wisp_protocol::SessionConfig) -> Request<'_> {
+    Request {
+        session,
+        tools: &[],
+        deferred: &[],
+        by_value: &[],
+        server_tools: &[],
+        messages: &[],
+        previous_response_id: None,
+        features: crate::provider::Features::default(),
+        options: crate::provider::RequestOptions::default(),
+        rendering: &crate::provider::UNRENDERED,
+        compaction: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -253,22 +270,6 @@ mod tests {
         fn refresh_list(&self, _: std::path::PathBuf, _: bool) -> BoxFuture<'static, ()> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Box::pin(std::future::ready(()))
-        }
-    }
-
-    fn request(session: &wisp_protocol::SessionConfig) -> Request<'_> {
-        Request {
-            session,
-            tools: &[],
-            deferred: &[],
-            by_value: &[],
-            server_tools: &[],
-            messages: &[],
-            previous_response_id: None,
-            features: crate::provider::Features::default(),
-            options: crate::provider::RequestOptions::default(),
-            rendering: &crate::provider::UNRENDERED,
-            compaction: None,
         }
     }
 

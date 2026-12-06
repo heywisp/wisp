@@ -113,15 +113,16 @@ fn the_reader_holds_everything_the_log_context_would() {
 
 #[test]
 fn both_sources_are_read_for_every_name() {
-    let config = config(
+    let mut config = config(
         "[mcp.servers.local]\ncommand = \"test-server\"\nkeys = [\"SERVER_KEY\", \"SHORT_KEY\"]\n[endpoints.work]\nauth = \"bearer\"\nkey_env = \"WORK_KEY\"\nurl_env = \"WORK_URL\"\n[endpoints.odd]\nauth = \"bearer\"\nkey_env = \"ODD_KEY\"\nurl_env = \"ODD_URL\"\n",
     );
+    crate::test_support::with_antigravity_app_inputs(&mut config);
     let run_servers = crate::config::mcp_servers_in(
         "[mcp.servers.run]\ncommand = 'test-server'\nkeys = ['FLAG_MCP_AUTH']\n",
     )
     .unwrap();
     const FLAG_VALUE: &str = "CANARY-exported-flag-server-value";
-    let env = lookup(&[
+    let vars = lookup(&[
         ("FLAG_MCP_AUTH", FLAG_VALUE),
         ("ANTHROPIC_API_KEY", "sk-ant-CANARYA-credential"),
         (
@@ -132,7 +133,11 @@ fn both_sources_are_read_for_every_name() {
         ("SERVER_KEY", "CANARY-exported-mcp-key-credential"),
         ("SHORT_KEY", "CANARY-short-secret"),
     ]);
-    let text = "ANTHROPIC_API_KEY=sk-ant-CANARYB-credential\nthis line has CANARYSKIPPED no equals\nWORK_KEY=  CANARYWORK  \nANTHROPIC_BASE_URL=https://gw.example.com/CANARYBASE\n";
+    let env = |name: &str| {
+        assert!(!name.starts_with("AG_SHOULD_NOT_READ_"), "{name}");
+        vars(name)
+    };
+    let text = "ANTHROPIC_API_KEY=sk-ant-CANARYB-credential\nthis line has CANARYSKIPPED no equals\nWORK_KEY=  CANARYWORK  \nANTHROPIC_BASE_URL=https://gw.example.com/CANARYBASE\nAG_SHOULD_NOT_READ_KEY=CANARYAGKEY\nAG_SHOULD_NOT_READ_URL=https://u:CANARYAGURL@example.invalid/CANARYAGURLPATH\n";
     let reader = variable_redactions(Some(&config), run_servers.values(), &env, Some(text));
     let scrubbed = reader.scrub(
         "sk-ant-CANARYA-credential sk-ant-CANARYB-credential CANARYWORK CANARYPASS-long-password /CANARYPATH-long-account-path CANARYQUERY-long-query not a url CANARYODDURL /CANARYBASE",
@@ -156,6 +161,8 @@ fn both_sources_are_read_for_every_name() {
     assert_eq!(reader.scrub("CANARY-exported-mcp-key-credential"), REDACTED);
     assert_eq!(reader.mask("CANARY-short-secret"), "CANARY-short-secret");
     assert_eq!(reader.scrub("CANARY-short-secret"), "CANARY-short-secret");
+    let app_only = "CANARYAGKEY CANARYAGURL CANARYAGURLPATH CANARYAGPASS /CANARYAGPATH";
+    assert_eq!(reader.scrub(app_only), app_only);
     let shown = format!("{reader:?}");
     assert!(!shown.contains("CANARY"), "{shown}");
 }

@@ -14,8 +14,8 @@ use wisp_core::provider::credential::{EnvFile, GIVEN_CREDENTIALS, Source};
 use wisp_core::secrets::import::{Place, read_var};
 use wisp_core::secrets::{
     Applied, Change, ChangeError, Failed, FileStore, KeyringAccess, KeyringError, LOCK_WAIT,
-    Outcome, Secret, StoreKind, StoredRecord, VariableName, cant_detach_words, check_key,
-    keychain_off_for_flag,
+    Outcome, Secret, StoreId, StoreKind, StoredRecord, VariableName, cant_detach_words, check_key,
+    keychain_off_for_flag, keychain_words,
 };
 use wisp_protocol::endpoint::{StoreChoice, loopback_host};
 use wisp_protocol::{IN_KEYCHAIN, VAR_NAME_CHARS};
@@ -887,6 +887,7 @@ pub(crate) fn api_name(provider: ProviderKind) -> &'static str {
         ProviderKind::Anthropic => wisp_protocol::CLAUDE_API,
         ProviderKind::OpenAi => wisp_protocol::OPENAI_API,
         ProviderKind::Gemini => wisp_protocol::GEMINI_API,
+        ProviderKind::Antigravity => wisp_protocol::settings::PROVIDER_ANTIGRAVITY,
     }
 }
 
@@ -1111,6 +1112,30 @@ fn early_store_check(store: &FileStore, home: Option<&str>) -> Result<(), String
             "{e}; fix or move aside {} first; nothing was changed",
             credentials_words(store, home)
         )),
+    }
+}
+
+pub(crate) fn read_stored_record(
+    from: Option<StoreKind>,
+    store_id: Option<&StoreId>,
+    name: &EndpointName,
+    touches: bool,
+    file: &FileStore,
+    keys: &dyn KeyringAccess,
+) -> Result<Option<StoredRecord>, String> {
+    match (from, store_id) {
+        (Some(StoreKind::Keyring), Some(id)) if touches => {
+            keys.begin_phase();
+            match keys.read(id, name) {
+                Ok(stored) => Ok(stored.map(|s| s.record)),
+                Err(error) => Err(keychain_words(name, &error, false)),
+            }
+        }
+        (Some(StoreKind::File), Some(id)) => Ok(file
+            .read_all(id)
+            .ok()
+            .and_then(|records| records.get(name).map(|s| s.record.clone()))),
+        _ => Ok(None),
     }
 }
 

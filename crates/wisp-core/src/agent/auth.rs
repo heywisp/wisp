@@ -1201,15 +1201,20 @@ mod tests {
     async fn another_providers_switch_applies_now_and_announces_the_catalog_right_after_its_answer()
     {
         let host = AuthHost::new();
-        let gemini = Fake::with(
-            Knobs {
-                kind: Some(ProviderKind::Gemini),
-                ..Knobs::default()
-            },
-            [],
-        );
-        *host.next_provider.lock().unwrap() = Some(gemini);
-        host.load("g1");
+        for (kind, alias) in [
+            (ProviderKind::Gemini, "g1"),
+            (ProviderKind::Antigravity, "ag1"),
+        ] {
+            let fake = Fake::with(
+                Knobs {
+                    kind: Some(kind),
+                    ..Knobs::default()
+                },
+                [],
+            );
+            *host.next_provider.lock().unwrap() = Some(fake);
+            host.load(alias);
+        }
         let connected = host.catalog.connect("/").unwrap();
         let mut agent = Agent::new(connected.provider, crate::agent::default_session())
             .with_connections(connected.ready, connected.unavailable, "env")
@@ -1256,6 +1261,22 @@ mod tests {
             agent.find_endpoint("g1").unwrap_err(),
             "account \"g1\" is unavailable: gemini is off"
         );
+        assert!(
+            host.catalog
+                .view()
+                .ready
+                .iter()
+                .any(|connection| connection.name == "ag1")
+        );
+        assert!(
+            !host
+                .catalog
+                .view()
+                .unavailable
+                .iter()
+                .any(|(name, _)| name == "ag1")
+        );
+        assert!(agent.find_endpoint("ag1").is_ok());
     }
 
     #[tokio::test]

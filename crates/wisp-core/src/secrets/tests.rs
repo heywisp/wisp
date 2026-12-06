@@ -853,6 +853,36 @@ fn the_prefetched_map_hands_out_records_and_errors() {
         format!("{secrets:?}"),
         "Prefetched(1 records, 0 keychain lookups)"
     );
+    let root = dir();
+    let app_dir = root.path().join("app-only");
+    let app_path = write_config(&app_dir, "config.toml", &format!("store_id = \"{ID}\"\n"));
+    write_credentials(&app_dir, "not json");
+    let mut app_only = read_config(&app_path, PathShown::Default);
+    crate::test_support::with_antigravity_app_inputs(&mut app_only);
+    let mixed_dir = root.path().join("mixed");
+    let mixed_text = format!(
+        "{}[endpoints.ring]\nauth = \"api_key\"\nkey_store = \"keyring\"\n",
+        config_text(ID, &["file"])
+    );
+    let mixed_path = write_config(&mixed_dir, "config.toml", &mixed_text);
+    let locks = locked(&mixed_dir);
+    store_in(&mixed_dir)
+        .put(&locks, &id(ID), &name("file"), stored("k", None, None))
+        .unwrap();
+    let mut mixed = read_config(&mixed_path, PathShown::Default);
+    crate::test_support::with_antigravity_app_inputs(&mut mixed);
+    for (cfg, stores, ring_names, file_count) in [
+        (&app_only, false, vec![], 0),
+        (&mixed, true, vec![name("ring")], 1),
+    ] {
+        assert_eq!(cfg.stores(StoreKind::File), stores);
+        assert_eq!(cfg.stores(StoreKind::Keyring), stores);
+        assert_eq!(keyring_names(cfg), ring_names);
+        assert_eq!(
+            Prefetched::load(Some(cfg)).records().unwrap().len(),
+            file_count
+        );
+    }
 }
 
 fn config_text(store_id: &str, names: &[&str]) -> String {
@@ -1165,10 +1195,17 @@ fn a_record_whose_endpoint_reads_a_variable_is_told_apart() {
             (name("m"), stored("k", None, Some(&owner))),
             (name("work"), stored("k", None, Some(&owner))),
             (name("gone"), stored("k", None, Some(&owner))),
+            (name("ag-file"), stored("k", None, Some(&owner))),
+            (name("ag-var"), stored("k", None, Some(&owner))),
         ]),
     )]);
-    let found = ownership(&read_config(&this, PathShown::Default), &every);
+    let mut cfg = read_config(&this, PathShown::Default);
+    crate::test_support::with_antigravity_app_inputs(&mut cfg);
+    let found = ownership(&cfg, &every);
     assert_eq!(found.variable, [name("work")]);
-    assert_eq!(found.unnamed, [name("gone")]);
+    assert_eq!(
+        found.unnamed,
+        [name("ag-file"), name("ag-var"), name("gone")]
+    );
     assert!(found.not_owned.is_empty());
 }

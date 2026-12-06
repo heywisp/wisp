@@ -39,9 +39,11 @@ fn config(text: &str) -> ConfigFile {
 }
 
 fn two_keychain_endpoints() -> ConfigFile {
-    config(&format!(
+    let mut cfg = config(&format!(
         "store_id = \"{ID}\"\ndefault = \"main\"\n\n[endpoints.main]\nauth = \"api_key\"\nkey_store = \"keyring\"\n\n[endpoints.side]\nauth = \"api_key\"\nkey_store = \"keyring\"\n\n[endpoints.file]\nauth = \"api_key\"\nkey_store = \"file\"\n"
-    ))
+    ));
+    wisp_core::test_support::with_antigravity_app_inputs(&mut cfg);
+    cfg
 }
 
 fn put(memory: &MemoryKeyring, name: &str, key: &str) {
@@ -123,13 +125,18 @@ fn the_start_endpoint_gets_the_deadline_and_the_rest_the_short_budget() {
     let memory = MemoryKeyring::new();
     put(&memory, "main", "k-main");
     put(&memory, "side", "k-side");
+    put(&memory, "ag-ring", "k-ag");
     let keychain = auto(available(), Some(memory.store(Duration::from_secs(30))));
-    let found = keychain.prefetch(&two_keychain_endpoints(), None, false);
+    let cfg = two_keychain_endpoints();
+    let found = keychain.prefetch(&cfg, None, false);
     assert_eq!(
         found.len(),
         2,
         "file endpoints aren't read from the keychain"
     );
+    let ag = EndpointName::parse("ag-ring").unwrap();
+    assert!(!found.contains_key(&ag));
+    assert_eq!(keychain.prefetch_short(&cfg).len(), 2);
     assert!(found.values().all(|r| matches!(r, Ok(Some(_)))));
 
     let memory = MemoryKeyring::new();

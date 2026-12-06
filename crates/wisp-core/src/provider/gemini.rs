@@ -149,6 +149,9 @@ pub enum ConfigError {
 }
 
 pub fn check_credential(credential: &Credential, var: &VariableName) -> Result<(), ConfigError> {
+    if matches!(credential, Credential::App) {
+        return Err(ConfigError::Credential(var.clone()));
+    }
     HeaderValue::from_str(credential.secret()).map_err(|_| ConfigError::Credential(var.clone()))?;
     Ok(())
 }
@@ -329,6 +332,7 @@ fn endpoint_identity(base_url: &str, credential: &Credential) -> String {
             hash.update(b"auth-token\0");
             hash.update(secret.as_bytes());
         }
+        Credential::App => hash.update(b"app\0"),
     }
     wisp_plugin_api::hex::encode(&hash.finalize())
 }
@@ -502,6 +506,7 @@ impl GeminiProvider {
         match &self.credential {
             Credential::ApiKey(_) => call.header("x-goog-api-key", secret),
             Credential::AuthToken(_) | Credential::Subscription { .. } => call.bearer_auth(secret),
+            Credential::App => call,
         }
     }
 

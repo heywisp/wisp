@@ -194,7 +194,7 @@ pub(crate) fn gather(ctx: &Context<'_>) -> Result<Accounts, String> {
         let health = health.unwrap_or(Health::of(cause));
         let host = facts.host.or_else(|| {
             definition
-                .and_then(|definition| definition.url.as_deref())
+                .and_then(|definition| definition.url())
                 .and_then(wisp_core::endpoints::url_host)
         });
         list.push(Account {

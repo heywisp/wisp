@@ -253,6 +253,7 @@ pub fn account_kind(
         ProviderKind::Anthropic => wisp_tool_text::agents::AccountProvider::Anthropic,
         ProviderKind::OpenAi => wisp_tool_text::agents::AccountProvider::OpenAi,
         ProviderKind::Gemini => wisp_tool_text::agents::AccountProvider::Gemini,
+        ProviderKind::Antigravity => wisp_tool_text::agents::AccountProvider::Antigravity,
     };
     wisp_tool_text::agents::account_kind(shown, !billing.is_metered(), gateway)
 }
@@ -331,7 +332,7 @@ pub fn provider_mismatch(provider: &dyn Provider, model: &str) -> Result<(), Str
         && needs != provider.kind()
     {
         let article = |kind: ProviderKind| match kind {
-            ProviderKind::Anthropic | ProviderKind::OpenAi => "an",
+            ProviderKind::Anthropic | ProviderKind::OpenAi | ProviderKind::Antigravity => "an",
             ProviderKind::Gemini => "a",
         };
         return Err(format!(

@@ -78,6 +78,7 @@ pub fn listed_version(kind: ProviderKind) -> &'static str {
         ProviderKind::Anthropic => wisp_protocol::settings::CLAUDE_WEB_SEARCH,
         ProviderKind::OpenAi => wisp_protocol::settings::OPENAI_WEB_SEARCH,
         ProviderKind::Gemini => wisp_protocol::settings::GEMINI_WEB_SEARCH,
+        ProviderKind::Antigravity => "",
     }
 }
 
@@ -93,6 +94,7 @@ fn speaks(wire: ProviderKind, version: &str) -> bool {
             .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())),
         ProviderKind::OpenAi => version == wisp_protocol::settings::OPENAI_WEB_SEARCH,
         ProviderKind::Gemini => version == wisp_protocol::settings::GEMINI_WEB_SEARCH,
+        ProviderKind::Antigravity => false,
     }
 }
 

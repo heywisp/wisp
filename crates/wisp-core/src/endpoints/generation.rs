@@ -1,5 +1,7 @@
 mod provider;
 pub use provider::Guarded;
+#[cfg(test)]
+pub(super) use provider::request;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

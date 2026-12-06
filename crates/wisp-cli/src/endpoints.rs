@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use wisp_core::endpoints::{
-    Availability, CheckRequest, ConfigFile, EndpointBook, EndpointName, GIVEN_CONFIG, KeyFrom,
-    PathShown, PricingMode, ResolvedEndpoint, StartReason, UrlSource, marks::Mark,
+    Availability, CheckRequest, ConfigFile, EndpointBook, EndpointName, GIVEN_CONFIG, PathShown,
+    PricingMode, ResolvedEndpoint, StartReason, UrlSource, marks::Mark,
 };
 use wisp_core::provider::credential::{Credential, GIVEN_CREDENTIALS, Source};
 use wisp_core::secrets::{
@@ -357,6 +357,9 @@ pub(crate) fn doctor(
                     Credential::ApiKey(_) => wisp_render::chrome::account::API_KEY,
                     Credential::AuthToken(_) => "auth token",
                     Credential::Subscription { .. } => "key",
+                    Credential::App => {
+                        wisp_core::endpoints::AuthKind::AntigravityApp.header_words()
+                    }
                 };
                 let key = match (&r.source, &r.url_source) {
                     (Source::Keyring, UrlSource::Stored(_)) => {
@@ -368,6 +371,7 @@ pub(crate) fn doctor(
                     }
                     (Source::CredentialFile { .. }, _) => format!("{word} in {CREDENTIALS}"),
                     (Source::Environment | Source::File(_), _) => r.key_var().to_string(),
+                    (Source::App, _) => word.to_owned(),
                 };
                 let kind = AccountKind::of(
                     auth_credential(wisp_core::endpoints::AuthKind::of(&r.credential)),
@@ -401,14 +405,8 @@ pub(crate) fn doctor(
     if let Some(config) = config {
         for (name, endpoint) in &config.endpoints {
             let named = [
-                (
-                    "key_env",
-                    match &endpoint.key {
-                        KeyFrom::Variable(var) => Some(var),
-                        _ => None,
-                    },
-                ),
-                ("url_env", endpoint.url_env.as_ref()),
+                ("key_env", endpoint.key_env()),
+                ("url_env", endpoint.url_env()),
             ];
             for (field, var) in named {
                 if var.is_some_and(VariableName::looks_like_key) {

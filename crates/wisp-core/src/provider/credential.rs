@@ -6,7 +6,7 @@ use wisp_protocol::IN_KEYCHAIN;
 use wisp_protocol::log::CredentialSource;
 use wisp_protocol::subscription_auth::SubscriptionProvider;
 
-use crate::endpoints::{PathShown, ProviderKind};
+use crate::endpoints::{AuthKind, PathShown, ProviderKind};
 
 pub use wisp_protocol::GIVEN_CREDENTIALS;
 
@@ -16,6 +16,7 @@ pub enum Source {
     File(PathBuf),
     Keyring,
     CredentialFile { path: PathBuf, shown: PathShown },
+    App,
 }
 
 impl Source {
@@ -25,6 +26,7 @@ impl Source {
             Self::File(_) => CredentialSource::EnvFile,
             Self::Keyring => CredentialSource::Keyring,
             Self::CredentialFile { .. } => CredentialSource::CredentialFile,
+            Self::App => CredentialSource::App,
         }
     }
 }
@@ -40,6 +42,7 @@ impl fmt::Debug for Source {
                 .field("path", &shown.path(path))
                 .field("shown", shown)
                 .finish(),
+            Self::App => f.write_str("App"),
         }
     }
 }
@@ -58,6 +61,7 @@ impl fmt::Display for Source {
                 shown: PathShown::Given,
                 ..
             } => f.write_str(GIVEN_CREDENTIALS),
+            Self::App => f.write_str(SubscriptionProvider::Antigravity.title()),
         }
     }
 }
@@ -132,6 +136,7 @@ pub enum Credential {
         secret: String,
         profile: Option<PathBuf>,
     },
+    App,
 }
 
 impl fmt::Debug for Credential {
@@ -143,14 +148,14 @@ impl fmt::Debug for Credential {
                 .debug_struct("Subscription")
                 .field("kind", kind)
                 .finish_non_exhaustive(),
+            Self::App => f.write_str("App"),
         }
     }
 }
 
 impl Credential {
     pub fn billing(&self) -> wisp_protocol::Billing {
-        self.subscription()
-            .map_or(wisp_protocol::Billing::Metered, SubscriptionKind::billing)
+        AuthKind::of(self).billing()
     }
 
     pub async fn access_token(&self) -> Result<String, super::ProviderError> {
@@ -191,6 +196,7 @@ impl Credential {
     pub(crate) fn secret(&self) -> &str {
         match self {
             Self::ApiKey(v) | Self::AuthToken(v) | Self::Subscription { secret: v, .. } => v,
+            Self::App => "",
         }
     }
 }

@@ -1744,6 +1744,87 @@ fn a_stored_endpoint_resolves_from_its_record() {
 }
 
 #[test]
+fn antigravity_app_resolves_without_reading_any_credential() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counting(AtomicUsize);
+
+    impl SecretLookup for Counting {
+        fn get(
+            &self,
+            _: StoreKind,
+            _: &EndpointName,
+        ) -> Result<Option<StoredRecord>, crate::secrets::StoreError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+
+    let mut cfg = stored_config("");
+    crate::test_support::with_antigravity_app_inputs(&mut cfg);
+    for alias in ["ag-ring", "ag-file", "ag-var"] {
+        let endpoint = &cfg.endpoints[&name(alias)];
+        assert_eq!(endpoint.store(), None, "{alias}");
+        assert_eq!(endpoint.key_env(), None, "{alias}");
+        assert_eq!(endpoint.url_env(), None, "{alias}");
+        assert_eq!(endpoint.url(), None, "{alias}");
+        assert!(!endpoint.url_has_credentials(), "{alias}");
+    }
+    let secrets = Counting(AtomicUsize::new(0));
+    let env_reads = AtomicUsize::new(0);
+    let env = |key: &str| -> Option<String> {
+        assert!(!key.starts_with("AG_SHOULD_NOT_READ_"), "{key}");
+        env_reads.fetch_add(1, Ordering::SeqCst);
+        None
+    };
+    for keychain in [Keychain::Available("keys.env"), absent(&env, None, false)] {
+        let is_absent = matches!(keychain, Keychain::Absent(_));
+        let entries = EndpointBook::entries(Some(&cfg), &secrets, &keychain);
+        for alias in ["ag-ring", "ag-file", "ag-var"] {
+            let resolved = ready(&entries, alias);
+            assert_eq!(resolved.provider, ProviderKind::Antigravity);
+            assert_eq!(resolved.credential, Credential::App);
+            assert_eq!(resolved.source, Source::App);
+            assert!(resolved.base_url.is_empty());
+            assert_eq!(resolved.key_env, None);
+            assert_eq!(resolved.url_source, UrlSource::Official);
+            assert_eq!(resolved.host(), None);
+            assert_eq!(resolved.custom_origin(), None);
+            assert!(resolved.official());
+            let context = resolved.log_context();
+            assert!(context.endpoint.is_empty());
+            assert_eq!(
+                context.credential_source,
+                CredentialSource::Mode {
+                    billing: wisp_protocol::Billing::AntigravityPlan,
+                    source: Box::new(CredentialSource::App),
+                }
+            );
+            assert!(context.redactions.is_empty());
+        }
+        if !is_absent {
+            assert_eq!(env_reads.load(Ordering::SeqCst), 0);
+        }
+    }
+    assert_eq!(secrets.0.load(Ordering::SeqCst), 0);
+    let env_direct_reads = AtomicUsize::new(0);
+    let env_direct = |_: &str| -> Option<String> {
+        env_direct_reads.fetch_add(1, Ordering::SeqCst);
+        None
+    };
+    let direct = named_endpoint(
+        &name("ag-var"),
+        &cfg.endpoints[&name("ag-var")],
+        &cfg,
+        &secrets,
+        &absent(&env_direct, None, false),
+    );
+    assert!(matches!(direct, Availability::Ready(_)));
+    assert_eq!(env_direct_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(secrets.0.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn a_stored_endpoint_is_unavailable_with_its_reason() {
     let config = stored_config(
         "[endpoints.both]\nauth = \"bearer\"\nkey_store = \"file\"\nurl = \"https://a.example.com\"\n[endpoints.missing]\nauth = \"api_key\"\nkey_store = \"file\"\n[endpoints.spaced]\nauth = \"api_key\"\nkey_store = \"file\"\n[endpoints.badurl]\nauth = \"bearer\"\nkey_store = \"file\"\n",
@@ -2248,29 +2329,76 @@ fn every_ready_endpoint_logs_the_billing_mode_its_provider_bills() {
             "https://api.anthropic.com",
             wisp_protocol::Billing::AnthropicPlan,
         ),
+        (
+            ProviderKind::Gemini,
+            Credential::ApiKey("AIzaCANARY-test".into()),
+            ProviderKind::Gemini.default_url(),
+            wisp_protocol::Billing::Metered,
+        ),
+        (
+            ProviderKind::Antigravity,
+            Credential::App,
+            "",
+            wisp_protocol::Billing::AntigravityPlan,
+        ),
     ];
     for (provider, credential, base_url, billing) in cases {
+        let (source, expected_source, key_env) = match &credential {
+            Credential::App => (Source::App, CredentialSource::App, None),
+            _ => (
+                Source::Environment,
+                CredentialSource::Environment,
+                Some(var("WORK_KEY")),
+            ),
+        };
         let endpoint = ResolvedEndpoint {
             client_version: None,
             name: name("work"),
             provider,
             credential,
             base_url: base_url.into(),
-            source: Source::Environment,
-            key_env: Some(var("WORK_KEY")),
+            source,
+            key_env,
             url_source: UrlSource::Official,
             pricing: PricingMode::List,
         };
         let connected = provider.connect(&endpoint, None).unwrap();
         assert_eq!(connected.billing(), billing, "{billing:?}");
+        assert_eq!(connected.kind(), provider, "{provider:?}");
+        assert_eq!(
+            connected.external().is_some(),
+            provider.external(),
+            "{provider:?}"
+        );
         assert_eq!(
             endpoint.log_context().credential_source,
             CredentialSource::Mode {
                 billing,
-                source: Box::new(CredentialSource::Environment),
+                source: Box::new(expected_source),
             },
             "{billing:?}"
         );
+        if provider == ProviderKind::Antigravity {
+            use futures::StreamExt as _;
+            assert!(!connected.keeps_warm());
+            assert!(connected.default_model().is_empty());
+            assert!(endpoint.log_context().endpoint.is_empty());
+            let session = crate::agent::default_session();
+            let request = generation::request(&session);
+            let items: Vec<_> = futures::executor::block_on(connected.stream(&request).collect());
+            assert_eq!(items.len(), 1);
+            let err = items[0].as_ref().unwrap_err();
+            assert_eq!(err.kind, wisp_protocol::ErrorKind::InvalidRequest);
+            assert_eq!(err.detail.retry, wisp_protocol::RetryClass::Never);
+            assert_eq!(err.message, crate::acp::OWN_CHAT);
+            for other in ProviderKind::ALL {
+                let mismatched = ResolvedEndpoint {
+                    base_url: other.default_url().into(),
+                    ..endpoint.clone()
+                };
+                assert!(other.connect(&mismatched, None).is_err(), "{other:?}");
+            }
+        }
     }
 }
 
@@ -2366,6 +2494,27 @@ fn the_registry_lists_every_word_the_core_parsers_take() {
         AuthKind::Bearer.credential("placeholder".to_owned()),
         Credential::AuthToken("placeholder".to_owned())
     );
+    assert_eq!(ProviderKind::parse(PROVIDER_ANTIGRAVITY), None);
+    assert!(!ProviderKind::ALL.contains(&ProviderKind::Antigravity));
+    assert!(!AuthKind::ALL.contains(&AuthKind::AntigravityApp));
+    for provider in ProviderKind::ALL {
+        assert_eq!(provider.auth(AUTH_ANTIGRAVITY_APP), None);
+    }
+    assert_eq!(
+        ProviderKind::Antigravity.auth(AUTH_ANTIGRAVITY_APP),
+        Some(AuthKind::AntigravityApp)
+    );
+    assert_eq!(AuthKind::AntigravityApp.subscription(), None);
+    assert!(!AuthKind::AntigravityApp.requires_oauth());
+    assert_eq!(
+        AuthKind::AntigravityApp.billing(),
+        wisp_protocol::Billing::AntigravityPlan
+    );
+    assert_eq!(
+        AuthKind::AntigravityApp.credential("ignored".to_owned()),
+        Credential::App
+    );
+    assert_eq!(AuthKind::of(&Credential::App), AuthKind::AntigravityApp);
     let keychain = find("keychain").unwrap();
     let Kind::Choice(words) = keychain.kind else {
         panic!("keychain is a choice");

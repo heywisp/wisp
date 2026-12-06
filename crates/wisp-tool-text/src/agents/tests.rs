@@ -486,14 +486,6 @@ fn two_claude_subscriptions_name_each_agents_own_account_and_kind() {
 #[test]
 fn each_account_kind_names_its_provider_and_its_billing_once() {
     assert_eq!(
-        AccountProvider::ALL,
-        [
-            AccountProvider::Anthropic,
-            AccountProvider::OpenAi,
-            AccountProvider::Gemini
-        ]
-    );
-    assert_eq!(
         account_kind(AccountProvider::Anthropic, true, false),
         "Claude subscription"
     );
@@ -514,6 +506,14 @@ fn each_account_kind_names_its_provider_and_its_billing_once() {
         "Antigravity subscription"
     );
     assert_eq!(
+        account_kind(AccountProvider::Antigravity, true, false),
+        "Antigravity subscription"
+    );
+    assert_eq!(
+        account_kind(AccountProvider::Antigravity, false, false),
+        "Antigravity subscription"
+    );
+    assert_eq!(
         account_kind(AccountProvider::Anthropic, false, false),
         "Claude API"
     );
@@ -526,7 +526,16 @@ fn each_account_kind_names_its_provider_and_its_billing_once() {
         "Gemini API"
     );
     for provider in AccountProvider::ALL {
-        assert_eq!(account_kind(provider, false, true), "Gateway, API");
+        let expected = if provider == AccountProvider::Antigravity {
+            "Antigravity subscription"
+        } else {
+            "Gateway, API"
+        };
+        assert_eq!(
+            account_kind(provider, false, true),
+            expected,
+            "{provider:?}"
+        );
     }
 }
 

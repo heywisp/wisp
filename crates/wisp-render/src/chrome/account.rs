@@ -1,5 +1,5 @@
 use wisp_protocol::CodeProblem;
-use wisp_protocol::settings::{PROVIDER_GEMINI, PROVIDER_OPENAI, joined};
+use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, PROVIDER_GEMINI, PROVIDER_OPENAI, joined};
 use wisp_protocol::subscription_auth::{
     AuthFailureKind, PresetGone, Stayed, SubscriptionProvider, Unusable, WayOrigin,
 };
@@ -108,6 +108,8 @@ impl AccountKind {
             } else {
                 Self::GeminiApi
             }
+        } else if provider.eq_ignore_ascii_case(PROVIDER_ANTIGRAVITY) {
+            Self::Antigravity
         } else if subscription {
             Self::ClaudeSubscription
         } else {

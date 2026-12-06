@@ -14,7 +14,7 @@ pub use wisp_protocol::{KeyProblem, Secret, check_key};
 
 use crate::config_file::link_count;
 pub use crate::endpoints::PathShown;
-use crate::endpoints::{ConfigFile, EndpointName, KeyFrom, url_redactions};
+use crate::endpoints::{ConfigFile, EndpointName, url_redactions};
 use crate::session::{RedactionKind, Redactions, read_held};
 
 mod change;
@@ -963,13 +963,14 @@ pub fn ownership(config: &ConfigFile, every: &Every) -> Ownership {
             if config.is_refused(name) {
                 continue;
             }
-            match config.endpoints.get(name).map(|e| &e.key) {
-                Some(KeyFrom::Store(StoreKind::File)) => {}
-                Some(KeyFrom::Variable(_)) => {
+            let endpoint = config.endpoints.get(name);
+            match endpoint.map(|e| (e.store(), e.key_env().is_some())) {
+                Some((Some(StoreKind::File), _)) => {}
+                Some((None, true)) => {
                     found.variable.push(name.clone());
                     continue;
                 }
-                Some(KeyFrom::Store(StoreKind::Keyring)) | None => {
+                _ => {
                     found.unnamed.push(name.clone());
                     continue;
                 }

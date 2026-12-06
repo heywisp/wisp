@@ -367,9 +367,12 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<Acp, Box<TurnOutcome>> {
-        let Some(launch) = self.provider().external() else {
+        let Some(mut launch) = self.provider().external() else {
             return Err(Box::new(self.failed_acp(&AcpError::Spawn)));
         };
+        if let Some(tools) = &self.tools {
+            launch.cwd = tools.workspace.root.clone();
+        }
         let cancel_limit = launch.cancel_limit;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let started = self
