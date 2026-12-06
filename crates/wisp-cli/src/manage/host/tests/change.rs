@@ -109,6 +109,9 @@ async fn a_refused_check_writes_nothing_and_save_anyway_writes() {
 
 #[tokio::test]
 async fn auth_and_the_provider_url_change_the_table_without_a_probe() {
+    use wisp_core::endpoints::ConfigFile;
+    use wisp_core::secrets::{Stored, keyring};
+
     let place = Place::new();
     let host = place.host(Keychain::off());
     saved_gw(&place, &host, StoreChoice::File).await;
@@ -128,6 +131,97 @@ async fn auth_and_the_provider_url_change_the_table_without_a_probe() {
     let config = place.read("config.toml");
     assert!(config.contains("auth = \"api_key\""), "{config}");
     assert!(!place.read("credentials.json").contains("gw.example.com"));
+
+    let place = Place::new();
+    let memory = MemoryKeyring::new();
+    let host = place.host(memory_keychain(&memory));
+    saved_gw(&place, &host, StoreChoice::File).await;
+    let mut ring_spec = spec(
+        "ring",
+        Some("https://ring.example.invalid".into()),
+        StoreChoice::Keyring,
+    );
+    ring_spec.default = false;
+    assert!(matches!(
+        host.save(ring_spec, Secret::new(KEY), false, idle())
+            .await
+            .unwrap(),
+        SaveOutcome::Saved(_)
+    ));
+    let mut cfg = ConfigFile::parse(
+        &place.config(),
+        PathShown::Given,
+        &place.read("config.toml"),
+    )
+    .unwrap();
+    wisp_core::test_support::with_antigravity_app_inputs(&mut cfg);
+    let store_id = cfg.store_id.clone().unwrap();
+    let file_store = FileStore::beside(&place.config(), PathShown::Given);
+    let locks = wisp_core::secrets::lock(
+        &[(place.dir.root.as_path(), LockKind::Credentials)],
+        PathShown::Given,
+        LOCK_WAIT,
+    )
+    .unwrap();
+    let with_url = Stored {
+        record: StoredRecord::Key {
+            key: Secret::new(KEY),
+            url: Some(Secret::new("https://old.example.invalid")),
+        },
+        owner: None,
+    };
+    let encoded = keyring::encode(&with_url);
+    for alias in ["ag-file", "ag-ring", "ag-var"] {
+        let ep_name = EndpointName::parse(alias).unwrap();
+        file_store
+            .put(&locks, &store_id, &ep_name, with_url.clone())
+            .unwrap();
+        memory.insert(&keyring::account(&store_id, &ep_name), &encoded);
+    }
+    drop(locks);
+    let host = place.host(memory_keychain(&memory));
+    let keys = host.keychain.budgeted(host.budget);
+    for (alias, expect_record, expect_keyring) in [
+        ("ag-file", false, false),
+        ("ag-ring", false, false),
+        ("ag-var", false, false),
+        ("gw", true, false),
+        ("ring", true, true),
+    ] {
+        let ep_name = EndpointName::parse(alias).unwrap();
+        let before = memory.state().calls;
+        let found = crate::manage::read_stored_record(
+            cfg.endpoints[&ep_name].store(),
+            Some(&store_id),
+            &ep_name,
+            true,
+            &file_store,
+            &keys,
+        )
+        .unwrap();
+        assert_eq!(found.is_some(), expect_record, "{alias}");
+        assert_eq!(memory.state().calls > before, expect_keyring, "{alias}");
+    }
+
+    let host = place.host(memory_keychain(&memory));
+    let before = memory.state().calls;
+    let ctx = host.context();
+    assert_eq!(
+        crate::manage::edit::field("ring", "pricing", "none", &ctx),
+        std::process::ExitCode::SUCCESS
+    );
+    assert!(memory.state().calls > before);
+    let saved_creds = place.read("credentials.json");
+    std::fs::write(file_store.path(), "not json").unwrap();
+    assert_eq!(
+        crate::manage::edit::field("gw", "pricing", "none", &ctx),
+        std::process::ExitCode::FAILURE
+    );
+    std::fs::write(file_store.path(), &saved_creds).unwrap();
+    assert_eq!(
+        crate::manage::edit::field("gw", "pricing", "none", &ctx),
+        std::process::ExitCode::SUCCESS
+    );
 }
 
 #[tokio::test]

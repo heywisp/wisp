@@ -1400,8 +1400,18 @@ async fn external_reopen_uses_resume_load_and_fresh_fallback_safely() {
     fs::write(env.work().join("acp-session-id"), "sess_fresh_3").unwrap();
     let loads_before = method_frames(&env, "session/load").len();
     let (_, mut session) = resume_external(&env, &store, "load").await;
-    session.turn("u5b", "after-held").await;
-    session.finish().await;
+    let mut seen = session.turn("u5b", "after-held").await;
+    seen.extend(session.finish().await.1);
+    let notices = pick!(
+        &seen,
+        AgentEvent::HistoryAdapted { endpoint_name, change } => (endpoint_name.as_deref(), change)
+    );
+    assert_eq!(notices, fresh_notice, "after-held");
+    assert!(
+        !serde_json::to_string(&seen)
+            .unwrap()
+            .contains("sess_held_later_0123456789abcdef")
+    );
     want_ids.push("sess_fresh_3");
     assert_eq!(method_frames(&env, "session/load").len(), loads_before);
     assert_eq!(session_ids(), want_ids);
@@ -1522,4 +1532,18 @@ async fn external_chat_disables_idle_wake_with_open_checklist() {
         });
         assert_eq!(agent.idle_wake_at().is_some(), expect_some);
     }
+}
+
+#[tokio::test]
+async fn external_chat_starts_agy_in_the_workspace_root() {
+    let (env, _, _, mut session) = start_external_with("ext-cwd", "hello", |launch| {
+        let dir = launch.cwd.join("other-cwd");
+        fs::create_dir_all(&dir).unwrap();
+        launch.cwd = dir;
+    })
+    .await;
+    let seen = session.turn("u1", "where").await;
+    session.finish().await;
+    assert_completed(&seen, true);
+    assert!(!method_frames(&env, "session/prompt").is_empty());
 }

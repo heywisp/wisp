@@ -109,7 +109,9 @@ fn the_kind_words_here_are_the_words_the_parent_agent_reads() {
 
 #[test]
 fn each_credential_and_provider_has_one_kind() {
-    use Credential::{AnthropicPlan, AntigravityPlan, ApiKey, AuthToken, ChatGptPlan};
+    use Credential::{
+        AnthropicPlan, AntigravityApp, AntigravityPlan, ApiKey, AuthToken, ChatGptPlan,
+    };
     use Endpoint::{Custom, Official};
     for (credential, reach, provider, kind) in [
         (
@@ -132,6 +134,18 @@ fn each_credential_and_provider_has_one_kind() {
             AccountKind::Antigravity,
         ),
         (AntigravityPlan, Custom, "gemini", AccountKind::Antigravity),
+        (
+            AntigravityApp,
+            Official,
+            "antigravity",
+            AccountKind::Antigravity,
+        ),
+        (
+            AntigravityApp,
+            Custom,
+            "antigravity",
+            AccountKind::Antigravity,
+        ),
         (ApiKey, Official, "anthropic", AccountKind::ClaudeApi),
         (AuthToken, Official, "anthropic", AccountKind::ClaudeApi),
         (ApiKey, Official, "openai", AccountKind::OpenAiApi),
@@ -184,6 +198,14 @@ fn each_credential_and_provider_has_one_kind() {
         };
         assert_eq!(kind.billing(), expected, "{kind:?}");
     }
+    assert_eq!(
+        AccountKind::billed("antigravity", true),
+        AccountKind::Antigravity
+    );
+    assert_eq!(
+        AccountKind::billed("antigravity", false),
+        AccountKind::Antigravity
+    );
 }
 
 #[test]
@@ -203,6 +225,14 @@ fn antigravity_and_gemini_api_render_on_usage_page() {
     );
     assert_eq!(
         Credential::AntigravityPlan.billing(),
+        Billing::AntigravityPlan
+    );
+    assert_eq!(
+        Credential::of(&Credential::AntigravityApp.wire()),
+        Some(Credential::AntigravityApp)
+    );
+    assert_eq!(
+        Credential::AntigravityApp.billing(),
         Billing::AntigravityPlan
     );
 

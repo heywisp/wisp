@@ -898,16 +898,20 @@ fn config_facts(args: &Args, setup: &Setup, keychain: &keychain::Keychain) -> Co
     let records = sources.secrets.records().ok();
     let mut secrets = settings::SecretStates::new();
     for (name, endpoint) in config.map(|c| &c.endpoints).into_iter().flatten() {
-        let stored = records.and_then(|r| r.get(name));
-        let key = match &endpoint.key {
-            wisp_core::endpoints::KeyFrom::Variable(v) => present(v.raw()),
-            wisp_core::endpoints::KeyFrom::Store(_) => stored.is_some(),
+        let stored = if endpoint.takes_credential() {
+            records.and_then(|r| r.get(name))
+        } else {
+            None
+        };
+        let key = match endpoint.key_env() {
+            Some(v) => present(v.raw()),
+            None => endpoint.store().is_some() && stored.is_some(),
         };
         let stored_url = stored.is_some_and(|s| match &s.record {
             wisp_core::secrets::StoredRecord::Key { url, .. } => url.is_some(),
         });
-        let url = endpoint.url.is_some()
-            || endpoint.url_env.as_ref().is_some_and(|v| present(v.raw()))
+        let url = endpoint.url().is_some()
+            || endpoint.url_env().is_some_and(|v| present(v.raw()))
             || stored_url;
         secrets.insert(name.to_string(), (key, url));
     }

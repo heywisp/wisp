@@ -685,7 +685,8 @@ fn every_shipped_search_row_names_its_web_search_page() {
                 .get("web_search_price")
                 .unwrap()
                 .as_str(),
-            crate::endpoints::ProviderKind::OpenAi => continue,
+            crate::endpoints::ProviderKind::OpenAi
+            | crate::endpoints::ProviderKind::Antigravity => continue,
         };
         assert_eq!(row.source_of("web_search"), Some(page), "{}", row.id);
     }

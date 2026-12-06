@@ -32,11 +32,12 @@ fn the_scan_returns_names_and_never_a_value() {
     let path = dir.root.join(".env");
     std::fs::write(
         &path,
-        "ANTHROPIC_API_KEY=sk-ant-CANARYFILEKEY\nsk-ant-CANARYPASTEDALONE000000\nUNASKED_KEY=CANARYUNASKED\nMANIFEST_API_KEY = CANARYTABLE\n",
+        "ANTHROPIC_API_KEY=sk-ant-CANARYFILEKEY\nsk-ant-CANARYPASTEDALONE000000\nUNASKED_KEY=CANARYUNASKED\nMANIFEST_API_KEY = CANARYTABLE\nAG_SHOULD_NOT_READ_KEY=CANARYAGKEY\nAG_SHOULD_NOT_READ_URL=https://ag.example.invalid\n",
     )
     .unwrap();
     let inputs = KeychainInputs::load(true, Some(path), false, None);
-    let config = config(TABLES);
+    let mut config = config(TABLES);
+    wisp_core::test_support::with_antigravity_app_inputs(&mut config);
     let presence = Presence::scan(&inputs, Some(&config));
     assert_eq!(
         presence.file,
@@ -57,7 +58,8 @@ fn a_variable_that_is_not_exported_is_not_present() {
 
 #[test]
 fn asked_names_cover_the_provider_and_every_table() {
-    let config = config(TABLES);
+    let mut config = config(TABLES);
+    wisp_core::test_support::with_antigravity_app_inputs(&mut config);
     assert_eq!(
         asked(Some(&config)),
         names(&[
@@ -141,13 +143,15 @@ fn each_message_is_chosen_by_what_is_present() {
 
 #[test]
 fn the_offer_lists_names_and_places_only() {
-    let tables = config(TABLES);
+    let mut tables = config(TABLES);
+    wisp_core::test_support::with_antigravity_app_inputs(&mut tables);
     let presence = Presence::of(
-        names(&["ANTHROPIC_API_KEY"]),
+        names(&["ANTHROPIC_API_KEY", "AG_SHOULD_NOT_READ_KEY"]),
         names(&[
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_BASE_URL",
             "MANIFEST_API_KEY",
+            "AG_SHOULD_NOT_READ_KEY",
         ]),
         Some(&tables),
     );
@@ -159,8 +163,28 @@ fn the_offer_lists_names_and_places_only() {
             format!("manifest in config.toml, with its key in {FILE}"),
         ]
     );
+    let expected = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "MANIFEST_API_KEY",
+    ];
+    assert_eq!(
+        presence.found(Some(&tables)),
+        Vec::from_iter(names(&expected))
+    );
     assert!(presence.importable(Place::Environment));
     assert!(presence.importable(Place::File));
+    let mut app_only = config("");
+    wisp_core::test_support::with_antigravity_app_inputs(&mut app_only);
+    let ignored = Presence::of(
+        names(&["AG_SHOULD_NOT_READ_KEY", "AG_SHOULD_NOT_READ_URL"]),
+        names(&["AG_SHOULD_NOT_READ_KEY"]),
+        Some(&app_only),
+    );
+    assert!(ignored.tables.is_empty());
+    assert!(ignored.found(Some(&app_only)).is_empty());
+    assert!(!ignored.any_importable());
+    assert_eq!(ignored.unread_message(FILE), None);
     let url_only = Presence::of(names(&["ANTHROPIC_BASE_URL"]), BTreeSet::new(), None);
     assert!(!url_only.any_importable());
     assert!(url_only.offer_lines(FILE).is_empty());

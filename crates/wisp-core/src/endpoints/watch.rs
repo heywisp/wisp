@@ -74,6 +74,7 @@ pub fn prints(entries: &BTreeMap<super::EndpointName, super::Availability>) -> P
                         Credential::Subscription { profile, .. } => profile
                             .as_deref()
                             .map_or(&[][..], |p| p.as_os_str().as_encoded_bytes()),
+                        Credential::App => &[],
                     };
                     let shape = format!("{:?}{:?}{:?}", r.provider, r.key_env, r.pricing);
                     Print::of([shape.as_bytes(), r.base_url.as_bytes(), secret])

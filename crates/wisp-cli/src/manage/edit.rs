@@ -4,12 +4,12 @@ use std::process::ExitCode;
 use clap::Args;
 use wisp_core::config_file::ConfigText;
 use wisp_core::endpoints::{
-    AuthKind, ConfigFile, EndpointConfig, EndpointName, KeyFrom, PathShown, PricingMode,
-    ProviderKind, host, http_url,
+    AuthKind, ConfigFile, EndpointConfig, EndpointName, PathShown, PricingMode, ProviderKind, host,
+    http_url,
 };
 use wisp_core::secrets::{
     Change, ChangeError, Edit, FileStore, KeyringError, Secret, StoreKind, StoredRecord,
-    VariableName, keychain_off_for_flag, keychain_words,
+    VariableName, keychain_off_for_flag,
 };
 use wisp_tui::term::prompt::Prompter;
 
@@ -296,7 +296,7 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let prompter = ctx.prompter("Cancelled; nothing was changed.");
     let prompter = interactive.then_some(&prompter);
-    let variable = matches!(endpoint.key, KeyFrom::Variable(_));
+    let variable = endpoint.key_env().is_some();
     if wanted.is_empty() {
         let Some(prompter) = prompter else {
             return fail(
@@ -555,10 +555,7 @@ impl Job<'_> {
             || wanted.provider.is_some()
             || wanted.auth.is_some();
         let target = wanted.rename.as_ref().unwrap_or(self.name);
-        let key_env = wanted.key_env.as_ref().or(match &self.endpoint.key {
-            wisp_core::endpoints::KeyFrom::Variable(var) => Some(var),
-            _ => None,
-        });
+        let key_env = wanted.key_env.as_ref().or(self.endpoint.key_env());
         let unread = key_env
             .filter(|_| self.ctx.keychain.detected().available())
             .map(|var| format!(" {}", super::unread_on_keychain(var)))
@@ -598,19 +595,16 @@ impl Job<'_> {
             || wanted.provider.is_some()
             || wanted.rename.as_ref().is_some_and(|new| new != self.name)
             || wanted.store.is_some();
-        let record = match (from, &self.config.store_id) {
-            (Some(StoreKind::Keyring), Some(id)) if touches => {
-                self.ctx.keychain.access().begin_phase();
-                match self.ctx.keychain.access().read(id, self.name) {
-                    Ok(stored) => stored.map(|s| s.record),
-                    Err(error) => return fail(keychain_words(self.name, &error, false)),
-                }
-            }
-            (Some(StoreKind::Keyring), _) => None,
-            (_, id) => id
-                .as_ref()
-                .and_then(|id| store.read_all(id).ok())
-                .and_then(|records| records.get(self.name).map(|s| s.record.clone())),
+        let record = match super::read_stored_record(
+            from,
+            self.config.store_id.as_ref(),
+            self.name,
+            touches,
+            &store,
+            self.ctx.keychain.access(),
+        ) {
+            Ok(record) => record,
+            Err(error) => return fail(error),
         };
         let (current_key, record_url) = match &record {
             Some(StoredRecord::Key { key, url }) => (
@@ -640,7 +634,7 @@ impl Job<'_> {
         }
         if key_change
             && record.is_none()
-            && self.endpoint.url.is_none()
+            && self.endpoint.url().is_none()
             && wanted.url == NewUrl::Keep
         {
             match self.prompter {
@@ -769,8 +763,8 @@ impl Job<'_> {
             || (wanted.url == NewUrl::Official && record_url.is_some());
         let (new_record_url, config_url) = match &wanted.url {
             NewUrl::Keep | NewUrl::Var(_) => (record_url.clone(), None),
-            NewUrl::Literal(url) => (Some(url.clone()), self.endpoint.url.as_ref().map(|_| None)),
-            NewUrl::Official => (None, self.endpoint.url.as_ref().map(|_| None)),
+            NewUrl::Literal(url) => (Some(url.clone()), self.endpoint.url().map(|_| None)),
+            NewUrl::Official => (None, self.endpoint.url().map(|_| None)),
         };
         let record = match (writes_record, key) {
             (true, Some(key)) => Some(StoredRecord::Key {
@@ -801,7 +795,7 @@ impl Job<'_> {
         let url = match wanted.url {
             NewUrl::Keep => None,
             NewUrl::Literal(_) | NewUrl::Var(_) | NewUrl::Official => {
-                self.endpoint.url.as_ref().map(|_| None)
+                self.endpoint.url().map(|_| None)
             }
         };
         let change = Change::Edit {
@@ -827,7 +821,7 @@ impl Job<'_> {
             NewUrl::Official => None,
             NewUrl::Keep | NewUrl::Var(_) => record_url
                 .map(str::to_owned)
-                .or_else(|| self.endpoint.url.clone()),
+                .or_else(|| self.endpoint.url().map(str::to_owned)),
         }
     }
 

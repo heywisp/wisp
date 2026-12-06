@@ -11,17 +11,20 @@ use wisp_protocol::agents::{preset_table, shown_preset_name};
 use wisp_protocol::endpoint::loopback_host;
 pub use wisp_protocol::is_variable_name;
 use wisp_protocol::settings::{
-    A_STRING, AGENTS_GROUP, AUTH_ANTHROPIC_SUBSCRIPTION, AUTH_ANTIGRAVITY_SUBSCRIPTION,
-    AUTH_API_KEY, AUTH_BEARER, AUTH_CHATGPT_SUBSCRIPTION, ClientVersion, Form, HOOKS_TABLE,
-    PLUGIN_HOOK, PLUGIN_SLOT, PLUGINS_GROUP, PRESETS_GROUP, PRESETS_TABLE, PRICING_LIST,
-    PRICING_NONE, PROVIDER_ANTHROPIC, PROVIDER_GEMINI, PROVIDER_OPENAI, Place, SLOTS_TABLE,
-    SettingSpec, SettingValue, Site, SitePath, names, quoted_or,
+    A_STRING, AGENTS_GROUP, AUTH_ANTHROPIC_SUBSCRIPTION, AUTH_ANTIGRAVITY_APP,
+    AUTH_ANTIGRAVITY_SUBSCRIPTION, AUTH_API_KEY, AUTH_BEARER, AUTH_CHATGPT_SUBSCRIPTION,
+    ClientVersion, Form, HOOKS_TABLE, PLUGIN_HOOK, PLUGIN_SLOT, PLUGINS_GROUP, PRESETS_GROUP,
+    PRESETS_TABLE, PRICING_LIST, PRICING_NONE, PROVIDER_ANTHROPIC, PROVIDER_ANTIGRAVITY,
+    PROVIDER_GEMINI, PROVIDER_OPENAI, Place, SLOTS_TABLE, SettingSpec, SettingValue, Site,
+    SitePath, names, quoted_or,
 };
+use wisp_protocol::subscription_auth::SubscriptionProvider;
 use wisp_protocol::{
     ACCOUNT_FLAG, CONFIG_FILE, CREDENTIALS, InstructionsSource, SECRET_FIELDS, VAR_NAME_CHARS,
     VariableName, account_name_error, check_key, valid_endpoint_name,
 };
 
+use crate::acp::AcpProvider;
 use crate::agent::LogContext;
 use crate::agents::Presets;
 use crate::config::{self, SavedSettings};
@@ -82,12 +85,15 @@ impl fmt::Debug for ShownPath<'_> {
     }
 }
 
+static NO_VARIABLE: VariableName = VariableName::from_static("");
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProviderKind {
     #[default]
     Anthropic,
     OpenAi,
     Gemini,
+    Antigravity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +103,7 @@ pub enum AuthKind {
     ChatGptSubscription,
     AnthropicSubscription,
     AntigravitySubscription,
+    AntigravityApp,
 }
 
 impl AuthKind {
@@ -109,8 +116,12 @@ impl AuthKind {
     ];
 
     pub fn billing(self) -> wisp_protocol::Billing {
-        self.subscription()
-            .map_or(wisp_protocol::Billing::Metered, SubscriptionKind::billing)
+        match self {
+            Self::AntigravityApp => SubscriptionProvider::Antigravity.billing(),
+            _ => self
+                .subscription()
+                .map_or(wisp_protocol::Billing::Metered, SubscriptionKind::billing),
+        }
     }
 
     pub fn requires_oauth(self) -> bool {
@@ -119,6 +130,9 @@ impl AuthKind {
     }
 
     pub fn credential(self, key: String) -> Credential {
+        if self == Self::AntigravityApp {
+            return Credential::App;
+        }
         match self.subscription() {
             Some(kind) => Credential::Subscription {
                 kind,
@@ -132,13 +146,13 @@ impl AuthKind {
 
     pub fn refusal(self) -> Option<&'static str> {
         self.subscription()
-            .map(wisp_protocol::subscription_auth::SubscriptionProvider::from)
-            .and_then(wisp_protocol::subscription_auth::SubscriptionProvider::refusal)
+            .map(SubscriptionProvider::from)
+            .and_then(SubscriptionProvider::refusal)
     }
 
     pub fn subscription(self) -> Option<SubscriptionKind> {
         match self {
-            Self::ApiKey | Self::Bearer => None,
+            Self::ApiKey | Self::Bearer | Self::AntigravityApp => None,
             Self::ChatGptSubscription => Some(SubscriptionKind::ChatGpt),
             Self::AnthropicSubscription => Some(SubscriptionKind::Anthropic),
             Self::AntigravitySubscription => Some(SubscriptionKind::Antigravity),
@@ -150,6 +164,7 @@ impl AuthKind {
             Credential::ApiKey(_) => Self::ApiKey,
             Credential::AuthToken(_) => Self::Bearer,
             Credential::Subscription { kind, .. } => Self::from(*kind),
+            Credential::App => Self::AntigravityApp,
         }
     }
 
@@ -160,6 +175,7 @@ impl AuthKind {
             Self::ChatGptSubscription => AUTH_CHATGPT_SUBSCRIPTION,
             Self::AnthropicSubscription => AUTH_ANTHROPIC_SUBSCRIPTION,
             Self::AntigravitySubscription => AUTH_ANTIGRAVITY_SUBSCRIPTION,
+            Self::AntigravityApp => AUTH_ANTIGRAVITY_APP,
         }
     }
 
@@ -170,6 +186,7 @@ impl AuthKind {
             Self::ChatGptSubscription => "ChatGPT subscription OAuth",
             Self::AnthropicSubscription => "Anthropic subscription OAuth or setup token",
             Self::AntigravitySubscription => "Antigravity subscription OAuth",
+            Self::AntigravityApp => "Antigravity's own sign-in",
         }
     }
 
@@ -205,6 +222,10 @@ impl ProviderKind {
         self == Self::Anthropic
     }
 
+    pub fn external(self) -> bool {
+        self == Self::Antigravity
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }
@@ -218,6 +239,7 @@ impl ProviderKind {
             Self::Anthropic => PROVIDER_ANTHROPIC,
             Self::OpenAi => PROVIDER_OPENAI,
             Self::Gemini => PROVIDER_GEMINI,
+            Self::Antigravity => PROVIDER_ANTIGRAVITY,
         }
     }
 
@@ -226,6 +248,7 @@ impl ProviderKind {
             Self::Anthropic => "Anthropic",
             Self::OpenAi => "OpenAI",
             Self::Gemini => "Gemini",
+            Self::Antigravity => SubscriptionProvider::Antigravity.title(),
         }
     }
 
@@ -234,6 +257,7 @@ impl ProviderKind {
             Self::Anthropic => wisp_protocol::settings::DEFAULT_MODEL,
             Self::OpenAi => openai::DEFAULT_MODEL,
             Self::Gemini => gemini::default_model(),
+            Self::Antigravity => "",
         }
     }
 
@@ -262,12 +286,14 @@ impl ProviderKind {
                 AuthKind::Bearer,
                 AuthKind::AntigravitySubscription,
             ],
+            Self::Antigravity => &[AuthKind::AntigravityApp],
         }
     }
 
     pub fn official_auth(self) -> AuthKind {
         match self {
             Self::Anthropic | Self::OpenAi | Self::Gemini => AuthKind::ApiKey,
+            Self::Antigravity => AuthKind::AntigravityApp,
         }
     }
 
@@ -281,6 +307,7 @@ impl ProviderKind {
             Self::Anthropic => anthropic::DEFAULT_BASE_URL,
             Self::OpenAi => openai::DEFAULT_BASE_URL,
             Self::Gemini => gemini::DEFAULT_BASE_URL,
+            Self::Antigravity => "",
         }
     }
 
@@ -289,6 +316,7 @@ impl ProviderKind {
             Self::Anthropic => &anthropic::CREDENTIAL_VARS,
             Self::OpenAi => &openai::CREDENTIAL_VARS,
             Self::Gemini => &gemini::CREDENTIAL_VARS,
+            Self::Antigravity => &[],
         }
     }
 
@@ -297,6 +325,7 @@ impl ProviderKind {
             Self::Anthropic => &anthropic::BASE_URL,
             Self::OpenAi => &openai::BASE_URL,
             Self::Gemini => &gemini::BASE_URL,
+            Self::Antigravity => &NO_VARIABLE,
         }
     }
 
@@ -305,6 +334,7 @@ impl ProviderKind {
             Self::Anthropic => &anthropic::AUTH_TOKEN,
             Self::OpenAi => &openai::API_KEY,
             Self::Gemini => &gemini::API_KEY,
+            Self::Antigravity => &NO_VARIABLE,
         }
     }
 
@@ -315,6 +345,7 @@ impl ProviderKind {
             }
             Self::OpenAi => openai::check_credential(credential).map_err(|e| e.to_string()),
             Self::Gemini => gemini::check_credential(credential, var).map_err(|e| e.to_string()),
+            Self::Antigravity => Ok(()),
         }
     }
 
@@ -323,6 +354,7 @@ impl ProviderKind {
             Self::Anthropic => "ANTHROPIC_*",
             Self::OpenAi => "OPENAI_*",
             Self::Gemini => "GEMINI_*",
+            Self::Antigravity => "",
         }
     }
 
@@ -333,7 +365,7 @@ impl ProviderKind {
         match self {
             Self::Anthropic => anthropic::implicit_endpoint(variables.env(), variables.env_file())
                 .map_err(EndpointError::from),
-            Self::OpenAi => Ok(None),
+            Self::OpenAi | Self::Antigravity => Ok(None),
             Self::Gemini => gemini::implicit_endpoint(variables.env(), variables.env_file())
                 .map_err(EndpointError::from),
         }
@@ -351,6 +383,7 @@ impl ProviderKind {
             }
             Self::OpenAi => OpenAiProvider::from_endpoint(endpoint)?.check_request(),
             Self::Gemini => Some(GeminiProvider::from_endpoint(endpoint)?.check_request()),
+            Self::Antigravity => None,
         })
     }
 
@@ -377,6 +410,7 @@ impl ProviderKind {
                 .with_client_version(models)
                 .probe(timeout)
                 .await),
+            Self::Antigravity => Ok(CheckOutcome::NotOffered),
         }
     }
 
@@ -396,6 +430,7 @@ impl ProviderKind {
             Self::Anthropic => anthropic::variable(credential),
             Self::OpenAi => &openai::API_KEY,
             Self::Gemini => &gemini::API_KEY,
+            Self::Antigravity => &NO_VARIABLE,
         }
     }
 
@@ -421,6 +456,7 @@ impl ProviderKind {
                     provider.with_client_version(models).with_saved_list(models),
                 ))
             }
+            Self::Antigravity => Ok(Arc::new(AcpProvider::from_endpoint(endpoint)?)),
         }
     }
 }
@@ -678,7 +714,14 @@ impl fmt::Debug for EndpointConfig {
 }
 
 impl EndpointConfig {
+    pub fn takes_credential(&self) -> bool {
+        self.auth != AuthKind::AntigravityApp
+    }
+
     pub fn official(&self) -> Option<bool> {
+        if self.provider.external() || !self.takes_credential() {
+            return Some(true);
+        }
         match (&self.url, &self.url_env, &self.key) {
             (Some(url), _, _)
                 if self.auth.subscription() == Some(SubscriptionKind::Antigravity) =>
@@ -697,20 +740,28 @@ impl EndpointConfig {
 
     pub fn key_env(&self) -> Option<&VariableName> {
         match &self.key {
-            KeyFrom::Variable(var) => Some(var),
-            KeyFrom::Store(_) => None,
+            KeyFrom::Variable(var) if self.takes_credential() => Some(var),
+            _ => None,
         }
     }
 
     pub fn store(&self) -> Option<StoreKind> {
         match &self.key {
-            KeyFrom::Variable(_) => None,
-            KeyFrom::Store(kind) => Some(*kind),
+            KeyFrom::Store(kind) if self.takes_credential() => Some(*kind),
+            _ => None,
         }
     }
 
+    pub fn url_env(&self) -> Option<&VariableName> {
+        self.url_env.as_ref().filter(|_| self.takes_credential())
+    }
+
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref().filter(|_| self.takes_credential())
+    }
+
     pub fn url_has_credentials(&self) -> bool {
-        self.url.as_deref().and_then(http_url).is_some_and(|u| {
+        self.url().and_then(http_url).is_some_and(|u| {
             !u.username().is_empty() || u.password().is_some() || u.query().is_some()
         })
     }
@@ -1839,6 +1890,9 @@ pub fn origin(text: &str) -> String {
 }
 
 pub fn redaction_items(credential: &Credential, base_url: &str) -> Redactions {
+    if matches!(credential, Credential::App) {
+        return Redactions::default();
+    }
     let mut items = Redactions::new([credential.secret().to_owned()]);
     if let Credential::Subscription {
         kind: SubscriptionKind::Antigravity,
@@ -1938,10 +1992,16 @@ impl ResolvedEndpoint {
     }
 
     pub fn host(&self) -> Option<String> {
+        if matches!(self.credential, Credential::App) {
+            return None;
+        }
         url_host(&self.base_url)
     }
 
     pub fn custom_origin(&self) -> Option<String> {
+        if matches!(self.credential, Credential::App) {
+            return None;
+        }
         let Ok(url) = reqwest::Url::parse(&self.base_url) else {
             return Some(self.base_url.clone());
         };
@@ -2006,10 +2066,14 @@ impl ResolvedEndpoint {
 
     pub fn log_context(&self) -> LogContext {
         LogContext {
-            endpoint: reqwest::Url::parse(&self.base_url).ok().map_or_else(
-                || "(unparseable)".to_owned(),
-                |u| u.origin().ascii_serialization(),
-            ),
+            endpoint: if matches!(self.credential, Credential::App) {
+                String::new()
+            } else {
+                reqwest::Url::parse(&self.base_url).ok().map_or_else(
+                    || "(unparseable)".to_owned(),
+                    |u| u.origin().ascii_serialization(),
+                )
+            },
             endpoint_name: self.name.as_str().to_owned(),
             credential_source: wisp_protocol::log::CredentialSource::Mode {
                 billing: self.credential.billing(),
@@ -2108,7 +2172,11 @@ impl Unready {
 }
 
 pub(crate) fn is_official(provider: ProviderKind, url: &str) -> bool {
-    origin(url) == provider.default_url()
+    if provider.external() {
+        url.is_empty()
+    } else {
+        origin(url) == provider.default_url()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2227,6 +2295,19 @@ fn named_endpoint(
     secrets: &dyn SecretLookup,
     keychain: &Keychain<'_>,
 ) -> Availability {
+    if config.auth == AuthKind::AntigravityApp {
+        return Availability::Ready(ResolvedEndpoint {
+            name: name.clone(),
+            provider: config.provider,
+            credential: Credential::App,
+            base_url: String::new(),
+            source: Source::App,
+            key_env: None,
+            url_source: UrlSource::Official,
+            pricing: config.pricing,
+            client_version: config.client_version,
+        });
+    }
     match (&config.key, keychain) {
         (KeyFrom::Variable(key_env), Keychain::Absent(variables)) => {
             variable_endpoint(name, config, key_env, file_config, variables)

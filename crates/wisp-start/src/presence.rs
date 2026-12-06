@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use wisp_core::endpoints::{ConfigFile, EndpointName, KeyFrom, ProviderKind};
+use wisp_core::endpoints::{ConfigFile, EndpointName, ProviderKind};
 use wisp_core::secrets::VariableName;
 use wisp_core::secrets::import::and_words;
 use wisp_protocol::CONFIG_FILE;
@@ -23,10 +23,8 @@ pub fn provider_names() -> BTreeSet<VariableName> {
 pub fn asked(config: Option<&ConfigFile>) -> BTreeSet<VariableName> {
     let mut names = provider_names();
     for endpoint in config.iter().flat_map(|c| c.endpoints.values()) {
-        if let KeyFrom::Variable(key_env) = &endpoint.key {
-            names.insert(key_env.clone());
-        }
-        names.extend(endpoint.url_env.iter().cloned());
+        names.extend(endpoint.key_env().cloned());
+        names.extend(endpoint.url_env().cloned());
     }
     names
 }
@@ -77,7 +75,7 @@ impl Presence {
     ) -> Self {
         let mut tables = Vec::new();
         for (name, endpoint) in config.iter().flat_map(|c| c.endpoints.iter()) {
-            if let KeyFrom::Variable(key_env) = &endpoint.key {
+            if let Some(key_env) = endpoint.key_env() {
                 let place = if env.contains(key_env) {
                     Some(Place::Environment)
                 } else if file.contains(key_env) {
@@ -134,7 +132,7 @@ impl Presence {
             names.extend(self.provider_keys_in(place));
         }
         for (_, endpoint) in config.iter().flat_map(|c| c.endpoints.iter()) {
-            if let KeyFrom::Variable(key_env) = &endpoint.key
+            if let Some(key_env) = endpoint.key_env()
                 && (self.env.contains(key_env) || self.file.contains(key_env))
             {
                 names.insert(key_env.clone());

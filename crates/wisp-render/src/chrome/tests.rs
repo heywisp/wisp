@@ -6868,3 +6868,45 @@ fn kept_chats_keep_their_details_and_right_align_the_accent_state() {
         );
     }
 }
+
+#[test]
+fn narrow_busy_status_names_antigravity_only_for_antigravity_app() {
+    let mut status = answered(FULL);
+    let mut ag = facts();
+    ag.credential = Some(Credential::AntigravityApp);
+    ag.provider = "Antigravity".to_owned();
+    let gap = " ".repeat(GROUP_GAP);
+    let uni = line(&status.row(d(9_000), FULL, &ag, layout(38)));
+    assert!(
+        uni.ends_with(&format!("Antigravity \u{b7} 9s{gap}esc to stop")),
+        "{uni}"
+    );
+    assert!(width_of(&uni) <= 38, "{uni}");
+    let ascii = line(&status.row(
+        d(9_000),
+        ASCII,
+        &ag,
+        Layout {
+            glyphs: GlyphSet::Ascii,
+            ..layout(38)
+        },
+    ));
+    assert!(
+        ascii.ends_with(&format!("Antigravity - 9s{gap}esc to stop")),
+        "{ascii}"
+    );
+    let other = line(&status.row(d(9_000), FULL, &facts(), layout(38)));
+    assert!(!other.contains("Antigravity"), "{other}");
+    let wide = line(&status.row(d(9_000), FULL, &ag, layout(80)));
+    assert!(!wide.contains("Antigravity \u{b7} 9s"), "{wide}");
+    status.apply(
+        &AgentEvent::QuestionAsked {
+            call_id: "acp-perm-1-1".to_owned(),
+            questions: Vec::new(),
+        },
+        d(9_500),
+        FULL,
+    );
+    let asking = line(&status.row(d(9_500), FULL, &ag, layout(38)));
+    assert!(!asking.contains("Antigravity"), "{asking}");
+}

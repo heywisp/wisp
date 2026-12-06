@@ -1,7 +1,7 @@
 use wisp_protocol::context::cache_percent;
 use wisp_protocol::settings::{
-    AUTH_ANTHROPIC_SUBSCRIPTION, AUTH_ANTIGRAVITY_SUBSCRIPTION, AUTH_CHATGPT_SUBSCRIPTION, Chat,
-    CredentialKind, EndpointSummary, Offer, siblings,
+    AUTH_ANTHROPIC_SUBSCRIPTION, AUTH_ANTIGRAVITY_APP, AUTH_ANTIGRAVITY_SUBSCRIPTION,
+    AUTH_CHATGPT_SUBSCRIPTION, Chat, CredentialKind, EndpointSummary, Offer, siblings,
 };
 use wisp_protocol::subscription_auth::SubscriptionProvider;
 use wisp_protocol::todos::{open, progress};
@@ -38,15 +38,17 @@ pub enum Credential {
     ChatGptPlan,
     AnthropicPlan,
     AntigravityPlan,
+    AntigravityApp,
 }
 
 impl Credential {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::ApiKey,
         Self::AuthToken,
         Self::ChatGptPlan,
         Self::AnthropicPlan,
         Self::AntigravityPlan,
+        Self::AntigravityApp,
     ];
 
     pub fn of(kind: &CredentialKind) -> Option<Self> {
@@ -60,6 +62,7 @@ impl Credential {
             Self::ChatGptPlan => CredentialKind::Other(AUTH_CHATGPT_SUBSCRIPTION.into()),
             Self::AnthropicPlan => CredentialKind::Other(AUTH_ANTHROPIC_SUBSCRIPTION.into()),
             Self::AntigravityPlan => CredentialKind::Other(AUTH_ANTIGRAVITY_SUBSCRIPTION.into()),
+            Self::AntigravityApp => CredentialKind::Other(AUTH_ANTIGRAVITY_APP.into()),
         }
     }
 
@@ -68,7 +71,7 @@ impl Credential {
             Self::ApiKey | Self::AuthToken => None,
             Self::ChatGptPlan => Some(SubscriptionProvider::ChatGpt),
             Self::AnthropicPlan => Some(SubscriptionProvider::Claude),
-            Self::AntigravityPlan => Some(SubscriptionProvider::Antigravity),
+            Self::AntigravityPlan | Self::AntigravityApp => Some(SubscriptionProvider::Antigravity),
         }
     }
 

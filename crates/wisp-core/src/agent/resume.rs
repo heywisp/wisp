@@ -675,7 +675,6 @@ impl Agent {
                 LogEvent::AcpSession { session_id } => Some(session_id.as_str()),
                 _ => None,
             })
-            .filter(|id| self.display_text_is_safe(id))
             .map(str::to_owned);
 
         self.turns = logged.turns_seen;

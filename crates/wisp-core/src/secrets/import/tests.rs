@@ -33,12 +33,19 @@ fn a_file_source_finds_tables_and_provider_variables_without_values_in_debug() {
         ("GW_URL", "https://gw.example.com/CANARYPATH"),
         ("DIRECT_KEY", "sk-ant-CANARYDIRECT"),
         ("ANTHROPIC_API_KEY", "sk-ant-CANARYPROVIDER"),
+        ("AG_SHOULD_NOT_READ_KEY", "CANARYAGKEY0001"),
+        (
+            "AG_SHOULD_NOT_READ_URL",
+            "https://ag.example.invalid/CANARYAGPATH",
+        ),
     ]);
     let source = Source {
         from: Place::File(&env_file),
         words: "~/.config/wisp/.env".to_owned(),
     };
-    let findings = find(Some(&config(GATEWAY)), &source, None);
+    let mut cfg = config(GATEWAY);
+    crate::test_support::with_antigravity_app_inputs(&mut cfg);
+    let findings = find(Some(&cfg), &source, None);
     assert!(findings.skipped.is_empty(), "{findings:?}");
     let origins: Vec<String> = findings
         .found
@@ -80,9 +87,14 @@ fn only_the_chosen_source_is_read() {
         ("GW_URL", "https://env.example.com"),
         ("ANTHROPIC_API_KEY", "env-provider"),
     ]);
-    let env = |name: &str| real.get(name).cloned();
+    let env = |name: &str| {
+        assert!(!name.starts_with("AG_SHOULD_NOT_READ_"), "{name}");
+        real.get(name).cloned()
+    };
+    let mut cfg = config(GATEWAY);
+    crate::test_support::with_antigravity_app_inputs(&mut cfg);
     let from_file = find(
-        Some(&config(GATEWAY)),
+        Some(&cfg),
         &Source {
             from: Place::File(&env_file),
             words: "the file".to_owned(),
@@ -92,7 +104,7 @@ fn only_the_chosen_source_is_read() {
     assert_eq!(from_file.found.len(), 1);
     assert_eq!(from_file.found[0].key.expose(), "file-key");
     let from_env = find(
-        Some(&config(GATEWAY)),
+        Some(&cfg),
         &Source {
             from: Place::Environment(&env),
             words: "the environment".to_owned(),
@@ -101,6 +113,10 @@ fn only_the_chosen_source_is_read() {
     );
     let keys: Vec<&str> = from_env.found.iter().map(|f| f.key.expose()).collect();
     assert_eq!(keys, ["env-key", "env-provider"]);
+    for skipped in [&from_file.skipped, &from_env.skipped] {
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].what, "direct");
+    }
     assert_eq!(
         read_var(
             Place::Environment(&env),

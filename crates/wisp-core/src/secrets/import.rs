@@ -4,8 +4,7 @@ use wisp_protocol::settings::listed;
 use wisp_protocol::{Secret, VariableName};
 
 use crate::endpoints::{
-    AuthKind, ConfigFile, EndpointName, KeyFrom, ProviderKind, UrlSource, Variables, clean,
-    http_url,
+    AuthKind, ConfigFile, EndpointName, ProviderKind, UrlSource, Variables, clean, http_url,
 };
 use crate::provider::credential::{Credential, EnvFile};
 
@@ -203,9 +202,8 @@ fn table_found(
     other: Option<&Other<'_>>,
 ) -> Result<Found, Skipped> {
     let skip = |reason: String| {
-        let both = other.is_some_and(|o| {
-            (o.has)(key_env) && config.url_env.as_ref().is_none_or(|u| (o.has)(u))
-        });
+        let both =
+            other.is_some_and(|o| (o.has)(key_env) && config.url_env().is_none_or(|u| (o.has)(u)));
         let reason = match other {
             Some(o) if both => format!("{reason}; try {}", o.hint),
             _ => reason,
@@ -219,7 +217,7 @@ fn table_found(
         return Err(skip(format!("{key_env} is not set in {}", source.words)));
     };
     let mut variables = vec![key_env.clone()];
-    let url = match &config.url_env {
+    let url = match config.url_env() {
         None => None,
         Some(var) => {
             variables.push(var.clone());
@@ -241,7 +239,7 @@ fn table_found(
         auth: config.auth,
         key: Secret::new(key),
         url,
-        config_url: config.url.clone(),
+        config_url: config.url().map(str::to_owned),
         variables,
         warning: None,
     })
@@ -255,7 +253,7 @@ pub fn find(
     let mut findings = Findings::default();
     if let Some(config) = config {
         for (name, endpoint) in &config.endpoints {
-            let KeyFrom::Variable(key_env) = &endpoint.key else {
+            let Some(key_env) = endpoint.key_env() else {
                 continue;
             };
             match table_found(name, endpoint, key_env, source, other) {

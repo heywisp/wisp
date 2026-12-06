@@ -356,6 +356,42 @@ fn the_endpoint_flags_print_the_registry_words() {
         #[command(flatten)]
         args: edit::EditArgs,
     }
+    #[derive(clap::Parser)]
+    struct Add {
+        #[command(flatten)]
+        args: AddArgs,
+    }
+    let want_providers: BTreeSet<String> = ProviderKind::ALL
+        .map(|p| p.as_str().to_owned())
+        .into_iter()
+        .collect();
+    let want_auths: BTreeSet<String> = AuthKind::ALL
+        .map(|a| a.as_str().to_owned())
+        .into_iter()
+        .collect();
+    for cmd in [Add::command(), One::command()] {
+        for (flag, want, rejected) in [
+            (
+                "provider",
+                &want_providers,
+                wisp_protocol::settings::PROVIDER_ANTIGRAVITY,
+            ),
+            (
+                "auth",
+                &want_auths,
+                wisp_protocol::settings::AUTH_ANTIGRAVITY_APP,
+            ),
+        ] {
+            let arg = cmd.get_arguments().find(|a| a.get_id() == flag).unwrap();
+            let offered: BTreeSet<String> = arg
+                .get_possible_values()
+                .iter()
+                .map(|v| v.get_name().to_owned())
+                .collect();
+            assert_eq!(&offered, want, "{flag}");
+            assert!(!offered.contains(rejected), "{flag}: {offered:?}");
+        }
+    }
     let edit = One::command();
     for spec in SETTINGS.iter().filter(|s| {
         s.is_built()

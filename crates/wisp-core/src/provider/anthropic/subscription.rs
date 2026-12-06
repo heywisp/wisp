@@ -174,7 +174,9 @@ impl Profile {
                 kind: SubscriptionKind::Anthropic,
                 ..
             } => Ok(Self::Manifest),
-            Credential::Subscription { .. } => Err(ConfigError::WrongSubscription),
+            Credential::Subscription { .. } | Credential::App => {
+                Err(ConfigError::WrongSubscription)
+            }
         }
     }
 

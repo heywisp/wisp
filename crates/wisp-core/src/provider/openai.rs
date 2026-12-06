@@ -107,6 +107,9 @@ pub enum ConfigError {
 }
 
 pub fn check_credential(credential: &Credential) -> Result<(), ConfigError> {
+    if matches!(credential, Credential::App) {
+        return Err(ConfigError::Credential);
+    }
     reqwest::header::HeaderValue::from_str(credential.secret())
         .map_err(|_| ConfigError::Credential)?;
     Ok(())

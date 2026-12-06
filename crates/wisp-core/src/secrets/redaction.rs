@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use wisp_protocol::VariableName;
 
 use crate::config::McpServer;
-use crate::endpoints::{ConfigFile, KeyFrom, ProviderKind, clean, url_redactions};
+use crate::endpoints::{ConfigFile, ProviderKind, clean, url_redactions};
 use crate::session::Redactions;
 
 use super::env_file::line_values;
@@ -77,13 +77,13 @@ pub fn variable_redactions<'a>(
         items = items.union([&values.provider(provider)]);
     }
     for endpoint in config.iter().flat_map(|c| c.endpoints.values()) {
-        if let KeyFrom::Variable(key_env) = &endpoint.key {
+        if let Some(key_env) = endpoint.key_env() {
             items = items.union([&values.whole(key_env)]);
         }
-        if let Some(url_env) = &endpoint.url_env {
+        if let Some(url_env) = endpoint.url_env() {
             items = items.union([&values.url(url_env)]);
         }
-        if let Some(url) = &endpoint.url {
+        if let Some(url) = endpoint.url() {
             items = items.union([&url_redactions(url)]);
         }
     }

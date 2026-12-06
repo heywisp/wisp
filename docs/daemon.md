@@ -629,7 +629,9 @@ notes, and in notices. Lines printed when a start fails also hide held values.
 IDs used for correlation are not scanned. The handshake and the receipt's
 selection rule are unchanged. An event already handed on is
 not revisited, as on a host: the one event waiting in the relay's slot, and a
-view already built for drawing. A JSONL line for such an event is written while
+view already built for drawing. So a question card a window already drew keeps
+what it showed when a secret in it is registered later; the card's later
+publications hide it. A JSONL line for such an event is written while
 the secret registry is held for reading, so a reader that stops reading the
 output also holds back a new secret's registration until that line is written. A
 suppressed checklist brief is dropped or replaced by what the kernel emits, in

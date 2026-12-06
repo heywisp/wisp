@@ -91,7 +91,7 @@ pub(crate) fn wire_provider(provider: ProviderKind) -> SubscriptionProvider {
     match provider {
         ProviderKind::OpenAi => SubscriptionProvider::ChatGpt,
         ProviderKind::Anthropic => SubscriptionProvider::Claude,
-        ProviderKind::Gemini => SubscriptionProvider::Antigravity,
+        ProviderKind::Gemini | ProviderKind::Antigravity => SubscriptionProvider::Antigravity,
     }
 }
 

@@ -3760,8 +3760,13 @@ fn stored_credential_sources_carry_the_current_version() {
         (CredentialSource::EnvFile, "env_file"),
         (CredentialSource::Keyring, "keyring"),
         (CredentialSource::CredentialFile, "credential_file"),
+        (CredentialSource::App, "app"),
     ] {
         assert_eq!(serde_json::to_value(&source).unwrap(), json!(text));
+        assert_eq!(
+            serde_json::from_value::<CredentialSource>(json!(text)).unwrap(),
+            source
+        );
     }
 }
 

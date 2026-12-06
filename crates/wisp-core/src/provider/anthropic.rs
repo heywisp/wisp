@@ -236,7 +236,7 @@ pub(crate) fn variable(credential: &Credential) -> &'static VariableName {
     match credential {
         Credential::ApiKey(_) => &API_KEY,
         Credential::AuthToken(_) => &AUTH_TOKEN,
-        Credential::Subscription { .. } => &AUTH_TOKEN,
+        Credential::Subscription { .. } | Credential::App => &AUTH_TOKEN,
     }
 }
 
@@ -259,6 +259,7 @@ fn header_named(credential: &Credential, var: &VariableName) -> Result<AuthHeade
             Profile::for_credential(credential)?;
             ("authorization", format!("Bearer {secret}"))
         }
+        Credential::App => return Err(ConfigError::WrongSubscription),
     };
     let mut value =
         HeaderValue::from_str(&value).map_err(|_| ConfigError::InvalidCredential(var.clone()))?;

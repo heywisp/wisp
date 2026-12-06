@@ -20,6 +20,7 @@ use wisp_core::secrets::{
 };
 use wisp_core::session::Redactions;
 use wisp_protocol::settings::{CredentialKind, EndpointSummary, KeyVariable};
+use wisp_protocol::subscription_auth::SubscriptionProvider;
 use wisp_protocol::{CONFIG_FILE, IN_KEYCHAIN, KEYS_FILE, LOCK_FILE};
 use wisp_render::chrome::{Endpoint, EndpointFacts, endpoint_facts_of};
 
@@ -601,6 +602,7 @@ pub fn auth_credential(auth: AuthKind) -> wisp_render::chrome::Credential {
         AuthKind::ChatGptSubscription => wisp_render::chrome::Credential::ChatGptPlan,
         AuthKind::AnthropicSubscription => wisp_render::chrome::Credential::AnthropicPlan,
         AuthKind::AntigravitySubscription => wisp_render::chrome::Credential::AntigravityPlan,
+        AuthKind::AntigravityApp => wisp_render::chrome::Credential::AntigravityApp,
     }
 }
 
@@ -753,6 +755,7 @@ pub fn shown_source(source: &Source, home: Option<&str>) -> String {
             shown: PathShown::Given,
             ..
         } => GIVEN_CREDENTIALS.to_owned(),
+        Source::App => SubscriptionProvider::Antigravity.title().to_owned(),
     }
 }
 

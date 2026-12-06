@@ -1415,6 +1415,21 @@ impl Status {
         let binds_exit = |h: &KeyHint| h.key() == copy::ESC_KEY || h.is_exit();
         let esc_bound = hints.iter().any(binds_exit);
         let initial = self.line(t, cx, &glyphs);
+        let initial = if running
+            && !asking
+            && !initial.notice
+            && layout.width < STOP_ONLY_BELOW
+            && facts.credential == Some(super::facts::Credential::AntigravityApp)
+        {
+            let secs = t
+                .saturating_sub(self.since_enter.unwrap_or(self.entered))
+                .as_secs();
+            let sep = format!(" {} ", glyphs.separator);
+            let word = super::account::AccountKind::Antigravity.provider_word();
+            Line::plain(vec![muted(word)]).with_tail(muted(format!("{sep}{}", copy::clock(secs))))
+        } else {
+            initial
+        };
         let full = match initial {
             line if running && esc_bound && !line.notice => line.without_esc(),
             line => line,

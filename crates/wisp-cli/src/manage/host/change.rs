@@ -5,12 +5,11 @@ use wisp_core::endpoints::host::{
     EditOutcome, Edited, HostError, NotSaved, RemoveOutcome, Removed, check_edit, check_name,
 };
 use wisp_core::endpoints::{
-    AuthKind, CHECK_TIMEOUT, ConfigFile, EndpointConfig, EndpointName, KeyFrom, PathShown,
-    ProviderKind,
+    AuthKind, CHECK_TIMEOUT, ConfigFile, EndpointConfig, EndpointName, PathShown, ProviderKind,
 };
 use wisp_core::secrets::{
     Applied, Change, ChangeError, Edit, FileStore, KeyringAccess, KeyringError, Outcome, Secret,
-    StoreKind, StoredRecord, keychain_off_for_key, keychain_words,
+    StoreKind, StoredRecord, keychain_off_for_key,
 };
 use wisp_protocol::endpoint::{
     CheckKind, CheckResult, ConnectionField, EndpointEdit, NotSavedReason, StoreChoice, UrlEdit,
@@ -160,13 +159,11 @@ impl CliEndpointHost {
             .map(|text| auth_for(provider, text))
             .transpose()?;
         let provider_change = edit.provider.as_ref().map(|_| provider);
-        match &target.endpoint.key {
-            KeyFrom::Variable(_) => self
-                .plan_table(name, target, edit, store, provider_change, auth)
-                .map(|planned| Plan::Ready(Box::new(planned))),
-            KeyFrom::Store(_) => {
-                self.plan_stored(name, target, edit, store, provider_change, auth, check)
-            }
+        if target.endpoint.key_env().is_some() {
+            self.plan_table(name, target, edit, store, provider_change, auth)
+                .map(|planned| Plan::Ready(Box::new(planned)))
+        } else {
+            self.plan_stored(name, target, edit, store, provider_change, auth, check)
         }
     }
 
@@ -202,10 +199,7 @@ impl CliEndpointHost {
             key_env: key_env.clone(),
             ..Edit::default()
         };
-        let variable = key_env.as_ref().or(match &target.endpoint.key {
-            KeyFrom::Variable(variable) => Some(variable),
-            KeyFrom::Store(_) => None,
-        });
+        let variable = key_env.as_ref().or(target.endpoint.key_env());
         let mut note = not_checked_words(name);
         if let Some(variable) = variable.filter(|_| self.keychain.detected().available()) {
             note.push(' ');
@@ -265,20 +259,14 @@ impl CliEndpointHost {
         let key_change = edit.key.is_some();
         let touches = key_change || edit.url.is_some() || provider.is_some() || moved.is_some();
         let keys = self.keychain.budgeted(self.budget);
-        let record = match (from, &target.config.store_id) {
-            (Some(StoreKind::Keyring), Some(id)) if touches => {
-                keys.begin_phase();
-                match keys.read(id, name) {
-                    Ok(stored) => stored.map(|s| s.record),
-                    Err(error) => return Err(keychain_words(name, &error, false)),
-                }
-            }
-            (Some(StoreKind::Keyring), _) => None,
-            (_, id) => id
-                .as_ref()
-                .and_then(|id| file.read_all(id).ok())
-                .and_then(|records| records.get(name).map(|s| s.record.clone())),
-        };
+        let record = crate::manage::read_stored_record(
+            from,
+            target.config.store_id.as_ref(),
+            name,
+            touches,
+            &file,
+            &keys,
+        )?;
         let (current_key, record_url) = match &record {
             Some(StoredRecord::Key { key, url }) => (
                 Some(key.expose().to_owned()),
@@ -294,7 +282,7 @@ impl CliEndpointHost {
         if current_key.is_none() && !key_change && needs_key {
             return Err(change_error(&ChangeError::NoRecord(name.clone()), home));
         }
-        if key_change && record.is_none() && target.endpoint.url.is_none() && edit.url.is_none() {
+        if key_change && record.is_none() && target.endpoint.url().is_none() && edit.url.is_none() {
             return Err(format!("{name}: {LOST_URL}"));
         }
         let key = edit
@@ -306,14 +294,16 @@ impl CliEndpointHost {
             None => (record_url.clone(), None),
             Some(UrlEdit::Set(url)) => (
                 Some(url.expose().to_owned()),
-                target.endpoint.url.as_ref().map(|_| None),
+                target.endpoint.url().map(|_| None),
             ),
-            Some(UrlEdit::ProviderDefault) => (None, target.endpoint.url.as_ref().map(|_| None)),
+            Some(UrlEdit::ProviderDefault) => (None, target.endpoint.url().map(|_| None)),
         };
         let probe_url = match &edit.url {
             Some(UrlEdit::Set(url)) => Some(url.expose().to_owned()),
             Some(UrlEdit::ProviderDefault) => None,
-            None => record_url.clone().or_else(|| target.endpoint.url.clone()),
+            None => record_url
+                .clone()
+                .or_else(|| target.endpoint.url().map(str::to_owned)),
         };
         let new_record = match (writes_record, &key) {
             (true, Some(key)) => Some(StoredRecord::Key {
