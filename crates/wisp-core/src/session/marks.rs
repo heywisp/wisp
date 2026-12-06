@@ -274,25 +274,32 @@ impl Marks {
             return None;
         }
         let mut last_of = BTreeMap::new();
-        let mut restored = BTreeSet::new();
-        let mut unseen: BTreeSet<&InputId> = waiting.collect();
-        let mut deliveries = BTreeMap::new();
-        for record in records.iter().rev() {
+        let mut restored: BTreeMap<_, _> = waiting.map(|id| (id, None)).collect();
+        let mut ordinary = BTreeMap::new();
+        let mut letters = BTreeMap::new();
+        for record in records {
             match &record.event {
-                LogEvent::SessionResumed { .. } => deliveries.clear(),
-                LogEvent::InputAccepted { id, .. } => {
-                    if let Some(last) = deliveries.remove(id) {
-                        last_of.insert(record.seq, last);
+                LogEvent::SessionResumed { .. } => ordinary.clear(),
+                LogEvent::InputAccepted { id, from, .. } => {
+                    if from.is_some() {
+                        ordinary.remove(id);
+                        letters.insert(id, record.seq);
+                    } else {
+                        letters.remove(id);
+                        ordinary.insert(id, record.seq);
                     }
-                    if unseen.remove(id) {
-                        restored.insert(record.seq);
+                    if let Some(accepted) = restored.get_mut(id) {
+                        *accepted = Some(record.seq);
                     }
                 }
                 event => visit_delivered_ids(event, |id| {
-                    deliveries.entry(id.clone()).or_insert(record.seq);
+                    if let Some(&accepted) = ordinary.get(id).or_else(|| letters.get(id)) {
+                        last_of.insert(accepted, record.seq);
+                    }
                 }),
             }
         }
+        let restored: BTreeSet<_> = restored.into_values().flatten().collect();
         let mut marks = Self::default();
         for record in records {
             let seq = record.seq;
@@ -304,9 +311,10 @@ impl Marks {
                     marks.inputs.remove(id);
                 }
                 LogEvent::TurnEnded { .. } => marks.capture_rows(),
-                LogEvent::SessionResumed { .. } => marks
-                    .inputs
-                    .retain(|_, rows| restored.contains(&rows.accepted)),
+                LogEvent::SessionResumed { .. } => marks.inputs.retain(|_, rows| {
+                    restored.contains(&rows.accepted)
+                        || last_of.get(&rows.accepted).is_some_and(|&last| last > seq)
+                }),
                 event => visit_delivered_ids(event, |id| {
                     if marks.inputs.get(id).is_some_and(|rows| {
                         last_of.get(&rows.accepted) == Some(&seq)

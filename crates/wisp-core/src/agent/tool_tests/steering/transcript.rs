@@ -1171,6 +1171,46 @@ mod tail_marks {
     }
 
     #[tokio::test]
+    async fn a_tail_keeps_restored_mail_masked_after_two_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let canary = "CANARYOpaqueAfterTwoReopens";
+        let mut first = disk_with(dir.path(), vec![blank()], false);
+        prime_brief(
+            &mut first.agent,
+            checklist_mail("restored", "Example task", &[canary]),
+        )
+        .await;
+        fill(&mut first, [1]).await;
+        drop(first);
+
+        let mut steps = vec![blank()];
+        steps.extend(vec![done("CANARY finished"); 9]);
+        let mut live = disk_with(dir.path(), steps, true);
+        fill(&mut live, [2]).await;
+        crate::session::register_secrets([canary.to_owned()]);
+        brief_announcements(&mut live.agent).await;
+        fill(&mut live, 3..=11).await;
+        drop(live);
+        crate::session::reset_held_for_test();
+        assert!(crate::session::held().is_empty());
+
+        let mut resumed = disk(dir.path(), 0, true);
+        let (events, _received) = mpsc::channel(32);
+        resumed.agent.start_log(&events).await;
+        let full = view(&mut resumed, false).await;
+        let tail = view(&mut resumed, true).await;
+        assert_eq!(full.earlier, None);
+        assert_eq!(tail.earlier, Some(1));
+        let letter = id("mail-restored");
+        let masked = &accepted_texts(&full.events)[&letter];
+        assert!(masked.contains("Example task\n\nChecklist:\n- [ ] [redacted]"));
+        assert!(!masked.contains(canary));
+        assert_eq!(&accepted_texts(&tail.events)[&letter], masked);
+        assert!(!serde_json::to_string(&full).unwrap().contains(canary));
+        assert!(!serde_json::to_string(&tail).unwrap().contains(canary));
+    }
+
+    #[tokio::test]
     async fn a_tail_keeps_the_logged_next_window_number_across_reopen() {
         use wisp_protocol::WINDOW_INPUT_ID_PREFIX;
         let dir = tempfile::tempdir().unwrap();
