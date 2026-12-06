@@ -1420,6 +1420,7 @@ impl Agent {
             | ClientCommand::RenameAgent { .. }) => self.emit(no_agents(command)).await,
             ClientCommand::WatchAgent { .. }
             | ClientCommand::DescribeSession { .. }
+            | ClientCommand::DescribeEarlier { .. }
             | ClientCommand::GetReady { .. }
             | ClientCommand::WindowGone
             | ClientCommand::WindowOpened => true,
@@ -2052,6 +2053,7 @@ pub fn spawn(
                     }
                     ClientCommand::WatchAgent { .. }
                     | ClientCommand::DescribeSession { .. }
+                    | ClientCommand::DescribeEarlier { .. }
                     | ClientCommand::GetReady { .. }
                     | ClientCommand::WindowGone
                     | ClientCommand::WindowOpened => continue,

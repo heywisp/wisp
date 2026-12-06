@@ -61,6 +61,13 @@ const SESSION_ACCOUNTS: &str = "accounts are the session's; send it to main";
 const SESSION_ONLY: &str = "this is the session's; send it to main";
 const NEVER_ASKS_USER: &str = "an agent never asks the user";
 
+fn refuse_child_page(
+    events: &mpsc::Sender<AgentEvent>,
+    request: RequestId,
+) -> Pin<Box<impl Future<Output = ()> + '_>> {
+    Box::pin(emit(events, AgentEvent::refused(request, SESSION_ONLY)))
+}
+
 fn route_refusal(command: &ClientCommand) -> Option<&'static str> {
     match command {
         ClientCommand::ChangeSettings { .. } => {
@@ -96,6 +103,7 @@ fn route_refusal(command: &ClientCommand) -> Option<&'static str> {
         | ClientCommand::ListSpend { .. }
         | ClientCommand::ListAgents { .. }
         | ClientCommand::DescribeSession { .. }
+        | ClientCommand::DescribeEarlier { .. }
         | ClientCommand::GetReady { .. }
         | ClientCommand::WindowGone
         | ClientCommand::WindowOpened
@@ -355,6 +363,10 @@ impl Agent {
                 }
             }
             AgentsCommand::Child { agent, command } => {
+                if let ClientCommand::DescribeEarlier { request, .. } = *command {
+                    refuse_child_page(events, request).await;
+                    return;
+                }
                 let request = command.request();
                 let id = command.input_id().cloned();
                 if let Some(reason) = route_refusal(&command) {

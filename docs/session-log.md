@@ -150,7 +150,10 @@ Other shapes are `{"type":"seconds","start":30,"end":90}` and
 
 ## Shape
 
-Record byte positions and tail marks are kept in memory while a log is open.
+Record byte positions and marks for every surviving turn end are kept in
+memory while a log is open. Waiting inputs share a row span across ends until
+their rows change. Crossing rewrite notes and each letter's first acceptance
+with a sender and latest text row are kept separately.
 They are rebuilt on resume only when the complete record sequence is known.
 The on-disk format is unchanged; nothing new is written alongside the log.
 Extra native-search model and reset lookups fall back to a full read above 8 MiB.
@@ -775,14 +778,17 @@ version immediately before handing an encoded request to `reqwest`, including
 an authentication replay. This guards the application handoff, not physical
 transmission. Accepted and committed prompt blocks remain byte-identical.
 A configured log must acknowledge both append and `sync_data` for a revision
-in an active session before Wisp publishes it or hands it to a provider.
+in an active session before Wisp publishes it or hands it to a provider. An
+earlier history page saves no revision and is refused if one is needed.
 A failed or disabled log stops that handoff for unaccepted checklist briefs;
 other mail goes out masked and unrecorded, and a session that was never logged
 can still send normally.
 
 Transcripts and cut snapshots use the latest available revision of any mail
 across resumes, even when the record is after the snapshot's cut. This does not add
-post-cut events or change the stored conversation.
+post-cut events or change the stored conversation. A history page gets the
+same text by reading each letter's first acceptance and latest text row apart
+from the records it replays.
 
 ## Stability
 

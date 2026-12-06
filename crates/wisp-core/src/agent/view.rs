@@ -1,16 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::Pin;
 
 use super::{Agent, PairState, send_scrubbed_with_owners};
 use crate::provider::pair_features;
 use crate::resume::{
     LatestMail, ModelRow, apply_latest_mail, latest_mail, model_row, transcript_with_latest,
 };
-use crate::session::{Tail, TailNow};
+use crate::session::{PageRanges, Tail, TailNow};
 use tokio::sync::mpsc;
 use wisp_protocol::log::{LogEvent, LogRecord};
 use wisp_protocol::{
-    AgentEvent, InputId, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage, SecretRequestEnd,
-    SessionView, WINDOW_INPUT_ID_PREFIX,
+    AgentEvent, EARLIER_NOT_NEXT, InputId, NextTurn, Now, Pair, RequestId, Returned, ReturnedImage,
+    SecretRequestEnd, SessionView, WINDOW_INPUT_ID_PREFIX,
 };
 
 pub(super) const UNREAD: &str = "couldn't read the session log";
@@ -22,19 +23,28 @@ pub(super) enum Leaving {
     TakenOver,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Full,
+    Tail,
+    Page,
+}
+
 impl Agent {
     pub fn view(&self, records: &[LogRecord]) -> SessionView {
         let latest = latest_mail(records);
-        self.view_builder(false)(records, &latest, None)
+        self.view_builder(Part::Full)(records, &latest, None)
     }
 
     fn view_builder(
         &self,
-        checklist: bool,
+        part: Part,
     ) -> impl FnOnce(&[LogRecord], &LatestMail, Option<&Tail>) -> SessionView + Send + 'static {
+        let page = part == Part::Page;
         let returned = self
             .returned_inputs()
             .iter()
+            .filter(|_| !page)
             .map(|input| Returned {
                 id: Some(input.id.clone()),
                 text: input.text.clone(),
@@ -51,14 +61,23 @@ impl Agent {
             })
             .collect();
         let toolbox = self.toolbox().clone();
-        let offer = self.retry_offer();
-        let pairs = self.restored_pairs();
-        let mut suffix = self.restored_processes();
-        suffix.push(self.context_now());
+        let offer = (!page).then(|| self.retry_offer()).flatten();
+        let pairs = if page {
+            Default::default()
+        } else {
+            self.restored_pairs()
+        };
+        let suffix = if page {
+            Vec::new()
+        } else {
+            let mut suffix = self.restored_processes();
+            suffix.push(self.context_now());
+            suffix
+        };
         let endpoint = self.endpoint_name().to_owned();
         let home = self.secret_check_home();
-        let live_todos = self.external() && !self.todos.is_empty();
-        let checklist = (checklist || live_todos).then(|| self.todos.clone());
+        let live_todos = !page && self.external() && !self.todos.is_empty();
+        let checklist = (part == Part::Tail || live_todos).then(|| self.todos.clone());
         move |records, latest, tail| {
             let (first, start) = tail.map_or_else(
                 || {
@@ -82,6 +101,9 @@ impl Agent {
                 tail,
             );
             events.retain(|event| {
+                if page && matches!(event, AgentEvent::TodosUpdated { call_id: None, .. }) {
+                    return false;
+                }
                 let AgentEvent::FeatureStateChanged {
                     endpoint,
                     model,
@@ -128,10 +150,11 @@ impl Agent {
             SessionView {
                 events,
                 returned,
-                input_ids: input_ids(records),
+                input_ids: if page { Vec::new() } else { input_ids(records) },
                 retried_on: retried_on(&records[first..], started.as_ref()),
                 started,
                 earlier: tail.map(|tail| tail.before),
+                pages: tail.is_some(),
             }
         }
     }
@@ -324,7 +347,12 @@ impl Agent {
                 });
             Some((read, ranged))
         });
-        let build = self.view_builder(reader.as_ref().is_some_and(|(_, ranged)| ranged.is_some()));
+        let part = if reader.as_ref().is_some_and(|(_, ranged)| ranged.is_some()) {
+            Part::Tail
+        } else {
+            Part::Full
+        };
+        let build = self.view_builder(part);
         let mut waiting = self.view_cut.waiting.clone();
         let held = self.inbox.ids().map(|id| id.0.clone()).collect::<Vec<_>>();
         let mut pending = if reader.as_ref().is_some_and(|(_, ranged)| ranged.is_some()) {
@@ -387,22 +415,14 @@ impl Agent {
             }
         };
         if let Some((read, ranged)) = reader {
-            self.queue.background(async move {
-                let result = tokio::task::spawn_blocking(move || {
-                    if let Some((range, tail)) = ranged
-                        && let Ok(rows) = range()
-                        && tail_supported(&rows, &tail, cut)
-                    {
-                        return Ok(Box::new(snapshot(rows, Some(&tail))));
-                    }
-                    read().map(|records| Box::new(snapshot(records, None)))
-                })
-                .await;
-                let snapshot = result.ok().and_then(Result::ok).ok_or(());
-                super::queue::Done::Session {
-                    request: answers,
-                    snapshot,
+            self.describe_on_worker(answers, move || {
+                if let Some((range, tail)) = ranged
+                    && let Ok(rows) = range()
+                    && tail_supported(&rows, &tail, cut)
+                {
+                    return Some(snapshot(rows, Some(&tail)));
                 }
+                read().ok().map(|records| snapshot(records, None))
             });
         } else {
             let records = match &self.log {
@@ -468,5 +488,89 @@ impl Agent {
 
     pub(crate) fn processes(&self) -> crate::jobs::Processes {
         self.processes.clone()
+    }
+
+    fn describe_on_worker(
+        &mut self,
+        request: RequestId,
+        read: impl FnOnce() -> Option<AgentEvent> + Send + 'static,
+    ) {
+        self.queue.background(async move {
+            let snapshot = tokio::task::spawn_blocking(move || read().map(Box::new))
+                .await
+                .ok()
+                .flatten()
+                .ok_or(());
+            super::queue::Done::Session { request, snapshot }
+        });
+    }
+
+    pub(super) fn describe_earlier<'a>(
+        &'a mut self,
+        answers: RequestId,
+        before: u64,
+        events: &'a mpsc::Sender<AgentEvent>,
+    ) -> Pin<Box<impl Future<Output = ()> + 'a>> {
+        Box::pin(self.describe_earlier_unboxed(answers, before, events))
+    }
+
+    async fn describe_earlier_unboxed(
+        &mut self,
+        answers: RequestId,
+        before: u64,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let captured = {
+            let capture = || {
+                let (log, _) = self
+                    .log
+                    .as_ref()
+                    .filter(|_| !self.external())
+                    .ok_or(EARLIER_NOT_NEXT)?;
+                let log = log.lock();
+                let PageRanges { tail, letters } = log
+                    .earlier(before)
+                    .map_err(|()| UNREAD)?
+                    .ok_or(EARLIER_NOT_NEXT)?;
+                let cut = tail.ranges.last().ok_or(UNREAD)?.end;
+                let ranged = |ranges: &[std::ops::Range<u64>]| {
+                    log.store().ranges(log.id(), ranges).ok_or(UNREAD)
+                };
+                let page = ranged(&tail.ranges)?;
+                let prefix = ranged(std::slice::from_ref(&(0..cut)))?;
+                let letters = ranged(&letters)?;
+                Ok::<_, &str>((tail, cut, page, prefix, letters))
+            };
+            capture()
+        };
+        let (tail, cut, page, prefix, letters) = match captured {
+            Ok(readers) => readers,
+            Err(reason) => {
+                let home = self.secret_check_home();
+                let event = AgentEvent::refused(answers, reason);
+                send_scrubbed_with_owners(events, event, home.as_deref(), &self.brief_owners())
+                    .await;
+                return;
+            }
+        };
+        let build = self.view_builder(Part::Page);
+        self.describe_on_worker(answers, move || {
+            let latest = latest_mail(&letters().ok()?);
+            let rows = page().ok()?;
+            let (rows, start) = if tail.before == 0 {
+                (rows, None)
+            } else if tail_supported(&rows, &tail, cut) {
+                (rows, Some(&tail))
+            } else {
+                (prefix().ok()?, None)
+            };
+            let LogEvent::TurnEnded { turn, .. } = &rows.last()?.event else {
+                return None;
+            };
+            (*turn == before).then(|| AgentEvent::HistoryPage {
+                answers,
+                view: build(&rows, &latest, start),
+            })
+        });
     }
 }

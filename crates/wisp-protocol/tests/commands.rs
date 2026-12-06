@@ -172,6 +172,34 @@ fn session_descriptions_and_window_loss_match_their_fixtures() {
             tail: false,
         },
     );
+    golden(
+        "command_describe_earlier",
+        &ClientCommand::DescribeEarlier {
+            request: RequestId(9),
+            before: 12,
+        },
+    );
+    golden(
+        "event_history_page",
+        &AgentEvent::HistoryPage {
+            answers: RequestId(9),
+            view: wisp_protocol::SessionView {
+                events: vec![AgentEvent::retry_started(12, 11, None)],
+                retried_on: [(
+                    12,
+                    Pair {
+                        endpoint: "work".into(),
+                        model: "example-model".into(),
+                        effort: wisp_protocol::Effort::Low,
+                    },
+                )]
+                .into(),
+                earlier: Some(11),
+                pages: true,
+                ..Default::default()
+            },
+        },
+    );
     golden("command_window_gone", &ClientCommand::WindowGone);
     golden("command_window_opened", &ClientCommand::WindowOpened);
     golden(
@@ -222,6 +250,11 @@ fn a_tail_request_is_additive_to_the_permanent_link() {
     #[serde(tag = "type", content = "data", rename_all = "snake_case")]
     enum Legacy {
         Hello { contract: u32, build: u64 },
+        Opened { view: LegacyView },
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyView {
+        earlier: Option<u64>,
     }
     let old = include_str!("fixtures/link_hello.json");
     assert_eq!(
@@ -250,11 +283,39 @@ fn a_tail_request_is_additive_to_the_permanent_link() {
     let opening: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/opening.json")).unwrap();
     let view = serde_json::json!({"events": [], "returned": [], "input_ids": [], "started": null, "retried_on": {}});
-    let old_opened =
+    let mut old_opened =
         serde_json::json!({"type": "opened", "data": {"opening": opening, "view": view}});
     assert!(
         matches!(wisp_protocol::link::read(&old_opened.to_string()), Some(ToClient::Opened { view, .. }) if view.earlier.is_none())
     );
+    old_opened["data"]["view"]["earlier"] = json!(12);
+    let ToClient::Opened {
+        opening,
+        mut view,
+        now,
+    } = wisp_protocol::link::read(&old_opened.to_string()).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(view.earlier, Some(12));
+    assert_eq!(view.page_cursor(), None);
+    view.pages = true;
+    assert_eq!(view.page_cursor(), Some(12));
+    let wire = wisp_protocol::jsonl::line(&ToClient::Opened {
+        opening,
+        now,
+        view: view.clone(),
+    })
+    .unwrap();
+    assert!(wire.starts_with(r#"{"type":"opened""#));
+    assert!(matches!(
+        wisp_protocol::link::read(&wire),
+        Some(Legacy::Opened {
+            view: LegacyView { earlier: Some(12) }
+        })
+    ));
+    view.earlier = None;
+    assert_eq!(view.page_cursor(), None);
 }
 
 #[test]

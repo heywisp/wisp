@@ -3618,6 +3618,9 @@ impl Agent {
             ClientCommand::DescribeSession { request, tail } => {
                 self.describe(request, tail, events).await
             }
+            ClientCommand::DescribeEarlier { request, before } => {
+                self.describe_earlier(request, before, events).await
+            }
             ClientCommand::ReturnedTaken { ids } => self.returned_taken(ids, events).await,
             ClientCommand::WindowGone => self.window_left(events, Leaving::Closed).await,
             ClientCommand::WindowOpened => self.window_opened(events).await,
@@ -7263,6 +7266,14 @@ fn visit_snapshot_views(
                 .chain(state)
                 .try_for_each(|event| visit_snapshot_views(event, visit))
         }
+        AgentEvent::HistoryPage { answers: _, view } => {
+            if view_has_metadata(view) {
+                visit(view)?;
+            }
+            view.events
+                .iter_mut()
+                .try_for_each(|event| visit_snapshot_views(event, visit))
+        }
         _ => ControlFlow::Continue(()),
     }
 }
@@ -7323,9 +7334,12 @@ impl BriefOwners {
     }
 }
 
+const BRIEF_REVISION_UNSAVED: &str = "couldn't persist a checklist brief revision";
+
 struct FrameTarget {
     frame: usize,
     opened: bool,
+    page: bool,
     reply: Option<(Option<wisp_protocol::AgentPath>, RequestId)>,
 }
 
@@ -7480,6 +7494,10 @@ fn visit_sensitive_event<'a>(
                 .chain(state)
                 .try_for_each(|event| visit_sensitive_event(event, path, visit))
         }
+        AgentEvent::HistoryPage { answers: _, view } => view
+            .events
+            .iter_mut()
+            .try_for_each(|event| visit_sensitive_event(event, path, visit)),
         AgentEvent::SettingsChanged {
             answers: _,
             endpoint,
@@ -7906,7 +7924,7 @@ fn collect_sensitive_changes<'a>(
                             opened: target.opened,
                             reply: target.reply.clone(),
                             path,
-                            owner,
+                            owner: if target.page { None } else { owner },
                             id,
                             text,
                             spans,
@@ -8002,9 +8020,11 @@ pub fn with_scrubbed_link_frames<R>(
             }
             let (opened, events) = frame_targets_mut(frame);
             for event in events {
+                let page = matches!(event, AgentEvent::HistoryPage { .. });
                 let target = FrameTarget {
                     frame: idx,
-                    opened,
+                    opened: opened || page,
+                    page,
                     reply: (!opened).then(|| snapshot_reply(event)).flatten(),
                 };
                 collect_sensitive_changes(
@@ -8066,7 +8086,7 @@ pub fn with_scrubbed_link_frames<R>(
                 if let Some((reply_path, request)) = reply {
                     extra.push(ToClient::event(at_agent(
                         reply_path,
-                        AgentEvent::refused(request, "couldn't persist a checklist brief revision"),
+                        AgentEvent::refused(request, BRIEF_REVISION_UNSAVED),
                     )));
                 }
                 replacements.push((frame_idx, extra));
@@ -8079,7 +8099,10 @@ fn snapshot_reply(mut event: &AgentEvent) -> Option<(Option<wisp_protocol::Agent
     let mut path: Option<&wisp_protocol::AgentPath> = None;
     loop {
         match event {
-            AgentEvent::SessionSnapshot { answers, .. } => return Some((path.cloned(), *answers)),
+            AgentEvent::SessionSnapshot { answers, .. }
+            | AgentEvent::HistoryPage { answers, .. } => {
+                return Some((path.cloned(), *answers));
+            }
             AgentEvent::Agent {
                 agent,
                 event: inner,
@@ -8112,6 +8135,7 @@ fn sensitive_changes<'a>(
     let target = FrameTarget {
         frame: 0,
         opened: false,
+        page: matches!(event, AgentEvent::HistoryPage { .. }),
         reply: snapshot_reply(event),
     };
     let mut found = Vec::new();
@@ -8223,10 +8247,7 @@ async fn send_scrubbed_from(
                         events,
                         at_agent(
                             reply_path,
-                            AgentEvent::refused(
-                                request,
-                                "couldn't persist a checklist brief revision",
-                            ),
+                            AgentEvent::refused(request, BRIEF_REVISION_UNSAVED),
                         ),
                     )
                     .await;
@@ -8244,7 +8265,9 @@ pub async fn send_scrubbed_with_owners(
     owners: &BriefOwners,
 ) {
     let resolve = |path: Option<&wisp_protocol::AgentPath>| owners.resolve(path);
-    let AgentEvent::SessionSnapshot { answers, .. } = &event else {
+    let (AgentEvent::SessionSnapshot { answers, .. } | AgentEvent::HistoryPage { answers, .. }) =
+        &event
+    else {
         send_scrubbed_from(events, event, None, home, &resolve).await;
         return;
     };

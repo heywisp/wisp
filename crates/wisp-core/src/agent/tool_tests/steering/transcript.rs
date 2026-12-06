@@ -655,11 +655,26 @@ async fn session_snapshot_applies_post_cut_brief_revisions_to_history_and_waitin
     }
 }
 
+fn waiting_brief(
+    owner: &crate::agent::brief_owner::BriefOwner,
+    id: &InputId,
+) -> (wisp_protocol::log::LoggedInput, bool, Option<u64>, bool) {
+    let owner = owner.lock();
+    let entry = &owner.waiting[id];
+    (
+        entry.input.clone(),
+        entry.revision_unlogged,
+        entry.active_turn,
+        entry.in_flight,
+    )
+}
+
 #[tokio::test]
 async fn a_blocked_snapshot_is_published_only_after_its_first_brief_revision_is_durable() {
     use crate::agent::testing::{
         BriefFailStore, assert_resumed_brief, checklist_mail, prime_brief,
     };
+    use wisp_protocol::{SessionView, link::ToClient};
 
     for point in ["persist", "append"] {
         let canary = format!("CANARYOpaqueAtSnapshotCapacity-{point}");
@@ -669,23 +684,66 @@ async fn a_blocked_snapshot_is_published_only_after_its_first_brief_revision_is_
             SessionLog::new(Box::new(BriefFailStore::new(h.store.clone(), point)), "s1"),
             log_context(),
         );
-        prime_brief(&mut h.agent, checklist_mail("snapshot", task, &[&canary])).await;
+        let acceptance =
+            prime_brief(&mut h.agent, checklist_mail("snapshot", task, &[&canary])).await;
+        let page = AgentEvent::HistoryPage {
+            answers: RequestId(49),
+            view: SessionView {
+                events: acceptance,
+                ..SessionView::default()
+            },
+        };
+        let frame = |owners: &BriefOwners| {
+            crate::agent::with_scrubbed_link_frames(
+                &mut [ToClient::event(page.clone())],
+                None,
+                Some(owners),
+                |frames| serde_json::to_string(&frames[0]).unwrap(),
+            )
+        };
+        let owners = h.agent.brief_owners();
+        let owner = h.agent.brief_owner.clone();
+        let brief = id("mail-snapshot");
+        let owner_before = waiting_brief(&owner, &brief);
         h.agent.cut_view();
         let before = records(&h.store);
-        let (events, mut received) = mpsc::channel(1);
-        events
-            .try_send(AgentEvent::LogDisabled {
-                reason: "test capacity".into(),
-            })
-            .unwrap();
+        let full_channel = || {
+            let (events, received) = mpsc::channel(1);
+            events
+                .try_send(AgentEvent::LogDisabled {
+                    reason: "test capacity".into(),
+                })
+                .unwrap();
+            (events, received)
+        };
+        let (events, mut received) = full_channel();
+        let (page_events, mut page_received) = full_channel();
         let mut snapshot = std::pin::pin!(h.agent.describe(RequestId(48), false, &events));
         assert!(futures::poll!(snapshot.as_mut()).is_pending());
         assert_eq!(records(&h.store), before);
-        crate::session::register_secrets([canary.clone()]);
-        assert!(matches!(
-            received.try_recv(),
-            Ok(AgentEvent::LogDisabled { .. })
+        let mut send = std::pin::pin!(crate::agent::send_scrubbed_with_owners(
+            &page_events,
+            page.clone(),
+            None,
+            &owners
         ));
+        assert!(futures::poll!(send.as_mut()).is_pending());
+        crate::session::register_secrets([canary.clone()]);
+        for channel in [&mut received, &mut page_received] {
+            assert!(matches!(
+                channel.try_recv(),
+                Ok(AgentEvent::LogDisabled { .. })
+            ));
+        }
+        send.await;
+        assert!(
+            matches!(page_received.try_recv(), Ok(AgentEvent::Rejected { request: Some(RequestId(49)), reason, .. }) if reason == crate::agent::BRIEF_REVISION_UNSAVED)
+        );
+        assert!(page_received.try_recv().is_err());
+        assert!(received.try_recv().is_err());
+        assert!(frame(&owners).is_none());
+        assert_eq!(records(&h.store), before);
+        assert_eq!(waiting_brief(&owner, &brief), owner_before);
         if point == "persist" {
             snapshot.await;
             let rows = records(&h.store);
@@ -702,6 +760,18 @@ async fn a_blocked_snapshot_is_published_only_after_its_first_brief_revision_is_
                 panic!("snapshot was not the first observer");
             };
             assert!(view.events.iter().any(|event| matches!(event, AgentEvent::InputAccepted { text, .. } if text.contains(task) && text.contains("[redacted]") && !text.contains(&canary))));
+            crate::agent::send_scrubbed_with_owners(&events, page.clone(), None, &owners).await;
+            for wire in [
+                serde_json::to_string(&received.try_recv().unwrap()).unwrap(),
+                frame(&owners).unwrap(),
+            ] {
+                assert!(
+                    wire.contains("history_page")
+                        && wire.contains("[redacted]")
+                        && !wire.contains(&canary)
+                );
+            }
+            assert_eq!(records(&h.store), rows);
             assert_resumed_brief(&rows, task, &canary).await;
         } else {
             let disabled = tokio::select! {
@@ -781,13 +851,32 @@ mod tail_marks {
         (tail, lookups)
     }
 
-    async fn describe(h: &mut Harness, tail: bool, after_capture: impl FnOnce()) -> AgentEvent {
+    async fn description(
+        h: &mut Harness,
+        command: ClientCommand,
+        after_capture: impl FnOnce(),
+    ) -> AgentEvent {
         let (events, mut received) = mpsc::channel(32);
-        h.agent.describe(RequestId(8), tail, &events).await;
+        h.agent.shared_command(command, 0, &events).await;
         after_capture();
+        if let Ok(event) = received.try_recv() {
+            return event;
+        }
         let done = h.agent.queue.done().await;
         h.agent.finish(done, &events).await;
         received.recv().await.unwrap()
+    }
+
+    async fn describe(h: &mut Harness, tail: bool, after_capture: impl FnOnce()) -> AgentEvent {
+        description(
+            h,
+            ClientCommand::DescribeSession {
+                request: RequestId(8),
+                tail,
+            },
+            after_capture,
+        )
+        .await
     }
 
     async fn view(h: &mut Harness, tail: bool) -> wisp_protocol::SessionView {
@@ -795,6 +884,91 @@ mod tail_marks {
             panic!("missing snapshot")
         };
         view
+    }
+
+    async fn page(h: &mut Harness, before: u64, after_capture: impl FnOnce()) -> AgentEvent {
+        description(
+            h,
+            ClientCommand::DescribeEarlier {
+                request: RequestId(9),
+                before,
+            },
+            after_capture,
+        )
+        .await
+    }
+
+    async fn page_view(h: &mut Harness, before: u64) -> wisp_protocol::SessionView {
+        let AgentEvent::HistoryPage {
+            answers: RequestId(9),
+            view,
+        } = page(h, before, || {}).await
+        else {
+            panic!("missing history page at {before}");
+        };
+        view
+    }
+
+    fn history(events: &[AgentEvent]) -> Vec<&AgentEvent> {
+        events
+            .iter()
+            .filter(|event| {
+                !matches!(
+                    event,
+                    AgentEvent::ContextChanged { .. }
+                        | AgentEvent::ProcessRestored { .. }
+                        | AgentEvent::TodosUpdated { call_id: None, .. }
+                ) && !matches!(event, AgentEvent::FeatureStateChanged { feature, .. }
+                    if crate::provider::pair_features().any(|pair| pair == *feature))
+            })
+            .collect()
+    }
+
+    fn joined(
+        parts: &[wisp_protocol::SessionView],
+        full: &wisp_protocol::SessionView,
+        queued_at_join: Option<&str>,
+    ) {
+        let mut seen = std::collections::BTreeSet::new();
+        let events: Vec<_> = parts
+            .iter()
+            .flat_map(|view| &view.events)
+            .filter(|event| match event {
+                AgentEvent::SessionResumed { .. } => {
+                    seen.clear();
+                    true
+                }
+                AgentEvent::InputAccepted { id, .. } => seen.insert(id.clone()),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let actual = history(&events);
+        let mut expected = history(&full.events);
+        if let Some(queued) = queued_at_join {
+            let accepted = expected.iter().position(|event| matches!(event,
+                AgentEvent::InputAccepted { id, mode: DeliveryMode::Queue, from: None, .. } if id.as_str() == queued)).unwrap();
+            let boundary = expected
+                .iter()
+                .enumerate()
+                .skip(accepted + 1)
+                .find_map(|(at, event)| matches!(event, AgentEvent::TurnEnded { .. }).then_some(at))
+                .unwrap();
+            let acceptance = expected.remove(accepted);
+            expected.insert(boundary, acceptance);
+        }
+        for (at, (event, want)) in actual.iter().zip(&expected).enumerate() {
+            assert_eq!(event, want, "event {at}");
+        }
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(parts.first().unwrap().started, full.started);
+        assert_eq!(
+            parts
+                .iter()
+                .flat_map(|part| part.retried_on.clone())
+                .collect::<BTreeMap<_, _>>(),
+            full.retried_on
+        );
     }
 
     #[tokio::test]
@@ -811,6 +985,26 @@ mod tail_marks {
         let asked = view(&mut h, true).await;
         assert_eq!(asked, full);
         assert_eq!(asked.earlier, None);
+        let path = log(&h).location().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            page(&mut h, 1, || {}).await,
+            AgentEvent::refused(RequestId(9), wisp_protocol::EARLIER_NOT_NEXT)
+        );
+        let routed = h
+            .idle(vec![ClientCommand::Child {
+                agent: wisp_protocol::AgentPath::new("/child"),
+                command: Box::new(ClientCommand::DescribeEarlier {
+                    request: RequestId(10),
+                    before: 1,
+                }),
+            }])
+            .await;
+        assert!(routed.contains(&AgentEvent::refused(
+            RequestId(10),
+            "this is the session's; send it to main"
+        )));
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
         let request = RequestId(22);
         let events = h
             .idle(vec![ClientCommand::Rewind {
@@ -847,13 +1041,42 @@ mod tail_marks {
         fill(&mut h, 2..=12).await;
         let before = view(&mut h, true).await.started.unwrap();
         assert_eq!((&*before.model, &*before.endpoint), (model, endpoint));
+        let (events, mut page_events) = mpsc::channel(32);
+        h.agent.describe_earlier(RequestId(9), 12, &events).await;
+        let mut done = h.agent.queue.done().await;
+        let crate::agent::queue::Done::Session {
+            snapshot: Ok(page), ..
+        } = &mut done
+        else {
+            panic!("missing page");
+        };
+        let AgentEvent::HistoryPage { view, .. } = page.as_mut() else {
+            panic!("missing history page");
+        };
+        view.retried_on.insert(3, view.started.clone().unwrap());
         crate::session::register_secrets([model.to_owned()]);
+        h.agent.finish(done, &events).await;
+        let mut captured_page = page_events.recv().await.unwrap();
+        let AgentEvent::HistoryPage { view, .. } = &mut captured_page else {
+            panic!("missing masked page");
+        };
+        for pair in view.started.iter().chain(view.retried_on.values()) {
+            assert_eq!(pair.model, crate::session::REDACTED);
+            assert_eq!(pair.endpoint, endpoint);
+        }
         let (events, mut received) = mpsc::channel(32);
         h.agent.describe(RequestId(8), true, &events).await;
         let done = h.agent.queue.done().await;
         crate::session::register_secrets([endpoint.to_owned()]);
         h.agent.finish(done, &events).await;
         let event = received.recv().await.unwrap();
+        crate::agent::with_scrubbed_link_frames(&mut [ToClient::event(captured_page)], None, None, |out| {
+            let line = wisp_protocol::jsonl::line(&out[0]).unwrap();
+            assert!(!line.contains(model) && !line.contains(endpoint));
+            assert!(matches!(read::<ToClient>(&line), Some(ToClient::Event(event)) if matches!(&*event,
+                AgentEvent::HistoryPage { answers: RequestId(9), view }
+                if view.started.iter().chain(view.retried_on.values()).all(|pair| pair.model == crate::session::REDACTED && pair.endpoint == crate::session::REDACTED))));
+        }).unwrap();
         let encoded = wisp_protocol::jsonl::line(&ToClient::event(event.clone())).unwrap();
         assert!(!encoded.contains(model) && !encoded.contains(endpoint));
         assert!(
@@ -1120,6 +1343,9 @@ mod tail_marks {
         let full = view(&mut h, false).await;
         let tail = view(&mut h, true).await;
         assert_eq!(tail.earlier, Some(2));
+        let first = page_view(&mut h, tail.page_cursor().unwrap()).await;
+        assert_eq!(first.earlier, None);
+        joined(&[first, tail.clone()], &full, Some("tui-3"));
         let suffix = |v: &wisp_protocol::SessionView| {
             let at = v
                 .events
@@ -1144,6 +1370,171 @@ mod tail_marks {
                 .iter()
                 .any(|event| matches!(event, AgentEvent::TodosUpdated { call_id: None, .. }))
         );
+    }
+
+    #[tokio::test]
+    async fn pages_reach_the_start_and_join_into_the_full_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let completed = done("CANARY complete");
+        let mut steps = vec![completed.clone(); 16];
+        steps.push(Step::from(vec![
+            Ok(ProviderEvent::Sending),
+            Err(ProviderError::new(ErrorKind::Overloaded, "CANARY retry")),
+        ]));
+        steps.extend(vec![completed.clone(); 3]);
+        steps.push(crate::agent::tool_tests::commands::native_compaction());
+        steps.extend(vec![completed.clone(); 4]);
+        steps.push(blank());
+        steps.extend(vec![completed; 10]);
+        let mut h = disk_with(dir.path(), steps, false);
+        let outside = "CANARYOutsideSparseHistoryPage";
+        let older = prime_brief(
+            &mut h.agent,
+            checklist_mail("outside", "Earlier work", &[outside]),
+        )
+        .await;
+        let original = pick!(older, AgentEvent::InputAccepted { id, from: Some(from), text, checklist_spans, .. } => (id, from, text, checklist_spans));
+        let [(outside_id, from, body, spans)] = original.as_slice() else {
+            panic!("missing outside letter");
+        };
+        fill(&mut h, 1..=14).await;
+        assert!(
+            log(&h)
+                .record(recorded_setting("example", "example-model"))
+                .is_none()
+        );
+        fill(&mut h, 15..=17).await;
+        h.run(
+            vec![ClientCommand::Retry {
+                turn: 17,
+                endpoint: None,
+                request: RequestId(21),
+            }],
+            1,
+        )
+        .await;
+        fill(&mut h, 19..=20).await;
+        let compacted = h
+            .drive(
+                vec![ClientCommand::Compact {
+                    request: RequestId(22),
+                    focus: None,
+                }],
+                nothing,
+                |events| {
+                    events
+                        .iter()
+                        .any(|event| matches!(event, AgentEvent::Compacted { .. }))
+                },
+                PATIENT,
+            )
+            .await;
+        assert!(
+            compacted
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Compacted { .. }))
+        );
+        fill(&mut h, 21..=24).await;
+        let crossing = "CANARYWithinSparseHistoryPage";
+        prime_brief(
+            &mut h.agent,
+            checklist_mail("crossing", "Crossing work", &[crossing]),
+        )
+        .await;
+        fill(&mut h, [25]).await;
+        let (events, _received) = mpsc::channel(32);
+        h.agent
+            .push_letter(
+                outside_id.clone(),
+                from.clone(),
+                body.clone(),
+                spans.clone(),
+                &events,
+            )
+            .await;
+        crate::session::register_secrets([crossing.to_owned(), outside.to_owned()]);
+        brief_announcements(&mut h.agent).await;
+        fill(&mut h, 26..=35).await;
+        let full = view(&mut h, false).await;
+        assert!(!full.pages && full.earlier.is_none());
+        let tail = view(&mut h, true).await;
+        assert_eq!(tail.page_cursor(), Some(25));
+        let middle = page_view(&mut h, 25).await;
+        assert_eq!(middle.page_cursor(), Some(15));
+        assert_eq!(
+            pick!(&middle.events, AgentEvent::TurnStarted { turn, .. } => *turn),
+            (16..=25).collect::<Vec<_>>()
+        );
+        assert_eq!(middle.retried_on[&18], full.retried_on[&18]);
+        assert!(
+            middle
+                .started
+                .as_ref()
+                .is_some_and(|pair| pair.model == "example-model")
+        );
+        let mail = accepted_texts(&middle.events);
+        assert!(mail[&id("mail-crossing")].contains("[redacted]"));
+        assert!(!mail.contains_key(&id("mail-outside")));
+        assert!(middle.returned.is_empty() && middle.input_ids.is_empty());
+        let next = page_view(&mut h, 15).await;
+        assert_eq!(next.page_cursor(), Some(5));
+        let first = page_view(&mut h, 5).await;
+        assert!(first.earlier.is_none() && !first.pages);
+        joined(&[first, next, middle, tail], &full, None);
+
+        let old = tempfile::tempdir().unwrap();
+        let store = JsonlStore::open(old.path()).unwrap();
+        let mut rows = log(&h).store().read(SESSION).unwrap();
+        let retry = rows
+            .iter_mut()
+            .find(|row| {
+                matches!(
+                    row.event,
+                    LogEvent::TurnStarted {
+                        retry_of: Some(17),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let LogEvent::TurnStarted {
+            endpoint_name,
+            model,
+            effort,
+            ..
+        } = &mut retry.event
+        else {
+            unreachable!()
+        };
+        *endpoint_name = None;
+        *model = None;
+        *effort = None;
+        let bytes: String = rows
+            .iter()
+            .map(|row| wisp_protocol::jsonl::line(row).unwrap())
+            .collect();
+        std::fs::write(store.path(SESSION), bytes).unwrap();
+        crate::session::reset_held_for_test();
+        let mut old = disk(old.path(), 0, true);
+        let (events, _received) = mpsc::channel(32);
+        old.agent.start_log(&events).await;
+        let full = view(&mut old, false).await;
+        let first = page_view(&mut old, 25).await;
+        assert!(!first.pages && first.earlier.is_none());
+        let last = full
+            .events
+            .iter()
+            .position(|event| matches!(event, AgentEvent::TurnStarted { turn: 26, .. }))
+            .unwrap();
+        let prefix = &full.events[..last];
+        let end = prefix
+            .iter()
+            .rposition(|event| matches!(event, AgentEvent::TurnEnded { .. }))
+            .unwrap();
+        assert_eq!(history(&first.events), history(&prefix[..=end]));
+        assert!(accepted_texts(&first.events)[&id("mail-outside")].contains("[redacted]"));
+        let wire = serde_json::to_string(&first).unwrap();
+        assert!(!wire.contains(outside) && !wire.contains(crossing));
     }
 
     #[tokio::test]
@@ -1289,6 +1680,44 @@ mod tail_marks {
         .await;
         assert!(matches!(replaced, AgentEvent::SessionSnapshot { view, .. } if view == full));
         std::fs::rename(&old, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut other_log = disk(other.path(), 1, false);
+        fill(&mut other_log, [1]).await;
+        let different = std::fs::read(log(&other_log).location().unwrap()).unwrap();
+        let prefix = bytes.split_inclusive(|b| *b == b'\n').next().unwrap();
+        for replacement in [
+            Some(bytes.as_slice()),
+            Some(different.as_slice()),
+            Some(prefix),
+            None,
+        ] {
+            let refused = page(&mut h, 1, || {
+                std::fs::rename(&path, &old).unwrap();
+                if let Some(replacement) = replacement {
+                    std::fs::write(&path, replacement).unwrap();
+                }
+            })
+            .await;
+            assert_eq!(
+                refused,
+                AgentEvent::refused(RequestId(9), crate::agent::view::UNREAD)
+            );
+            std::fs::rename(&old, &path).unwrap();
+        }
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let wrong_turn = text.replacen(
+            r#""type":"turn_ended","turn":1,"#,
+            r#""type":"turn_ended","turn":2,"#,
+            1,
+        );
+        assert_ne!(wrong_turn, text);
+        let refused = page(&mut h, 1, || std::fs::write(&path, wrong_turn).unwrap()).await;
+        assert_eq!(
+            refused,
+            AgentEvent::refused(RequestId(9), crate::agent::view::UNREAD)
+        );
+        std::fs::write(&path, &bytes).unwrap();
         let absent = describe(&mut h, true, || std::fs::remove_file(&path).unwrap()).await;
         assert!(
             matches!(absent, AgentEvent::Rejected { request: Some(RequestId(8)), reason, .. } if reason == crate::agent::view::UNREAD)
@@ -1298,22 +1727,26 @@ mod tail_marks {
     #[tokio::test]
     async fn describing_a_tail_makes_no_request_and_writes_no_bytes() {
         let mut next = Vec::new();
-        for describe in [None, Some(false), Some(true)] {
+        for describe in [None, Some(false), Some(true), None]
+            .into_iter()
+            .enumerate()
+        {
             let dir = tempfile::tempdir().unwrap();
             let mut h = disk(dir.path(), 12, false);
             fill(&mut h, 1..=11).await;
             let path = log(&h).location().unwrap();
             let before = std::fs::read(&path).unwrap();
-            if let Some(tail) = describe {
+            if let Some(tail) = describe.1 {
                 assert_eq!(view(&mut h, tail).await.earlier, tail.then_some(1));
+            } else if describe.0 == 3 {
+                assert_eq!(page_view(&mut h, 1).await.earlier, None);
             }
             assert_eq!(std::fs::read(path).unwrap(), before);
             assert_eq!(h.requests().len(), 11);
             fill(&mut h, [12]).await;
             next.push(h.requests().pop().unwrap());
         }
-        assert_eq!(next[0], next[1]);
-        assert_eq!(next[0], next[2]);
+        assert!(next.iter().all(|request| request == &next[0]));
     }
 
     #[tokio::test]
@@ -1422,12 +1855,13 @@ mod tail_marks {
     #[tokio::test]
     async fn requeued_mail_crosses_an_eligible_end_after_reopen() {
         let dir = tempfile::tempdir().unwrap();
-        let mut steps = vec![blank()];
-        steps.extend(vec![done("CANARY committed"); 10]);
-        let mut live = disk_with(dir.path(), steps, false);
+        let early = "CANARYRequeuedAtFirstEnd";
+        let late = "CANARYRequeuedAfterSecondRun";
+        let mail = id("mail-retry");
+        let mut live = disk_with(dir.path(), vec![blank()], false);
         prime_brief(
             &mut live.agent,
-            checklist_mail("retry", "CANARY requeue", &["wait"]),
+            checklist_mail("retry", "Example task", &[early, late]),
         )
         .await;
         let events = live
@@ -1440,6 +1874,44 @@ mod tail_marks {
                 ..
             }]
         ));
+        let path = log(&live).location().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let owner = waiting_brief(&live.agent.brief_owner, &mail);
+        crate::session::register_secrets([early.to_owned()]);
+        assert_eq!(
+            page(&mut live, 1, || {}).await,
+            AgentEvent::refused(RequestId(9), crate::agent::BRIEF_REVISION_UNSAVED)
+        );
+        assert_eq!(waiting_brief(&live.agent.brief_owner, &mail), owner);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        brief_announcements(&mut live.agent).await;
+        let shown = |view: &wisp_protocol::SessionView, hidden: &str, sender: bool| {
+            let letters: Vec<_> = view
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::InputAccepted { id, text, from, .. } if *id == mail => {
+                        assert_eq!(from.is_some(), sender);
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(letters.len(), 1);
+            assert!(letters[0].contains("[redacted]"));
+            assert!(!serde_json::to_string(view).unwrap().contains(hidden));
+            letters[0].clone()
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let saved = shown(&page_view(&mut live, 1).await, early, true);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        drop(live);
+        crate::session::reset_held_for_test();
+        let mut steps = vec![blank(); 10];
+        steps.push(done("CANARY committed"));
+        let mut live = disk_with(dir.path(), steps, true);
+        assert_eq!(shown(&page_view(&mut live, 1).await, early, true), saved);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         fill(&mut live, 2..=11).await;
         let cut = live.agent.view_cut.seq.unwrap();
         let before = tail_of(&live, cut);
@@ -1454,9 +1926,45 @@ mod tail_marks {
                 .iter()
                 .any(|row| matches!(row.event, LogEvent::TurnStarted { turn: 1, .. }))
         );
+        crate::session::register_secrets([late.to_owned()]);
+        brief_announcements(&mut live.agent).await;
+        fill(&mut live, [12]).await;
         drop(live);
-        let resumed = disk(dir.path(), 0, true);
-        assert_eq!(tail_of(&resumed, cut), before);
+        crate::session::reset_held_for_test();
+        let mut resumed = disk(dir.path(), 0, true);
+        let after = tail_of(&resumed, cut);
+        assert_eq!(after.0.before, before.0.before);
+        assert!(before.1.iter().all(|row| after.1.contains(row)));
+        let (events, _received) = mpsc::channel(32);
+        resumed.agent.start_log(&events).await;
+        let full = view(&mut resumed, false).await;
+        let expected = &accepted_texts(&full.events)[&mail];
+        assert_eq!(expected.matches("[redacted]").count(), 2);
+        let bytes = std::fs::read(&path).unwrap();
+        log(&resumed).omit_waits_for_test(&mail);
+        for (cursor, earlier) in [(1, None), (11, Some(1)), (12, Some(2))] {
+            if earlier.is_some() {
+                let log = log(&resumed);
+                let ranges = log.earlier(cursor).unwrap().unwrap().tail.ranges;
+                let starts = ranges.last().unwrap().start;
+                let rows = log.store().ranges(SESSION, &ranges).unwrap()().unwrap();
+                assert!(!rows.iter().any(
+                    |row| matches!(&row.event, LogEvent::InputAccepted { id, .. } if id == &mail)
+                ));
+                assert!(!rows.iter().any(|row| {
+                    row.seq < starts
+                        && crate::resume::input_rows(&row.event)
+                            .iter()
+                            .any(|input| input.id == mail)
+                }));
+                assert_eq!(rows.iter().any(|row| matches!(&row.event, LogEvent::InputRevised { inputs, .. } if inputs.iter().any(|input| input.id == mail && input.text.matches("[redacted]").count() == 2))), cursor == 12);
+            }
+            let part = page_view(&mut resumed, cursor).await;
+            assert_eq!(part.earlier, earlier);
+            assert_eq!(&shown(&part, late, earlier.is_none()), expected);
+            assert!(!serde_json::to_string(&part).unwrap().contains(early));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     async fn with_rewrite(mut h: Harness) -> Harness {

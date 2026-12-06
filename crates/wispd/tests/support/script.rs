@@ -207,6 +207,39 @@ impl Script {
         request
     }
 
+    pub(crate) async fn asked(&mut self, before: u64) -> RequestId {
+        let ClientCommand::DescribeEarlier {
+            request,
+            before: cursor,
+        } = self.command().await
+        else {
+            panic!("expected a page request");
+        };
+        assert_eq!(cursor, before);
+        assert!(request >= HOST_LAST);
+        request
+    }
+
+    pub(crate) async fn page(
+        &self,
+        answers: RequestId,
+        earlier: Option<u64>,
+        events: Vec<AgentEvent>,
+    ) {
+        self.events
+            .send(AgentEvent::HistoryPage {
+                answers,
+                view: SessionView {
+                    earlier,
+                    pages: earlier.is_some(),
+                    events,
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+    }
+
     pub(crate) async fn changing(&mut self) -> RequestId {
         let command = self.command().await;
         let ClientCommand::ChangeSettings { request, .. } = command else {

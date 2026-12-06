@@ -239,6 +239,10 @@ aged since it was observed. These additive frames leave `CONTRACT` and `DAEMON` 
 
 `Hello { contract, build, tail }` changes nothing about the chat. `tail` is an
 optional capability (default false) for a window that can show `view.earlier`.
+Only ask for a page when `view.page_cursor()` gives a cursor: older hosts send
+no `pages` flag and can't correlate the unknown command's refusal. An older
+window ignores the new field and is never sent a page. The fixed `Open` line
+still gets an `Opened` line beginning `{"type":"opened"`.
 `Open` takes the chat from its
 previous window, which gets `Taken`. On a screen-to-screen takeover the kernel
 hears `WindowOpened`, not `WindowGone`. The new window's description carries
@@ -453,9 +457,35 @@ view. The TUI marks it with “Earlier history is on disk.” A tail's input IDs
 come from the records read, pending inbox inputs, and the highest TUI input
 number in the log or inbox. Reconnecting with unconfirmed messages asks
 for a full view to check exact membership. `/rewind` still lists every point.
-The host refuses a root rewind to `earlier` or before in that window:
+The host refuses a root rewind at or before that window's history edge:
 “Not rewound: that message is in the earlier history on disk.” A full-view
 window and child-agent rewinds have no tail limit.
+
+`DescribeEarlier { request, before }` returns `HistoryPage { answers, view }`
+only to the opening that asked and is never stored for replay. `before` is
+`page_cursor()` from the oldest part the window has kept: `earlier` when
+`pages` is true. The page includes the whole turn `before`. It uses the tail's
+ten-turn and 8 MiB limits and its eligible-start rule, but may cross
+compactions. The first candidate can exceed the byte limit. If no candidate
+within the limits is eligible, the page extends to the next eligible start or
+the start of the log. The page omits live state (including returned inputs,
+input IDs, retry offers, pair-feature states and the live checklist), but keeps
+its starting pair, retry pairs and native web search fallbacks. Absent
+`earlier` means the start of history; a refused page is `Rejected { request }`.
+
+The host takes one request at a time, at the edge or at the cursor of the
+last page written, so a window can ask again if it discarded that page. Only
+when a page requested at the edge is written does the edge move back, to
+that page's `earlier`. A window rewinds only to turns after the cursor it
+kept. For example, a window holding turns 91–100 may ask for 90. When turns
+81–90 are written, the edge is 80. If the window drops that page, it may
+ask for 90 again but must not rewind to turn 85 until it incorporates it.
+
+Fold parts oldest first, using the oldest part's `started` and all parts'
+`retried_on`. Keep only the first `InputAccepted` for each id in each run,
+resetting at `SessionResumed`. Repeated rewrite notes, renames and feature
+states set what they set before. Draw the page as history without applying
+its events to live state.
 
 A mail `InputAccepted` may come again with the same `id` while the letter
 waits, carrying its masked text; a client shows the latest text of a letter it
@@ -504,8 +534,8 @@ Private sign-in events are carried live only to the window whose request
 started them. Replies that arrive after that window has gone or another
 window takes over are dropped. They are never stored for another window.
 A connection with more than 64 MiB of waiting live lines is closed on its next
-send instead of blocking the session. Opening history is not counted, so a
-long chat can still open. A write waits until it finishes or the connection is
+send instead of blocking the session. Opening history and requested pages are
+not counted. A write waits until it finishes or the connection is
 stopped; shutdown shares one 1 s wait across all connections. The window's link
 reads up to 16,384 events ahead of its screen. An event-channel closure is never
 made into a turn end.

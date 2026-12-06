@@ -3286,6 +3286,7 @@ impl Transcript {
             | AgentEvent::Agent { .. }
             | AgentEvent::AgentsSnapshot { .. }
             | AgentEvent::SessionSnapshot { .. }
+            | AgentEvent::HistoryPage { .. }
             | AgentEvent::InputHeld { .. }
             | AgentEvent::InputUnheld { .. }
             | AgentEvent::InputDelivered { .. }

@@ -188,6 +188,10 @@ mod tests {
             },
             ToHost::Open,
             ToHost::Command(ClientCommand::Cancel),
+            ToHost::Command(ClientCommand::DescribeEarlier {
+                request: RequestId(12),
+                before: 20,
+            }),
             ToHost::End { forced: false },
             ToHost::EndIfWindowless,
             ToHost::Restart { wait: true },
@@ -211,6 +215,10 @@ mod tests {
                 wisp: "test".into(),
             },
             ToClient::event(AgentEvent::turn_started(1)),
+            ToClient::event(AgentEvent::HistoryPage {
+                answers: RequestId(12),
+                view: SessionView::default(),
+            }),
             ToClient::Receipt {
                 id: Some(InputId("in-1".into())),
                 request: None,
@@ -329,12 +337,21 @@ mod tests {
     fn unknown_lines_are_skipped_without_an_error_holding_the_line() {
         let lines = [
             "{\"type\":\"future\",\"key\":\"CANARY-SECRET\"}",
+            r#"{"type":"command","data":{"type":"future","request":12}}"#,
             "not json CANARY-SECRET",
             "{\"type\":\"open\"}",
         ];
         let frames: Vec<ToHost> = lines.into_iter().filter_map(read).collect();
         assert_eq!(frames, [ToHost::Open]);
         assert!(!format!("{frames:?}").contains("CANARY-SECRET"));
+        let frames: Vec<ToClient> = [
+            r#"{"type":"event","data":{"type":"future","answers":12}}"#,
+            r#"{"type":"taken"}"#,
+        ]
+        .into_iter()
+        .filter_map(read)
+        .collect();
+        assert_eq!(frames, [ToClient::Taken]);
     }
 
     #[test]

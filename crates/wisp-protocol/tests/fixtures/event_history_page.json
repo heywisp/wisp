@@ -1,0 +1,25 @@
+{
+  "type": "history_page",
+  "answers": 9,
+  "view": {
+    "events": [
+      {
+        "type": "turn_started",
+        "turn": 12,
+        "retry_of": 11
+      }
+    ],
+    "returned": [],
+    "input_ids": [],
+    "started": null,
+    "retried_on": {
+      "12": {
+        "endpoint": "work",
+        "model": "example-model",
+        "effort": "low"
+      }
+    },
+    "earlier": 11,
+    "pages": true
+  }
+}
