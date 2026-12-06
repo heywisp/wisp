@@ -3393,7 +3393,11 @@ fn a_rewind_cuts_every_cell_from_its_turn_on_and_draws_one_divider() {
     }
     let before = d.transcript.cells().len();
     let at = before / 3;
+    assert_eq!(d.transcript.turn_cell(1), Some(0));
+    assert_eq!(d.transcript.turn_cell(2), Some(at));
+    assert_eq!(d.transcript.turn_cell(4), None);
     d.send(&rewound(2, &[2, 3]), &r);
+    assert_eq!(d.transcript.turn_cell(2), None);
     assert_eq!(d.transcript.take_cut(), Some(at));
     assert_eq!(d.transcript.take_cut(), None);
     assert_eq!(d.transcript.cells().len(), at + 1);

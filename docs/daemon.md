@@ -496,9 +496,11 @@ It asks for one page at a time, keeps every loaded part, and folds each part
 alone, without replaying its events into the live transcript. It shows each
 letter where the oldest held part that drew it shows it, hiding newer copies.
 The rows already on screen stay in place when a part lands. Once the start
-is loaded, the marker goes away and the welcome is reachable. The TUI still
-refuses a root rewind at or before the edge of the view it opened with, even
-after loading pages behind that edge.
+is loaded, the marker goes away and the welcome is reachable. The TUI rewinds
+the root to any turn after its cursor at once. For an older turn it keeps the
+point, loads the parts up to it one by one, then sends the rewind to the main
+agent, and hides the parts' cells from that turn on once `Rewound` arrives. A
+part that cannot be loaded, or a root turn that starts first, ends it.
 
 A host enables opening replay for its whole agent tree before starting it.
 Only an opted-in session emits `InputAccepted { opening: true }` for a direct

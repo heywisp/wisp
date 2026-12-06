@@ -232,6 +232,44 @@ fn a_part_lands_above_and_every_row_on_screen_keeps_its_place() {
 }
 
 #[test]
+fn a_rewind_hides_a_parts_cells_from_its_turn_on() {
+    let b = banner();
+    let (mut t, mut view, _) = tail(4, 1, 4);
+    let mut newest = transcript(0, 0);
+    turn(&mut newest, 2, 4);
+    turn(&mut newest, 3, 4);
+    let mut parts = [newest, transcript(2, 4)];
+    let counts = parts.each_ref().map(|t| t.cells().len());
+    let from = parts[1].turn_cell(1).unwrap();
+    let mut p = paint(&mut t, 80, &b);
+    p.earlier = &mut parts;
+    for (part, cells) in counts.into_iter().enumerate() {
+        view.land(part, cells, &[], &mut p);
+    }
+    let items = view.items.len();
+    let anchor = view.anchor();
+    view.hide_earlier(1, from);
+    view.hide_earlier(0, 0);
+    assert_eq!(view.items.len(), items);
+    assert_eq!(view.anchor(), anchor);
+    for item in &view.items {
+        let cut = match item.source {
+            Source::Earlier { part, cell } => part == 0 || cell >= from,
+            _ => false,
+        };
+        assert_eq!(item.hidden, cut, "{:?}", item.source);
+    }
+    view.to_top();
+    let shown = trimmed(&view.layout(100, &mut p).rows).join("\n");
+    for kept in ["question 0", "turn 0 line", "question 4"] {
+        assert!(shown.contains(kept), "{shown}");
+    }
+    for cut in ["question 1", "turn 1 line", "question 2", "turn 3 line"] {
+        assert!(!shown.contains(cut), "{shown}");
+    }
+}
+
+#[test]
 fn a_part_that_lands_while_following_or_scrolled_away_moves_no_row_and_counts_nothing_new() {
     let b = banner();
     for following in [true, false] {
