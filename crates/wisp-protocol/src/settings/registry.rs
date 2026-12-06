@@ -742,7 +742,7 @@ pub static SETTINGS: &[SettingSpec] = &[
         "Context window",
         "Your limit on the model's context window; the documented window is the default.",
         Kind::Tokens {
-            min: super::POINT_FLOOR,
+            min: 1,
             max: u64::MAX,
         },
     )
@@ -1009,7 +1009,7 @@ pub static SETTINGS: &[SettingSpec] = &[
         names::MAX_OUTPUT,
         Section::Models,
         "Max output",
-        "The longest reply this model may write, in tokens; it can only lower what Wisp asks for.",
+        "The longest reply this model may write, in tokens; it can only lower what Wisp asks for, and the compaction reserve with it.",
         Kind::Tokens {
             min: 1,
             max: u32::MAX as u64,

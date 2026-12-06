@@ -87,7 +87,9 @@ pub fn effort_refusal(
 
 pub const RESERVE_SHARE_PERCENT: u64 = 15;
 
-pub const RESERVE_MIN: u64 = 40_000;
+pub const SUMMARY_MAX_TOKENS: u32 = 32_000;
+
+pub const FIT_MARGIN: u64 = 8_000;
 
 pub const POINT_FLOOR: u64 = 40_000;
 
@@ -95,10 +97,16 @@ pub fn reserve_share(window: u64) -> u64 {
     window / 100 * RESERVE_SHARE_PERCENT + (window % 100 * RESERVE_SHARE_PERCENT).div_ceil(100)
 }
 
+pub fn summary_limit(max_tokens: u32) -> u32 {
+    max_tokens.min(SUMMARY_MAX_TOKENS)
+}
+
+fn fixed_reserve(max_tokens: u32) -> u64 {
+    u64::from(max_tokens).max(u64::from(summary_limit(max_tokens)) + FIT_MARGIN)
+}
+
 pub fn reserve(window: u64, max_tokens: u32) -> u64 {
-    reserve_share(window)
-        .max(RESERVE_MIN)
-        .max(u64::from(max_tokens))
+    reserve_share(window).max(fixed_reserve(max_tokens))
 }
 
 pub fn default_point(window: u64, max_tokens: u32) -> u64 {
@@ -112,7 +120,7 @@ pub fn smallest_window(point: u64, max_tokens: u32) -> u64 {
     let ratio = (u128::from(point) * 100).div_ceil(u128::from(100 - RESERVE_SHARE_PERCENT));
     u64::try_from(ratio)
         .unwrap_or(u64::MAX)
-        .max(point.saturating_add(RESERVE_MIN.max(u64::from(max_tokens))))
+        .max(point.saturating_add(fixed_reserve(max_tokens)))
 }
 
 pub fn share_point(window: u64, percent: Percent) -> u64 {

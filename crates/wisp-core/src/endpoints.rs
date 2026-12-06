@@ -28,7 +28,7 @@ use crate::acp::AcpProvider;
 use crate::agent::LogContext;
 use crate::agents::Presets;
 use crate::config::{self, SavedSettings};
-use crate::models::{ModelRow, RowProblem, Site as RowSite, in_order};
+use crate::models::{ConfigModels, ModelRow, RowError, RowProblem, Site as RowSite, in_order};
 use crate::provider::Provider;
 use crate::provider::anthropic::{self, AnthropicProvider};
 use crate::provider::credential::SubscriptionKind;
@@ -1389,7 +1389,7 @@ impl Walk<'_> {
         place: impl Fn(&str) -> Place,
         saved: &mut SavedSettings,
     ) -> Result<Vec<ModelRow>, EndpointError> {
-        let rows = crate::models::floor_checked(site, at, value)
+        let rows = crate::models::walk_models(site, at, value)
             .map_err(|e| self.fail(e.span, Problem::Row(e.problem)))?;
         let wanted = match site {
             RowSite::EndpointModels => Site::EndpointModel,
@@ -1845,7 +1845,14 @@ impl ConfigFile {
     pub fn parse(path: &Path, shown: PathShown, text: &str) -> Result<Self, EndpointError> {
         let walk = Walk { path, shown, text };
         let root = DeTable::parse(text).map_err(|e| walk.fail(e.span(), Problem::Syntax))?;
-        walk.root(root.get_ref())
+        let file = walk.root(root.get_ref())?;
+        match ConfigModels::walk(text) {
+            Err(RowError {
+                span,
+                problem: problem @ RowProblem::LimitTooSmall(_),
+            }) => Err(walk.fail(span, Problem::Row(problem))),
+            _ => Ok(file),
+        }
     }
 }
 

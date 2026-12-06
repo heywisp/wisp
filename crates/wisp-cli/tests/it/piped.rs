@@ -736,6 +736,38 @@ fn the_low_point_warning_prices_the_head_at_the_lifetime_the_chat_runs_at() {
 }
 
 #[test]
+fn a_compact_at_flag_past_the_reserve_says_so_at_start() {
+    let server = replying_server();
+    let home = Home::new("compact-point-capped");
+    let line = |verb: &str| {
+        format!(
+            "wisp: compact_at 900,000 is past the reserve of claude-opus-5-5's window 1M (shipped); with that window Wisp {verb} 850,000 (window \u{2212} reserve 150,000)."
+        )
+    };
+    let on = err(&run_logged(
+        &home,
+        server.port,
+        &["--compact-at", "900000"],
+        "hello",
+    ));
+    assert!(on.contains(&line("compacts at")), "{on}");
+    assert_eq!(on.matches("is past the reserve").count(), 1, "{on}");
+    let off = err(&run_logged(
+        &home,
+        server.port,
+        &["--compact-at", "900000", "--no-auto-compact"],
+        "hello",
+    ));
+    assert!(off.contains(&line("would compact at")), "{off}");
+    assert_eq!(off.matches("is past the reserve").count(), 1, "{off}");
+    let config = home.0.join(CONFIG_DIR);
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "compact_at = 900000\n").unwrap();
+    let saved = err(&run_logged(&home, server.port, &[], "hello"));
+    assert!(!saved.contains("compact_at"), "{saved}");
+}
+
+#[test]
 fn resume_flags_for_the_instructions_reach_the_resumed_request() {
     const CANARY: &str = "piped-resume-canary";
     let server = replying_server();

@@ -136,7 +136,6 @@ pub use settings::{
 pub(crate) use settings::{chat, checked, state_event};
 use view::Leaving;
 
-pub use compact::COMPACTION_MAX_TOKENS;
 pub use wisp_protocol::settings::DEFAULT_MODEL;
 pub const DEFAULT_MAX_TOKENS: u32 = 64_000;
 pub const BASE_SYSTEM_PROMPT: &str = "You are Wisp, a helpful assistant running in a terminal. \
@@ -252,6 +251,11 @@ pub fn listed_row(connections: &[Connection], name: &str, model: &str) -> Option
         provider.billing(),
         model,
     )
+}
+
+pub fn documented_output(connections: &[Connection], name: &str, model: &str) -> Option<u32> {
+    let provider = &connections.iter().find(|c| c.name == name)?.provider;
+    provider.capabilities(model)?.max_output
 }
 
 #[derive(Debug, Default)]

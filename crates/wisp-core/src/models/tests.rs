@@ -1048,11 +1048,11 @@ fn a_share_over_a_hundred_is_refused_at_load_with_its_line() {
 
 #[test]
 fn config_tables_refuse_a_small_limit_at_its_row() {
-    let text = "default = \"gw\"\n[models]\n\"a\" = { context_window = 400000 }\n\"b\" = { context_window = 100000 }\n\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"K\"\n\n[endpoints.gw.models.\"c\"]\ncontext_window = 90000\n";
+    let text = "default = \"gw\"\n[models]\n\"a\" = { context_window = 400000 }\n\"b\" = { context_window = 60000 }\n\n[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"K\"\n\n[endpoints.gw.models.\"c\"]\ncontext_window = 50000\n";
     let err = ConfigModels::parse(text).unwrap_err();
     assert_eq!(err.line, Some(4));
     assert!(matches!(err.problem, RowProblem::LimitTooSmall(ref l) if l.model == "b"));
-    let text = "[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"K\"\n\n[endpoints.gw.models.\"c\"]\ncontext_window = 90000\n";
+    let text = "[endpoints.gw]\nauth = \"bearer\"\nkey_env = \"K\"\n\n[endpoints.gw.models.\"c\"]\ncontext_window = 50000\n";
     let err = ConfigModels::parse(text).unwrap_err();
     assert_eq!(err.line, Some(5));
     let fine = ConfigModels::parse(
@@ -1061,6 +1061,27 @@ fn config_tables_refuse_a_small_limit_at_its_row() {
     .unwrap();
     assert_eq!(fine.models[0].context_window, Some(400_000));
     assert_eq!(fine.endpoints["gw"][0].id, "a");
+}
+
+#[test]
+fn a_window_is_judged_with_the_max_output_of_each_account_it_applies_to() {
+    let account = "[endpoints.local]\nauth = \"bearer\"\nkey_env = \"K\"\n\n";
+    let both = "[models.\"m\"]\ncontext_window = 64000\nmax_output = 8000\n\n";
+    assert!(ConfigModels::parse(both).is_ok());
+    let split = format!("{both}{account}[endpoints.local.models.\"m\"]\nmax_output = 64000\n");
+    let err = ConfigModels::parse(&split).unwrap_err();
+    assert_eq!(err.line, Some(9));
+    assert!(matches!(err.problem, RowProblem::LimitTooSmall(ref l) if l.window == 64_000));
+    let shared = format!(
+        "[models.\"m\"]\nmax_output = 8000\n\n{account}[endpoints.local.models.\"m\"]\ncontext_window = 64000\n"
+    );
+    assert!(ConfigModels::parse(&shared).is_ok());
+    let only_account = format!(
+        "[models.\"m\"]\ncontext_window = 64000\n\n{account}[endpoints.local.models.\"m\"]\nmax_output = 8000\n"
+    );
+    let err = ConfigModels::parse(&only_account).unwrap_err();
+    assert_eq!(err.line, Some(1));
+    assert!(matches!(err.problem, RowProblem::LimitTooSmall(ref l) if l.window == 64_000));
 }
 
 #[test]
@@ -1613,7 +1634,7 @@ fn subscription_versions_come_from_client_tables_and_reject_invalid_rows() {
     let too_small = SHIPPED.replace(&original, "[providers.openai.codex]\nwindow = 103999");
     assert!(matches!(
         shipped_error(&too_small),
-        RowProblem::LimitTooSmall(_)
+        RowProblem::BadValue { field: "codex", .. }
     ));
 }
 

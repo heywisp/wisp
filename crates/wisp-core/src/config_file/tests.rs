@@ -131,6 +131,21 @@ fn an_edit_that_would_not_parse_is_refused_before_writing() {
         "{error:?}"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    std::fs::write(
+        &path,
+        "[models.\"my-model\"]\ncontext_window = 64000\nmax_output = 8000\n",
+    )
+    .unwrap();
+    let before = read_text(&path);
+    let error = save(
+        &path,
+        PathShown::Default,
+        &[unset("models.\"my-model\".max_output")],
+        Duration::from_secs(1),
+    )
+    .unwrap_err();
+    assert_eq!(error.limit().map(|limit| limit.window), Some(64_000));
+    assert_eq!(read_text(&path), before);
 }
 
 #[cfg(unix)]

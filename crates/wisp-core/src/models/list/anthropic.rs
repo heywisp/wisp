@@ -98,7 +98,7 @@ impl Entry {
         Some(ListedModel {
             id: self.id.clone(),
             shown,
-            window: window(&self.id, self.max_input_tokens),
+            window: window(self.max_input_tokens),
             default_window: None,
             max_window: None,
             levels: capabilities.effort.levels(),

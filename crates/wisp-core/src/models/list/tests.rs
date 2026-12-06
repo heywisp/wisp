@@ -84,8 +84,8 @@ fn gemini_lists_keep_only_limits_and_ignore_saved_copies_of_shipped_facts() {
     assert_eq!(caps.slices, wisp_plugin_api::types::SliceKind::ALL);
     for (input, output) in [
         (500_000, 65_535),
-        (500_000, COMPACTION_MAX_TOKENS),
-        (1, COMPACTION_MAX_TOKENS - 1),
+        (500_000, SUMMARY_MAX_TOKENS),
+        (1, SUMMARY_MAX_TOKENS - 1),
     ] {
         let list =
             ModelList::from_gemini_ids([(id.to_owned(), Some(input), Some(output))], None).unwrap();
@@ -95,7 +95,7 @@ fn gemini_lists_keep_only_limits_and_ignore_saved_copies_of_shipped_facts() {
         assert_eq!(entry.adaptive, None);
         assert!(!entry.images && !entry.search);
         let expected = ModelCapabilities {
-            max_output: if output >= COMPACTION_MAX_TOKENS {
+            max_output: if output >= SUMMARY_MAX_TOKENS {
                 Some(output)
             } else {
                 caps.max_output

@@ -8,7 +8,7 @@ use toml::de::{DeString, DeTable, DeValue};
 
 use crate::agent::DEFAULT_MAX_TOKENS;
 use crate::config::{from_toml, strings, usd_micros};
-use crate::context::{CompactAt, LimitTooSmall, check_limit};
+use crate::context::{CompactAt, LimitTooSmall, ModelSettings, supplied_window};
 use crate::endpoints::ProviderKind;
 use crate::provider::anthropic::subscription::{IDENTITY_ALLOWED, Identity};
 use crate::provider::client_version::Client;
@@ -1078,26 +1078,6 @@ impl fmt::Display for ConfigModelsError {
     }
 }
 
-pub fn floor_checked(
-    site: Site,
-    at: Range<usize>,
-    value: &DeValue<'_>,
-) -> Result<Vec<ModelRow>, RowError> {
-    let rows = walk_models(site, at.clone(), value)?;
-    let spans: Vec<Range<usize>> = value
-        .as_table()
-        .map(|table| in_order(table).iter().map(|(id, _)| id.span()).collect())
-        .unwrap_or_default();
-    for (index, row) in rows.iter().enumerate() {
-        if let Some(window) = row.context_window {
-            let span = spans.get(index).cloned().unwrap_or_else(|| at.clone());
-            check_limit(&row.id, window, DEFAULT_MAX_TOKENS)
-                .map_err(|e| RowError::at(span, RowProblem::LimitTooSmall(e)))?;
-        }
-    }
-    Ok(rows)
-}
-
 impl ConfigModels {
     pub fn table<'a>(&self, endpoint: &'a str) -> &'a str {
         crate::endpoints::table_name(endpoint, |name| self.tables.contains(name))
@@ -1110,7 +1090,7 @@ impl ConfigModels {
         })
     }
 
-    fn walk(text: &str) -> Result<Self, RowError> {
+    pub(crate) fn walk(text: &str) -> Result<Self, RowError> {
         let root = DeTable::parse(text).map_err(|e| RowError {
             span: e.span(),
             problem: RowProblem::Syntax,
@@ -1119,7 +1099,7 @@ impl ConfigModels {
         for (key, value) in in_order(root.get_ref()) {
             match &**key.get_ref() {
                 "compact_at" => out.compact_at = compact_at(&key.span(), value.get_ref()).ok(),
-                "models" => out.models = floor_checked(Site::Models, key.span(), value.get_ref())?,
+                "models" => out.models = walk_models(Site::Models, key.span(), value.get_ref())?,
                 "endpoints" => {
                     let Some(endpoints) = value.get_ref().as_table() else {
                         continue;
@@ -1140,7 +1120,7 @@ impl ConfigModels {
                                 out.native_web_search.insert(name.get_ref().to_string(), on);
                             }
                             if &**field.get_ref() == "models" {
-                                let rows = floor_checked(
+                                let rows = walk_models(
                                     Site::EndpointModels,
                                     field.span(),
                                     models.get_ref(),
@@ -1153,8 +1133,30 @@ impl ConfigModels {
                 _ => {}
             }
         }
+        ModelSettings::new(ModelTable::shared().clone(), out.clone())
+            .limits_checked(DEFAULT_MAX_TOKENS)
+            .map_err(|(account, limit)| RowError {
+                span: row_span(root.get_ref(), account, &limit.model),
+                problem: RowProblem::LimitTooSmall(limit),
+            })?;
         Ok(out)
     }
+}
+
+fn keyed<'a, 'i>(table: &'a DeTable<'i>, name: &str) -> Option<Entry<'a, 'i>> {
+    table.iter().find(|(key, _)| &**key.get_ref() == name)
+}
+
+fn row_span(root: &DeTable<'_>, account: &str, model: &str) -> Option<Range<usize>> {
+    let models = if account.is_empty() {
+        keyed(root, "models")?.1
+    } else {
+        let endpoints = keyed(root, "endpoints")?.1.get_ref().as_table()?;
+        let endpoint = keyed(endpoints, account)?.1.get_ref().as_table()?;
+        keyed(endpoint, "models")?.1
+    };
+    let (id, _) = keyed(models.get_ref().as_table()?, model)?;
+    Some(id.span())
 }
 
 const MEDIA_RULE: &str = "an array of lowercase media types or subtype prefixes ending in *";
@@ -1202,8 +1204,9 @@ fn walk_providers(
                         return Err(bad());
                     };
                     let window = token_count("window", &at, window)?;
-                    check_limit("codex", window, DEFAULT_MAX_TOKENS)
-                        .map_err(|e| RowError::at(at, RowProblem::LimitTooSmall(e)))?;
+                    if !supplied_window(window) {
+                        return Err(bad());
+                    }
                     row.codex_window = Some(window);
                 }
                 "write_5m" => row.write_5m = write("write_5m")?,
@@ -1346,7 +1349,7 @@ impl ModelTable {
         {
             return Err(RowError::at(key.span(), RowProblem::UnknownTop));
         }
-        let top = |name: &str| entries.iter().find(|(key, _)| &**key.get_ref() == name);
+        let top = |name: &str| keyed(root.get_ref(), name);
         if let Some((key, providers)) = top("providers") {
             table.providers = walk_providers(key.span(), providers.get_ref())?;
         }

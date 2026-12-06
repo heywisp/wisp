@@ -9,12 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
-use wisp_protocol::settings::AccountModel;
+use wisp_protocol::settings::{AccountModel, SUMMARY_MAX_TOKENS};
 use wisp_protocol::{Effort, ErrorDetail, ErrorKind, FailurePhase, FailureSource, RetryClass};
 use wisp_protocol::{model_withheld, valid_model_id};
 
-use crate::agent::{COMPACTION_MAX_TOKENS, DEFAULT_MAX_TOKENS};
-use crate::context::check_limit;
+use crate::context::supplied_window;
 use crate::endpoints::ProviderKind;
 use crate::models::{ModelRow, ModelTable};
 use crate::plan_usage::record::{self, Claim};
@@ -246,7 +245,7 @@ impl ModelList {
             }
             models.push(ListedModel {
                 shown: true,
-                window: window(&id, input_limit),
+                window: window(input_limit),
                 default_window: None,
                 max_window: None,
                 levels: Vec::new(),
@@ -316,10 +315,7 @@ impl ModelList {
 impl From<WireEntry> for ListedModel {
     fn from(entry: WireEntry) -> Self {
         let known = |level: &str| level.parse::<Effort>().ok();
-        let window = window(
-            &entry.slug,
-            entry.context_window.or(entry.max_context_window),
-        );
+        let window = window(entry.context_window.or(entry.max_context_window));
         Self {
             id: entry.slug,
             shown: entry.visibility == "list",
@@ -404,13 +400,13 @@ fn sort_gemini(models: &mut [ListedModel], default_model: Option<&str>) {
     });
 }
 
-fn window(id: &str, tokens: Option<u64>) -> Option<u64> {
-    tokens.filter(|tokens| check_limit(id, *tokens, DEFAULT_MAX_TOKENS).is_ok())
+fn window(tokens: Option<u64>) -> Option<u64> {
+    tokens.filter(|tokens| supplied_window(*tokens))
 }
 
 fn max_output(id: &str, tokens: Option<u32>) -> Option<u32> {
     let shipped = ModelTable::shared().find(id).and_then(|row| row.max_output);
-    tokens.filter(|tokens| *tokens >= COMPACTION_MAX_TOKENS || (shipped.is_none() && *tokens > 0))
+    tokens.filter(|tokens| *tokens >= SUMMARY_MAX_TOKENS || (shipped.is_none() && *tokens > 0))
 }
 
 fn limits_only(kind: ProviderKind) -> bool {
@@ -419,17 +415,17 @@ fn limits_only(kind: ProviderKind) -> bool {
 
 impl ListedModel {
     pub(crate) fn maximum(&self) -> Option<u64> {
-        window(&self.id, self.max_window)
+        window(self.max_window)
     }
 
     pub(crate) fn listed_default(&self) -> Option<u64> {
-        let default = window(&self.id, self.default_window)?;
+        let default = window(self.default_window)?;
         Some(self.maximum().map_or(default, |max| default.min(max)))
     }
 
     pub(crate) fn ceiling(&self) -> Option<u64> {
         match (self.default_window, self.max_window) {
-            (None, None) => window(&self.id, self.window),
+            (None, None) => window(self.window),
             _ => self.maximum(),
         }
     }

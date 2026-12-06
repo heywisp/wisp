@@ -364,18 +364,21 @@ fn a_canary_name_is_never_quoted() {
     let keyed = format!("models.\"{CANARY_KEY}\"");
     for (leaf, value, start) in [
         ("compact_at", "95x", "wisp: compact_at needs"),
-        ("context_window", "10", "wisp: context_window needs"),
-        (
-            "context_window",
-            "50000",
-            "wisp: context_window 50000 for this model",
-        ),
+        ("context_window", "0", "wisp: context_window needs"),
     ] {
         let output = home.run(&["config", "set", &format!("{keyed}.{leaf}"), value]);
         assert_eq!(code(&output), 2, "{}", both(&output));
         assert!(err(&output).starts_with(start), "{}", err(&output));
         clean(&output, &home);
     }
+    let window = home.run(&["config", "set", &format!("{keyed}.context_window"), "50000"]);
+    assert_eq!(code(&window), 1, "{}", both(&window));
+    assert!(
+        err(&window).contains("that model ID looks like a key"),
+        "{}",
+        both(&window)
+    );
+    clean(&window, &home);
     assert_eq!(home.read(CONFIG), "");
     let near = home.run(&["config", "get", "effrot"]);
     assert_eq!(code(&near), 2);
@@ -592,7 +595,7 @@ fn a_point_is_saved_for_every_model_or_one_and_one_past_the_reserve_is_noted() {
     assert!(out(&bare).starts_with("Saved compact_at = 95% (was not set).\n"));
     assert_eq!(
         err(&bare),
-        "wisp: compact_at 95% is 950,000 tokens on claude-opus-5-5's window 1M (shipped); with that window Wisp compacts at 850,000 (window \u{2212} reserve).\n"
+        "wisp: compact_at 95% is 950,000 tokens on claude-opus-5-5's window 1M (shipped); with that window Wisp compacts at 850,000 (window \u{2212} reserve 150,000).\n"
     );
     let low = home.run(&["config", "set", "compact_at", "10000"]);
     assert!(
@@ -622,7 +625,7 @@ fn a_point_is_saved_for_every_model_or_one_and_one_past_the_reserve_is_noted() {
     );
     assert_eq!(
         err(&share),
-        "wisp: compact_at 95% is 950,000 tokens on claude-opus-5-5's window 1M (shipped); with that window Wisp compacts at 850,000 (window \u{2212} reserve).\n"
+        "wisp: compact_at 95% is 950,000 tokens on claude-opus-5-5's window 1M (shipped); with that window Wisp compacts at 850,000 (window \u{2212} reserve 150,000).\n"
     );
     let tokens = home.run(&[
         "config",
@@ -632,7 +635,7 @@ fn a_point_is_saved_for_every_model_or_one_and_one_past_the_reserve_is_noted() {
     ]);
     assert_eq!(
         err(&tokens),
-        "wisp: compact_at 900,000 is past the reserve of claude-opus-5-5's window 1M (shipped); with that window Wisp compacts at 850,000 (window \u{2212} reserve).\n"
+        "wisp: compact_at 900,000 is past the reserve of claude-opus-5-5's window 1M (shipped); with that window Wisp compacts at 850,000 (window \u{2212} reserve 150,000).\n"
     );
     let fine = home.run(&[
         "config",
@@ -670,6 +673,10 @@ fn a_point_is_saved_for_every_model_or_one_and_one_past_the_reserve_is_noted() {
     assert_eq!(err(&unknown), "");
     let small = home.run(&["config", "set", "models.\"made-up\".context_window", "1000"]);
     assert_eq!(code(&small), 2);
+    assert_eq!(
+        err(&small),
+        "wisp: context_window 1000 for made-up puts the compaction point at 0 (window \u{2212} reserve 64,000). Set a window of at least 64001.\n"
+    );
     let on = home.run(&["config", "set", "context.auto_compact", "on"]);
     assert!(on.status.success(), "{}", both(&on));
     let window = home.run(&[
@@ -688,7 +695,7 @@ fn a_point_is_saved_for_every_model_or_one_and_one_past_the_reserve_is_noted() {
     assert!(capped.status.success(), "{}", both(&capped));
     assert_eq!(
         err(&capped),
-        "wisp: compact_at 450,000 is past the reserve of claude-opus-5-5's window 500k (config; documented 1M); with that window Wisp compacts at 425,000 (window \u{2212} reserve).\n"
+        "wisp: compact_at 450,000 is past the reserve of claude-opus-5-5's window 500k (config; documented 1M); with that window Wisp compacts at 425,000 (window \u{2212} reserve 75,000).\n"
     );
     let layered = Home::configured("shadowed-compact");
     layered.write(
@@ -710,10 +717,33 @@ fn a_point_is_saved_for_every_model_or_one_and_one_past_the_reserve_is_noted() {
         "160000",
     ]);
     assert!(default_limit.status.success(), "{}", both(&default_limit));
+    assert_eq!(err(&default_limit), "");
+
+    let small = Home::configured("small-model");
+    let output = small.run(&["config", "set", "models.\"my-model\".max_output", "8000"]);
+    assert!(output.status.success(), "{}", both(&output));
+    let window = small.run(&[
+        "config",
+        "set",
+        "models.\"my-model\".context_window",
+        "64000",
+    ]);
+    assert!(window.status.success(), "{}", both(&window));
+    assert_eq!(err(&window), "");
+    let point = small.run(&["config", "set", "models.\"my-model\".compact_at", "50000"]);
+    assert!(point.status.success(), "{}", both(&point));
     assert_eq!(
-        err(&default_limit),
-        "wisp: compact_at 160,000 is past the reserve of claude-opus-5-5's window 200k (config; documented 1M); with that window Wisp compacts at 136,000 (window \u{2212} reserve).\n"
+        err(&point),
+        "wisp: compact_at 50,000 is past the reserve of my-model's window 64k (config); with that window Wisp compacts at 48,000 (window \u{2212} reserve 16,000).\n"
     );
+    let saved = small.read(CONFIG);
+    let unset = small.run(&["config", "unset", "models.\"my-model\".max_output"]);
+    assert_eq!(code(&unset), 2, "{}", both(&unset));
+    assert_eq!(
+        err(&unset),
+        "wisp: context_window 64000 for my-model puts the compaction point at 0 (window \u{2212} reserve 64,000). Set a lower max_output (now 64,000), or a window of at least 64001.\n"
+    );
+    assert_eq!(small.read(CONFIG), saved);
 }
 
 #[test]
@@ -1735,12 +1765,12 @@ fn values_saved_under_a_key_as_the_model_never_print_it() {
     let small = Home::configured("saved-under-key-small");
     small.write(
         CONFIG,
-        &format!("[models.\"{KEY_AS_MODEL}\"]\ncontext_window = 100000\n"),
+        &format!("[models.\"{KEY_AS_MODEL}\"]\ncontext_window = 60000\n"),
     );
     let refused = small.run(&["config", "list"]);
     never_names_the_key(&refused);
     assert!(
-        err(&refused).contains("context_window 100000 for this model puts the compaction point"),
+        err(&refused).contains("context_window 60000 for this model puts the compaction point"),
         "{}",
         both(&refused)
     );

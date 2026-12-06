@@ -352,7 +352,7 @@ impl Agent {
                 self.epoch.entries().iter().any(|entry| {
                     let name = self.connection_name(entry.endpoint);
                     let listed = self.listed_row(name, &entry.model);
-                    let max_tokens = self.max_tokens_on(entry.endpoint, &entry.model);
+                    let max_tokens = self.output_limit_at(name, &entry.model);
                     self.models
                         .resolve(name, &entry.model, listed.as_ref(), max_tokens)
                         .window

@@ -33,7 +33,7 @@ impl Agent {
         if self.external() {
             return None;
         }
-        let (window, _) = self.pair_point(endpoint, model)?;
+        let window = self.pair_point(endpoint, model)?.window.tokens;
         (window < size).then_some(window)
     }
 

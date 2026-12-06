@@ -18,6 +18,7 @@ use wisp_core::session::{JsonlStore, beside};
 use wisp_core::settings::host::StartLayers;
 use wisp_core::settings::{Given, START_ORIGIN};
 use wisp_protocol::agents::Preset;
+use wisp_protocol::context::PointSource;
 use wisp_protocol::opening::StartPick;
 use wisp_protocol::settings::{SettingValue, names};
 use wisp_protocol::subscription_auth::Unusable;
@@ -1138,23 +1139,29 @@ async fn build_loaded(
             .chain(moved_warning.iter().map(|(line, _)| line.clone()));
         with_warnings(format!("wisp: {e}"), unshown)
     })?;
+    let capped = built
+        .agent
+        .next_point()
+        .filter(|next| next.point.set_by == PointSource::Flag)
+        .and_then(|next| context::capped_note(&next));
     warnings.splice(
         points_at..points_at,
-        context::point_warnings(
-            &models,
-            book.start.as_str(),
-            &session.model,
-            context::Run {
-                max_tokens: agent::DEFAULT_MAX_TOKENS,
-                auto_compact: resolved.auto_compact,
-                cache_ttl: resolved.cache_ttl,
-                chat_ttl: Some(built.agent.next_cache_ttl_in_use()),
-            },
-            &ready,
-            &kinds,
-        )
-        .into_iter()
-        .map(|w| format!("wisp: {w}")),
+        capped
+            .into_iter()
+            .chain(context::point_warnings(
+                &models,
+                book.start.as_str(),
+                &session.model,
+                context::Run {
+                    max_tokens: agent::DEFAULT_MAX_TOKENS,
+                    auto_compact: resolved.auto_compact,
+                    cache_ttl: resolved.cache_ttl,
+                    chat_ttl: Some(built.agent.next_cache_ttl_in_use()),
+                },
+                &ready,
+                &kinds,
+            ))
+            .map(|w| format!("wisp: {w}")),
     );
     if inputs.session_id.is_some()
         && let kit::LogOutcome::Failed(e) = &built.log

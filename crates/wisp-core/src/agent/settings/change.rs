@@ -446,7 +446,7 @@ impl Agent {
         resolve_one(spec, &layers, current).value().cloned()
     }
 
-    fn window_floor(&self, choice: &Choice) -> Result<(), String> {
+    fn window_fits(&self, choice: &Choice) -> Result<(), String> {
         let (Some(SettingValue::Tokens(window)), names::CONTEXT_WINDOW) =
             (&choice.value, choice.spec.name)
         else {
@@ -455,10 +455,9 @@ impl Agent {
         let Some(model) = choice.place.model() else {
             return Ok(());
         };
-        let mut pair = self.next_pair();
-        model.clone_into(&mut pair.model);
-        let max_tokens = self.max_tokens_on(pair.endpoint, &pair.model);
-        crate::context::check_limit(model, *window, max_tokens).map_err(|e| e.to_string())
+        let account = choice.place.endpoint().unwrap_or_default();
+        let output = self.output_limit_at(account, model);
+        crate::context::check_limit(model, *window, output).map_err(|e| e.to_string())
     }
 
     pub(in crate::agent) async fn refreshed_verdict(
@@ -607,7 +606,7 @@ impl Agent {
                 saved: save,
                 place,
             };
-            self.window_floor(&choice)?;
+            self.window_fits(&choice)?;
             if choice.session() {
                 set_given(&mut session, choice.given_target(), choice.value.clone());
             }
@@ -1563,7 +1562,7 @@ impl Agent {
                 endpoint: self.connection_name(pair.endpoint).to_owned(),
                 model: pair.model.clone(),
                 agent: None,
-                max_tokens: self.max_tokens_on(pair.endpoint, &pair.model),
+                max_tokens: self.output_limit_at(self.connection_name(pair.endpoint), &pair.model),
                 window: self.next_window_and_point().0,
                 room: self.next_window_room(),
                 cache_ttl: Some(self.ttl_picks()),
@@ -1574,7 +1573,9 @@ impl Agent {
             models: self.model_entries(),
             file,
             switches: self.switch_quotes(self.switch_targets(&pair)),
-            compaction: self.compaction_quote(self.max_tokens_on(pair.endpoint, &pair.model)),
+            compaction: self.compaction_quote(
+                self.output_limit_at(self.connection_name(pair.endpoint), &pair.model),
+            ),
             plugins: self.search_marked(self.catalog().plugins.clone(), &pair),
             placed: self.placed(),
         })

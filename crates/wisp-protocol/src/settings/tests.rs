@@ -7,7 +7,7 @@ fn pct(value: u8) -> Percent {
 
 #[test]
 fn the_smallest_window_is_the_first_whose_point_reaches_it() {
-    for max_tokens in [0, 32_000, 64_000, 128_000] {
+    for max_tokens in [0, 8_000, 16_000, 32_000, 64_000, 128_000] {
         for point in [
             1,
             40_000,
@@ -44,6 +44,10 @@ fn each_arm_of_the_reserve_wins_on_its_side() {
     assert_eq!(reserve(266_667, 0), 40_001);
     assert_eq!(reserve(400_000, 60_001), 60_001);
     assert_eq!(reserve(400_000, 59_999), 60_000);
+    assert_eq!(reserve(104_000, 16_000), 24_000);
+    assert_eq!(reserve(104_000, 12_000), 20_000);
+    assert_eq!(reserve(104_000, 8_000), 16_000);
+    assert_eq!(reserve(32_000, 4_000), 12_000);
 }
 
 #[test]

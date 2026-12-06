@@ -792,6 +792,30 @@ fn the_message_names_a_smaller_window_only_when_the_window_shrank() {
     );
 }
 
+#[test]
+fn the_point_before_a_first_turn_reads_the_models_own_output_limit() {
+    use wisp_protocol::settings::{SettingValue, Target, find};
+
+    let flag = crate::settings::Given {
+        target: Target::Name(find("compact_at").unwrap()),
+        value: SettingValue::Tokens(190_000),
+        origin: "--compact-at".to_owned(),
+    };
+    let row = format!("[models.\"{DEFAULT_MODEL}\"]\nmax_output = 12000\n");
+    let mut agent = Agent::new(scripted(vec![]), default_session())
+        .with_model_settings(models(&row).with_flags(&[flag]));
+    assert_eq!(agent.next_point().unwrap().point.capped_from, None);
+    agent
+        .models
+        .restore_overflow(crate::agent::IMPLICIT_ENDPOINT, DEFAULT_MODEL, 200_000);
+    let next = agent.next_point().unwrap();
+    assert_eq!(next.point.tokens, 170_000);
+    assert_eq!(next.point.capped_from, Some(190_000));
+    assert_eq!(next.reserve, 30_000);
+    assert_eq!(agent.window_and_point(), (Some(200_000), Some(170_000)));
+    assert_eq!(agent.meter_figures().ceiling, Some(170_000));
+}
+
 #[tokio::test]
 async fn a_rejected_compaction_after_a_cut_off_reply_falls_back_and_keeps_the_replys_end() {
     let store = MemoryStore::default();
