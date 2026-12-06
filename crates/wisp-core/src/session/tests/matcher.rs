@@ -91,6 +91,34 @@ fn matcher_fixed_spellings_and_overlaps() {
         }
     }
 
+    let repeated =
+        Redactions::held_only(["act", "CANARY[redacted]", "x[redacted]"].map(str::to_owned));
+    for list in [&repeated, &repeated.compiling()] {
+        for (text, expected) in [
+            (
+                "left [redacted] act right",
+                "left [redacted] [redacted] right",
+            ),
+            (
+                r"left [redacted] \u0061ct right",
+                "left [redacted] [redacted] right",
+            ),
+            (
+                "left CANARY[redacted] right",
+                "left [redacted][redacted] right",
+            ),
+            ("left xx[redacted] right", REDACTED),
+        ] {
+            let once = list.scrub_repeat(text);
+            assert_eq!(once, expected, "{text}");
+            assert_eq!(list.scrub_repeat(&once), once, "{text}");
+        }
+        let text = "left [redacted] act right";
+        let once = scrub_held_text(text, list);
+        assert_eq!(once, "left [redacted] [redacted] right");
+        assert_eq!(scrub_held_text(&once, list), once);
+    }
+
     let short = Redactions::held_only([VALUES[0].to_owned()]);
     let log = Redactions::log_only([VALUES[0].to_owned()]);
     let upgraded = log.union([&short, &Redactions::typed([VALUES[0].to_owned()])]);

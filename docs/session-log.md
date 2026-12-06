@@ -557,6 +557,8 @@ A value that had already been sent and is kept by its ends, or by a command whos
 As a backstop, content strings in records are scrubbed of registered values,
 including credentials, their base64 forms when the credential has 20 characters or more,
 held server-key values and the endpoint's password, path and query, which are replaced with `[redacted]`.
+Text fields that are scrubbed again keep their existing `[redacted]` markers and mask other matches in place; if a replacement creates another match outside the markers, the whole field becomes `[redacted]`.
+JSON string values and keys, and hook block and failure reasons, become `[redacted]` whole when a second scrub would change them again, as when a held value is part of the word `redacted`.
 A value spelled with JSON's string escapes (`\uXXXX`, surrogate pairs and `\" \\ \/ \b \f \n \r \t`)
 or Rust's `\u{…}` is caught too, nested up to four escape levels deep. A value needs at least three
 non-whitespace Unicode characters to be masked; shorter values are left as-is,
@@ -589,7 +591,8 @@ For other cards and tool results, the same text is already in `message_committed
 (non-refused) call when the call's input holds it. That text is already in `message_committed`, so the record keeps
 the exact code; otherwise it is scrubbed like the rest of that record, `input` included. The record keeps a
 registered secret in that code where the event and a resume show `[redacted]`, or `{}` with no view when the
-secret is spelled apart in it. What a
+secret is spelled apart in it. A refused call whose masking leaves `[redacted]` in its input or tool name is logged
+with no view and a display that holds no input value, as a resume already shows it. What a
 resumed session reads back is exempt too, since a project whose path looks
 like the endpoint's path must not have it rewritten: `session_started.cwd`,
 `instructions`, `instructions_extra`, `instructions_sha256`,

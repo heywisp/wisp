@@ -1467,7 +1467,7 @@ pub(crate) fn scrub_held_text<'a>(
     if !text_has_held_match(text, held) {
         return Cow::Borrowed(text);
     }
-    let clean = held.scrub(text);
+    let clean = held.scrub_repeat(text);
     if text_has_held_match(&clean, held) {
         Cow::Owned(crate::session::REDACTED.to_owned())
     } else {
@@ -1506,14 +1506,30 @@ pub(crate) fn scrub_tool_call(
     refused: bool,
 ) {
     scrub_tool_call_display(tool, input, display, home, held, refused);
-    let todos_hidden = scrub_tool_call_input(input, home, held, refused);
+    if refused {
+        finish_refused_tool_call(tool, input, display, home, held);
+        return;
+    }
+    let todos_hidden = scrub_tool_call_input(input, home, held, false);
     if todos_hidden && display.view.is_none() && display_is_clipped(display) {
         wipe_display(display);
     }
     scrub_held_in_place(tool, held);
 }
 
-fn scrub_tool_call_display(
+fn finish_refused_tool_call(
+    tool: &mut String,
+    input: &mut Value,
+    display: &mut ToolDisplay,
+    home: Option<&Path>,
+    held: &crate::session::Redactions,
+) {
+    scrub_tool_call_input(input, home, held, true);
+    scrub_held_in_place(tool, held);
+    scrub_tool_call_display(tool, input, display, home, held, true);
+}
+
+pub(crate) fn scrub_tool_call_display(
     tool: &str,
     input: &Value,
     display: &mut ToolDisplay,
@@ -1624,8 +1640,7 @@ pub(crate) fn scrub_refused_tool_call(
         };
         display.purpose = purpose;
     }
-    scrub_tool_call_input(input, home, held, true);
-    scrub_held_in_place(tool, held);
+    finish_refused_tool_call(tool, input, display, home, held);
 }
 
 pub fn fallback_display(name: &str, input: &Value) -> ToolDisplay {

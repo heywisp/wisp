@@ -1084,10 +1084,22 @@ fn scrubbed_call(
     let mut display = fallback_display_with_held(tool, &input, home, held);
     let mut name = tool.to_owned();
     scrub_tool_call(&mut name, &mut input, &mut display, home, held, refused);
+    rescrubbed(name, input, display, home, held, refused).0
+}
+
+fn rescrubbed(
+    mut name: String,
+    mut input: Value,
+    mut display: ToolDisplay,
+    home: Option<&std::path::Path>,
+    held: &crate::session::Redactions,
+    refused: bool,
+) -> (Value, ToolDisplay, String) {
     let once = (input.clone(), display.clone(), name.clone());
     scrub_tool_call(&mut name, &mut input, &mut display, home, held, refused);
-    assert_eq!((input.clone(), display, name), once);
-    input
+    let twice = (input, display, name);
+    assert_eq!(twice, once);
+    twice
 }
 
 #[test]
@@ -1113,20 +1125,30 @@ fn a_held_value_in_a_tool_name_is_masked_and_registered_names_stay() {
             assert_eq!(named(real, &held, refused), real);
         }
     }
-    let mut name = invented.clone();
-    let mut input = json!({"k": 1});
-    let mut display = fallback_display_with_held(&name, &input, None, &held);
-    scrub_refused_tool_call(
-        &mut name,
-        &mut input,
-        &mut display,
-        None,
-        &held,
-        false,
-        1,
-        2,
-    );
-    assert!(!name.contains(canary), "{name}");
+    let input = json!({"k": 1});
+    let wiped = raw_fallback_display("tool", &Value::Null);
+    let display = ToolDisplay {
+        target: "fixture target".into(),
+        ..wiped.clone()
+    };
+    let (mut name, mut scanned, mut shown) = (invented.clone(), input.clone(), display.clone());
+    scrub_tool_call(&mut name, &mut scanned, &mut shown, None, &held, true);
+    let once = rescrubbed(name, scanned, shown, None, &held, true);
+    assert_eq!(once, (input.clone(), wiped, named(&invented, &held, true)));
+    for gen_now in [1, 2] {
+        let (mut input, mut display, mut name) = (input.clone(), display.clone(), invented.clone());
+        scrub_refused_tool_call(
+            &mut name,
+            &mut input,
+            &mut display,
+            None,
+            &held,
+            false,
+            1,
+            gen_now,
+        );
+        assert_eq!((input, display, name), once);
+    }
 }
 
 #[test]

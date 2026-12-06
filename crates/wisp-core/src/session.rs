@@ -2017,6 +2017,24 @@ fn spliced<'a>(
     out
 }
 
+fn outside_redacted<'a>(
+    text: &'a str,
+    runs: &'a [Range<usize>],
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    let mut start = 0;
+    text.match_indices(REDACTED)
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()))
+        .flat_map(move |end| {
+            let start = std::mem::replace(&mut start, end + REDACTED.len());
+            runs[runs.partition_point(|run| run.end <= start)..]
+                .iter()
+                .take_while(move |run| run.start < end)
+                .map(move |run| run.start.max(start)..run.end.min(end))
+                .filter(|run| !run.is_empty())
+        })
+}
+
 fn for_each_escape_view(
     bytes: &[u8],
     pending: bool,
@@ -2508,6 +2526,33 @@ impl Redactions {
             self.replaced(text.as_bytes(), RedactionKind::LogOnly, false, 0)
                 .0,
         )
+    }
+
+    fn held_spans_outside_markers(&self, text: &str) -> Vec<Range<usize>> {
+        let entries = self.search_entries(RedactionKind::LogOnly);
+        if entries.longest().is_none() {
+            return Vec::new();
+        }
+        let (runs, _, _) = matched(&entries, text.as_bytes(), 0, false, 0);
+        if runs.is_empty() || !text.contains(REDACTED) {
+            return runs;
+        }
+        outside_redacted(text, &runs).collect()
+    }
+
+    pub(crate) fn scrub_repeat(&self, text: &str) -> String {
+        let runs = self
+            .held_spans_outside_markers(text)
+            .into_iter()
+            .map(|run| (run, REDACTED));
+        let Some(bytes) = spliced(text.as_bytes(), runs, text.len(), 0) else {
+            return text.to_owned();
+        };
+        let clean = String::from_utf8_lossy(&bytes);
+        if !self.held_spans_outside_markers(&clean).is_empty() {
+            return REDACTED.to_owned();
+        }
+        clean.into_owned()
     }
 
     pub fn mask(&self, text: &str) -> String {

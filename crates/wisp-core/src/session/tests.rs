@@ -4858,6 +4858,21 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
         before: json!({"k": canary}),
         after: json!({"k": canary, (REDACTED): "kept"}),
     });
+    let held_changes = |text: &str| {
+        [
+            hooked(HookChange::Result {
+                before: text.into(),
+                after: format!("{text} tail"),
+            }),
+            hooked(HookChange::Text {
+                before: format!("typed {text}"),
+                after: text.into(),
+            }),
+            hooked(HookChange::Continue {
+                text: format!("{text}!"),
+            }),
+        ]
+    };
     let terminal = |message| AgentEvent::TurnEnded {
         outcome: TurnOutcome::Error {
             kind: ErrorKind::InvalidResponse,
@@ -4882,23 +4897,15 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
     let snapshot = AgentEvent::SessionSnapshot {
         answers: RequestId(9),
         view: SessionView {
-            events: vec![
+            events: [
                 hook_event,
                 terminal(compaction_terminal_message(canary.to_owned())),
                 terminal(format!("model {canary} on nightly{short}build")),
                 primed,
-                hooked(HookChange::Result {
-                    before: canary.into(),
-                    after: format!("{canary} tail"),
-                }),
-                hooked(HookChange::Text {
-                    before: format!("typed {canary}"),
-                    after: canary.into(),
-                }),
-                hooked(HookChange::Continue {
-                    text: format!("{canary}!"),
-                }),
-            ],
+            ]
+            .into_iter()
+            .chain(held_changes(canary))
+            .collect(),
             ..SessionView::default()
         },
         now,
@@ -4937,7 +4944,7 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
             checklist_spans,
             ..
         },
-        held_changes @ ..,
+        relayed @ ..,
     ] = view.events.as_slice()
     else {
         panic!("{:#?}", view.events);
@@ -4947,22 +4954,43 @@ async fn send_scrubbed_handles_hook_audit_and_spanned_brief_together_without_dea
     assert_eq!(message, "Compaction stopped: [redacted]");
     assert_eq!(detail.model.as_deref(), Some("nightly[redacted]build"));
     assert_eq!(plain, "model [redacted] on nightly[redacted]build");
-    assert_eq!(
-        held_changes,
-        [
-            hooked(HookChange::Result {
-                before: REDACTED.into(),
-                after: format!("{REDACTED} tail"),
-            }),
-            hooked(HookChange::Text {
-                before: format!("typed {REDACTED}"),
-                after: REDACTED.into(),
-            }),
-            hooked(HookChange::Continue {
-                text: format!("{REDACTED}!"),
-            }),
-        ]
-    );
+    assert_eq!(relayed, held_changes(REDACTED));
+    register_secrets(["act".into()]);
+    let raw = format!("prefix {REDACTED} act {canary}");
+    let masked = format!("prefix {REDACTED} {REDACTED} {REDACTED}");
+    let local = Redactions::new(["act".into()]).union([&Redactions::log_only([canary.into()])]);
+    for (raw, expected) in held_changes(&raw).into_iter().zip(held_changes(&masked)) {
+        crate::agent::send_scrubbed(&relay, raw.clone(), None, |_| None).await;
+        let once = received.try_recv().unwrap();
+        assert_eq!(once, expected);
+        crate::agent::send_scrubbed(&relay, once.clone(), None, |_| None).await;
+        assert_eq!(received.try_recv().unwrap(), once);
+        let log = |event| mirror::log_record(event, None).unwrap();
+        let once = local.scrub_event(log(&raw));
+        assert_eq!(once, log(&expected));
+        assert_eq!(local.scrub_event(once.clone()), once);
+    }
+    let plain = format!("prefix {REDACTED} act");
+    let clean = format!("prefix {REDACTED} {REDACTED}");
+    let rebuilt = |reason| LogEvent::RebuildMarked { turn: 1, reason };
+    let rejected = |reason| LogEvent::Rejected {
+        turn: None,
+        reason,
+        id: None,
+        kind: None,
+    };
+    for (raw, expected) in [
+        (rebuilt(plain.clone()), rebuilt(clean.clone())),
+        (rejected(plain.clone()), rejected(clean.clone())),
+        (
+            rejected(format!("{plain} CANARYmodel1234")),
+            rejected(format!("{clean} {}", wisp_protocol::NOT_SHOWN)),
+        ),
+    ] {
+        let once = local.scrub_event(raw);
+        assert_eq!(once, expected);
+        assert_eq!(local.scrub_event(once.clone()), once);
+    }
     assert!(
         text.contains("Keep task") && !text.contains(canary),
         "{text}"
@@ -5169,43 +5197,65 @@ fn session_log_scrubs_viewless_show_cutoff_identity_with_empty_held_while_preser
     };
     assert_eq!(kept_show_page, &show_page_display);
 
-    let log_only = Redactions::log_only(["CANARYlogonly-secret".to_owned()]);
-    let code = "echo CANARYlogonly-secret".to_owned();
-    let refused_code = redaction::scrub(
-        &log_only,
-        LogEvent::ToolCallRequested {
-            turn: 1,
-            step: 1,
-            block: 5,
-            call_id: "c_refused_code".into(),
-            tool: "show_code".into(),
-            input: json!({"code": code}),
-            display: ToolDisplay {
-                action: ToolAction::Show,
-                verbs: None,
-                target: "Code".into(),
-                output: OutputKind::None,
-                view: Some(ToolView::Code {
-                    language: Some("bash".into()),
-                    code: code.clone(),
-                }),
-                title: None,
-                purpose: ToolPurpose::Show,
-            },
-            refused: true,
-        },
-        Some(home),
-    );
-    let LogEvent::ToolCallRequested { display, .. } = refused_code else {
-        panic!("{refused_code:?}");
-    };
-    assert_eq!(
-        display.view,
-        Some(ToolView::Code {
+    let canary = "CANARYlogonly-secret";
+    let fallback_tool_name = "tool";
+    let log_only = Redactions::log_only([canary, fallback_tool_name].map(str::to_owned));
+    let code = format!("echo {canary}");
+    let code_display = ToolDisplay {
+        action: ToolAction::Show,
+        verbs: None,
+        target: "Code".into(),
+        output: OutputKind::None,
+        view: Some(ToolView::Code {
             language: Some("bash".into()),
-            code: "echo [redacted]".into(),
-        })
-    );
+            code: code.clone(),
+        }),
+        title: None,
+        purpose: ToolPurpose::Show,
+    };
+    let viewless = ToolDisplay {
+        target: "fixture target".into(),
+        ..report_display
+    };
+    for (tool, key, value, display) in [
+        ("show_code", "code", code.as_str(), code_display),
+        ("report", "k", canary, viewless),
+    ] {
+        let purpose = display.purpose;
+        let once = redaction::scrub(
+            &log_only,
+            LogEvent::ToolCallRequested {
+                turn: 1,
+                step: 1,
+                block: 5,
+                call_id: "c_refused_log_only".into(),
+                tool: tool.into(),
+                input: json!({(key): value}),
+                display,
+                refused: true,
+            },
+            Some(home),
+        );
+        assert_eq!(redaction::scrub(&log_only, once.clone(), Some(home)), once);
+        let LogEvent::ToolCallRequested { input, display, .. } = once else {
+            panic!("{once:?}");
+        };
+        assert_eq!(input, json!({(key): value.replace(canary, REDACTED)}));
+        assert_eq!(
+            display,
+            ToolDisplay {
+                action: ToolAction::Other {
+                    name: REDACTED.into(),
+                },
+                verbs: None,
+                target: "{}".into(),
+                output: OutputKind::Text,
+                view: None,
+                title: None,
+                purpose,
+            }
+        );
+    }
 }
 
 #[test]
