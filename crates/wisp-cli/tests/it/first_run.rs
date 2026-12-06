@@ -588,7 +588,7 @@ fn wisp_setup_on_a_fresh_machine_saves_and_exits() {
     assert!(home.read(CONFIG).contains("default = \"127\""));
 }
 
-fn answer_gateway_setup(session: &mut Pty, port: u16) {
+fn answer_gateway_setup(session: &mut Pty, port: u16, name: &str) {
     session.wait_for(WELCOME);
     session.wait_for(KEYS);
     session.send(b"2\r");
@@ -600,7 +600,7 @@ fn answer_gateway_setup(session: &mut Pty, port: u16) {
     session.send(KEY.as_bytes());
     session.send(b"\r");
     session.wait_for("Name for this account [127]: ");
-    session.send(b"\r");
+    session.send(format!("{name}\r").as_bytes());
 }
 
 #[test]
@@ -612,7 +612,7 @@ fn wisp_setup_creates_a_given_config_that_does_not_exist_yet() {
     let home = Home::new("setup-new-config");
     home.write("scratch/keep", "");
     let mut session = launch(&home.0, &["--config", "scratch/new.toml", "setup"], &[]);
-    answer_gateway_setup(&mut session, server.port);
+    answer_gateway_setup(&mut session, server.port, "");
     let (status, screen) = session.finish_screen();
     assert!(status.success(), "{status}\n{screen}");
     assert!(!screen.contains("doesn't exist\n"), "{screen}");
@@ -635,7 +635,7 @@ fn wisp_setup_keeps_a_default_you_set() {
     let home = Home::new("setup-keeps-default");
     home.write(CONFIG, "default = \"env\"\n");
     let mut session = launch(&home.0, &["setup"], &[]);
-    answer_gateway_setup(&mut session, server.port);
+    answer_gateway_setup(&mut session, server.port, "");
     let (status, screen) = session.finish_screen();
     assert!(status.success(), "{status}\n{screen}");
     assert!(screen.contains("Saved \"127\". "), "{screen}");
@@ -650,6 +650,74 @@ fn wisp_setup_keeps_a_default_you_set() {
 }
 
 #[test]
+fn wisp_setup_hides_a_held_name_it_saves_and_never_types_it_in_a_hint() {
+    if !usable() {
+        return;
+    }
+    let server = serve("UNUSED");
+    let home = Home::new("setup-held-name");
+    let held = format!("org-{}", "q".repeat(20));
+    home.write(CONFIG, "default = \"env\"\n");
+    let mut session = launch(&home.0, &["setup"], &[]);
+    answer_gateway_setup(&mut session, server.port, &held);
+    let (status, screen) = session.finish_screen();
+    assert!(status.success(), "{status}\n{screen}");
+    assert!(screen.contains("Saved \"[redacted]\". "), "{screen}");
+    assert!(
+        screen.contains("To start on \"[redacted]\" instead: wisp account default NAME"),
+        "{screen}"
+    );
+    assert!(!screen.contains(&format!("Saved \"{held}\"")), "{screen}");
+    assert!(!screen.contains(&format!("default {held}")), "{screen}");
+    assert!(home.read(CONFIG).contains(&format!("[endpoints.{held}]")));
+}
+
+fn refused_only(home: &Home, held: &str) {
+    home.write(
+        CONFIG,
+        &format!(
+            "store_id = \"0123456789abcdef\"\ndefault = \"{held}\"\n\n[endpoints.{held}]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\npricing = \"none\"\n"
+        ),
+    );
+}
+
+#[test]
+fn wisp_setup_hides_a_held_name_in_the_refused_notice() {
+    if !usable() || wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+        return;
+    }
+    let home = Home::new("setup-refused-held-name");
+    let held = format!("org-{}", "q".repeat(20));
+    refused_only(&home, &held);
+    let mut session = launch(&home.0, &["setup"], &[]);
+    session.wait_for(WELCOME);
+    session.wait_for(KEYS);
+    session.send(b"\x1b");
+    let (_, screen) = session.finish_screen();
+    assert!(screen.contains("wisp: [redacted] isn't loaded"), "{screen}");
+    assert!(!screen.contains(&held), "{screen}");
+}
+
+#[test]
+fn the_import_offer_hides_a_held_name_in_the_refused_lines_before_it() {
+    if !usable() || wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+        return;
+    }
+    let home = Home::new("offer-refused-held-name");
+    let held = format!("org-{}", "q".repeat(20));
+    refused_only(&home, &held);
+    let dead = dead_keychain(&home.0);
+    let mut envs: Vec<(&str, &str)> = dead.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    envs.push(("ANTHROPIC_API_KEY", KEY));
+    let mut session = launch(&home.0, &[], &envs);
+    session.wait_for("Store these in the keychain? Each is checked first.");
+    session.send(b"\x1b");
+    let (_, screen) = session.finish_screen();
+    assert!(screen.contains("wisp: [redacted] isn't loaded"), "{screen}");
+    assert!(!screen.contains(&held), "{screen}");
+}
+
+#[test]
 fn wisp_setup_with_an_env_file_asks_without_the_ignoring_note() {
     if !usable() {
         return;
@@ -658,7 +726,7 @@ fn wisp_setup_with_an_env_file_asks_without_the_ignoring_note() {
     let home = Home::new("setup-env-file");
     home.write("scratch/empty.env", "");
     let mut session = launch(&home.0, &["--env-file", "scratch/empty.env", "setup"], &[]);
-    answer_gateway_setup(&mut session, server.port);
+    answer_gateway_setup(&mut session, server.port, "");
     let (status, screen) = session.finish_screen();
     assert!(status.success(), "{status}\n{screen}");
     assert!(!screen.contains("isn't used by"), "{screen}");

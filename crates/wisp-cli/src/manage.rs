@@ -30,6 +30,7 @@ use wisp_tui::term::print::Stream;
 use wisp_tui::term::prompt::{CANCEL_EXIT, PromptError, Prompter, lead_lines};
 
 use crate::auth::login::{Row, numbered_text, rows_text};
+use crate::auth::{hide, hold, hold_name, is_masked, typed};
 use crate::endpoints::{self, Owners, note_words, short};
 use crate::usage;
 pub(crate) use wisp_start::settings::KEY_ON_COMMAND_LINE;
@@ -385,11 +386,29 @@ impl Context<'_> {
     }
 
     pub(crate) fn sources_for(&self, endpoint: Option<&str>) -> endpoints::Sources {
+        self.load_sources(endpoint, self.keychain)
+    }
+
+    pub(crate) fn unread_sources(&self) -> endpoints::Sources {
+        let unread = crate::keychain::Keychain::assemble(
+            self.keychain.choice().clone(),
+            self.keychain.detected().clone(),
+            false,
+            None,
+        );
+        self.load_sources(None, &unread)
+    }
+
+    fn load_sources(
+        &self,
+        endpoint: Option<&str>,
+        keychain: &crate::keychain::Keychain,
+    ) -> endpoints::Sources {
         let flags = endpoints::Flags {
             env_file: self.env_file,
             config: self.config,
             endpoint,
-            keychain: self.keychain,
+            keychain,
             set: self.set,
         };
         endpoints::Sources::load(&flags, self.xdg_config_home.clone(), self.home.clone())
@@ -456,12 +475,12 @@ impl Context<'_> {
 }
 
 pub(crate) fn fail(message: impl std::fmt::Display) -> ExitCode {
-    eprintln!("wisp: {message}");
+    eprintln!("wisp: {}", hide(&message.to_string()));
     ExitCode::FAILURE
 }
 
 fn usage_fail(message: impl std::fmt::Display) -> ExitCode {
-    eprintln!("wisp: {message}");
+    eprintln!("wisp: {}", hide(&message.to_string()));
     ExitCode::from(usage::USAGE_EXIT)
 }
 
@@ -571,12 +590,21 @@ fn parse_name(text: &str) -> Result<EndpointName, String> {
 fn parse_name_for(text: &str, env: &str) -> Result<EndpointName, String> {
     match EndpointName::parse(text) {
         Some(name) if name.is_env() => Err(env.to_owned()),
-        Some(name) => Ok(name),
+        Some(name) => {
+            hold_name(name.as_str());
+            Ok(name)
+        }
         None => Err(wisp_protocol::bad_account_name()),
     }
 }
 
 pub(crate) fn run(command: &EndpointCommand, ctx: &Context<'_>) -> ExitCode {
+    if !matches!(
+        command,
+        EndpointCommand::List { .. } | EndpointCommand::Models { .. }
+    ) {
+        hold(ctx);
+    }
     match command {
         EndpointCommand::Models { name, latest, json } => {
             crate::auth::models(ctx, name, *latest, *json)
@@ -655,10 +683,13 @@ fn report(applied: &Applied, ctx: &Context<'_>, path: &Path) -> ExitCode {
     for left in &applied.left {
         let wisp_core::secrets::StoreError::Keychain(error) = &left.error else {
             eprintln!(
-                "wisp: the old file-store record for {} wasn't deleted: {}; it still holds the key in {}",
-                left.name,
-                left.error,
-                wisp_core::secrets::CREDENTIALS
+                "{}",
+                hide(&format!(
+                    "wisp: the old file-store record for {} wasn't deleted: {}; it still holds the key in {}",
+                    left.name,
+                    left.error,
+                    wisp_core::secrets::CREDENTIALS
+                ))
             );
             continue;
         };
@@ -666,8 +697,11 @@ fn report(applied: &Applied, ctx: &Context<'_>, path: &Path) -> ExitCode {
             .which()
             .unwrap_or_else(|| host::REFUSED_REQUEST.to_owned());
         eprintln!(
-            "wisp: the keychain {which}, so the old keychain item for {} wasn't deleted (account {}); it still holds the key, so delete that item with your keychain app",
-            left.name, left.account
+            "{}",
+            hide(&format!(
+                "wisp: the keychain {which}, so the old keychain item for {} wasn't deleted (account {}); it still holds the key, so delete that item with your keychain app",
+                left.name, left.account
+            ))
         );
     }
     if applied.left.is_empty() {
@@ -774,6 +808,15 @@ pub(crate) fn pick_row(
     prompt: &str,
     answer: impl Fn(&str) -> Option<usize>,
 ) -> Result<usize, PromptError> {
+    let lead = &hide(lead);
+    let rows = &rows
+        .iter()
+        .map(|row| Row {
+            label: hide(&row.label),
+            detail: hide(&row.detail),
+            ..row.clone()
+        })
+        .collect::<Vec<_>>();
     let glyphs = prompter.glyphs();
     let layout = |width: usize| rows_text(rows, width, &glyphs);
     let columns = wisp_tui::term::prompt::terminal_columns();
@@ -944,16 +987,18 @@ pub(crate) fn suggested_name(
         .chars()
         .take(wisp_protocol::MAX_ENDPOINT_NAME - 4)
         .collect();
-    let base = EndpointName::parse(&cleaned)
-        .filter(|n| !n.is_env())
-        .unwrap_or_else(|| EndpointName::keys_file(false));
-    if !taken.contains(&base) {
-        return base;
-    }
-    (2..)
-        .filter_map(|n| EndpointName::parse(&format!("{base}-{n}")))
-        .find(|n| !taken.contains(n))
-        .unwrap_or(base)
+    let fallback = EndpointName::keys_file(false);
+    let numbered = |base: &EndpointName| {
+        std::iter::once(base.clone())
+            .chain((2..).filter_map(|n| EndpointName::parse(&format!("{base}-{n}"))))
+            .take_while(|name| !is_masked(name.as_str()))
+            .find(|name| !taken.contains(name))
+    };
+    EndpointName::parse(&cleaned)
+        .filter(|name| !name.is_env())
+        .and_then(|base| numbered(&base))
+        .or_else(|| numbered(&fallback))
+        .unwrap_or(fallback)
 }
 
 fn read_stdin_key() -> Result<String, String> {
@@ -1146,7 +1191,8 @@ fn name_occupied_words(config: &ConfigFile, name: &EndpointName) -> String {
         )
     } else {
         format!(
-            "an account named \"{name}\" already exists; remove it first with wisp account remove {name}"
+            "an account named \"{name}\" already exists; remove it first with wisp account remove {}",
+            typed(name.as_str())
         )
     }
 }
@@ -1483,7 +1529,7 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
             }
             match parse_name(answer) {
                 Ok(name) if taken.contains(&name) => {
-                    eprintln!("\"{name}\" is taken; choose another.");
+                    eprintln!("{}", hide(&format!("\"{name}\" is taken; choose another.")));
                 }
                 Ok(name) => break name,
                 Err(e) => eprintln!("{e}"),
@@ -1564,12 +1610,19 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
         format!("Saved \"{name}\".")
     };
     println!(
-        "{lead} {what} in {}.",
-        store_words(kind, &credentials_words(&store, home))
+        "{}",
+        hide(&format!(
+            "{lead} {what} in {}.",
+            store_words(kind, &credentials_words(&store, home))
+        ))
     );
     if flow.setup && !args.default {
         println!(
-            "Your default account is unchanged. To start on \"{name}\" instead: wisp account default {name}"
+            "{}",
+            hide(&format!(
+                "Your default account is unchanged. To start on \"{name}\" instead: wisp account default {}",
+                typed(name.as_str())
+            ))
         );
     }
     if let Some(note) = note {
@@ -1676,7 +1729,11 @@ fn add_table(
         .as_ref()
         .map_or_else(String::new, |var| format!(", and its URL from {var}"));
     println!(
-        "{lead} Its key is read from the variable {key_env} at each start{url_words}; nothing was read now. wisp doctor --check {name} checks it."
+        "{}",
+        hide(&format!(
+            "{lead} Its key is read from the variable {key_env} at each start{url_words}; nothing was read now. wisp doctor --check {} checks it.",
+            typed(name.as_str())
+        ))
     );
     if ctx.keychain.detected().available() {
         println!("{}", unread_on_keychain(&key_env));
@@ -1970,7 +2027,8 @@ fn remove(name: &str, yes: bool, keep_key: bool, ctx: &Context<'_>) -> ExitCode 
         } => {
             let mut line = match (store, deleted, kept) {
                 (_, _, Some(account)) => format!(
-                    "Removed \"{name}\". Its key is still in the keychain (item {account}); run wisp account remove {name} when the keychain answers to delete it."
+                    "Removed \"{name}\". Its key is still in the keychain (item {account}); run wisp account remove {} when the keychain answers to delete it.",
+                    typed(name.as_str())
                 ),
                 (Some(_), true, None) => {
                     format!(
@@ -1998,7 +2056,7 @@ fn remove(name: &str, yes: bool, keep_key: bool, ctx: &Context<'_>) -> ExitCode 
                 let mark = marks.get(start).copied();
                 let glyphs = ctx.prompter("").glyphs();
                 let text = wisp_render::chrome::account::start_line(
-                    start.as_str(),
+                    &hide(start.as_str()),
                     mark,
                     state,
                     wisp_render::chrome::account::Start::Now,
@@ -2012,15 +2070,18 @@ fn remove(name: &str, yes: bool, keep_key: bool, ctx: &Context<'_>) -> ExitCode 
                     " It was the default account, so {config_words} names none now."
                 ));
             }
-            println!("{line}");
+            println!("{}", hide(&line));
             if let Some(start) = start {
                 let _ = crate::auth::login::print_lines(&[start], &ctx.caps, Stream::Stdout, 0);
             }
         }
         Outcome::LeftoverRemoved => {
             println!(
-                "Deleted the leftover key for \"{name}\" from {}.",
-                place(owned)
+                "{}",
+                hide(&format!(
+                    "Deleted the leftover key for \"{name}\" from {}.",
+                    place(owned)
+                ))
             );
         }
         _ => {}
@@ -2040,6 +2101,7 @@ fn set_default(name: &str, ctx: &Context<'_>) -> ExitCode {
         Some(name) => name,
         None => return usage_fail(wisp_protocol::bad_account_name()),
     };
+    hold_name(name.as_str());
     if std::fs::symlink_metadata(&path).is_ok() {
         let config = match read_existing(&path, shown) {
             Ok(config) => config,
@@ -2062,7 +2124,10 @@ fn set_default(name: &str, ctx: &Context<'_>) -> ExitCode {
         Ok(applied) => applied,
         Err(code) => return code,
     };
-    println!("\"{name}\" is now the default account.");
+    println!(
+        "{}",
+        hide(&format!("\"{name}\" is now the default account."))
+    );
     report(&applied, ctx, &path)
 }
 

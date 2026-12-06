@@ -55,6 +55,26 @@ fn a_suggested_name_comes_from_the_host_and_never_clashes() {
         suggested_name(ProviderKind::Anthropic, None, &taken),
         name("anthropic-3")
     );
+    let held = format!("https://org-{}.example.com", "q".repeat(20));
+    assert_eq!(
+        suggested_name(ProviderKind::Anthropic, Some(&held), &none),
+        name("gateway")
+    );
+    let taken: BTreeSet<EndpointName> = [name("gateway")].into();
+    assert_eq!(
+        suggested_name(ProviderKind::Anthropic, Some(&held), &taken),
+        name("gateway-2")
+    );
+    let relay = "https://xoxb-relay-gateway.example.com";
+    assert_eq!(
+        suggested_name(ProviderKind::Anthropic, Some(relay), &none),
+        name("xoxb-relay-gateway")
+    );
+    let taken: BTreeSet<EndpointName> = [name("xoxb-relay-gateway")].into();
+    assert_eq!(
+        suggested_name(ProviderKind::Anthropic, Some(relay), &taken),
+        name("gateway")
+    );
 }
 
 #[test]

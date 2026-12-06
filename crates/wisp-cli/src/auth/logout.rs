@@ -15,6 +15,7 @@ use wisp_tui::term::print::Stream;
 
 use super::accounts::{Account, Accounts, Health, Held};
 use super::login::{Auth, Front, Row, Stop, Terminal};
+use super::{hide, hold, hold_name, typed};
 use crate::manage::Context;
 
 pub(crate) const ALL: &str = "all";
@@ -228,8 +229,12 @@ pub(crate) fn result_lines(
         })
         .collect();
     let wrap = |line: &str, mark| super::login::marked_lines(line, mark, width, glyphs);
+    let said: Vec<_> = gone
+        .iter()
+        .map(|(kind, name)| (*kind, hide(name)))
+        .collect();
     let mut lines: Vec<StyledLine> =
-        account::signed_out_lines(&gone, Surface::Terminal, glyphs, width)
+        account::signed_out_lines(&said, Surface::Terminal, glyphs, width)
             .iter()
             .map(|line| account::mark_line(line, Token::Text, None, glyphs))
             .collect();
@@ -241,7 +246,7 @@ pub(crate) fn result_lines(
     lines.extend(
         left_keys
             .iter()
-            .flat_map(|name| wrap(&account::key_left(name), None)),
+            .flat_map(|name| wrap(&account::key_left(typed(name)), None)),
     );
     let left = accounts
         .list
@@ -251,7 +256,7 @@ pub(crate) fn result_lines(
         Some(name) => {
             let state = billed(accounts, name);
             let mark = accounts.get(name).and_then(|a| a.mark);
-            let line = account::start_line(name, mark, state, Start::Now, glyphs);
+            let line = account::start_line(&hide(name), mark, state, Start::Now, glyphs);
             lines.extend(wrap(&line, mark));
         }
         None if !left => lines.extend(wrap(&account::sign_in_again(Surface::Terminal), None)),
@@ -272,12 +277,13 @@ pub(crate) fn logout(
             eprintln!("{NOTHING_SIGNED_OUT}");
             ExitCode::from(wisp_tui::term::prompt::CANCEL_EXIT)
         }
-        Stop::Failed(message) => {
-            eprintln!("wisp: {message}");
-            ExitCode::FAILURE
-        }
+        Stop::Failed(message) => crate::manage::fail(message),
         Stop::Said | Stop::SameAccount(_) => ExitCode::FAILURE,
     };
+    hold(ctx);
+    if let Some(name) = name {
+        hold_name(name);
+    }
     let accounts = match super::accounts::gather(ctx) {
         Ok(accounts) => accounts,
         Err(error) => return fail(Stop::Failed(error)),

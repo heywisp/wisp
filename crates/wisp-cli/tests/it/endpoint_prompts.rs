@@ -318,15 +318,18 @@ fn remove_and_logout_ask_by_what_will_happen() {
         return;
     }
     let home = Home::new("remove-question");
-    let mut add = command_in(&home.0, WISP)
-        .args(["endpoint", "add", "direct", "--key-stdin", "--no-check"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    add.stdin.take().unwrap().write_all(KEY.as_bytes()).unwrap();
-    assert!(add.wait().unwrap().success());
+    let held = format!("org-{}", "q".repeat(20));
+    for name in ["direct", held.as_str()] {
+        let mut add = command_in(&home.0, WISP)
+            .args(["endpoint", "add", name, "--key-stdin", "--no-check"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        add.stdin.take().unwrap().write_all(KEY.as_bytes()).unwrap();
+        assert!(add.wait().unwrap().success());
+    }
     std::fs::copy(home.0.join(CONFIG), home.0.join(".config/wisp/copy.toml")).unwrap();
     for (config, question) in [
         (
@@ -353,6 +356,21 @@ fn remove_and_logout_ask_by_what_will_happen() {
     assert_eq!(status.code(), Some(130), "{status}");
     assert_eq!(out, "");
     assert!(home.read(CREDENTIALS).contains(KEY));
+    let mut session = launch(&home.0, &["endpoint", "remove", &held]);
+    session.wait_for("Remove \"[redacted]\"");
+    let screen = session.screen();
+    session.send(b"\r");
+    let (status, out) = session.finish();
+    assert!(status.success() && out == "Nothing was changed.\n");
+    assert!(!screen.contains(&held), "{screen}");
+    let mut session = launch(&home.0, &["logout"]);
+    session.wait_for("[redacted]");
+    let screen = session.screen();
+    session.send(b"\x1b");
+    session.wait_for("Nothing was signed out.");
+    let (status, _) = session.finish();
+    assert_eq!(status.code(), Some(130), "{status}");
+    assert!(!screen.contains(&held), "{screen}");
     let session = launch(&home.0, &["endpoint", "remove", "typo"]);
     session.wait_for("there is no account \"typo\"");
     let screen = session.screen();

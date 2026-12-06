@@ -31,6 +31,7 @@ use wisp_tui::term::print::{Stream, inline, styled};
 use wisp_tui::term::prompt::{EnterWatch, ListRow, PromptError, Prompter, lead_width};
 
 use super::accounts::{Account, Accounts, Health, Held};
+use super::{hide, hold, hold_name, is_masked, typed};
 use crate::manage::{Context, label_rows};
 
 const WATCH_INTERVAL: Duration = Duration::from_millis(100);
@@ -120,7 +121,7 @@ pub(crate) fn route(
                     Goal::Refuse(format!(
                         "{name} is a {} account, not a key; sign in to it again with {}, or give another --name",
                         account.kind.label(),
-                        login_again(Surface::Terminal, &name, reaches(&name, accounts))
+                        login_again(Surface::Terminal, typed(&name), reaches(&name, accounts))
                     ))
                 }
                 _ => named(&name, accounts),
@@ -320,13 +321,13 @@ fn muted(text: &str) -> StyledLine {
 
 impl Front for Terminal {
     fn say(&mut self, text: &str) {
-        for line in text.lines() {
+        for line in hide(text).lines() {
             eprintln!("{}", wrapped(line, self.width, "", &self.glyphs));
         }
     }
 
     fn marked(&mut self, text: &str, mark: Option<u8>) {
-        let lines = marked_lines(text, mark, self.width, &self.glyphs);
+        let lines = marked_lines(&hide(text), mark, self.width, &self.glyphs);
         let _ = print_lines(&lines, self.prompter.caps(), Stream::Stderr, 0);
     }
 
@@ -383,7 +384,7 @@ impl Front for Terminal {
     }
 
     fn line(&mut self, question: &str, start: &str) -> Result<String, Stop> {
-        Ok(self.prompter.edit(question, start)?)
+        asked_line(&self.prompter, question, start)
     }
 
     fn code(&mut self, question: &str) -> Result<String, Stop> {
@@ -404,11 +405,18 @@ impl Front for Terminal {
     }
 }
 
+fn asked_line(prompter: &Prompter, question: &str, start: &str) -> Result<String, Stop> {
+    let start = if is_masked(start) { "" } else { start };
+    let answer = prompter.edit(&hide(question), start)?;
+    hold_name(&answer);
+    Ok(answer)
+}
+
 pub(crate) struct Asking<'a>(pub(crate) &'a Prompter);
 
 impl Front for Asking<'_> {
     fn say(&mut self, text: &str) {
-        eprintln!("{text}");
+        eprintln!("{}", hide(text));
     }
 
     fn glyphs(&self) -> Glyphs {
@@ -420,7 +428,7 @@ impl Front for Asking<'_> {
     }
 
     fn line(&mut self, question: &str, start: &str) -> Result<String, Stop> {
-        Ok(self.0.edit(question, start)?)
+        asked_line(self.0, question, start)
     }
 
     fn code(&mut self, question: &str) -> Result<String, Stop> {
@@ -442,7 +450,7 @@ pub(crate) struct Piped {
 
 impl Front for Piped {
     fn say(&mut self, text: &str) {
-        eprintln!("{text}");
+        eprintln!("{}", hide(text));
     }
 
     fn choose(&mut self, _: &[Row]) -> Result<usize, Stop> {
@@ -634,6 +642,10 @@ pub(crate) fn same_account_lines(
     width: usize,
     glyphs: &Glyphs,
 ) -> Vec<StyledLine> {
+    let refusal = &SameAccount {
+        name: typed(&refusal.name).to_owned(),
+        ..refusal.clone()
+    };
     let lead = format!("{} ", glyphs.failed);
     let hang = " ".repeat(text_width(&lead, WidthMode::from(glyphs.set)));
     let room = width.saturating_sub(hang.len());
@@ -849,18 +861,19 @@ pub(crate) fn result_lines(
     glyphs: &Glyphs,
     width: usize,
 ) -> Vec<StyledLine> {
+    let name = hide(&done.name);
     let mut lines = Vec::new();
     if !done.ready {
         lines.push(format!(
             "It's saved but can't be used yet; wisp status {} shows why.",
-            done.name
+            typed(&done.name)
         ));
     } else if first && !again {
         lines.push(FIRST.to_owned());
     } else if !again {
         lines.push(SWITCH.to_owned());
     }
-    signed_in_lines(again, kind, &done.name, done.mark, glyphs, width)
+    signed_in_lines(again, kind, &name, done.mark, glyphs, width)
         .iter()
         .map(|line| mark_line(line, Token::Text, done.mark, glyphs))
         .chain(
@@ -1039,7 +1052,8 @@ pub(crate) fn first_question(front: &mut dyn Front) -> Result<Picked, Stop> {
 
 pub(crate) fn setup_token_line(name: &str) -> String {
     format!(
-        "{name} uses a setup token; give it a new one with wisp account edit {name} --replace-key"
+        "{name} uses a setup token; give it a new one with wisp account edit {} --replace-key",
+        typed(name)
     )
 }
 
@@ -1068,10 +1082,7 @@ fn finish(stop: Stop, caps: &Caps) -> ExitCode {
             eprintln!("{CANCELLED}");
             ExitCode::from(wisp_tui::term::prompt::CANCEL_EXIT)
         }
-        Stop::Failed(message) => {
-            eprintln!("wisp: {message}");
-            ExitCode::FAILURE
-        }
+        Stop::Failed(message) => crate::manage::fail(message),
         Stop::Said => ExitCode::FAILURE,
         Stop::SameAccount(refusal) => {
             let width = wisp_tui::term::prompt::terminal_columns();
@@ -1088,6 +1099,10 @@ pub(crate) fn login(
     args: &Args<'_>,
 ) -> ExitCode {
     use std::io::IsTerminal;
+    hold(ctx);
+    for word in [args.what, args.more, args.name].into_iter().flatten() {
+        hold_name(word);
+    }
     let accounts = match super::accounts::gather(ctx) {
         Ok(accounts) => accounts,
         Err(error) => return finish(Stop::Failed(error), &ctx.caps),
@@ -1126,7 +1141,7 @@ pub(crate) fn login(
             }
             Held::Variable { .. } => {
                 let line = accounts.variable_line(&account.name, Ending::Change);
-                println!("{}", line.unwrap_or_default());
+                println!("{}", hide(&line.unwrap_or_default()));
                 return ExitCode::SUCCESS;
             }
         },

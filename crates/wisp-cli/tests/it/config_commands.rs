@@ -2836,3 +2836,93 @@ fn locked_antigravity_cli_paths_emit_notices_and_protect_toml() {
     assert_eq!(code(&panel), 0);
     assert!(joined(&out(&panel)).contains(&notice) && !out(&panel).contains(&held));
 }
+
+#[test]
+fn account_commands_hide_a_held_name_and_keep_the_real_one_saved() {
+    let name = |letter: &str| format!("org-{}", letter.repeat(20));
+    let (held, renamed, added, imported, missing) =
+        (name("q"), name("z"), name("w"), name("v"), name("u"));
+    let valued = "canaryheldvalue";
+    let home = Home::configured("account-held-name");
+    let table = |name: &str, var: &str| {
+        format!(
+            "[endpoints.{name}]\nauth = 'api_key'\nkey_env = '{var}'\nurl = 'http://127.0.0.1:9'\n"
+        )
+    };
+    home.write(
+        CONFIG,
+        &format!(
+            "default = 'work'\n{}{}{}{}",
+            table("work", "LOCAL_KEY"),
+            table(&held, "LOCAL_KEY"),
+            table(&imported, "HELD_KEY"),
+            table(valued, "VALUED_KEY"),
+        ),
+    );
+    let run = |args: &[&str]| {
+        let env = [("HELD_KEY", CANARY_KEY), ("VALUED_KEY", valued)];
+        let output = home.run_with(args, &env, CANARY_KEY);
+        for name in [
+            held.as_str(),
+            renamed.as_str(),
+            added.as_str(),
+            imported.as_str(),
+            missing.as_str(),
+            valued,
+        ] {
+            assert!(!both(&output).contains(name), "{}", both(&output));
+        }
+        clean(&output, &home);
+        output
+    };
+    let said = |args: &[&str], words: &str| {
+        let output = run(args);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        assert!(both(&output).contains(words), "{}", both(&output));
+    };
+    said(
+        &["account", "default", &held],
+        "\"[redacted]\" is now the default account.",
+    );
+    assert!(home.read(CONFIG).contains(&format!("default = \"{held}\"")));
+    said(
+        &["account", "edit", &held, "--pricing", "none"],
+        "Updated \"[redacted]\": pricing none.",
+    );
+    said(
+        &["account", "edit", "work", "--name", &renamed],
+        "Updated \"[redacted]\": renamed from work.",
+    );
+    assert!(
+        home.read(CONFIG)
+            .contains(&format!("[endpoints.{renamed}]"))
+    );
+    let output = run(&["account", "default", &missing]);
+    assert_eq!(code(&output), 1);
+    assert!(err(&output).starts_with("wisp: ") && err(&output).contains("[redacted]"));
+    let output = run(&["account", "add", &held, "--key-stdin", "--no-check"]);
+    assert_eq!(code(&output), 1);
+    assert_eq!(
+        err(&output),
+        "wisp: an account named \"[redacted]\" already exists; remove it first with wisp account remove NAME\n"
+    );
+    said(
+        &["account", "add", &added, "--key-stdin", "--no-check"],
+        "Saved \"[redacted]\". Its key is in",
+    );
+    assert!(home.read(CONFIG).contains(&format!("[endpoints.{added}]")));
+    said(
+        &["account", "import", "--from-environment", "--no-check"],
+        "Imported \"[redacted]\" (HELD_KEY) into",
+    );
+    said(
+        &["account", "remove", &held, "--yes"],
+        "Removed \"[redacted]\". Its key is in a variable, which remove never touches.",
+    );
+    assert!(!home.read(CONFIG).contains(&format!("[endpoints.{held}]")));
+    said(
+        &["account", "default", valued],
+        "\"[redacted]\" is now the default account.",
+    );
+    said(&["logout", &added, "--yes"], "[redacted]");
+}

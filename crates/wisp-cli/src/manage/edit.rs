@@ -16,9 +16,9 @@ use wisp_tui::term::prompt::Prompter;
 use super::{
     Asked, Checked, Context, Draft, KEY_ON_COMMAND_LINE, NothingWas, Retry, VarSource, after_check,
     apply_change, ask_auth, ask_key, ask_url, auths, cancelled, change_error, choose, declined,
-    early_store_check, fail, given_variable, key_from_var, named_variable, parse_name_for,
-    pricings, probe, probe_endpoint, providers, read_stdin_key, report, store_kinds, url_from_var,
-    usage_fail, var_source,
+    early_store_check, fail, given_variable, hide, key_from_var, named_variable, parse_name_for,
+    pricings, probe, probe_endpoint, providers, read_stdin_key, report, store_kinds, typed,
+    url_from_var, usage_fail, var_source,
 };
 
 #[cfg_attr(test, derive(Debug))]
@@ -512,11 +512,12 @@ impl Job<'_> {
         };
         let target = wanted.rename.as_ref().unwrap_or(self.name);
         let changes = changes_words(wanted, self.name);
-        if changes.is_empty() {
-            println!("Updated \"{target}\".");
+        let updated = if changes.is_empty() {
+            format!("Updated \"{target}\".")
         } else {
-            println!("Updated \"{target}\": {changes}.");
-        }
+            format!("Updated \"{target}\": {changes}.")
+        };
+        println!("{}", hide(&updated));
         if let Some(note) = note {
             println!("{note}");
         }
@@ -562,7 +563,8 @@ impl Job<'_> {
             .unwrap_or_default();
         let note = reads_differently.then(|| {
             format!(
-                "Nothing was read or checked now; wisp doctor --check {target} checks it.{unread}"
+                "Nothing was read or checked now; wisp doctor --check {} checks it.{unread}",
+                typed(target.as_str())
             )
         });
         self.finish(edit, &wanted, note.as_deref())
