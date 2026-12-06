@@ -12,12 +12,12 @@ use wisp_core::endpoints::PathShown;
 use wisp_core::session::JsonlStore;
 use wisp_core::settings::{Given, START_ORIGIN};
 use wisp_protocol::settings::{Kind, Place, SettingTarget, SettingValue, Target, names};
-use wisp_protocol::{AgentEvent, SessionView};
+use wisp_protocol::{AgentEvent, SessionView, check_model_id, valid_endpoint_name};
 use wisp_render::text::sanitize;
 use wisp_start::endpoints::{READABLE, short};
 use wisp_start::paths::{home_dir, xdg_config_home, xdg_data_home};
 use wisp_start::run::{Setup, load_keychain};
-use wisp_start::scrub::Scrub;
+use wisp_start::scrub::{self, Scrub};
 use wisp_start::start::{self, FORCED_EXIT, Inputs, Picked, SHUTDOWN_WAIT, Stop};
 use wisp_start::tools::ToolRule;
 
@@ -278,7 +278,9 @@ fn remember(event: &AgentEvent, file: &Path) -> Result<(), String> {
         ),
         (None, None) => (false, false),
     };
-    if !pair && !by_effort {
+    if (!pair && !by_effort)
+        || (pair && (!valid_endpoint_name(endpoint) || check_model_id(model).is_err()))
+    {
         return Ok(());
     }
     if pair {
@@ -292,7 +294,14 @@ fn remember(event: &AgentEvent, file: &Path) -> Result<(), String> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     }
-    wisp_core::secrets::write_atomic(file, text.as_bytes(), 0o600).map_err(|e| e.to_string())
+    let names = [kept.account.as_deref(), kept.model.as_deref()];
+    wisp_core::secrets::write_atomic_with_unheld_names(
+        file,
+        text.as_bytes(),
+        0o600,
+        names.into_iter().flatten(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn key_warning(folder: &Path) -> Option<String> {
@@ -367,7 +376,7 @@ async fn serve(
     let mut events = scrubbed(events, scrub);
     let ended = learn_web::serve(
         setup,
-        (&replayed, redacted),
+        (&replayed, redacted, scrub::settings),
         commands,
         &mut events,
         lane,

@@ -33,17 +33,22 @@ pub fn locked(spec: &SettingSpec, keys_file: bool) -> Option<&'static str> {
     (spec.name == names::PRICING && keys_file).then_some(PRICING_PER_ENDPOINT)
 }
 
-pub(super) fn names_hidden_model(place: &Place) -> bool {
-    match place {
-        Place::Model(model) | Place::EndpointModel { model, .. } => {
-            wisp_protocol::model_hidden(model)
-        }
-        Place::Global
-        | Place::Endpoint(_)
-        | Place::Agent(_)
-        | Place::PluginHook { .. }
-        | Place::PluginSlot { .. }
-        | Place::Plugin(_) => false,
+pub(super) const HIDDEN_ACCOUNT_LOCK: &str = concat!(
+    "This account's name looks like a key, so its settings can't be saved here; use wisp config set with the real name, or edit ",
+    wisp_protocol::config_file!(),
+    "."
+);
+
+pub(super) fn names_hidden(place: &Place) -> Option<&'static str> {
+    if place
+        .endpoint()
+        .is_some_and(|name| !wisp_protocol::valid_endpoint_name(name))
+    {
+        Some(HIDDEN_ACCOUNT_LOCK)
+    } else if place.model().is_some_and(wisp_protocol::model_hidden) {
+        Some(HIDDEN_MODEL_LOCK)
+    } else {
+        None
     }
 }
 
@@ -547,7 +552,8 @@ fn site_words(site: Site, model: &str, snapshot: &SettingsSnapshot) -> Option<(P
     let context = &snapshot.context;
     match site {
         Site::Endpoint | Site::EndpointModel
-            if super::entries::keys_file(snapshot, &context.endpoint) =>
+            if !wisp_protocol::valid_endpoint_name(&context.endpoint)
+                || super::entries::keys_file(snapshot, &context.endpoint) =>
         {
             None
         }

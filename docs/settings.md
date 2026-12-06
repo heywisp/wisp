@@ -8,6 +8,13 @@ Where a value comes from, highest first: the session (the shortcuts `/model`, `/
 
 `/config` starts with Model, Effort, Account, Web search, Tools, Compact at and Theme. Plugins opens the plugin list; More settings opens the remaining groups. Account opens the accounts, with their fields behind the right arrow; Context window stays on the model's page and Pricing on the account's page. `/config NAME` opens the page a setting is on, and `/` finds rows across every page.
 
+A model ID that looks like a key, or a model or account name that contains a
+held key, reads `(looks like a key, not shown)`. A source under a hidden model
+uses `"MODEL"` for that part of the path; a source under a hidden account is
+hidden in full. Saved rows under hidden names are left out. The account row
+won't open, and settings under a hidden model or account can't be saved here.
+Use `wisp config set` with the real ID or name, or edit `config.toml`.
+
 Often used adds up to three rows from More settings or a plugin's page on the first screen: the most changed, then the latest, without reordering while the screen is open. Only an applied save of one of those rows on the settings screen counts, including when it is already under Often used. Unsaved changes, plugin switches, sidebar folds and its switch, `wisp config set` and model changes do not.
 
 `settings-used.json`, beside the usage and models folders, holds only registered setting names, change counts and last-used day numbers, with the credentials file's permissions. Names unused for 60 days drop out; a missing or broken file reads as empty and the next use replaces it. These records reach no model request.

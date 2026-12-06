@@ -2,11 +2,61 @@ use wisp_protocol::agents::AgentEntry;
 use wisp_protocol::opening::{
     AccountFacts, ModelFacts, Said, SearchForms, SearchPair, StartNote, StartPick, Who,
 };
-use wisp_protocol::settings::EffortVariant;
+use wisp_protocol::plugin::{CommandBusy, Setting};
+use wisp_protocol::settings::{
+    AppliedChange, EffortVariant, FileState, SettingsSnapshot, scrubbed_with,
+};
 use wisp_protocol::{Continued, HistoryChange, NextTurn, Now, Opening, StartSaid, Warmth};
 
 use super::{Content, Mask, Model, Scrub};
 use crate::session::RedactionKind;
+
+impl Content for SettingsSnapshot {
+    fn redact(&mut self, redactions: &Scrub<'_>) {
+        *self = scrubbed_with(self, |name| {
+            redactions.held.has_match(name, RedactionKind::Held)
+        });
+        self.file.redact(redactions);
+        for account in &mut self.endpoints {
+            account.unavailable.redact(redactions);
+        }
+        for plugin in &mut self.plugins {
+            plugin.summary.redact(redactions);
+            plugin.problems.redact(redactions);
+            for tool in &mut plugin.tools {
+                tool.unavailable.redact(redactions);
+            }
+            for command in &mut plugin.commands {
+                command.summary.redact(redactions);
+                if let CommandBusy::BetweenTurns { hint } = &mut command.busy {
+                    hint.redact(redactions);
+                }
+            }
+            for slot in &mut plugin.slots {
+                slot.title.redact(redactions);
+            }
+            for setting in &mut plugin.settings {
+                if let Setting::Row(row) = setting {
+                    row.label.redact(redactions);
+                    row.help.redact(redactions);
+                }
+            }
+        }
+    }
+
+    fn withhold(&mut self, _mask: Mask) {}
+}
+
+content!(FileState, redactions, {
+    Self::Ok { path_display } => [path_display],
+    Self::Broken { line: _, reason } => [reason],
+    Self::Missing | Self::Other(_) => [],
+});
+
+content!(AppliedChange, redactions, {
+    Self { target: _, value: _, layer: _, when: _, cache: _, next_cache_ttl: _, consequence: _,
+        saved, overridden: _, warnings } => [saved, warnings],
+});
 
 content!(Opening, redactions, {
     Self { version: _, provider: _, model, effort: _, cache_ttl: _, credential: _, host: _, log: _, home: _,

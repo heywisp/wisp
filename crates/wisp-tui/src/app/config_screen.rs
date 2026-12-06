@@ -9,6 +9,7 @@ use wisp_protocol::settings::{
 };
 use wisp_protocol::{
     AgentEvent, CONFIG_FILE, CREDENTIALS, IN_KEYCHAIN, NOT_SHOWN, RequestId, model_hidden,
+    valid_endpoint_name,
 };
 use wisp_render::chrome::account;
 use wisp_render::chrome::config_screen::{AskView, Detail, Entry, LayerLine, ListRow};
@@ -830,12 +831,14 @@ impl Screen {
     }
 
     fn locked(&self, row: &Row) -> Option<&'static str> {
-        let hidden = edit::names_hidden_model(&row.path.place).then_some(edit::HIDDEN_MODEL_LOCK);
+        if let Some(hint) = edit::names_hidden(&row.path.place) {
+            return Some(hint);
+        }
         let endpoint = match self.opened() {
             Some(Spot::Endpoint(name)) => name,
             _ => &self.snapshot.as_ref()?.context.endpoint,
         };
-        locked(row.spec, self.keys_file(endpoint)).or(hidden)
+        locked(row.spec, self.keys_file(endpoint))
     }
 
     pub fn broken(&self) -> Option<String> {
@@ -2466,9 +2469,19 @@ impl Screen {
             KeyCode::BackTab => self.previous_section(),
             KeyCode::Char('/') => self.editing = true,
             KeyCode::Char('?') => self.expanded = !self.expanded,
-            KeyCode::Enter if !self.loading() => return self.enter_spot(),
-            KeyCode::Char('d') if !self.loading() => return self.d_spot(),
-            KeyCode::Right if !self.loading() => return self.into(),
+            KeyCode::Enter | KeyCode::Char('d') | KeyCode::Right if !self.loading() => {
+                if self
+                    .selected_endpoint()
+                    .is_some_and(|name| !valid_endpoint_name(name))
+                {
+                    return Act::Hint(edit::HIDDEN_ACCOUNT_LOCK);
+                }
+                return match key.code {
+                    KeyCode::Enter => self.enter_spot(),
+                    KeyCode::Char('d') => self.d_spot(),
+                    _ => self.into(),
+                };
+            }
             KeyCode::Left
                 if !self.loading()
                     && (self.opened.is_some() || self.current.parent().is_some()) =>

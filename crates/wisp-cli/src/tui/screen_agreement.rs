@@ -815,6 +815,11 @@ async fn a_key_as_the_context_model_stays_out_of_every_row_and_detail() {
     let config = dir.write("config.toml", &saved);
     let start = started(&dir, &config, &gateway_keys, None, &[], None);
     let snapshot = ask(agent_on(wisp_protocol::NOT_SHOWN, start.layers), Vec::new()).await;
+    let encoded = serde_json::to_string(&snapshot).unwrap();
+    assert_eq!(
+        serde_json::from_str::<SettingsSnapshot>(&encoded).unwrap(),
+        snapshot
+    );
     assert_eq!(snapshot.context.model, wisp_protocol::NOT_SHOWN);
     assert!(!format!("{snapshot:?}").contains("CANARY"));
     assert!(

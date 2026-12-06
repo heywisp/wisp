@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use tokio::sync::mpsc;
 use wisp_core::agent::{BriefOwners, send_scrubbed_with_owners, with_scrubbed_link_frames};
 use wisp_protocol::link::ToClient;
+use wisp_protocol::settings::{SettingsSnapshot, scrubbed_with};
 use wisp_protocol::{AgentEvent, Opening, SessionView};
 
 pub struct Scrub {
@@ -72,6 +73,11 @@ pub fn shown(text: &str) -> String {
 
 pub fn hidden(name: &str) -> bool {
     shown(name) != name
+}
+
+pub fn settings(snapshot: &SettingsSnapshot) -> SettingsSnapshot {
+    let held = wisp_core::session::held().above_log_only();
+    scrubbed_with(snapshot, |name| held.scrub(name) != name)
 }
 
 #[cfg(feature = "test-support")]

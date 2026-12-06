@@ -7295,6 +7295,7 @@ enum SensitiveEvent<'a> {
     },
     HeldText(&'a mut String),
     Shown(&'a mut dyn crate::session::Content),
+    Changes(&'a mut Vec<wisp_protocol::settings::AppliedChange>),
     Outcome(&'a mut TurnOutcome),
 }
 
@@ -7482,10 +7483,14 @@ fn visit_sensitive_event<'a>(
             effort: _,
             cache: _,
             account_bound,
-            changes: _,
+            changes,
             withdrawn: _,
             restored: _,
-        } => shown([endpoint, model, account_bound], visit),
+        } => {
+            shown([endpoint, model, account_bound], visit)?;
+            visit(SensitiveEvent::Changes(changes))
+        }
+        AgentEvent::SettingsSnapshot(snapshot) => shown([snapshot], visit),
         AgentEvent::FeatureStateChanged {
             endpoint,
             model,
@@ -7712,7 +7717,6 @@ fn visit_sensitive_event<'a>(
             QuestionAsked,
             QuestionClosed,
             ToolsChanged,
-            SettingsSnapshot,
             SearchStarted,
             SearchEnded,
             Citations,
@@ -7876,6 +7880,10 @@ fn collect_sensitive_changes<'a>(
             SensitiveEvent::HeldText(text) => crate::tool::scrub_held_in_place(text, held),
             SensitiveEvent::Shown(content) => crate::session::redact_shown(
                 content,
+                shown.get_or_insert_with(|| held.above_log_only()),
+            ),
+            SensitiveEvent::Changes(changes) => crate::session::redact_changes(
+                changes,
                 shown.get_or_insert_with(|| held.above_log_only()),
             ),
             SensitiveEvent::Outcome(outcome) => crate::session::redact_outcome(

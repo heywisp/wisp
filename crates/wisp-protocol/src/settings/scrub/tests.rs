@@ -1,11 +1,11 @@
-use crate::RequestId;
 use crate::settings::{
-    AccountModel, EndpointSummary, FileState, Layer, ModelEntry, Place, ResolvedSetting,
-    SavedValue, SettingName, SettingValue, SettingsSnapshot, Shadowed, SitePath, SnapshotContext,
-    SwitchQuote, SwitchTarget, find,
+    AccountModel, AppliedChange, EndpointSummary, FileState, Layer, ModelEntry, Place,
+    ResolvedSetting, SavedEntry, SavedValue, SettingName, SettingValue, SettingsSnapshot, Shadowed,
+    SitePath, SnapshotContext, SwitchQuote, SwitchTarget, find,
 };
+use crate::{NOT_SHOWN, RequestId};
 
-use super::{scrubbed, scrubbed_settings};
+use super::{scrub_changes, scrubbed, scrubbed_settings, scrubbed_with};
 
 const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
 
@@ -98,11 +98,8 @@ fn a_key_shaped_model_is_taken_out_of_every_part_of_the_snapshot() {
         Some(SettingValue::Text(crate::NOT_SHOWN.to_owned()))
     );
     assert_eq!(clean.settings[0].choices[1], "claude-opus-5-5");
-    assert_eq!(
-        clean.saved[1].path.place,
-        Place::Model(crate::NOT_SHOWN.to_owned())
-    );
-    assert_eq!(clean.saved[1].line, Some(3));
+    assert_eq!(clean.saved.len(), 1);
+    assert_eq!(clean.saved[0].path.place, Place::Global);
 }
 
 #[test]
@@ -132,7 +129,7 @@ fn a_second_scrub_changes_nothing_and_never_names_a_placeholder_as_no_model_id()
 }
 
 #[test]
-fn a_table_under_another_hidden_model_is_dropped_so_lines_stay_with_this_one() {
+fn tables_under_both_current_and_other_hidden_models_are_dropped() {
     const OTHER: &str = "sk-ant-api03-OTHERCANARY0000";
     let window = find("context_window").unwrap();
     let mut given = snapshot();
@@ -145,13 +142,8 @@ fn a_table_under_another_hidden_model_is_dropped_so_lines_stay_with_this_one() {
         ),
     );
     let once = scrubbed(&given);
-    let windows: Vec<Option<u64>> = once
-        .saved
-        .iter()
-        .filter(|s| s.path.spec().name == "context_window")
-        .map(|s| s.line)
-        .collect();
-    assert_eq!(windows, [Some(3)]);
+    assert_eq!(once.saved.len(), 1);
+    assert_eq!(once.saved[0].line, Some(1));
     assert!(!format!("{once:?}").contains(OTHER));
     assert_eq!(scrubbed(&once), once);
 }
@@ -258,5 +250,128 @@ fn an_account_named_like_a_model_is_preserved_in_snapshots_and_menus() {
     assert_eq!(
         menu[0].shadowed[0].origin,
         format!("endpoints.{ACCOUNT}.models.\"MODEL\".context_window")
+    );
+}
+
+#[test]
+fn held_names_leave_settings_values_sources_saved_rows_and_accounts() {
+    let held = |name: &str| name.contains("holdq") || name.contains("CANARYheldmodelname");
+    let model = "nightly-CANARYheldmodelname";
+    let account = "work-holdq-east";
+    let mut raw = snapshot();
+    raw.context.endpoint = account.into();
+    raw.context.model = model.into();
+    let window = find("context_window").unwrap();
+    let model_path = SitePath::new(Place::Model(model.into()), window);
+    let pair_path = SitePath::new(
+        Place::EndpointModel {
+            endpoint: account.into(),
+            model: model.into(),
+        },
+        window,
+    );
+    raw.settings[0].origin = format!("--model {model}");
+    raw.settings[0].value = Some(SettingValue::Text(model.into()));
+    raw.settings[0].choices[0] = model.into();
+    raw.settings[0].shadowed[0].origin = model_path.to_string();
+    let mut row = raw.settings[0].clone();
+    row.name = SettingName::of(find("voice.endpoint").unwrap());
+    row.value = Some(SettingValue::Text(account.into()));
+    row.choices = vec![account.into(), "public".into()];
+    row.origin = format!("--account {account}");
+    row.shadowed[0].origin = format!("--set {pair_path}");
+    raw.settings.push(row);
+    raw.saved.push(SavedValue::of(
+        model_path,
+        SettingValue::Tokens(100_000),
+        None,
+    ));
+    raw.saved.push(SavedValue::of(
+        pair_path,
+        SettingValue::Tokens(100_000),
+        None,
+    ));
+    raw.saved.push(SavedValue {
+        path: super::site_path("endpoints.public.url").unwrap(),
+        entry: SavedEntry::Host {
+            host: "holdq.example.invalid".into(),
+        },
+        line: None,
+    });
+    raw.endpoints.push(EndpointSummary {
+        name: account.into(),
+        models: vec![AccountModel {
+            id: model.into(),
+            listed: None,
+        }],
+        ..EndpointSummary::default()
+    });
+    raw.switches[1].target = SwitchTarget::Pair {
+        endpoint: account.into(),
+        model: model.into(),
+    };
+    let shown = scrubbed_with(&raw, held);
+    assert!(!held(&serde_json::to_string(&shown).unwrap()));
+    assert_eq!(shown.context.endpoint, NOT_SHOWN);
+    assert_eq!(shown.context.model, NOT_SHOWN);
+    assert_eq!(shown.settings[0].origin, format!("--model {NOT_SHOWN}"));
+    assert_eq!(
+        shown.settings[0].shadowed[0].origin,
+        "models.\"MODEL\".context_window"
+    );
+    assert_eq!(shown.settings[1].origin, format!("--account {NOT_SHOWN}"));
+    assert_eq!(shown.settings[1].shadowed[0].origin, NOT_SHOWN);
+    assert_eq!(shown.settings[1].choices, [NOT_SHOWN, "public"]);
+    assert_eq!(shown.saved.len(), 2);
+    assert_eq!(
+        shown.saved[1].entry,
+        SavedEntry::Host {
+            host: NOT_SHOWN.into()
+        }
+    );
+    assert_eq!(shown.endpoints[0].name, NOT_SHOWN);
+    assert_eq!(
+        shown.switches[1].target,
+        SwitchTarget::Pair {
+            endpoint: NOT_SHOWN.into(),
+            model: NOT_SHOWN.into()
+        }
+    );
+    assert_eq!(scrubbed_with(&shown, held), shown);
+}
+
+#[test]
+fn scrubbed_snapshots_round_trip_through_json() {
+    let raw = snapshot();
+    for clean in [
+        scrubbed(&raw),
+        scrubbed_with(&raw, |name| name == "manifest"),
+    ] {
+        let encoded = serde_json::to_string(&clean).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SettingsSnapshot>(&encoded).unwrap(),
+            clean
+        );
+    }
+}
+
+#[test]
+fn changes_drop_hidden_paths_and_mask_names_in_values() {
+    let mut changes: Vec<AppliedChange> = serde_json::from_value(serde_json::json!([
+        {"target":{"path":"models.\"nightly-holdq\".context_window"},"layer":"config","when":"next_turn"},
+        {"target":{"path":"endpoints.work-holdq.models.\"public-model\".context_window"},"layer":"config","when":"next_turn"},
+        {"target":{"name":"model"},"layer":"session","when":"next_turn",
+            "value":{"kind":"text","text":"nightly-holdq"}},
+        {"target":{"name":"endpoint"},"layer":"session","when":"next_turn",
+            "value":{"kind":"text","text":"work-holdq"}}
+    ])).unwrap();
+    let clean_target = changes[2].target.clone();
+    scrub_changes(&mut changes, |name| name.contains("holdq"));
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].target, clean_target);
+    assert!(
+        changes
+            .iter()
+            .all(|change| change.value == Some(SettingValue::Text(NOT_SHOWN.into())))
     );
 }

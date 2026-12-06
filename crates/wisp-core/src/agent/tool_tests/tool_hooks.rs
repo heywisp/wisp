@@ -4640,8 +4640,8 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
     use crate::agent::with_scrubbed_link_frames;
     use crate::session::register_secrets;
 
-    const LONG: &str = "CANARYOutboundMatrixLongName";
-    const SHORT: &str = "MatrixQ5";
+    const LONG: &str = "CANARY-outbound-matrix-long-name";
+    const SHORT: &str = "MatrixQ";
     let fixture = |name: &str| -> Value {
         let path = crate::test_guard::protocol_fixtures().join(format!("{name}.json"));
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
@@ -4802,6 +4802,17 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
             for path in *paths {
                 plant(&mut data, path, &name);
             }
+            if data["type"] == "settings_changed" {
+                let mut changes = fixture("event_settings_changed_answered")["changes"].clone();
+                changes[0]["value"]["text"] = json!(name);
+                changes[0]["warnings"] = json!([format!("using {name}")]);
+                changes[0]["saved"]["notes"] = json!([format!("saved {name}")]);
+                changes.as_array_mut().unwrap().push(json!({
+                    "target": {"path": format!("models.\"{name}\".context_window")},
+                    "layer":"model","when":"next_turn"
+                }));
+                data["changes"] = changes;
+            }
             if matches!(
                 data["type"].as_str(),
                 Some("tool_call_finished" | "input_accepted" | "session_named")
@@ -4811,6 +4822,16 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
             }
             values.push(event(data));
         }
+        let mut settings = fixture("event_settings_snapshot");
+        let path = format!("models.\"{name}\".context_window");
+        settings["saved"][0] = json!({"path":path,
+            "entry":{"type":"value","value":{"kind":"tokens","text":"300000"}},"line":1});
+        settings["settings"][0]["origin"] = json!(path);
+        settings["endpoints"] = json!([{"name":"public","provider":"anthropic","priced":true,
+            "default":false,"unavailable":format!("no key for {name} in the keychain")}]);
+        settings["file"] = json!({"type":"broken","line":3,
+            "reason":format!("unknown field in [endpoints.{name}]; allowed: provider")});
+        values.push(event(settings));
         let mut opened =
             json!({"type":"opened","data":{"opening":opening,"view":view,"now":snapshot["now"]}});
         for path in [
@@ -4870,6 +4891,42 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
                 let original: Value = serde_json::from_str(before).unwrap();
                 let shown: Value = serde_json::from_str(&encoded).unwrap();
                 assert_eq!(signature(&original), signature(&shown));
+                if shown["data"]["type"] == "settings_snapshot" {
+                    assert!(shown["data"]["saved"].is_null());
+                    let (account, reason) = (
+                        &shown["data"]["endpoints"][0],
+                        &shown["data"]["file"]["reason"],
+                    );
+                    assert_eq!(account["name"], original["data"]["endpoints"][0]["name"]);
+                    assert!(
+                        account["unavailable"]
+                            .as_str()
+                            .unwrap()
+                            .contains("[redacted]")
+                    );
+                    assert!(reason.as_str().unwrap().contains("[redacted]"));
+                    assert_eq!(
+                        shown["data"]["settings"][0]["origin"],
+                        "models.\"MODEL\".context_window"
+                    );
+                }
+                if shown["data"]["type"] == "settings_changed" {
+                    let changes = shown["data"]["changes"].as_array().unwrap();
+                    assert_eq!(changes.len(), 1);
+                    assert_eq!(changes[0]["value"]["text"], wisp_protocol::NOT_SHOWN);
+                    assert!(
+                        changes[0]["warnings"][0]
+                            .as_str()
+                            .unwrap()
+                            .contains("[redacted]")
+                    );
+                    assert!(
+                        changes[0]["saved"]["notes"][0]
+                            .as_str()
+                            .unwrap()
+                            .contains("[redacted]")
+                    );
+                }
                 if shown["type"] == "opened" {
                     assert_eq!(shown["data"]["opening"]["start_pick"]["query"], "");
                 }

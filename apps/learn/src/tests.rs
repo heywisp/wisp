@@ -79,6 +79,39 @@ fn a_withdrawn_switch_writes_the_lessons_pair_back_over_its_pick() {
     remember(&back, &file).unwrap();
     let restored = "account = \"gw\"\nmodel = \"claude-opus-5-5\"\n";
     assert_eq!(std::fs::read_to_string(&file).unwrap(), restored);
+    for mut event in [
+        changed(None, "nightly[redacted]build"),
+        changed(Some("switch_compaction_failed"), "claude-haiku-5-5"),
+    ] {
+        if let AgentEvent::SettingsChanged {
+            withdrawn: Some(_),
+            endpoint,
+            ..
+        } = &mut event
+        {
+            *endpoint = "work-[redacted]".into();
+        }
+        remember(&event, &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), restored);
+    }
+    let late_switch = changed(None, "nightly-lessonholdq-build");
+    let mut late_withdrawal = changed(Some("switch_compaction_failed"), "claude-haiku-5-5");
+    if let AgentEvent::SettingsChanged { endpoint, .. } = &mut late_withdrawal {
+        *endpoint = "work-lessonholdq-east".into();
+    }
+    let mut snapshot: wisp_protocol::settings::SettingsSnapshot = serde_json::from_value(serde_json::json!({
+        "answers":7,"context":{"endpoint":"work-lessonholdq-east","model":"opus","max_tokens":1},
+        "file":{"type":"missing"},"settings":[]
+    })).unwrap();
+    assert_eq!(scrub::settings(&snapshot), snapshot);
+    wisp_core::session::register_secrets(["lessonholdq".to_owned()]);
+    for event in [late_switch, late_withdrawal] {
+        remember(&event, &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), restored);
+    }
+    let shown = scrub::settings(&snapshot);
+    snapshot.context.endpoint = wisp_protocol::NOT_SHOWN.into();
+    assert_eq!(shown, snapshot);
 }
 
 #[test]
