@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use wisp_protocol::settings::{Kind, SettingValue};
+use wisp_protocol::settings::{Kind, SettingValue, account_serves};
 use wisp_protocol::{Billing, looks_like_key, shown_model};
 
 use crate::agent::Connection;
@@ -365,9 +365,16 @@ pub enum Fixed<'a> {
 }
 
 pub fn provider_mismatch(provider: &dyn Provider, model: &str) -> Result<(), String> {
-    if provider.official()
-        && let Some(needs) = crate::endpoints::goes::model_provider(model)
-        && needs != provider.kind()
+    let listed = provider
+        .model_list()
+        .is_some_and(|list| list.find(model).is_some());
+    if let Some(needs) = crate::endpoints::goes::model_provider(model)
+        && !account_serves(
+            provider.official(),
+            provider.kind().as_str(),
+            Some(needs.as_str()),
+            listed,
+        )
     {
         let article = |kind: ProviderKind| match kind {
             ProviderKind::Anthropic | ProviderKind::OpenAi | ProviderKind::Antigravity => "an",

@@ -495,6 +495,7 @@ fn offers_rank_the_shown_entries_in_list_order_and_leave_the_hidden_unranked() {
     let offer = |id: &str, listed| AccountModel {
         id: id.to_owned(),
         listed,
+        caps: None,
     };
     assert_eq!(
         list.offers(),

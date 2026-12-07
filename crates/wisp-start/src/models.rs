@@ -6,11 +6,11 @@ use wisp_core::endpoints::goes::model_provider;
 use wisp_core::endpoints::{EndpointBook, ProviderKind};
 use wisp_core::models::list::ModelList;
 use wisp_core::pricing::{self, ModelInfo};
-use wisp_core::provider::{ModelCapabilities, shipped_capabilities};
+use wisp_core::provider::{ModelCapabilities, caps_of, shipped_capabilities};
 use wisp_protocol::opening::{
-    Endpoint, ImageTier, LongPromptRate, ModelCaps, ModelFacts, ModelRates, WriteMultipliers,
+    Endpoint, ImageTier, LongPromptRate, ModelFacts, ModelRates, WriteMultipliers,
 };
-use wisp_protocol::settings::{AccountModel, CredentialKind, EndpointSummary};
+use wisp_protocol::settings::{AccountModel, CredentialKind, EndpointSummary, is_vendor};
 use wisp_protocol::{CacheTtl, Opening, StartSaid};
 
 use crate::endpoints;
@@ -31,17 +31,6 @@ pub fn rates_of(info: &ModelInfo) -> ModelRates {
             input_per_mtok: tier.rates.input_per_mtok,
             cache_read_per_mtok: tier.rates.cache_read_per_mtok,
         }),
-    }
-}
-
-pub fn caps_of(row: &ModelCapabilities, kind: ProviderKind) -> ModelCaps {
-    ModelCaps {
-        supported: row.selectable(kind),
-        efforts: row.efforts.to_vec(),
-        default_effort: row.default_effort,
-        per_message_effort: row.per_message_effort,
-        adaptive_thinking: row.adaptive_thinking,
-        max_output: row.max_output,
     }
 }
 
@@ -67,8 +56,13 @@ pub fn models(ready: &[Connection]) -> Vec<ModelFacts> {
     ids.into_iter()
         .map(|id| {
             let kind = shipped_capabilities(&id).map(|(kind, _)| kind);
+            let vendor = model_provider(&id).map(ProviderKind::as_str);
+            let is_own = |c: &Connection| is_vendor(c.provider.kind().as_str(), vendor);
             let list = lists.iter().find(|(_, list, _)| list.find(&id).is_some());
-            let row = match list {
+            let own = lists
+                .iter()
+                .find(|(c, list, _)| list.find(&id).is_some() && is_own(c));
+            let row = match own {
                 Some((c, ..)) => c
                     .provider
                     .capabilities(&id)
@@ -77,7 +71,7 @@ pub fn models(ready: &[Connection]) -> Vec<ModelFacts> {
             };
             let shown = list.and_then(|(_, _, offers)| offers.iter().find(|m| m.id == id));
             ModelFacts {
-                provider: model_provider(&id).map(|kind| kind.as_str().to_owned()),
+                provider: vendor.map(str::to_owned),
                 shipped: kind.is_some(),
                 listed: kind.map_or_else(|| shown?.listed, |_| table.listed_rank(&id)),
                 rates: pricing::model_info(&id).map(rates_of),

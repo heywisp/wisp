@@ -124,7 +124,8 @@ and [Gemini and Antigravity](gemini.md)
 for their contracts and limitations. `auth = "cli"` remains unsupported.
 
 Official provider endpoints reject model IDs known to belong to another
-provider in the shipped model table or by `claude-*` or `gemini-*` prefix. Custom gateways
+provider in the shipped model table or by `claude-*` or `gemini-*` prefix,
+unless the account's own model list names them. Custom gateways
 (an API-key or bearer endpoint whose `url` or `url_env` points to a non-official
 host) accept any model ID so multi-provider routers can serve `claude-*`,
 `gpt-*` or `gemini-*` models over whichever wire protocol the gateway speaks.

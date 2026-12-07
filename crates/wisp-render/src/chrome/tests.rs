@@ -5108,6 +5108,7 @@ fn a_model_no_row_and_no_list_names_is_labelled_as_stored() {
     account.models = vec![wisp_protocol::settings::AccountModel {
         id: "claude-nova-7".to_owned(),
         listed: None,
+        caps: None,
     }];
     let f = Facts {
         model: "claude-zzz-9-9".to_owned(),

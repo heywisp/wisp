@@ -1031,7 +1031,7 @@ content!(wisp_protocol::settings::EndpointSummary, redactions, {
 });
 
 content!(wisp_protocol::settings::AccountModel, redactions, {
-    Self { id, listed: _ } => [id] models [id],
+    Self { id, listed: _, caps: _ } => [id] models [id],
 });
 
 content!(wisp_protocol::settings::KeyVariable, redactions, {

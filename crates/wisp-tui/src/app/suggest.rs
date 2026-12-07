@@ -416,12 +416,15 @@ impl Suggest {
             Source::Models => picked(&Picker::models().queried(word), cx),
             Source::Endpoints => picked(&Picker::endpoints().queried(word), cx),
             Source::Efforts => {
-                let model = cx.tracker.wanted().model;
-                if takes_no_effort(effort_levels(cx.facts, &model)) {
-                    let text = copy::no_effort_levels(&short_model(&model));
+                let wanted = cx.tracker.wanted();
+                if takes_no_effort(effort_levels(cx.facts, &wanted.endpoint, &wanted.model)) {
+                    let text = copy::no_effort_levels(&short_model(&wanted.model));
                     (vec![], true, note(text))
                 } else {
-                    picked(&Picker::efforts(model, false, None).queried(word), cx)
+                    picked(
+                        &Picker::efforts(wanted.model, false, None).queried(word),
+                        cx,
+                    )
                 }
             }
             Source::Words(words) => {

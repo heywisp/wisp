@@ -1,0 +1,34 @@
+---
+source: crates/wisp-tui/src/app/picker/tests.rs
+expression: text
+---
+== scene B
+--------------------------------------------------------------------------------
+   Model
+   * claude-subscription            Claude subscription       opus-5-5 medium
+   * antigravity                    Antigravity subscription
+     gemini-4-neon +                high
+ >   gemini-4-carbon                cost unknown
+     gemini-4-hydrogen              cost unknown
+     gemini-pro-orchestrator-neon   cost unknown
+     gemini-pro-orchestrator        cost unknown
+     gemini-pro-orchestrator-argon  cost unknown
+   v 3 more
+   Only the model changes - cache rebuild ~20k tokens
+
+   enter switch - <- accounts - type to filter - esc close
+== scene A
+--------------------------------------------------------------------------------
+   Model
+   * claude-subscription +          Claude subscription       opus-5-5 medium
+   * antigravity                    Antigravity subscription
+ >   gemini-4-neon                  cost unknown
+     gemini-4-carbon                cost unknown
+     gemini-4-hydrogen              cost unknown
+     gemini-pro-orchestrator-neon   cost unknown
+     gemini-pro-orchestrator        cost unknown
+   v 4 more
+   Moves this chat to * antigravity - cache rebuild ~20k tokens
+   On antigravity, earlier reasoning won't carry over.
+
+   enter switch - <- accounts - type to filter - esc close

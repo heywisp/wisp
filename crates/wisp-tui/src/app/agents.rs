@@ -100,7 +100,12 @@ impl Agents {
         };
         let last_mail = old.and_then(|row| row.last_mail.clone());
         self.place(AgentRow {
-            effort: display_effort(facts, &entry.model, Some(entry.effort)),
+            effort: display_effort(
+                facts,
+                entry.endpoint.as_deref().unwrap_or_default(),
+                &entry.model,
+                Some(entry.effort),
+            ),
             entry,
             last_outcome,
             last_mail,

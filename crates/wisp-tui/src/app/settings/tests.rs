@@ -980,6 +980,7 @@ fn an_endpoint_switch_is_priced_as_a_whole_prompt_at_the_target_endpoint() {
     direct.models = vec![wisp_protocol::settings::AccountModel {
         id: "claude-sonnet-5-5".into(),
         listed: Some(0),
+        caps: None,
     }];
     direct.default_model = Some("claude-sonnet-5-5".into());
     direct.complete = true;
@@ -1001,6 +1002,7 @@ fn an_endpoint_switch_is_priced_as_a_whole_prompt_at_the_target_endpoint() {
     manifest.models = vec![wisp_protocol::settings::AccountModel {
         id: "claude-haiku-5-5".into(),
         listed: Some(0),
+        caps: None,
     }];
     manifest.default_model = Some("claude-haiku-5-5".into());
     manifest.complete = true;

@@ -4621,10 +4621,12 @@ fn endpoint_summaries() -> Vec<wisp_protocol::settings::EndpointSummary> {
                 AccountModel {
                     id: "gpt-6.1-sol".into(),
                     listed: Some(0),
+                    caps: None,
                 },
                 AccountModel {
                     id: "gpt-reserve".into(),
                     listed: None,
+                    caps: None,
                 },
             ],
             complete: true,

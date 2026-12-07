@@ -267,7 +267,7 @@ pub(crate) fn way_rows(
             );
             let (detail, head) = to.head(0, &glyphs);
             let model = pair.model;
-            let effort = picker::shown_effort(facts, &model, pair.effort);
+            let effort = picker::shown_effort(facts, &name, &model, pair.effort);
             let rebuild = if live {
                 root.map(|_| {
                     live_quote(

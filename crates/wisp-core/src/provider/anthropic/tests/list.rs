@@ -210,6 +210,7 @@ async fn a_fetched_list_is_saved_under_its_sign_in_and_read_once_by_each_connect
         let fable = AccountModel {
             id: "claude-fable-5-2".into(),
             listed: Some(0),
+            caps: None,
         };
         assert_eq!(offers, [fable]);
     }

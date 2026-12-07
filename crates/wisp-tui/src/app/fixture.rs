@@ -3,8 +3,8 @@ use std::time::Duration;
 use wisp_protocol::settings::AccountModel;
 use wisp_protocol::{AgentEvent, CacheTtl, Effort, InputId, NoSearch, SearchForm, TurnOutcome};
 use wisp_render::chrome::{
-    Credential, Endpoint, Facts, ImageTier, LongPromptRate, ModelCaps, ModelFacts, ModelRates,
-    SearchForms, SearchPair, WriteMultipliers,
+    AccountFacts, Credential, Endpoint, Facts, ImageTier, LongPromptRate, ModelCaps, ModelFacts,
+    ModelRates, SearchForms, SearchPair, WriteMultipliers,
 };
 use wisp_render::markdown::{Layout, Renderer};
 use wisp_render::theme::glyphs::GlyphSet;
@@ -239,6 +239,7 @@ pub(crate) fn four_accounts() -> Facts {
         own.push(AccountModel {
             id: id.to_owned(),
             listed,
+            caps: None,
         });
         models.push(facts);
     }
@@ -276,6 +277,90 @@ pub(crate) fn four_accounts() -> Facts {
             chatgpt,
         ],
         models,
+        ..facts(Endpoint::Official, CacheTtl::OneHour)
+    }
+}
+
+pub(crate) const ANTIGRAVITY_LIST: [&str; 8] = [
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+];
+
+pub(crate) fn claude_and_antigravity() -> Facts {
+    let levels = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+    let mut models = models();
+    for id in &ANTIGRAVITY_LIST[..3] {
+        let mut row = model(id, (3.0, 15.0), &levels, false, true);
+        row.provider = Some("gemini".to_owned());
+        models.push(row);
+    }
+    for (rank, id) in ANTIGRAVITY_LIST.iter().enumerate().skip(3).take(3) {
+        models.push(ModelFacts {
+            provider: Some("gemini".to_owned()),
+            shipped: false,
+            listed: u16::try_from(rank).ok(),
+            rates: None,
+            caps: None,
+            image_tier: None,
+            variant: None,
+            id: (*id).to_owned(),
+        });
+    }
+    let agy_caps = ModelCaps {
+        supported: true,
+        efforts: levels.to_vec(),
+        default_effort: None,
+        per_message_effort: false,
+        adaptive_thinking: false,
+        max_output: None,
+    };
+    let mut antigravity = endpoint(
+        "antigravity",
+        Endpoint::Official,
+        Credential::AntigravityPlan,
+        None,
+        None,
+    );
+    antigravity.provider = "antigravity".to_owned();
+    antigravity.models = ANTIGRAVITY_LIST
+        .iter()
+        .enumerate()
+        .map(|(i, id)| AccountModel {
+            id: (*id).to_owned(),
+            listed: u16::try_from(i).ok(),
+            caps: Some(agy_caps.clone()),
+        })
+        .collect();
+    let on_accounts = ANTIGRAVITY_LIST
+        .iter()
+        .map(|id| AccountFacts {
+            account: "antigravity".to_owned(),
+            model: (*id).to_owned(),
+            rates: None,
+            max_output: None,
+        })
+        .collect();
+    Facts {
+        credential: Some(Credential::AnthropicPlan),
+        endpoint_name: Some("claude-subscription".to_owned()),
+        endpoints: vec![
+            endpoint(
+                "claude-subscription",
+                Endpoint::Official,
+                Credential::AnthropicPlan,
+                None,
+                None,
+            ),
+            antigravity,
+        ],
+        models,
+        on_accounts,
         ..facts(Endpoint::Official, CacheTtl::OneHour)
     }
 }

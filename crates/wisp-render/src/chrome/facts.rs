@@ -1,7 +1,8 @@
 use wisp_protocol::context::cache_percent;
 use wisp_protocol::settings::{
     AUTH_ANTHROPIC_SUBSCRIPTION, AUTH_ANTIGRAVITY_APP, AUTH_ANTIGRAVITY_SUBSCRIPTION,
-    AUTH_CHATGPT_SUBSCRIPTION, Chat, CredentialKind, EndpointSummary, Offer, siblings,
+    AUTH_CHATGPT_SUBSCRIPTION, Chat, CredentialKind, EndpointSummary, Offer, account_serves,
+    siblings,
 };
 use wisp_protocol::subscription_auth::SubscriptionProvider;
 use wisp_protocol::todos::{open, progress};
@@ -446,8 +447,16 @@ impl Facts {
         }
     }
 
+    pub fn caps_on(&self, endpoint: &str, model: &str) -> Option<&ModelCaps> {
+        let listed = self
+            .endpoint_facts(endpoint)
+            .and_then(|e| e.models.iter().find(|m| m.id == model))
+            .and_then(|m| m.caps.as_ref());
+        listed.or_else(|| self.model_facts(model)?.caps.as_ref())
+    }
+
     pub fn max_output_on(&self, endpoint: &str, model: &str) -> Option<u32> {
-        let shipped = || self.model_facts(model)?.caps.as_ref()?.max_output;
+        let shipped = || self.caps_on(endpoint, model)?.max_output;
         let entry = self.on_account(endpoint, model);
         entry.and_then(|entry| entry.max_output).or_else(shipped)
     }
@@ -467,14 +476,17 @@ impl Facts {
         let reach = ep.and_then(|facts| facts.reach).unwrap_or(self.endpoint);
         let official =
             credential.is_some_and(|c| c.plan().is_some()) || reach == Endpoint::Official;
-        self.model_facts(id).is_none_or(|model| {
-            model.selectable()
-                && (!official
-                    || model
-                        .provider
-                        .as_ref()
-                        .is_none_or(|wanted| wanted.eq_ignore_ascii_case(provider)))
-        })
+        let account = endpoint
+            .or(self.endpoint_name.as_deref())
+            .unwrap_or_default();
+        let listed = self
+            .endpoint_facts(account)
+            .is_some_and(|e| e.models.iter().any(|m| m.id == id));
+        let vendor = self.model_facts(id).and_then(|m| m.provider.as_deref());
+        match self.caps_on(account, id) {
+            Some(caps) => caps.supported && account_serves(official, provider, vendor, listed),
+            None => self.model_facts(id).is_none(),
+        }
     }
 
     pub fn account_state(&self, name: &str) -> AccountState {

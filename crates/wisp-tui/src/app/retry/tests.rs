@@ -154,6 +154,7 @@ impl Rig {
         endpoint.models = vec![AccountModel {
             id: model.into(),
             listed: Some(0),
+            caps: None,
         }];
         endpoint.complete = true;
         endpoint.default_model = Some(model.into());
@@ -804,6 +805,7 @@ fn the_tracker_takes_only_the_endpoint_on_a_retry_and_the_rest_on_the_next_turn(
     manifest.models = vec![AccountModel {
         id: OPUS.into(),
         listed: Some(0),
+        caps: None,
     }];
     manifest.complete = true;
     manifest.default_model = Some(OPUS.into());
@@ -821,6 +823,7 @@ fn the_tracker_takes_only_the_endpoint_on_a_retry_and_the_rest_on_the_next_turn(
     assert_eq!(
         display_effort(
             &rig.facts,
+            &rig.tracker.session().endpoint,
             &rig.tracker.session().model,
             rig.tracker.session().effort
         ),

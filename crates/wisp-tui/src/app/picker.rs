@@ -5,8 +5,8 @@ use wisp_protocol::settings::{Chat, Landing, Offer, effort_on, every, offered, r
 use wisp_protocol::{Effort, RequestId, starts_charging};
 use wisp_render::chrome::account::{self, AccountKind, AccountState, Said, SaidWords, kind_words};
 use wisp_render::chrome::{
-    Choice, Dock, Effect, EndpointFacts, Facts, Head, KeyHint, Menu, ModelFacts, ModelRates, Shape,
-    StartPick, Tone, Under, chat_of, endpoint_card, named_model, offers, short_model,
+    Choice, Dock, Effect, EndpointFacts, Facts, Head, KeyHint, Menu, ModelRates, Shape, StartPick,
+    Tone, Under, chat_of, endpoint_card, named_model, offers, short_model,
 };
 use wisp_render::theme::glyphs::{GlyphSet, Glyphs};
 use wisp_render::transcript::copy;
@@ -95,7 +95,7 @@ impl Account {
         effort: Option<Effort>,
         glyphs: &Glyphs,
     ) -> (Choice, Head, String) {
-        let effort = shown_effort(facts, model, effort);
+        let effort = shown_effort(facts, &self.name, model, effort);
         let (detail, head) = self.head(at, glyphs);
         let choice = Choice {
             current: self.name == tracker.wanted().endpoint,
@@ -571,8 +571,12 @@ impl Picker {
                 rows.retain(|(row, _)| self.start.is_none() || !matches!(row, Row::Free(_)));
                 rows
             }
-            Kind::Effort { model, .. } => {
-                let caps = facts.model_facts(model).and_then(|m| m.caps.as_ref());
+            Kind::Effort {
+                endpoint, model, ..
+            } => {
+                let wanted = tracker.wanted();
+                let account = endpoint.as_deref().unwrap_or(&wanted.endpoint);
+                let caps = facts.caps_on(account, model);
                 let levels: Vec<Effort> = caps.map_or(Effort::ALL.to_vec(), |c| c.efforts.clone());
                 levels.into_iter().map(|l| (Row::Level(l), true)).collect()
             }
@@ -878,21 +882,21 @@ impl Picker {
         if tracker.drops_reasoning(facts, &name, &model) {
             after.push(copy::SEARCH_CHANGE_DROPS_REASONING.to_owned());
         }
-        let no_caps = |m: &ModelFacts| {
-            !m.shipped
-                && m.image_tier.is_none()
-                && m.caps
-                    .as_ref()
-                    .is_none_or(|c| c.efforts.is_empty() && !c.adaptive_thinking)
-        };
-        let no_data = |m: &ModelFacts| !m.shipped && !m.per_message();
         if matches!(row, Some(Row::Listed { .. })) {
+            let info = facts.model_facts(&model);
+            let shipped = info.is_some_and(|m| m.shipped);
+            let has_image = info.is_some_and(|m| m.image_tier.is_some());
+            let caps = facts.caps_on(&name, &model);
+            let no_caps = !shipped
+                && !has_image
+                && caps.is_none_or(|c| c.efforts.is_empty() && !c.adaptive_thinking);
+            let no_data = !shipped && !caps.is_some_and(|c| c.per_message_effort);
             let gemini = to
                 .provider
                 .eq_ignore_ascii_case(wisp_protocol::settings::PROVIDER_GEMINI);
-            if gemini && facts.model_facts(&model).is_none_or(no_caps) {
+            if gemini && no_caps {
                 after.push(copy::NO_CAPABILITY_DATA_FOR_MODEL.to_owned());
-            } else if facts.model_facts(&model).is_none_or(no_data) {
+            } else if no_data {
                 after.push(copy::NO_DATA_FOR_MODEL.to_owned());
             }
         }
@@ -1091,8 +1095,7 @@ impl Picker {
         };
         let wanted = tracker.wanted();
         let default = facts
-            .model_facts(model)
-            .and_then(|m| m.caps.as_ref())
+            .caps_on(endpoint.as_deref().unwrap_or(&wanted.endpoint), model)
             .and_then(|c| c.default_effort)
             == Some(level);
         let current = !chained && Some(level) == wanted.effort;
@@ -1179,7 +1182,7 @@ impl Picker {
                                 .map_or_else(|| short_model(id), str::to_owned)
                         ),
                         detail: if current {
-                            display_effort(facts, id, wanted.effort)
+                            display_effort(facts, account, id, wanted.effort)
                                 .map_or_else(String::new, |e| e.as_str().to_owned())
                         } else if facts.rates_on(account, id).is_none() {
                             copy::COST_UNKNOWN.to_owned()
@@ -1407,7 +1410,7 @@ impl Picker {
                 effort: None,
             }
         } else {
-            switch_to(&model, facts, wanted.effort, Some(name))
+            switch_to(&model, facts, wanted.effort, Some(name), &wanted.endpoint)
         };
         Picker::signing_in(facts, name, then)
     }
@@ -1424,14 +1427,14 @@ impl Picker {
             }),
             (Row::Endpoint(name), _) => Picker::account_step(name, facts, tracker),
             (Row::Listed { account, id }, _) if *account != wanted.endpoint => {
-                let then = switch_to(id, facts, wanted.effort, Some(account));
+                let then = switch_to(id, facts, wanted.effort, Some(account), &wanted.endpoint);
                 Picker::signing_in(facts, account, then)
             }
             (Row::Model(id) | Row::Free(id) | Row::Listed { id, .. }, _) => {
                 if *id == wanted.model && !self.saves {
                     return Step::Close;
                 }
-                Step::Done(switch_to(id, facts, wanted.effort, None))
+                Step::Done(switch_to(id, facts, wanted.effort, None, &wanted.endpoint))
             }
             (
                 Row::Level(level),
@@ -1505,17 +1508,23 @@ pub(crate) fn model_on(facts: &Facts, from: &str, name: &str, chat: &str) -> Str
     .model
 }
 
-pub(crate) fn effort_levels<'a>(facts: &'a Facts, model: &str) -> Option<&'a [Effort]> {
-    facts
-        .model_facts(model)
-        .and_then(|m| m.caps.as_ref())
-        .map(|c| c.efforts.as_slice())
+pub(crate) fn effort_levels<'a>(
+    facts: &'a Facts,
+    account: &str,
+    model: &str,
+) -> Option<&'a [Effort]> {
+    facts.caps_on(account, model).map(|c| c.efforts.as_slice())
 }
 
-pub(crate) fn display_effort(facts: &Facts, model: &str, effort: Option<Effort>) -> Option<Effort> {
+pub(crate) fn display_effort(
+    facts: &Facts,
+    account: &str,
+    model: &str,
+    effort: Option<Effort>,
+) -> Option<Effort> {
     wisp_protocol::settings::display_effort(
         facts.model_facts(model).and_then(|m| m.variant.as_ref()),
-        effort_levels(facts, model),
+        effort_levels(facts, account, model),
         effort,
     )
 }
@@ -1527,11 +1536,17 @@ pub(crate) fn effect(model: &str, effort: Option<Effort>) -> String {
         .to_owned()
 }
 
-pub(crate) fn shown_effort(facts: &Facts, model: &str, effort: Option<Effort>) -> Option<Effort> {
+pub(crate) fn shown_effort(
+    facts: &Facts,
+    account: &str,
+    model: &str,
+    effort: Option<Effort>,
+) -> Option<Effort> {
     display_effort(
         facts,
+        account,
         model,
-        effort_levels(facts, model).map_or(effort, |levels| effort_on(levels, effort)),
+        effort_levels(facts, account, model).map_or(effort, |levels| effort_on(levels, effort)),
     )
 }
 
@@ -1540,8 +1555,10 @@ pub fn switch_to(
     facts: &Facts,
     effort: Option<Effort>,
     endpoint: Option<&str>,
+    wanted: &str,
 ) -> Picked {
-    let preselect = shown_effort(facts, id, effort);
+    let account = endpoint.unwrap_or(wanted);
+    let preselect = shown_effort(facts, account, id, effort);
     if facts.model_facts(id).is_some_and(|m| m.variant.is_some())
         || preselect.is_none()
         || preselect == effort

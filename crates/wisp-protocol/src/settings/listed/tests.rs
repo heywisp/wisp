@@ -136,10 +136,22 @@ fn an_account_offers_a_typed_name_only_when_its_provider_is_known_and_matches() 
 }
 
 #[test]
+fn account_serves_checks_own_vendor_gateways_listed_models_and_unknown_vendors() {
+    assert!(account_serves(true, "anthropic", Some("anthropic"), false));
+    assert!(!account_serves(true, "anthropic", Some("openai"), false));
+    assert!(account_serves(false, "anthropic", Some("openai"), false));
+    assert!(account_serves(true, "antigravity", Some("gemini"), true));
+    assert!(account_serves(true, "openai", None, false));
+    assert!(is_vendor("Anthropic", Some("anthropic")));
+    assert!(!is_vendor("antigravity", Some("gemini")));
+}
+
+#[test]
 fn an_own_list_ranks_its_shown_entries_reaches_its_hidden_ones_and_keeps_the_chats_model() {
     let own = |id: &str, listed: Option<u16>| AccountModel {
         id: id.to_owned(),
         listed,
+        caps: None,
     };
     let list = [
         own("gpt-6-astra", Some(0)),

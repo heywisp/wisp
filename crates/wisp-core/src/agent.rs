@@ -17,7 +17,7 @@ use wisp_protocol::log::{
     BlockPosition, CredentialSource, ImageRef, LEAD_DATA, LEAD_FILL, LEAD_SENT, LEAD_TOOLS,
     LeadEntry, LogEvent, LoggedInput, LoggedMessage, Slot, ToolContext, TurnLead, input_slots,
 };
-use wisp_protocol::settings::{AccountModel, Landing};
+use wisp_protocol::settings::{AccountModel, Landing, is_vendor};
 use wisp_protocol::subscription_auth::AuthCommand;
 use wisp_protocol::{
     AccountSpend, AgentEvent, BlockKind, CLOSED_PAUSE_NOTE, CacheTtl, ClientCommand, ContentBlock,
@@ -32,6 +32,7 @@ use wisp_tool_text::output::{Captured, failed_text, invalid_input_text};
 
 use crate::clock::{Clock, SystemClock, millis};
 use crate::context::{ListedRow, ModelSettings};
+use crate::endpoints::{ProviderKind, goes};
 use crate::instructions::{Extra, PresetFiles};
 
 use crate::call::{FILE_CAP, FileTarget, OutputDir, OutputSink, output_view, result_text};
@@ -47,7 +48,7 @@ use crate::provider::forms::thinking_shaped;
 use crate::provider::{
     AssembledMessage, Assembler, Delta, Discarded, Feature, Features, Iteration, NO_TEXT, Provider,
     ProviderError, ProviderEvent, Refused, Rendering, Request, RequestOptions, SearchSignal,
-    ServerToolSpec, View, has_content, may_end_quietly, quiet_end, reply_text, view,
+    ServerToolSpec, View, caps_of, has_content, may_end_quietly, quiet_end, reply_text, view,
 };
 use crate::secrets::scan::{scrub_checklist_spans, scrub_letter, scrub_shown, scrub_todos};
 use crate::session::mirror::log_record;
@@ -267,11 +268,21 @@ pub struct Listing {
 
 impl Listing {
     pub fn from_provider(provider: &dyn Provider) -> Self {
+        let kind = provider.kind();
+        let mut models = provider
+            .model_list()
+            .map(|list| list.offers())
+            .unwrap_or_default();
+        for model in &mut models {
+            let vendor = goes::model_provider(&model.id).map(ProviderKind::as_str);
+            if !is_vendor(kind.as_str(), vendor) {
+                model.caps = provider
+                    .capabilities(&model.id)
+                    .map(|row| caps_of(&row, kind));
+            }
+        }
         Self {
-            models: provider
-                .model_list()
-                .map(|list| list.offers())
-                .unwrap_or_default(),
+            models,
             complete: provider.complete_model_list().is_some(),
             default_model: Some(provider.default_model()),
         }

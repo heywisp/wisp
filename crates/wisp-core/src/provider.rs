@@ -22,6 +22,7 @@ use serde_json::Value;
 use wisp_plugin_api::types::SliceKind;
 pub use wisp_protocol::Feature;
 use wisp_protocol::log::Cut;
+use wisp_protocol::opening::ModelCaps;
 use wisp_protocol::plan_usage::{PlanUsage, PlanUsageError};
 use wisp_protocol::{
     CacheTtl, CitedSource, ContentBlock, Effort, ErrorDetail, ErrorKind, FailurePhase,
@@ -447,6 +448,17 @@ impl ModelCapabilities {
             ));
         }
         Ok(())
+    }
+}
+
+pub fn caps_of(row: &ModelCapabilities, kind: ProviderKind) -> ModelCaps {
+    ModelCaps {
+        supported: row.selectable(kind),
+        efforts: row.efforts.to_vec(),
+        default_effort: row.default_effort,
+        per_message_effort: row.per_message_effort,
+        adaptive_thinking: row.adaptive_thinking,
+        max_output: row.max_output,
     }
 }
 

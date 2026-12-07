@@ -15,9 +15,11 @@ use wisp_tui::term::Flags;
 use wisp_tui::term::prompt::CANCEL_EXIT;
 
 use crate::output::{RunEnd, SAVE_CUT};
+#[cfg(test)]
+pub(crate) use wisp_core::provider::caps_of;
 pub(crate) use wisp_start::models::{Chosen, models};
 #[cfg(test)]
-pub(crate) use wisp_start::models::{caps_of, image_tier_of, rates_of, write_multipliers};
+pub(crate) use wisp_start::models::{image_tier_of, rates_of, write_multipliers};
 use wisp_start::scrub::Scrub;
 
 pub(crate) fn notes(warnings: Vec<String>) -> Vec<String> {
@@ -428,6 +430,38 @@ mod tests {
             ranked.iter().find(|m| m.id == "gpt-new").unwrap().listed,
             Some(0)
         );
+        let ready = [connection(
+            "c",
+            Some(listed(&[
+                ("claude-opus-5-5", "list", "low"),
+                ("gemini-pro-orchestrator", "list", "medium"),
+                ("gpt-6.1-sol", "list", "low"),
+                ("gpt-new", "list", "low"),
+            ])),
+        )];
+        let lists = super::models(&ready);
+        let facts = |id: &str| lists.iter().find(|m| m.id == id).unwrap();
+        let (kind, row) = shipped_capabilities("claude-opus-5-5").unwrap();
+        let want = Some(caps_of(&row, kind));
+        assert_eq!(facts("claude-opus-5-5").caps, want);
+        let orch = facts("gemini-pro-orchestrator");
+        assert_eq!((orch.caps.as_ref(), orch.shipped), (None, false));
+        assert!(orch.listed.is_some());
+        let gpt = ready[0].provider.capabilities("gpt-new").unwrap();
+        let want = Some(caps_of(&gpt, ProviderKind::OpenAi));
+        assert_eq!(facts("gpt-new").caps, want);
+        let listing = wisp_core::agent::account_listing(&ready, "c");
+        for id in ["claude-opus-5-5", "gemini-pro-orchestrator"] {
+            let row = ready[0].provider.capabilities(id).unwrap();
+            let want = caps_of(&row, ProviderKind::OpenAi);
+            assert!(want.supported, "{id}");
+            let entry = listing.models.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(entry.caps, Some(want), "{id}");
+        }
+        for id in ["gpt-6.1-sol", "gpt-new"] {
+            let entry = listing.models.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(entry.caps, None, "{id}");
+        }
         let entries = [
             ("claude-opus-5-5", true),
             ("claude-opus-6", true),
