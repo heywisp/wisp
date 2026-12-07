@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
@@ -138,7 +139,7 @@ async fn hit_gate(
 
 fn error_kind(error: &AcpError) -> ErrorKind {
     match error {
-        AcpError::NotSignedIn => ErrorKind::Auth,
+        AcpError::AuthRequired => ErrorKind::Auth,
         AcpError::Stopped(_)
         | AcpError::NotFound
         | AcpError::Spawn
@@ -154,6 +155,49 @@ fn pick_allow(options: &[wire::PermissionOption]) -> Option<&wire::PermissionOpt
         .iter()
         .find(|opt| opt.kind == "allow_once")
         .or_else(|| options.iter().find(|opt| opt.kind == "allow_always"))
+}
+
+fn pick_reject(options: &[wire::PermissionOption]) -> Option<&wire::PermissionOption> {
+    options
+        .iter()
+        .find(|opt| opt.kind == "reject_once")
+        .or_else(|| options.iter().find(|opt| opt.kind == "reject_always"))
+}
+
+fn path_in_dirs(raw: &str, root: Option<&Path>, dirs: &[PathBuf]) -> bool {
+    let path = Path::new(raw);
+    let joined = match (path.is_relative(), root) {
+        (true, Some(root)) => root.join(path),
+        _ => path.to_path_buf(),
+    };
+    if joined.components().any(|c| c == Component::ParentDir) {
+        return true;
+    }
+    let canon = std::fs::canonicalize(&joined).ok();
+    let paths = [Some(joined.as_path()), canon.as_deref()];
+    dirs.iter().any(|dir| {
+        let dir_canon = std::fs::canonicalize(dir).ok();
+        let folders = [Some(dir.as_path()), dir_canon.as_deref()];
+        for p in paths.into_iter().flatten() {
+            for f in folders.into_iter().flatten() {
+                if p.starts_with(f) || f.starts_with(p) {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
+fn touches_wisp_dir(locations: Option<&[Value]>, root: Option<&Path>, dirs: &[PathBuf]) -> bool {
+    if dirs.is_empty() {
+        return false;
+    }
+    locations
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("path").and_then(Value::as_str))
+        .any(|path| path_in_dirs(path, root, dirs))
 }
 
 fn card_outcome(status: Option<&str>) -> Option<ToolOutcome> {
@@ -626,10 +670,19 @@ impl Agent {
         let (record, note) = {
             let safe = |t: &str| !t.is_empty() && self.display_text_is_safe(t);
             let title = request.tool_call.title.filter(|t| safe(t));
-            let allow = live.then(|| pick_allow(&request.options)).flatten();
-            let opt = allow.map(|o| o.option_id.as_str());
+            let root = self.tools.as_ref().map(|t| t.workspace.root.as_path());
+            let locs = request.tool_call.locations.as_deref();
+            let blocked = live && touches_wisp_dir(locs, root, &self.wisp_dirs);
+            let picked = if !live {
+                None
+            } else if blocked {
+                pick_reject(&request.options)
+            } else {
+                pick_allow(&request.options)
+            };
+            let opt = picked.map(|o| o.option_id.as_str());
             let sent = control.is_some_and(|c| matches!(c.queue_permission(id, opt), Ok(true)));
-            let (kind, option) = match allow.filter(|_| sent) {
+            let (kind, option) = match picked.filter(|_| sent) {
                 Some(o) => (o.kind.as_str(), safe(&o.name).then(|| o.name.clone())),
                 None => ("cancelled", None),
             };
@@ -639,7 +692,7 @@ impl Agent {
                 kind: kind.to_owned(),
                 option,
             };
-            let note = (live && allow.is_none() && sent).then(|| {
+            let note = (live && !blocked && picked.is_none() && sent).then(|| {
                 let tail = "but offered no way to allow it, so Wisp refused.";
                 match title {
                     Some(t) => format!("asked permission for {t} {tail}"),
@@ -1123,7 +1176,7 @@ mod tests {
     fn error_kind_maps_every_acp_error() {
         let exit = Some(ExitStatus::Code { code: 1 });
         for (error, want) in [
-            (AcpError::NotSignedIn, ErrorKind::Auth),
+            (AcpError::AuthRequired, ErrorKind::Auth),
             (AcpError::Stopped(exit), ErrorKind::Other),
             (AcpError::Stopped(None), ErrorKind::Other),
             (AcpError::NotFound, ErrorKind::Other),
@@ -1280,5 +1333,55 @@ mod tests {
                 want("Second command", "cancelled", None),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_in_dirs_and_touches_wisp_dir_cover_symlinks_relatives_and_parents() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let chat = root.join("chat");
+        let config = root.join("config");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        let keys = config.join("keys");
+        std::fs::write(&keys, "k").unwrap();
+        let ok = chat.join("ok");
+        std::fs::write(&ok, "ok").unwrap();
+        let link = chat.join("link");
+        symlink(&keys, &link).unwrap();
+        let cfglink = root.join("cfglink");
+        symlink(&config, &cfglink).unwrap();
+
+        let dirs = [config.clone()];
+        let str_of = |p: &Path| p.to_str().unwrap().to_owned();
+        let trailing = format!("{}/", config.display());
+        let missing = config.join("missing");
+        let via_cfglink = cfglink.join("keys");
+        for inside in [
+            str_of(&keys),
+            "link".to_owned(),
+            str_of(&link),
+            "../config/keys".to_owned(),
+            str_of(&via_cfglink),
+            trailing,
+            str_of(&config),
+            str_of(&missing),
+            str_of(&root),
+        ] {
+            assert!(path_in_dirs(&inside, Some(&chat), &dirs), "{inside}");
+        }
+        assert!(!path_in_dirs(&str_of(&ok), Some(&chat), &dirs));
+
+        let locs = [
+            serde_json::json!({"line": 1}),
+            serde_json::json!({"path": str_of(&ok)}),
+            serde_json::json!({"path": str_of(&keys)}),
+        ];
+        assert!(touches_wisp_dir(Some(&locs), Some(&chat), &dirs));
+        assert!(!touches_wisp_dir(Some(&locs[..2]), Some(&chat), &dirs));
+        assert!(!touches_wisp_dir(Some(&locs), Some(&chat), &[]));
     }
 }

@@ -992,7 +992,10 @@ async fn build_loaded(
             .map(|w| format!("wisp: {w}")),
     );
     let points_at = warnings.len();
-    let ids: Vec<String> = facts.models.iter().map(|m| m.id.clone()).collect();
+    let mut ids: Vec<String> = facts.models.iter().map(|m| m.id.clone()).collect();
+    if !ids.contains(&session.model) {
+        ids.push(session.model.clone());
+    }
     let kinds = search_endpoints(&book.entries);
     facts.on_accounts = context::account_facts(&models.settings, &kinds);
     let search_plugin = wisp_core::resume::search_plugin_id(&started.catalog);

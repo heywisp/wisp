@@ -385,6 +385,23 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
         },
     )
     .await;
+    let agy = [("antigravity", Credential::AntigravityApp)];
+    failing(
+        on_accounts(facts(), &agy),
+        ErrorKind::Auth,
+        false,
+        None,
+        |mut a| async move {
+            let lines = a.settle().await;
+            shows_scrubbed(&lines, "Upstream provider stream was interrupted.");
+            assert!(row_with(&lines, "refused the key").is_none(), "{lines:#?}");
+            shows_scrubbed(&lines, "› Retry");
+            a.key(KeyCode::Enter);
+            let (turn, endpoint, _) = retry_of(&next_command(&mut a).await);
+            assert_eq!((turn, endpoint), (1, None));
+        },
+    )
+    .await;
     let keys = [("direct", Credential::ApiKey), ("gw", Credential::ApiKey)];
     failing(
         on_accounts(facts(), &keys),

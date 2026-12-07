@@ -148,8 +148,34 @@ fn maybe_finish(
     Ok(())
 }
 
+fn wisp_perm_frames() -> Result<Vec<Value>, serde_json::Error> {
+    let allow = json!({"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"});
+    let reject_once = json!({"optionId": "reject-once", "name": "Reject", "kind": "reject_once"});
+    let reject_always =
+        json!({"optionId": "reject-always", "name": "Always reject", "kind": "reject_always"});
+    let raw = fs::read_to_string("acp-wisp-paths").unwrap_or_default();
+    let mut frames = Vec::new();
+    for (i, line) in raw.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+        let Some((offer, path)) = line.split_once('\t') else {
+            continue;
+        };
+        let mut frame = ask(json!(format!("wisp-{}", i + 1)), false, false)?;
+        frame["params"]["toolCall"]["kind"] = json!("read");
+        frame["params"]["toolCall"]["locations"] = json!([{"path": path}]);
+        frame["params"]["options"] = match offer {
+            "all" => json!([&allow, &reject_once, &reject_always]),
+            "always" => json!([&allow, &reject_always]),
+            _ => json!([&allow]),
+        };
+        frames.push(frame);
+    }
+    Ok(frames)
+}
+
 fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, serde_json::Error> {
     Ok(match (scenario, prompts) {
+        ("auth-once", _) => vec![chunk(sid, false, "retried ok")],
+        ("perm-wisp-files", _) => wisp_perm_frames()?,
         ("cancel", _) => vec![fixture!("session_request_permission_request")?],
         ("drop-events", _) => vec![ask(json!("ask-drop"), true, false)?],
         ("close-after-answer", _) => vec![
@@ -523,6 +549,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "initialize" => send(&mut out, &init_response(&scenario, id)?)?,
             "session/new" | "session/load" | "session/resume" if scenario == "silent-open" => {}
             "session/new" | "session/load" | "session/resume" if scenario == "auth" => {
+                send(
+                    &mut out,
+                    &err(id, -32000, "CANARY-auth-text-must-never-show"),
+                )?;
+            }
+            "session/new"
+                if scenario == "auth-once" && !std::path::Path::new("acp-auth-failed").exists() =>
+            {
+                fs::write("acp-auth-failed", "1")?;
                 send(
                     &mut out,
                     &err(id, -32000, "CANARY-auth-text-must-never-show"),

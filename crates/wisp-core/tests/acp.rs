@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 use wisp_core::acp::wire::{self, ChunkContent, PromptBlock, SessionUpdate, StopReason, TextBlock};
 use wisp_core::acp::{
-    AcpError, Event, Launch, Link, NOT_SIGNED_IN, OpenSource, SLOW_START, START_LIMIT, UnknownKind,
+    AUTH_REQUIRED, AcpError, Event, Launch, Link, OpenSource, SLOW_START, START_LIMIT, UnknownKind,
     extra_fields, process_env, unknown_record, update_of,
 };
 use wisp_protocol::ExitStatus;
@@ -738,13 +738,13 @@ async fn silence_and_blocked_teardown_are_bounded_and_stop_process() {
 }
 
 #[tokio::test]
-async fn auth_error_maps_to_sign_in_and_never_sends_authenticate() {
+async fn auth_required_maps_to_its_line_and_never_sends_authenticate() {
     let (dir, link, _events) = start_agent("auth").await;
     let pid = read_pid(&dir).unwrap();
     assert!(alive(pid));
     let err = link.open(None).await.unwrap_err();
-    assert_eq!(err, AcpError::NotSignedIn);
-    assert_eq!(err.to_string(), NOT_SIGNED_IN);
+    assert_eq!(err, AcpError::AuthRequired);
+    assert_eq!(err.to_string(), AUTH_REQUIRED);
     assert!(!err.to_string().contains("CANARY"));
     link.close().await;
     assert!(!alive(pid));

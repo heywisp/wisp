@@ -1446,7 +1446,9 @@ carries its search tool, sorted with the other tools by name, or
 tool is the bundled `web-search` plugin's, whose manifest asks for the
 `web_search` native family, `docs/plugins.md`), the model's resolved
 `web_search` list holds a version the endpoint's wire speaks, and the endpoint
-doesn't set `native_web_search = false`. Anthropic's wire speaks the dated
+doesn't set `native_web_search = false`. On an Antigravity account the form is
+`on` whenever `web_search` is in `--tools`, since Antigravity brings its own
+web search; Wisp sends it no search tool. Anthropic's wire speaks the dated
 versions (`web_search_` and eight digits). A Claude chat declares the bundled
 plugin's fixed `web_search(query)` function; the plugin searches through one
 uncached `model.ask` carrying the native tool and returns the findings and sources.
@@ -1688,11 +1690,11 @@ its form, and its `tools` bytes, for the session.
   history holding a client `web_search` call and its result beside the server
   tool, and the API accepted it.
 - **In the TUI.** `wisp` resolves every pair's form at start, with the same
-  rules, for each endpoint and every model it can name (the priced models and
-  every ID or alias in the model file and `config.toml`); any other model has
-  no native search. A refusal then moves every model on its endpoint to
-  `none`. With `web_search` left out of `--tools`, the TUI shows nothing about
-  search.
+  rules, for each endpoint and every model it can name (the priced models,
+  every ID or alias in the model file and `config.toml`, and the chat's
+  model); any other model has no native search. A refusal then moves every
+  model on its endpoint to `none`. With `web_search` left out of `--tools`,
+  the TUI shows nothing about search.
   - **Pickers.** A `/model` or `/account` row whose form differs from the
     pair in use says so beside its cost, in short: `web search: on → off`
     or `web search: off → on`. When the session holds thinking such a

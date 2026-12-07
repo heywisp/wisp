@@ -56,7 +56,7 @@ pub const START_LIMIT: Duration = Duration::from_secs(30);
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(2);
 pub const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 
-pub const NOT_SIGNED_IN: &str = "Antigravity isn't signed in. Sign in with the Antigravity app, or run agy in a terminal, then send again.";
+pub const AUTH_REQUIRED: &str = "Antigravity may not be signed in, or it can't reach Google. Run agy in a terminal to check, then send again.";
 pub const AGY_NOT_FOUND: &str =
     "Wisp couldn't find agy on PATH. Install Antigravity, then send again.";
 pub const SLOW_START: &str = "Antigravity didn't start within 30 s.";

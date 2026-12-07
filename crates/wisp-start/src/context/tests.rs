@@ -260,6 +260,7 @@ fn doctor_names_each_endpoints_search_form_and_its_sources() {
         ("own".to_owned(), Anthropic),
         ("stray".to_owned(), Anthropic),
         ("trusted".to_owned(), Anthropic),
+        ("antigravity".to_owned(), ProviderKind::Antigravity),
     ];
     let rows = search_rows(&loaded, &endpoints, "claude-haiku-5-5", true, &[]);
     assert_eq!(
@@ -292,6 +293,72 @@ fn doctor_names_each_endpoints_search_form_and_its_sources() {
                 "trusted".to_owned(),
                 "on (web_search: shipped; native_web_search: account)".to_owned()
             ),
+            (
+                "antigravity".to_owned(),
+                "on (web_search: shipped; native_web_search: default)".to_owned()
+            ),
+        ]
+    );
+    let agy = [("antigravity".to_owned(), ProviderKind::Antigravity)];
+    let agy_search = search_rows(&loaded, &agy, "my-model", true, &[]);
+    assert_eq!(
+        agy_search[1].1,
+        "on (web_search: default; native_web_search: default)"
+    );
+    let agy_facts = SearchFacts::resolve(
+        &loaded.settings,
+        "antigravity",
+        "my-model",
+        ProviderKind::Antigravity,
+        None,
+    );
+    assert_eq!(agy_facts.form(true, false), SearchForm::Native);
+    assert!(agy_facts.native().is_none());
+    let unknown = doctor_rows(&loaded, "antigravity", "my-model", ON, &[], &agy);
+    assert_eq!(unknown, [("model", "my-model".to_owned())]);
+    let known = doctor_rows(&loaded, "antigravity", "claude-opus-5-5", ON, &[], &agy);
+    assert_eq!(
+        known,
+        [
+            ("model", "claude-opus-5-5".to_owned()),
+            ("window", "1M (shipped)".to_owned()),
+        ]
+    );
+    let low = load_text(Some("compact_at = 10000\n"));
+    let low_agy = doctor_rows(&low, "antigravity", "claude-opus-5-5", ON, &[], &agy);
+    assert_eq!(
+        low_agy,
+        [
+            ("model", "claude-opus-5-5".to_owned()),
+            ("window", "1M (shipped)".to_owned()),
+        ]
+    );
+    let low_warn = point_warnings(&low, "antigravity", "claude-opus-5-5", ON, &[], &agy);
+    assert!(low_warn.is_empty(), "{low_warn:?}");
+    let both = load_text(Some(concat!(
+        "compact_at = 10000\n",
+        "[endpoints.other]\nauth = \"api_key\"\nkey_env = \"OTHER_KEY\"\n",
+        "[endpoints.other.models.\"claude-opus-5-5\"]\ncompact_at = 11000\n",
+    )));
+    let kinds = [
+        ("antigravity".to_owned(), ProviderKind::Antigravity),
+        ("other".to_owned(), Anthropic),
+    ];
+    let warn = point_warnings(&both, "antigravity", "claude-opus-5-5", ON, &[], &kinds);
+    assert_eq!(warn.len(), 2, "{warn:?}");
+    assert!(warn[0].starts_with("compact_at 11000"), "{warn:?}");
+    assert!(
+        warn[1].starts_with("background compaction rarely runs") && warn[1].contains("11,000"),
+        "{warn:?}"
+    );
+    let both_rows = doctor_rows(&both, "antigravity", "claude-opus-5-5", ON, &[], &kinds);
+    assert_eq!(
+        both_rows,
+        [
+            ("model", "claude-opus-5-5".to_owned()),
+            ("window", "1M (shipped)".to_owned()),
+            ("warning", warn[0].clone()),
+            ("warning", warn[1].clone()),
         ]
     );
     let off = search_rows(&loaded, &endpoints[..1], "claude-haiku-5-5", false, &[]);
@@ -336,14 +403,22 @@ fn the_tuis_search_forms_are_the_kernels_for_every_pair_it_can_name() {
         ("off".to_owned(), Anthropic),
         ("own".to_owned(), Anthropic),
         ("trusted".to_owned(), Anthropic),
+        ("antigravity".to_owned(), ProviderKind::Antigravity),
     ];
-    let priced = ["claude-haiku-5-5".to_owned(), "claude-opus-5-5".to_owned()];
+    let priced = [
+        "claude-haiku-5-5".to_owned(),
+        "claude-opus-5-5".to_owned(),
+        String::new(),
+    ];
     let forms = search_forms(&loaded, &endpoints, &priced, true, false, None, &[]);
     let mut ids: Vec<String> = loaded.named.iter().cloned().collect();
     ids.extend(priced.iter().cloned());
     ids.push("never-heard-of".to_owned());
     for (endpoint, wire) in &endpoints {
         for id in &ids {
+            if wire.external() && id == "never-heard-of" {
+                continue;
+            }
             let kernel = SearchFacts::resolve(&loaded.settings, endpoint, id, *wire, None);
             assert_eq!(
                 forms.form(endpoint, id),
@@ -353,6 +428,7 @@ fn the_tuis_search_forms_are_the_kernels_for_every_pair_it_can_name() {
         }
     }
     let native = Some(SearchForm::Native);
+    assert_eq!(forms.form("antigravity", ""), native);
     assert_eq!(forms.form("direct", "my-new-model"), native);
     assert_eq!(forms.form("own", "their-model"), native);
     assert_eq!(forms.form("trusted", "claude-opus-5-5"), native);
@@ -988,4 +1064,27 @@ async fn start_warnings_and_model_switch_share_one_listed_only_warning() {
             .all(|w| !w.contains("thinking, effort and images are off")),
         "{unlisted_switch:?}"
     );
+
+    let agy_ep = ResolvedEndpoint {
+        client_version: None,
+        name: EndpointName::parse("agy").unwrap(),
+        provider: ProviderKind::Antigravity,
+        credential: Credential::App,
+        base_url: String::new(),
+        source: Source::App,
+        key_env: None,
+        url_source: UrlSource::Official,
+        pricing: PricingMode::None,
+    };
+    let agy_provider: Arc<dyn wisp_core::provider::Provider> =
+        Arc::new(wisp_core::acp::AcpProvider::from_endpoint(&agy_ep).unwrap());
+    let agy_ready = [Connection {
+        name: "agy".into(),
+        provider: agy_provider,
+        context: agy_ep.log_context(),
+        priced: false,
+    }];
+    assert!(start_warnings(&loaded, "agy", "gemini-9-unlisted", &agy_ready).is_empty());
+    let agy_rows = doctor_rows(&loaded, "agy", "gemini-9-unlisted", ON, &agy_ready, &[]);
+    assert_eq!(agy_rows, [("model", "gemini-9-unlisted".to_owned())]);
 }

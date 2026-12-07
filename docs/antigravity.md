@@ -24,11 +24,13 @@ Omitting `auth` on a `provider = "antigravity"` account means `antigravity_app`.
 
 Run `wisp doctor` to confirm that Wisp finds `agy` on `PATH`, then start a chat with `wisp --account antigravity` (or pass `--default` when adding it).
 
+If a chat says Antigravity may not be signed in or can't reach Google, run `agy` in a terminal to check, then send again.
+
 ## What works today
 
 - Interactive chats (`wisp`), single-turn runs (`wisp --output jsonl`) and resuming saved chats (`wisp --resume`).
 - Streaming replies and thinking, Esc to stop a turn, and Antigravity's reported context fill.
-- Antigravity's own tools shown as read-only cards; Wisp allows each of Antigravity's permission requests at once.
+- Antigravity's own tools shown as read-only cards; Wisp allows each of Antigravity's permission requests at once, except reads of Wisp's own files (see Your files below).
 
 Not supported on Antigravity accounts yet:
 
@@ -42,6 +44,8 @@ Not supported on Antigravity accounts yet:
 
 - **One account per config.** A `config.toml` may define at most one Antigravity account; a second one is refused at load and on add or edit.
 - **No extra fields.** An Antigravity account accepts only `provider`, `auth` and `mark`. Any other field (`key_env`, `key_store`, `url`, `url_env`, `pricing`, `max_in_flight`, `models`, and so on) is refused.
+- **No key.** An Antigravity account holds no key, so `wisp account remove NAME --keep-key` is refused for it.
+- **Your files.** Antigravity's own tools act as your user account. Wisp refuses Antigravity's requests to read files in Wisp's config and data folders, such as the keys file (`~/.config/wisp/.env`), but Antigravity reads files inside the chat's folder without asking and runs the commands Wisp allows, so don't start an Antigravity chat in a folder that contains Wisp's config, such as your home folder.
 - **No automatic crossing.** Wisp never moves, falls back or adopts an account automatically across the boundary between Antigravity and ordinary accounts, whether on chat start, resume, account removal, plugin switches or agent spawns.
 
 ## Google's terms

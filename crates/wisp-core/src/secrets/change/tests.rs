@@ -1644,6 +1644,9 @@ mod keychain {
         let (_root, config) = setup(&memory);
         let mut text = read(&config);
         text.push_str("\n[endpoints.work]\nauth = \"api_key\"\nkey_env = \"WORK_KEY\"\n");
+        text.push_str(
+            "\n[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
+        );
         std::fs::write(&config, &text).unwrap();
         let before = snapshot(&memory, &config);
         let error = with(&config, remove_keeping("file"), &working(&memory)).unwrap_err();
@@ -1655,6 +1658,11 @@ mod keychain {
         assert_eq!(
             error.to_string(),
             "--keep-key is for keys in the keychain; work's key is in a variable, which remove never touches"
+        );
+        let error = with(&config, remove_keeping("agy"), &working(&memory)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "--keep-key is for keys in the keychain; agy has no key"
         );
         unchanged(&memory, &config, &before);
     }

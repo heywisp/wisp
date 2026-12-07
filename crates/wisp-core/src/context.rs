@@ -906,6 +906,9 @@ impl ModelSettings {
                 };
                 let account = own(endpoint, start);
                 let (head_ttl, kind) = head(account, model);
+                if kind.external() {
+                    return Vec::new();
+                }
                 let prices = self.price(account, model, kind);
                 low_point_warning(at, &point, (model, prices.as_ref()), head_ttl)
                     .into_iter()
@@ -921,6 +924,9 @@ impl ModelSettings {
             .rows()
             .filter(|(_, row, _)| row.context_window.is_some())
             .filter_map(|(at, row, _)| {
+                if head(own(at, endpoint), &row.id).1.external() {
+                    return None;
+                }
                 let resolved = resolve(own(at, endpoint), &row.id);
                 if resolved.compact_at.is_some() {
                     return None;
