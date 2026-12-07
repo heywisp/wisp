@@ -683,6 +683,7 @@ impl<'a> Replay<'a> {
                 cache,
                 endpoint_name,
                 account_bound,
+                turn,
                 ..
             } if shown => self.out.push(AgentEvent::SettingsChanged {
                 answers: None,
@@ -694,6 +695,7 @@ impl<'a> Replay<'a> {
                 changes: Vec::new(),
                 withdrawn: None,
                 restored: None,
+                turn: *turn,
             }),
             event if let Some(fact) = feature_state(event) => match fact {
                 FeatureFact::Pair {

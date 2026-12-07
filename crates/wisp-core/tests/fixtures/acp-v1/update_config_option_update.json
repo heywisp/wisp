@@ -61,6 +61,31 @@
               "name": "1M"
             }
           ]
+        },
+        {
+          "id": "thought_level",
+          "name": "Thinking",
+          "category": "thought_level",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {
+              "value": "low",
+              "name": "Low"
+            },
+            {
+              "value": "medium",
+              "name": "Medium"
+            },
+            {
+              "value": "high",
+              "name": "High"
+            },
+            {
+              "value": "xhigh",
+              "name": "Extra high"
+            }
+          ]
         }
       ]
     }

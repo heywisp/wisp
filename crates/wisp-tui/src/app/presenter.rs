@@ -75,7 +75,9 @@ fn feed_status(
     layout: Layout,
 ) {
     match event {
-        AgentEvent::TurnStarted { .. } => status.turn_effort(effort),
+        AgentEvent::TurnStarted { .. } | AgentEvent::SettingsChanged { .. } => {
+            status.turn_effort(effort);
+        }
         AgentEvent::ToolCallStarted { call_id, .. } => {
             let doing = transcript.call_doing(call_id, layout).unwrap_or_default();
             status.name_call(call_id, &doing);

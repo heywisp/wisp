@@ -442,6 +442,7 @@ impl Agent {
             Vec::new(),
             changes,
             None,
+            None,
         );
         self.log(events, record).await;
     }

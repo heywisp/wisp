@@ -9,8 +9,8 @@ use wisp_protocol::log::{LogEvent, UnknownKind};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::{
-    AgentEvent, ClientCommand, ContentBlock, ErrorKind, HistoryChange, ImageSource, InputId,
-    Message, OutputKind, Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay,
+    AgentEvent, ClientCommand, ContentBlock, Effort, ErrorKind, HistoryChange, ImageSource,
+    InputId, Message, OutputKind, Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay,
     ToolOutcome, ToolPurpose, TurnOutcome,
 };
 
@@ -29,10 +29,35 @@ struct ModelOffer {
     values: Vec<String>,
 }
 
+impl ModelOffer {
+    fn needed(&self, wanted: &str) -> Option<String> {
+        (self.current.as_deref() != Some(wanted) && self.values.iter().any(|v| v == wanted))
+            .then(|| self.id.clone())
+    }
+}
+
+#[derive(Default)]
+struct Offers {
+    model: Option<ModelOffer>,
+    level: Option<ModelOffer>,
+}
+
+impl Offers {
+    fn set_current(&mut self, id: &str, value: String) {
+        if let Some(current) = [self.model.as_mut(), self.level.as_mut()]
+            .into_iter()
+            .flatten()
+            .find(|o| o.id == id)
+        {
+            current.current = Some(value);
+        }
+    }
+}
+
 pub(super) struct Acp {
     link: Link,
     events: mpsc::UnboundedReceiver<acp::Event>,
-    offer: Option<ModelOffer>,
+    offer: Offers,
     cancel_limit: Duration,
 }
 
@@ -67,7 +92,7 @@ struct LiveStream {
 struct AcpIo<'a> {
     rx: &'a mut mpsc::UnboundedReceiver<acp::Event>,
     control: Option<&'a Control>,
-    offer: Option<&'a mut Option<ModelOffer>>,
+    offer: Option<&'a mut Offers>,
     stream: Option<&'a mut LiveStream>,
 }
 
@@ -84,7 +109,7 @@ impl<'a> AcpIo<'a> {
     fn of(
         rx: &'a mut mpsc::UnboundedReceiver<acp::Event>,
         control: &'a Control,
-        offer: &'a mut Option<ModelOffer>,
+        offer: &'a mut Offers,
     ) -> Self {
         Self {
             control: Some(control),
@@ -96,7 +121,7 @@ impl<'a> AcpIo<'a> {
     fn live(
         rx: &'a mut mpsc::UnboundedReceiver<acp::Event>,
         control: &'a Control,
-        offer: &'a mut Option<ModelOffer>,
+        offer: &'a mut Offers,
         stream: &'a mut LiveStream,
     ) -> Self {
         Self {
@@ -390,7 +415,7 @@ impl Agent {
                 let mut acp = Acp {
                     link,
                     events: rx,
-                    offer: None,
+                    offer: Offers::default(),
                     cancel_limit,
                 };
                 let control = acp.link.control();
@@ -457,17 +482,50 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), (Option<AcpError>, bool)> {
-        let Some((id, model)) = acp.offer.as_ref().and_then(|offer| {
-            let model = self.session.model.as_str();
-            (offer.current.as_deref() != Some(model)
-                && offer.values.iter().any(|value| value == model))
-            .then(|| (offer.id.clone(), model.to_owned()))
-        }) else {
-            return Ok(());
-        };
+        let model = acp
+            .offer
+            .model
+            .as_ref()
+            .filter(|offer| !offer.values.contains(&self.session.model))
+            .and_then(|offer| offer.current.clone())
+            .unwrap_or_else(|| self.session.model.clone());
+        let levels: Vec<Effort> = acp
+            .offer
+            .level
+            .as_ref()
+            .into_iter()
+            .flat_map(|offer| offer.values.iter())
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let effort = wisp_protocol::settings::effort_on(&levels, Some(self.session.effort))
+            .unwrap_or(self.session.effort);
+        if model != self.session.model || effort != self.session.effort {
+            self.apply_external_pair(model, effort, events).await;
+        }
+        let model = self.session.model.clone();
+        if let Some(id) = acp.offer.model.as_ref().and_then(|o| o.needed(&model)) {
+            self.set_acp_option(acp, (id.as_str(), model.as_str()), true, commands, events)
+                .await?;
+        }
+        let effort = self.session.effort.as_str();
+        if let Some(id) = acp.offer.level.as_ref().and_then(|o| o.needed(effort)) {
+            self.set_acp_option(acp, (id.as_str(), effort), false, commands, events)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn set_acp_option(
+        &mut self,
+        acp: &mut Acp,
+        (id, value): (&str, &str),
+        model_refusal: bool,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), (Option<AcpError>, bool)> {
         let control = acp.link.control();
         let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
-        let work = acp.link.set_option(&id, &model);
+        let work = acp.link.set_option(id, value);
         let waited = self.wait_acp(work, io, None, commands, events).await;
         match waited {
             Wait::Done(Ok(_), ended) => {
@@ -482,7 +540,12 @@ impl Agent {
                 let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
                 let drained = self.drain_acp(io, events).await;
                 let keep = ended.is_none() && drained.is_none();
-                Err((Some(AcpError::ModelRefused { code }), keep))
+                let err = if model_refusal {
+                    AcpError::ModelRefused { code }
+                } else {
+                    AcpError::Rpc { code }
+                };
+                Err((Some(err), keep))
             }
             Wait::Done(Err(err), _) => Err((Some(err), false)),
             Wait::Cancelled | Wait::TimedOut => Err((None, false)),
@@ -584,7 +647,7 @@ impl Agent {
         &mut self,
         event: acp::Event,
         control: Option<&Control>,
-        offer: Option<&mut Option<ModelOffer>>,
+        offer: Option<&mut Offers>,
         stream: Option<(&mut LiveStream, bool)>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
@@ -618,28 +681,39 @@ impl Agent {
                 self.handle_permission(&id, *request, control, live, events)
                     .await;
             }
-            acp::Event::ConfigOptions { options, applied } => {
-                if let Some(offer) = offer {
-                    match (options.is_empty(), applied) {
-                        (false, _) => *offer = self.model_offer(&options),
-                        (true, None) => *offer = None,
-                        (true, Some((id, value))) => {
-                            if let Some(current) = offer.as_mut().filter(|o| o.id == id) {
-                                current.current = Some(value);
-                            }
-                        }
+            acp::Event::ConfigOptions { options, applied } => match (options.is_empty(), applied) {
+                (false, _) => self.update_offer(offer, &options),
+                (true, None) => {
+                    if let Some(offer) = offer {
+                        *offer = Offers::default();
                     }
                 }
-            }
+                (true, Some((id, value))) => {
+                    if let Some(offer) = offer {
+                        offer.set_current(&id, value);
+                    }
+                }
+            },
             acp::Event::Ended(_) => {}
         }
     }
 
-    fn model_offer(&self, options: &[wire::ConfigOption]) -> Option<ModelOffer> {
+    fn update_offer(&self, offer: Option<&mut Offers>, options: &[wire::ConfigOption]) {
+        if let Some(offer) = offer {
+            *offer = self.model_offer(options);
+        }
+    }
+
+    fn option_offer(
+        &self,
+        options: &[wire::ConfigOption],
+        category: &str,
+        keep: impl Fn(&str) -> bool,
+    ) -> Option<ModelOffer> {
         let option = options
             .iter()
-            .find(|opt| opt.category.as_deref() == Some("model"))?;
-        let safe = |text: &str| !text.is_empty() && self.display_text_is_safe(text);
+            .find(|opt| opt.category.as_deref() == Some(category))?;
+        let accept = |t: &str| !t.is_empty() && self.display_text_is_safe(t) && keep(t);
         let values = option
             .options
             .iter()
@@ -647,16 +721,24 @@ impl Agent {
                 wire::ConfigChoice::Value(item) => std::slice::from_ref(item),
                 wire::ConfigChoice::Group { options, .. } => options.as_slice(),
             })
-            .filter(|item| safe(&item.value))
+            .filter(|item| accept(&item.value))
             .map(|item| item.value.clone())
             .collect();
         let current = &option.current_value;
-        let current = safe(current).then(|| current.clone());
+        let current = accept(current).then(|| current.clone());
         Some(ModelOffer {
             id: option.id.clone(),
             current,
             values,
         })
+    }
+
+    fn model_offer(&self, options: &[wire::ConfigOption]) -> Offers {
+        let is_effort = |v: &str| v.parse::<Effort>().is_ok();
+        Offers {
+            model: self.option_offer(options, "model", |_| true),
+            level: self.option_offer(options, "thought_level", is_effort),
+        }
     }
 
     async fn handle_permission(
@@ -801,7 +883,7 @@ impl Agent {
         &mut self,
         update: wire::SessionUpdate,
         (replay, in_prompt): (bool, bool),
-        offer: Option<&mut Option<ModelOffer>>,
+        offer: Option<&mut Offers>,
         stream: Option<&mut LiveStream>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
@@ -842,9 +924,7 @@ impl Agent {
                 }
             }
             (SessionUpdate::ConfigOptionUpdate { config_options }, _) => {
-                if let Some(offer) = offer {
-                    *offer = self.model_offer(&config_options);
-                }
+                self.update_offer(offer, &config_options);
             }
             (other, _) => self.log_update(&other, replay, events).await,
         }
@@ -1223,9 +1303,32 @@ mod tests {
                 },
             ],
         };
-        let offer = agent.model_offer(&[opt]).unwrap();
-        assert_eq!((offer.id.as_str(), offer.current), ("model", None));
-        assert_eq!(offer.values, ["model-a", "model-b"]);
+        let level_opt = wire::ConfigOption {
+            id: "thought_level".into(),
+            name: "Thinking".into(),
+            description: None,
+            category: Some("thought_level".into()),
+            kind: "select".into(),
+            current_value: "high".into(),
+            options: vec![
+                wire::ConfigChoice::Value(item("low", "Low")),
+                wire::ConfigChoice::Group {
+                    group: "g".into(),
+                    name: "Group".into(),
+                    options: vec![item("adaptive", "Adaptive"), item("high", "High")],
+                },
+            ],
+        };
+        let offers = agent.model_offer(&[opt, level_opt]);
+        let model = offers.model.unwrap();
+        assert_eq!((model.id.as_str(), model.current), ("model", None));
+        assert_eq!(model.values, ["model-a", "model-b"]);
+        let level = offers.level.unwrap();
+        assert_eq!(
+            (level.id.as_str(), level.current.as_deref()),
+            ("thought_level", Some("high"))
+        );
+        assert_eq!(level.values, ["low", "high"]);
     }
 
     #[tokio::test]

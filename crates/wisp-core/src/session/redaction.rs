@@ -757,7 +757,7 @@ content!(LogEvent, redactions, {
     } => [endpoint, endpoint_name, tools, system_prompt, whole, tools_on],
     Self::SettingsChanged {
         model, effort: _, cache: _, endpoint_name, endpoint, credential_source: _, account_bound, tools,
-        provider, tools_sha256: _, changes, withdrawn: _,
+        provider, tools_sha256: _, changes, withdrawn: _, turn: _,
     } => [model, endpoint_name, provider, endpoint, account_bound, tools, changes] models [model, account_bound, changes],
     Self::PerMessageEffort { model, state: _, endpoint_name } => [model, endpoint_name] models [model],
     Self::BindingControls { model, state: _, endpoint_name } => [model, endpoint_name] models [model],

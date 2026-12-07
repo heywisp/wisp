@@ -417,6 +417,27 @@ fn a_held_ttl_resumes_to_its_setting_and_pending_compares_with_it() {
 }
 
 #[test]
+fn an_in_turn_settings_change_clears_a_stale_pending_pair() {
+    let mut fill = change("model-1", "xhigh", "env", Vec::new());
+    fill["turn"] = json!(1);
+    let events = vec![
+        started(),
+        turn_on(1, OPUS, "medium", "env"),
+        change(
+            OPUS,
+            "medium",
+            "env",
+            vec![entry(names::CACHE_TTL, setting_text("5m"), false)],
+        ),
+        fill,
+    ];
+    let logged = LoggedSession::read(&log(&events)).unwrap();
+    assert_eq!(logged.current.model, "model-1");
+    assert_eq!(logged.current.effort, Effort::Xhigh);
+    assert_eq!(pending(&events), ["cache_ttl 5m"]);
+}
+
+#[test]
 fn a_change_after_the_last_ordinary_turn_is_pending_until_undone() {
     let mut events = vec![started()];
     events.extend(full_turn(1, 0.25));

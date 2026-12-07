@@ -7522,6 +7522,7 @@ fn visit_sensitive_event<'a>(
             changes,
             withdrawn: _,
             restored: _,
+            turn: _,
         } => {
             shown([endpoint, model, account_bound], visit)?;
             visit(SensitiveEvent::Changes(changes))

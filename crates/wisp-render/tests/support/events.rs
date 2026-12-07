@@ -171,6 +171,7 @@ pub(crate) struct Changed {
     pub(crate) changes: Vec<AppliedChange>,
     pub(crate) withdrawn: Option<Withdrawal>,
     pub(crate) restored: Option<Restored>,
+    pub(crate) turn: Option<u64>,
 }
 
 impl Default for Changed {
@@ -185,6 +186,7 @@ impl Default for Changed {
             changes: Vec::new(),
             withdrawn: None,
             restored: None,
+            turn: None,
         }
     }
 }
@@ -200,6 +202,7 @@ pub(crate) fn settings_changed(changed: Changed) -> AgentEvent {
         changes: changed.changes,
         withdrawn: changed.withdrawn,
         restored: changed.restored,
+        turn: changed.turn,
     }
 }
 

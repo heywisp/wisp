@@ -1502,6 +1502,23 @@ async fn every_status_scene_names_its_state() {
             snapshot("no-effort-status", look, &shots[1..5]);
         }
     }
+    let shifted = staged(look, |s| async move {
+        s.send("draft").await;
+        s.wait(4500).await.status("before");
+        s.event(crate::events::settings_changed(Changed {
+            model: "claude-sonnet-5-5".to_owned(),
+            effort: wisp_protocol::Effort::Xhigh,
+            turn: Some(1),
+            ..Changed::default()
+        }))
+        .await;
+        s.wait(100).await.status("after");
+    })
+    .await;
+    let before = row_text(&shifted[0].1);
+    let after = row_text(&shifted[1].1);
+    assert!(before.contains("thinking with low effort"), "{before:?}");
+    assert!(after.contains("thinking with xhigh effort"), "{after:?}");
 }
 
 fn caret_ends(line: &str) -> bool {

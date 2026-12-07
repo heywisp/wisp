@@ -540,6 +540,83 @@ fn a_running_turn_keeps_its_settings_and_shows_the_next_ones_as_pending() {
 }
 
 #[test]
+fn a_turn_scoped_change_applies_at_once_with_no_note_live_and_attached() {
+    let external_change = |turn| {
+        settings_changed(Changed {
+            answers: None,
+            endpoint: "antigravity".to_owned(),
+            model: "gemini-4-neon".to_owned(),
+            effort: Effort::Xhigh,
+            cache: CacheEffect::Kept,
+            turn,
+            ..Changed::default()
+        })
+    };
+    let mut f = facts(Endpoint::Official, CacheTtl::OneHour);
+    f.endpoint_name = Some("antigravity".to_owned());
+    f.model = String::new();
+    f.effort = "max".to_owned();
+    let mut t = Tracker::new(&f);
+    let answers = feed(
+        &mut t,
+        &f,
+        &[AgentEvent::turn_started(1), external_change(Some(1))],
+    );
+    assert_eq!(answers, [Answer::Other, Answer::Other]);
+    assert!(t.show(&mut f));
+    assert_eq!(
+        (f.model.as_str(), f.effort.as_str()),
+        ("gemini-4-neon", "xhigh")
+    );
+    assert_eq!(f.pending(&Glyphs::of(UNI)), None);
+    assert_eq!(t.apply(&completed(true), &f, s(2), UNI), Answer::Other);
+
+    let mut f = facts(Endpoint::Official, CacheTtl::OneHour);
+    let now = wisp_protocol::Now {
+        endpoint: "antigravity".to_owned(),
+        model: String::new(),
+        effort: Effort::Max,
+        cache_ttl: CacheTtl::OneHour,
+        next: None,
+        endpoints: Vec::new(),
+    };
+    let mut t = Tracker::at(&mut f, now);
+    let answer = t.apply(&external_change(Some(1)), &f, s(1), UNI);
+    assert_eq!(answer, Answer::Other);
+    assert!(t.show(&mut f));
+    assert_eq!(
+        (f.model.as_str(), f.effort.as_str()),
+        ("gemini-4-neon", "xhigh")
+    );
+    assert_eq!(f.pending(&Glyphs::of(UNI)), None);
+    assert_eq!(t.apply(&completed(true), &f, s(2), UNI), Answer::Other);
+
+    let mut f = facts(Endpoint::Official, CacheTtl::OneHour);
+    f.endpoint_name = Some("antigravity".to_owned());
+    let mut t = Tracker::new(&f);
+    let answers = feed(
+        &mut t,
+        &f,
+        &[AgentEvent::turn_started(1), external_change(None)],
+    );
+    assert_eq!(answers[0], Answer::Other);
+    assert!(matches!(answers[1], Answer::Moved(..)));
+    assert!(!t.show(&mut f));
+    assert_eq!(
+        (f.model.as_str(), f.effort.as_str()),
+        ("claude-opus-5-5", "medium")
+    );
+    assert!(f.pending(&Glyphs::of(UNI)).is_some());
+    feed(&mut t, &f, &[completed(true), AgentEvent::turn_started(2)]);
+    assert!(t.show(&mut f));
+    assert_eq!(
+        (f.model.as_str(), f.effort.as_str()),
+        ("gemini-4-neon", "xhigh")
+    );
+    assert_eq!(f.pending(&Glyphs::of(UNI)), None);
+}
+
+#[test]
 fn a_switch_made_during_a_turn_is_noted_at_once_and_not_again_at_its_end() {
     let f = facts(Endpoint::Official, CacheTtl::OneHour);
     let mut t = Tracker::new(&f);
