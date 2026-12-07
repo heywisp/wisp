@@ -10,6 +10,8 @@ pub fn bundled() -> Vec<Bundled> {
     all.push(wisp_plugin_openai::bundled());
     #[cfg(feature = "gemini")]
     all.push(wisp_plugin_gemini::bundled());
+    #[cfg(feature = "antigravity")]
+    all.push(wisp_plugin_antigravity::bundled());
     #[cfg(feature = "anthropic")]
     all.push(wisp_plugin_anthropic::bundled());
     #[cfg(feature = "agent-viz")]

@@ -327,6 +327,7 @@ fn remove_deletes_the_table_the_default_and_the_record() {
             was_default: true,
             kept: None,
             new_start: Some(name("second")),
+            takes_credential: true,
         }
     );
     let text = read(&config);
@@ -354,6 +355,7 @@ fn remove_of_a_variable_table_touches_no_store() {
             was_default: true,
             kept: None,
             new_start: Some(name("keep")),
+            takes_credential: true,
         }
     );
     assert!(!root.path().join(CREDENTIALS).exists());
@@ -1416,7 +1418,7 @@ fn add_table_writes_what_a_hand_written_table_says() {
             table: NewTable {
                 provider: ProviderKind::Anthropic,
                 auth: AuthKind::Bearer,
-                key_env: VariableName::parse("GW_KEY").unwrap(),
+                key_env: VariableName::parse("GW_KEY"),
                 url: None,
                 url_env: VariableName::parse("GW_URL"),
                 pricing: PricingMode::List,
@@ -1611,6 +1613,7 @@ mod keychain {
                 was_default: false,
                 kept: Some(format!("{}/direct", id.as_str())),
                 new_start: None,
+                takes_credential: true,
             }
         );
         assert!(!read(&config).contains("[endpoints.direct]"));

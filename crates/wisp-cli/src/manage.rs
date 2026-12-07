@@ -18,6 +18,7 @@ use wisp_core::secrets::{
     keychain_off_for_flag, keychain_words,
 };
 use wisp_protocol::endpoint::{StoreChoice, loopback_host};
+use wisp_protocol::settings::names;
 use wisp_protocol::{IN_KEYCHAIN, VAR_NAME_CHARS};
 use wisp_render::chrome::account::AccountKind;
 use wisp_render::chrome::endpoint_card::{
@@ -103,6 +104,14 @@ pub(crate) fn providers() -> impl TypedValueParser<Value = ProviderKind> {
     usage::choices(&ProviderKind::ALL, ProviderKind::as_str)
 }
 
+pub(crate) fn login_providers() -> impl TypedValueParser<Value = ProviderKind> {
+    let all: Vec<_> = ProviderKind::ALL
+        .into_iter()
+        .filter(|p| !p.external())
+        .collect();
+    usage::choices(all, ProviderKind::as_str)
+}
+
 pub(crate) fn stores() -> impl TypedValueParser<Value = StoreChoice> {
     usage::choices(&StoreChoice::ALL, StoreChoice::as_str)
 }
@@ -172,7 +181,7 @@ pub(crate) struct AddArgs {
         help = name_help()
     )]
     name: Option<String>,
-    #[arg(long, value_name = "PROVIDER", value_parser = providers(), help = "The provider: anthropic, openai or gemini")]
+    #[arg(long, value_name = "PROVIDER", value_parser = providers(), help = provider_help())]
     provider: Option<ProviderKind>,
     #[arg(
         long,
@@ -580,6 +589,13 @@ fn name_help() -> String {
     )
 }
 
+pub(crate) fn provider_help() -> String {
+    format!(
+        "The provider: {}",
+        wisp_protocol::settings::listed(&ProviderKind::ALL.map(ProviderKind::as_str), "or")
+    )
+}
+
 fn no_check_help(verb: &str) -> String {
     format!("{verb} without the provider check (the local key check still runs)")
 }
@@ -602,7 +618,12 @@ fn parse_name_for(text: &str, env: &str) -> Result<EndpointName, String> {
 pub(crate) fn run(command: &EndpointCommand, ctx: &Context<'_>) -> ExitCode {
     if !matches!(
         command,
-        EndpointCommand::List { .. } | EndpointCommand::Models { .. }
+        EndpointCommand::List { .. } | EndpointCommand::Models { .. } | EndpointCommand::Edit(_)
+    ) && !matches!(
+        command,
+        EndpointCommand::Add(args)
+            if args.provider.is_some_and(ProviderKind::external)
+                || args.auth == Some(AuthKind::AntigravityApp)
     ) {
         hold(ctx);
     }
@@ -935,15 +956,19 @@ pub(crate) fn api_name(provider: ProviderKind) -> &'static str {
     }
 }
 
-fn taken_names(ctx: &Context<'_>, config: &ConfigFile) -> BTreeSet<EndpointName> {
-    let keys_file = ctx.sources().entries().unwrap_or_default();
+fn config_taken_names(config: &ConfigFile) -> BTreeSet<EndpointName> {
     config
         .endpoints
         .keys()
         .chain(&config.refused)
-        .chain(keys_file.keys())
         .cloned()
         .collect()
+}
+
+fn taken_names(ctx: &Context<'_>, config: &ConfigFile) -> BTreeSet<EndpointName> {
+    let mut taken = config_taken_names(config);
+    taken.extend(ctx.sources().entries().unwrap_or_default().into_keys());
+    taken
 }
 
 pub(crate) fn signing_in_name(
@@ -1250,6 +1275,18 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
     if let Some(reason) = args.auth.and_then(AuthKind::refusal) {
         return fail(reason);
     }
+    let provider = args.provider.unwrap_or_default();
+    if let Some(auth) = args.auth
+        && let Err(e) = wisp_core::endpoints::auth_for_provider(provider, auth.as_str())
+    {
+        return fail(e);
+    }
+    if provider.external() {
+        if let Err(e) = wisp_core::endpoints::check_antigravity_unix() {
+            return fail(e);
+        }
+        return add_table(args, ctx, None, None);
+    }
     let vars = match add_vars(args) {
         Ok(vars) => vars,
         Err(e) => return usage_fail(e),
@@ -1262,7 +1299,7 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
         if ctx.env_file.is_some() {
             eprintln!("--env-file isn't used by wisp account add without --key-var; ignoring it");
         }
-        return add_table(args, ctx, key_env.clone(), vars.url_env.clone());
+        return add_table(args, ctx, Some(key_env.clone()), vars.url_env.clone());
     }
     let source = if reads {
         match var_source(ctx, args.from_environment) {
@@ -1650,7 +1687,7 @@ pub(crate) fn unread_on_keychain(key_env: &VariableName) -> String {
 fn add_table(
     args: &AddArgs,
     ctx: &Context<'_>,
-    key_env: VariableName,
+    key_env: Option<VariableName>,
     url_env: Option<VariableName>,
 ) -> ExitCode {
     let home = ctx.home_text();
@@ -1664,7 +1701,9 @@ fn add_table(
         Some(Ok(name)) => Some(name),
         Some(Err(e)) => return usage_fail(e),
     };
-    if let Some(url) = &args.url
+    let provider = args.provider.unwrap_or_default();
+    if !provider.external()
+        && let Some(url) = &args.url
         && http_url(url).is_none()
     {
         return usage_fail("--url must be an http or https URL (what was given isn't shown)");
@@ -1674,14 +1713,41 @@ fn add_table(
             Ok((text, config)) => (text.existed(), config),
             Err(e) => return fail(e),
         };
-    if let Some(name) = &name
-        && config.occupied(name)
-    {
-        return fail(name_occupied_words(&config, name));
+    let name = match name {
+        Some(name) => name,
+        None => {
+            let taken = if provider.external() {
+                config_taken_names(&config)
+            } else {
+                taken_names(ctx, &config)
+            };
+            let url = args.url.as_deref().filter(|_| !provider.external());
+            suggested_name(provider, url, &taken)
+        }
+    };
+    if provider.external() {
+        let extra = [
+            args.key_env.is_some().then_some(names::KEY_ENV),
+            (args.store.is_some()
+                || args.key_stdin
+                || args.key_var.is_some()
+                || (args.from_environment && args.url_var.is_none()))
+            .then_some(names::KEY_STORE),
+            (args.url.is_some() || args.url_var.is_some()).then_some(names::URL),
+            args.url_env.is_some().then_some(names::URL_ENV),
+            args.pricing.is_some().then_some(names::PRICING),
+        ];
+        if let Err(e) =
+            wisp_core::endpoints::check_antigravity_fields(&name, extra.into_iter().flatten())
+        {
+            return fail(e);
+        }
+    }
+    if config.occupied(&name) {
+        return fail(name_occupied_words(&config, &name));
     }
     let custom = args.url.is_some() || url_env.is_some();
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    let provider = args.provider.unwrap_or_default();
     let auth = match (args.auth, custom, interactive) {
         (Some(auth), _, _) => auth,
         (None, false, _) => provider.official_auth(),
@@ -1700,8 +1766,11 @@ fn add_table(
             }
         }
     };
-    let taken = taken_names(ctx, &config);
-    let name = name.unwrap_or_else(|| suggested_name(provider, args.url.as_deref(), &taken));
+    if provider.external()
+        && let Err(e) = wisp_core::endpoints::check_one_antigravity(&config, &name)
+    {
+        return fail(e);
+    }
     if shown == PathShown::Given && !existed {
         eprintln!("{GIVEN_CONFIG} doesn't exist yet; it will be created.");
     }
@@ -1726,18 +1795,22 @@ fn add_table(
     } else {
         format!("Saved \"{name}\".")
     };
-    let url_words = url_env
-        .as_ref()
-        .map_or_else(String::new, |var| format!(", and its URL from {var}"));
-    println!(
-        "{}",
-        hide(&format!(
-            "{lead} Its key is read from the variable {key_env} at each start{url_words}; nothing was read now. wisp doctor --check {} checks it.",
-            typed(name.as_str())
-        ))
-    );
-    if ctx.keychain.detected().available() {
-        println!("{}", unread_on_keychain(&key_env));
+    if let Some(key_env) = &key_env {
+        let url_words = url_env
+            .as_ref()
+            .map_or_else(String::new, |var| format!(", and its URL from {var}"));
+        println!(
+            "{}",
+            hide(&format!(
+                "{lead} Its key is read from the variable {key_env} at each start{url_words}; nothing was read now. wisp doctor --check {} checks it.",
+                typed(name.as_str())
+            ))
+        );
+        if ctx.keychain.detected().available() {
+            println!("{}", unread_on_keychain(key_env));
+        }
+    } else {
+        println!("{}", hide(&lead));
     }
     if let Outcome::Added { created: true, .. } = applied.outcome
         && shown == PathShown::Given
@@ -2025,20 +2098,23 @@ fn remove(name: &str, yes: bool, keep_key: bool, ctx: &Context<'_>) -> ExitCode 
             was_default,
             kept,
             new_start,
+            takes_credential,
         } => {
-            let mut line = match (store, deleted, kept) {
-                (_, _, Some(account)) => format!(
+            let mut line = match (store, deleted, kept, takes_credential) {
+                (_, _, Some(account), _) => format!(
                     "Removed \"{name}\". Its key is still in the keychain (item {account}); run wisp account remove {} when the keychain answers to delete it.",
                     typed(name.as_str())
                 ),
-                (Some(_), true, None) => {
+                (Some(_), true, None, _) => {
                     format!(
                         "Removed \"{name}\" and deleted its key from {}.",
                         place(*store)
                     )
                 }
-                (Some(_), false, None) => format!("Removed \"{name}\"."),
-                (None, _, None) => format!(
+                (Some(_), false, None, _) | (None, _, None, false) => {
+                    format!("Removed \"{name}\".")
+                }
+                (None, _, None, true) => format!(
                     "Removed \"{name}\". Its key is in a variable, which remove never touches."
                 ),
             };

@@ -102,18 +102,7 @@ pub(super) struct Planned {
 }
 
 fn auth_for(provider: ProviderKind, text: &str) -> Result<AuthKind, String> {
-    let auth = provider.auth(text).ok_or_else(|| {
-        format!(
-            "{} takes its key as one of: {}",
-            provider.title(),
-            provider
-                .auths()
-                .iter()
-                .map(|a| a.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    })?;
+    let auth = wisp_core::endpoints::auth_for_provider(provider, text)?;
     if let Some(reason) = auth.refusal() {
         return Err(reason.to_owned());
     }
@@ -153,12 +142,35 @@ impl CliEndpointHost {
                 .ok_or_else(wisp_core::endpoints::host::unknown_provider)?,
             None => target.endpoint.provider,
         };
-        let auth = edit
-            .auth
-            .as_deref()
-            .map(|text| auth_for(provider, text))
-            .transpose()?;
+        let effective_auth = auth_for(
+            provider,
+            edit.auth
+                .as_deref()
+                .unwrap_or(target.endpoint.auth.as_str()),
+        )?;
+        let auth = edit.auth.as_ref().map(|_| effective_auth);
         let provider_change = edit.provider.as_ref().map(|_| provider);
+        if provider.external() {
+            wisp_core::endpoints::check_antigravity_unix()?;
+            wisp_core::endpoints::check_one_antigravity(&target.config, name)?;
+            wisp_core::endpoints::host::check_antigravity_edit(name, edit, store)?;
+            wisp_core::endpoints::check_antigravity_fields(name, target.endpoint.extra_fields())?;
+            return Ok(Plan::Ready(Box::new(Planned {
+                name: name.clone(),
+                path: target.path,
+                shown: target.shown,
+                edit: Edit {
+                    provider: provider_change,
+                    auth,
+                    ..Edit::default()
+                },
+                changed: edit.fields(),
+                store: None,
+                keyring: false,
+                notes: Vec::new(),
+                probe: None,
+            })));
+        }
         if target.endpoint.key_env().is_some() {
             self.plan_table(name, target, edit, store, provider_change, auth)
                 .map(|planned| Plan::Ready(Box::new(planned)))

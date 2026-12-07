@@ -46,7 +46,7 @@ pub(super) struct Authentication {
     pub(super) drawn_gone: Vec<std::collections::BTreeSet<String>>,
     pub(super) held_gone: Option<Moved>,
     pub(super) gone_priced: (std::collections::BTreeSet<String>, Vec<(String, Rebuild)>),
-    pub(super) unlisted: Vec<String>,
+    pub(super) unlisted: std::collections::BTreeMap<String, Option<AccountKind>>,
 }
 
 #[derive(Debug)]
@@ -307,11 +307,7 @@ impl Presenter {
                 Answer::Other
             }
             (Answer::Moved(mut moved, _), None)
-                if self
-                    .authentication
-                    .unlisted
-                    .iter()
-                    .any(|name| name == before) =>
+                if self.authentication.unlisted.contains_key(before) =>
             {
                 moved.how = Move::Continuing;
                 self.authentication.held_gone = Some(*moved);
@@ -565,6 +561,7 @@ impl Presenter {
         self.facts
             .endpoint_facts(name)
             .and_then(EndpointFacts::account_kind)
+            .or_else(|| self.authentication.unlisted.get(name).copied().flatten())
     }
 
     pub(super) fn not_resumed(

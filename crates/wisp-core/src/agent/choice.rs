@@ -12,6 +12,7 @@ use super::retry::{self, Endpoints};
 use super::sections::is_section_entry;
 use super::settings::Pending;
 use super::{Agent, emit};
+use crate::endpoints::ProviderKind;
 use crate::jobs::Carrier;
 use crate::plan_usage::Room;
 use crate::provider::ServerToolSpec;
@@ -152,7 +153,14 @@ impl Agent {
         }
     }
 
-    pub(super) fn stays_words(&self, name: &str, reason: Option<&str>) -> Option<String> {
+    fn live_unavailable(&self) -> Vec<crate::agents::endpoints::Unavailable> {
+        self.endpoint_catalog.as_ref().map_or_else(
+            || self.unavailable.clone(),
+            |catalog| catalog.view().unavailable,
+        )
+    }
+
+    pub(super) fn stays_words(&self, name: &str) -> Option<String> {
         if !self.path().is_root() || !self.chat_external() {
             return None;
         }
@@ -160,7 +168,12 @@ impl Agent {
         if self.live_destinations().iter().any(other) {
             return None;
         }
-        Some(crate::endpoints::goes::stays(name, reason))
+        let unavailable = self.live_unavailable();
+        let unready = unavailable
+            .iter()
+            .filter(|e| e.provider.is_some_and(ProviderKind::external))
+            .map(|e| (e.name.as_str(), e.reason.as_str()));
+        Some(crate::endpoints::goes::stays_for(name, None, unready))
     }
 
     pub(super) fn move_refused(&self, index: usize) -> Option<String> {

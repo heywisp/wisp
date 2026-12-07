@@ -262,7 +262,7 @@ pub fn find(
             }
         }
     }
-    for provider in ProviderKind::ALL {
+    for provider in ProviderKind::ALL.into_iter().filter(|p| !p.external()) {
         match provider_found(provider, source, other) {
             Ok(Some(found)) if findings.found.iter().any(|f| f.same_as(&found)) => {}
             Ok(Some(found)) => findings.found.push(found),

@@ -101,7 +101,7 @@ pub struct NewEndpoint {
 pub struct NewTable {
     pub provider: ProviderKind,
     pub auth: AuthKind,
-    pub key_env: VariableName,
+    pub key_env: Option<VariableName>,
     pub url: Option<String>,
     pub url_env: Option<VariableName>,
     pub pricing: PricingMode,
@@ -1297,7 +1297,9 @@ fn table_fields(table: &NewTable) -> Vec<(&'static str, String)> {
         fields.push(("provider", table.provider.as_str().to_owned()));
     }
     fields.push(("auth", table.auth.as_str().to_owned()));
-    fields.push(("key_env", table.key_env.raw().to_owned()));
+    if let Some(var) = &table.key_env {
+        fields.push(("key_env", var.raw().to_owned()));
+    }
     if let Some(url) = &table.url {
         fields.push(("url", url.clone()));
     }

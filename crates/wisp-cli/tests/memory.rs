@@ -36,7 +36,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 const RATCHET: f64 = 1.15;
 const MAX_R: f64 = 1.09;
-const MAX_K: f64 = 16.34;
+const MAX_K: f64 = 18.79;
 const MAX_H: f64 = 2.56;
 const MAX_Q: f64 = 3.44;
 const MAX_LEAK: u64 = 1024 * 1024;

@@ -231,6 +231,16 @@ pub(crate) fn doctor(
     variables: Result<&wisp_core::endpoints::Keychain<'_>, &str>,
     home: Option<&str>,
 ) -> Report {
+    doctor_with_agy(sources, keychain, variables, home, wisp_core::acp::find_agy)
+}
+
+fn doctor_with_agy(
+    sources: &Sources,
+    keychain: &crate::keychain::Keychain,
+    variables: Result<&wisp_core::endpoints::Keychain<'_>, &str>,
+    home: Option<&str>,
+    find_agy: impl Fn() -> Option<PathBuf>,
+) -> Report {
     let short = |p: &Path| wisp_render::chrome::home_short(&p.display().to_string(), home);
     let mut text = String::from("\naccounts\n");
     let mut broken = false;
@@ -353,7 +363,11 @@ pub(crate) fn doctor(
     for (name, entry) in wisp_core::endpoints::listed(&entries) {
         let line = match entry {
             Availability::Ready(r) => {
-                let host = r.host().unwrap_or_else(|| "(no host)".to_owned());
+                let host = match r.credential {
+                    Credential::App => find_agy()
+                        .map_or_else(|| "agy not found on PATH".to_owned(), |path| short(&path)),
+                    _ => r.host().unwrap_or_else(|| "(no host)".to_owned()),
+                };
                 let word = match r.credential {
                     Credential::ApiKey(_) => wisp_render::chrome::account::API_KEY,
                     Credential::AuthToken(_) => "auth token",
@@ -384,10 +398,12 @@ pub(crate) fn doctor(
                     line.push_str(&format!(" (url from {var})"));
                 }
                 line.push_str(&format!(" · from {}", shown_source(&r.source, home)));
-                line.push_str(match r.pricing {
-                    PricingMode::List => " · list prices",
-                    PricingMode::None => " · no prices",
-                });
+                if !matches!(r.credential, Credential::App) {
+                    line.push_str(match r.pricing {
+                        PricingMode::List => " · list prices",
+                        PricingMode::None => " · no prices",
+                    });
+                }
                 if available && matches!(r.source, Source::CredentialFile { .. }) {
                     line.push_str(&format!(
                         " · a keychain is available: wisp account edit {} --store keyring moves it",

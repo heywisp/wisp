@@ -1057,6 +1057,10 @@ pub(crate) fn setup_token_line(name: &str) -> String {
     )
 }
 
+pub(crate) fn app_sign_in_line(name: &str) -> String {
+    format!("{name} signs in with the Antigravity app itself, not with Wisp.")
+}
+
 pub(crate) struct Args<'a> {
     pub(crate) what: Option<&'a str>,
     pub(crate) more: Option<&'a str>,
@@ -1130,6 +1134,9 @@ pub(crate) fn login(
         Goal::Refuse(message) => return finish(Stop::Failed(message), &ctx.caps),
         Goal::Again(account) => match &account.held {
             Held::Subscription(provider) => (*provider, Some(account.name.clone())),
+            Held::App => {
+                return finish(Stop::Failed(app_sign_in_line(&account.name)), &ctx.caps);
+            }
             Held::Stored => {
                 return match crate::manage::edit::key_args(&account.name) {
                     Ok(edit) => crate::manage::edit::run(&edit, ctx),

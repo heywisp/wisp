@@ -283,7 +283,7 @@ enum Command {
         more: Option<String>,
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
-        #[arg(long, hide = true, value_parser = manage::providers())]
+        #[arg(long, hide = true, value_parser = manage::login_providers())]
         provider: Option<ProviderKind>,
         #[arg(long, hide = true, value_parser = manage::stores())]
         store: Option<StoreChoice>,

@@ -10,7 +10,7 @@ agents.max_tree_running: a whole number from 1 to 50, or "none"
 agents.wake_when_stuck: a whole number from 0 to 1440
 agents.warm_refreshes: a whole number from 0 to 24
 aliases: a list of model IDs
-auth: "api_key", "bearer", "anthropic_subscription", "chatgpt_subscription" or "antigravity_subscription"
+auth: "api_key", "bearer", "anthropic_subscription", "chatgpt_subscription", "antigravity_subscription" or "antigravity_app"
 cache_ttl: "5m" or "1h"
 claude_usage: true or false
 client_version: three dot-separated numbers, such as "1.2.3"
@@ -65,7 +65,7 @@ price_cache_read: a number of US dollars, such as 0.5
 price_input: a number of US dollars, such as 0.5
 price_output: a number of US dollars, such as 0.5
 pricing: "list" or "none"
-provider: "anthropic", "openai" or "gemini"
+provider: "anthropic", "openai", "gemini" or "antigravity"
 refusal_fallback: true or false
 retry.budget_usd: a number of US dollars, such as 0.5, or "none"
 retry.usage_limit: true or false

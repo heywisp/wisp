@@ -27,8 +27,8 @@ aliases
   docs: a list of model IDs
   rule: needs a list of model IDs
 auth
-  docs: one of `api_key`, `bearer`, `anthropic_subscription`, `chatgpt_subscription`, `antigravity_subscription`
-  rule: must be one of api_key, bearer, anthropic_subscription, chatgpt_subscription, antigravity_subscription
+  docs: one of `api_key`, `bearer`, `anthropic_subscription`, `chatgpt_subscription`, `antigravity_subscription`, `antigravity_app`
+  rule: must be one of api_key, bearer, anthropic_subscription, chatgpt_subscription, antigravity_subscription, antigravity_app
 cache_ttl
   docs: `5m` or `1h`
   rule: must be 5m or 1h
@@ -192,8 +192,8 @@ pricing
   docs: `list` or `none`
   rule: must be list or none
 provider
-  docs: one of `anthropic`, `openai`, `gemini`
-  rule: must be one of anthropic, openai, gemini
+  docs: one of `anthropic`, `openai`, `gemini`, `antigravity`
+  rule: must be one of anthropic, openai, gemini, antigravity
 refusal_fallback
   docs: `true` or `false` in `config.toml`, `on` or `off` on the command line
   rule: must be on or off

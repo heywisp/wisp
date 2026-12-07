@@ -22,6 +22,9 @@ impl<'a> Values<'a> {
     }
 
     pub(crate) fn provider(&self, provider: ProviderKind) -> Redactions {
+        if provider.external() {
+            return Redactions::default();
+        }
         provider
             .implicit_variables()
             .iter()
@@ -101,6 +104,7 @@ pub fn variable_redactions<'a>(
 pub fn live_redactions(env: &dyn Fn(&str) -> Option<String>) -> Redactions {
     let values: Vec<String> = ProviderKind::ALL
         .into_iter()
+        .filter(|provider| !provider.external())
         .map(|provider| provider.url_variable().raw())
         .chain(["MANIFEST_API_KEY", "MANIFEST_BASE_URL"])
         .filter_map(env)

@@ -929,13 +929,6 @@ impl Agent {
         self.question.is_some() || self.secret_request.is_some()
     }
 
-    pub(super) fn can_open_question(&self) -> bool {
-        self.screen
-            && !self.request_open()
-            && self.process_box.is_none()
-            && !self.posted.as_ref().is_some_and(Posted::is_open)
-    }
-
     pub(super) async fn stop_requests(&mut self, events: &mpsc::Sender<AgentEvent>) {
         self.screen_report = None;
         self.close_question(QuestionEnd::Stopped, events).await;
@@ -1027,9 +1020,7 @@ impl Agent {
         answers: Vec<Answer>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let mut close_bad = false;
         let checked = if let Some(open) = self.question.as_ref().filter(|q| q.call_id == call_id) {
-            close_bad = open.questions.iter().any(Question::choice_only);
             check_answers(&open.questions, &answers)
                 .map(|()| true)
                 .map_err(|why| (RejectKind::BadAnswer, Some(why)))
@@ -1053,9 +1044,6 @@ impl Agent {
                     request: None,
                 };
                 self.emit(events, event).await;
-                if close_bad {
-                    self.close_question(QuestionEnd::Stopped, events).await;
-                }
             }
             Ok(true) => {
                 self.close_question(QuestionEnd::Answered { answers }, events)

@@ -826,6 +826,7 @@ content!(LogEvent, redactions, {
     Self::HookApplied { hook: _, point: _, turn: _, step: _, call_id: _, input_id: _, change } => [change],
     Self::AcpUnknown(_) => [],
     Self::AcpSession { session_id: _ } => [],
+    Self::AcpPermission { turn: _, title, kind: _, option } => [title, option],
     Self::Unknown => [],
 });
 

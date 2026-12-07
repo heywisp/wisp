@@ -1059,6 +1059,85 @@ async fn with_held_messages_enter_acts_on_the_choice_and_after_esc_releases_them
 }
 
 #[tokio::test(start_paused = true)]
+async fn antigravity_gone_refusal_shows_plain_notice_without_card_or_sign_in() {
+    const AGY_LINE: &str = "This chat stays on Antigravity, and antigravity is gone. Add it back with: wisp account add antigravity --provider antigravity";
+    let agy_facts = SessionFacts {
+        provider: "Antigravity".to_owned(),
+        credential: Some(Credential::AntigravityApp),
+        endpoint_name: Some("antigravity".to_owned()),
+        endpoints: vec![
+            EndpointFacts {
+                provider: "antigravity".to_owned(),
+                credential: Some(Credential::AntigravityApp),
+                priced: false,
+                ..endpoint("antigravity", Endpoint::Official)
+            },
+            endpoint("claude-api", Endpoint::Official),
+        ],
+        ..facts()
+    };
+    retrying_on(agy_facts, options(Start::Stalled), |mut a| async move {
+        let lines = a.settle().await;
+        assert!(row_with(&lines, "/usage").is_none(), "{lines:#?}");
+        a.nothing_sent().await;
+        a.paste("run the whole suite").key(KeyCode::Enter);
+        let id = sent_id(&a.next().await);
+        a.emit(listed(&["claude-api"])).await;
+        a.emit(gone(&["antigravity"], &[], &[], &[])).await;
+        let refused = |id| AgentEvent::Rejected {
+            reason: AGY_LINE.to_owned(),
+            id,
+            kind: Some(RejectKind::AccountGone),
+            request: None,
+        };
+        a.emit(refused(Some(id))).await;
+        let lines = a.settle().await;
+        shows_scrubbed(&lines, AGY_LINE);
+        for s in [
+            "This message wasn't sent",
+            "was signed out in another window",
+            "Sign in",
+        ] {
+            assert!(row_with(&lines, s).is_none(), "{s}: {lines:#?}");
+        }
+        assert!(
+            !lines.join(" ").contains("--provider antigravity."),
+            "{lines:#?}"
+        );
+        assert!(
+            a.screen.caret_line().contains("run the whole suite"),
+            "{lines:#?}"
+        );
+        assert!(row_with(&lines, "antigravity").is_some(), "{lines:#?}");
+        a.key(KeyCode::Enter);
+        let again = sent_id(&next_command(&mut a).await);
+        a.emit(refused(Some(again))).await;
+        let lines = a.settle().await;
+        let count = |ls: &[String]| ls.iter().filter(|l| l.contains("This chat")).count();
+        assert_eq!(count(&lines), 2, "{lines:#?}");
+        a.emit(AgentEvent::InputAccepted {
+            opening: false,
+            front: false,
+            id: InputId("held-agy".to_owned()),
+            mode: DeliveryMode::Queue,
+            text: "queued work".to_owned(),
+            images: Vec::new(),
+            replaces: None,
+            held: true,
+            from: None,
+            checklist_spans: Vec::new(),
+        })
+        .await;
+        a.emit(refused(None)).await;
+        let lines = a.settle().await;
+        assert_eq!(count(&lines), 3, "{lines:#?}");
+        assert!(row_with(&lines, "queued work").is_some(), "{lines:#?}");
+        assert!(row_with(&lines, "Sign in").is_none(), "{lines:#?}");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_refused_retry_is_said_and_the_choice_goes() {
     retrying(|mut a| async move {
         failed_turn(&mut a, 1, true, true, RetryFocus::Retry).await;

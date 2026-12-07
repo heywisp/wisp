@@ -173,7 +173,8 @@ fn place(event: &LogEvent) -> Place<'_> {
         | LogEvent::HookRan { turn, .. }
         | LogEvent::HookApplied { turn, .. }
         | LogEvent::InputTransformations { turn, .. }
-        | LogEvent::AgentRefused { turn, .. } => turn.map_or(Place::Outside, Place::Turn),
+        | LogEvent::AgentRefused { turn, .. }
+        | LogEvent::AcpPermission { turn, .. } => turn.map_or(Place::Outside, Place::Turn),
         LogEvent::PerMessageEffort {
             model,
             state,

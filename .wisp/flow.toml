@@ -41,6 +41,7 @@ paths = [
     "plugins/anthropic/",
     "plugins/openai/",
     "plugins/gemini/",
+    "plugins/antigravity/",
     "crates/wisp-core/src/pricing.rs",
     "crates/wisp-core/src/spend.rs",
     "crates/wisp-core/src/spend/",

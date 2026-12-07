@@ -162,7 +162,7 @@ impl Agent {
                     .map(|entry| entry.reason.as_str());
                 let name = EndpointName::parse(&connection.name).unwrap_or_else(EndpointName::env);
                 let stays = if connection.name == active {
-                    self.stays_words(&connection.name, reason)
+                    self.stays_words(&connection.name)
                 } else {
                     None
                 };
@@ -174,7 +174,7 @@ impl Agent {
                     )
                 });
                 if connection.name == active
-                    && (self.binding_fault.is_none() || reason.is_some())
+                    && (self.binding_fault.is_none() || reason.is_some() || stayed)
                     && self.next_endpoint() == self.endpoint
                 {
                     faulted = reason.is_some() && self.binding_fault.is_none();
@@ -1041,7 +1041,7 @@ impl Agent {
         let plan = self.departure(&names, None);
         if plan.asks() {
             if let Some(name) = &plan.leaving {
-                let stays = self.stays_words(name, None);
+                let stays = self.stays_words(name);
                 self.binding_fault = Some(stays.unwrap_or_else(|| signed_out_elsewhere(name)));
             }
             self.gone_elsewhere = Some(names.clone());
@@ -1055,7 +1055,7 @@ impl Agent {
         if !self.report_gone_result(names.clone(), result, events).await
             && let Some(name) = leaving
         {
-            let stays = self.stays_words(&name, None);
+            let stays = self.stays_words(&name);
             self.binding_fault = Some(stays.unwrap_or_else(|| signed_out_elsewhere(&name)));
             self.gone_elsewhere = Some(names);
             self.gone_auto_failed = true;
@@ -2658,6 +2658,39 @@ mod tests {
                     "account \"source\" is unavailable: agy not found on PATH"
                 );
             }
+        }
+
+        for (alias, provider, reason, expected) in [
+            (
+                "agy-other",
+                ProviderKind::Antigravity,
+                "agy not found on PATH",
+                "This chat stays on Antigravity, and agy-other isn't ready: agy not found on PATH",
+            ),
+            (
+                "source",
+                ProviderKind::Anthropic,
+                "ANTHROPIC_API_KEY is not set",
+                gone,
+            ),
+        ] {
+            let (mut chat, _) = open(true, Vec::new());
+            let mut view = chat.host.catalog.view();
+            view.ready.retain(|c| c.name != "source");
+            view.unavailable
+                .push(crate::agents::endpoints::Unavailable {
+                    name: alias.to_owned(),
+                    reason: reason.to_owned(),
+                    provider: Some(provider),
+                });
+            chat.host.write(&view, &[]);
+            chat.sync().await;
+            assert_eq!(chat.agent.binding_problem(), Some(expected), "{alias}");
+            assert_eq!(
+                chat.agent.find_endpoint("source").unwrap_err(),
+                expected,
+                "{alias}"
+            );
         }
 
         let [(agy_kind, agy_bill), _] = sides(true);

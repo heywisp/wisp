@@ -1619,6 +1619,15 @@ pub enum LogEvent {
     AcpSession {
         session_id: String,
     },
+    AcpPermission {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option: Option<String>,
+    },
     #[serde(other, skip_serializing)]
     Unknown,
 }

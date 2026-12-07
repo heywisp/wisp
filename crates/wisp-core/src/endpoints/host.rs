@@ -6,7 +6,7 @@ use wisp_protocol::endpoint::{
     CheckResult, ConnectionField, EndpointEdit, EndpointSpec, NotSavedReason, StoreChoice,
     StoreKind, UrlEdit, VariableEdit,
 };
-use wisp_protocol::settings::EndpointSummary;
+use wisp_protocol::settings::{EndpointSummary, names};
 use wisp_protocol::{Secret, check_key};
 
 use crate::agent::Connection;
@@ -210,6 +210,27 @@ pub fn unknown_provider() -> String {
     )
 }
 
+pub fn check_antigravity_edit(
+    name: &EndpointName,
+    edit: &EndpointEdit,
+    store: Option<StoreChoice>,
+) -> Result<(), String> {
+    let fields = edit.fields();
+    let edit_fields = fields.iter().map(|field| match field {
+        ConnectionField::Provider => names::PROVIDER,
+        ConnectionField::Auth => names::AUTH,
+        ConnectionField::Url => names::URL,
+        ConnectionField::Key | ConnectionField::Store => names::KEY_STORE,
+        ConnectionField::KeyEnv => names::KEY_ENV,
+        ConnectionField::UrlEnv => names::URL_ENV,
+        ConnectionField::Other(name) => name.as_str(),
+    });
+    let store_field = store
+        .and_then(crate::secrets::StoreKind::chosen)
+        .map(|_| names::KEY_STORE);
+    super::check_antigravity_fields(name, edit_fields.chain(store_field))
+}
+
 pub fn check_edit(
     name: &str,
     edit: &EndpointEdit,
@@ -220,10 +241,19 @@ pub fn check_edit(
     if edit.is_empty() && !moves {
         return Err(NOTHING_TO_CHANGE.to_owned());
     }
-    if let Some(provider) = &edit.provider
-        && ProviderKind::parse(provider).is_none()
+    let provider = match &edit.provider {
+        Some(text) => Some(ProviderKind::parse(text).ok_or_else(unknown_provider)?),
+        None => None,
+    };
+    if let (Some(provider), Some(auth)) = (provider, edit.auth.as_deref()) {
+        super::auth_for_provider(provider, auth)?;
+    }
+    if provider.is_some_and(ProviderKind::external)
+        || (provider.is_none()
+            && edit.auth.as_deref() == Some(wisp_protocol::settings::AUTH_ANTIGRAVITY_APP))
     {
-        return Err(unknown_provider());
+        super::check_antigravity_unix()?;
+        check_antigravity_edit(&name, edit, store)?;
     }
     if let Some(UrlEdit::Set(url)) = &edit.url
         && http_url(url.expose()).is_none()
@@ -262,28 +292,21 @@ fn checked_spec<'a>(
     spec: &EndpointSpec,
     key: &'a Secret,
 ) -> Result<(ProviderKind, &'a str), String> {
-    match EndpointName::parse(&spec.name) {
+    let name = match EndpointName::parse(&spec.name) {
         Some(name) if name.is_env() => return Err(reserved_name()),
-        Some(_) => {}
+        Some(name) => name,
         None => return Err(wisp_protocol::bad_account_name()),
-    }
+    };
     let Some(provider) = ProviderKind::parse(&spec.provider) else {
         return Err(unknown_provider());
     };
-    let Some(auth) = provider.auth(&spec.auth) else {
-        return Err(format!(
-            "{} takes its key as one of: {}",
-            provider.title(),
-            provider
-                .auths()
-                .iter()
-                .map(|a| a.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    };
+    let auth = super::auth_for_provider(provider, &spec.auth)?;
     if let Some(reason) = auth.refusal() {
         return Err(reason.to_owned());
+    }
+    if provider.external() {
+        super::check_antigravity_unix()?;
+        super::check_antigravity_fields(&name, [names::KEY_STORE])?;
     }
     if auth.subscription().is_some() && spec.url.is_some() {
         return Err("subscription accounts do not accept a URL override".to_owned());

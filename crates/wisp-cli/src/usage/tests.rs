@@ -135,7 +135,7 @@ fn stray_arguments_and_commands_are_never_quoted() {
     assert_usage(&failure);
     assert_eq!(
         failure.text,
-        "wisp account add: --auth must be one of api_key, bearer, chatgpt_subscription, anthropic_subscription, antigravity_subscription (what was given isn't shown)"
+        "wisp account add: --auth must be one of api_key, bearer, chatgpt_subscription, anthropic_subscription, antigravity_subscription, antigravity_app (what was given isn't shown)"
     );
 }
 

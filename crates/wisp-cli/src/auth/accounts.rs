@@ -29,6 +29,7 @@ pub(crate) use wisp_start::resume::Health;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Held {
     Subscription(SubscriptionProvider),
+    App,
     SetupToken,
     Stored,
     Variable { var: String, keys_file: bool },
@@ -184,6 +185,7 @@ fn gather_from(ctx: &Context<'_>, sources: impl FnOnce() -> Sources) -> Result<A
             .as_ref()
             .and_then(|config| config.endpoints.get(name));
         let (held, health) = match (definition, ready, credential.plan()) {
+            (Some(definition), _, _) if !definition.takes_credential() => (Held::App, None),
             (Some(definition), _, Some(plan)) if definition.store().is_some() => {
                 subscription_held(ctx, path.as_deref(), config.as_ref(), name, plan)
             }

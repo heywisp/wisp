@@ -115,11 +115,16 @@ impl Presenter {
         endpoints
     }
 
+    fn usage_disabled(&self, endpoint: &EndpointFacts) -> bool {
+        endpoint.credential == Some(Credential::AntigravityApp)
+            || (endpoint.credential == Some(Credential::AnthropicPlan) && !self.claude_usage)
+    }
+
     fn usage_eligible(&self, endpoint: &EndpointFacts) -> bool {
         billing(endpoint) != Billing::Metered
+            && !self.usage_disabled(endpoint)
             && endpoint.unavailable.is_none()
             && !endpoint.expired
-            && !(endpoint.credential == Some(Credential::AnthropicPlan) && !self.claude_usage)
             && !self.plan_usage.get(&endpoint.name).is_some_and(|state| {
                 matches!(
                     state.error,
@@ -332,7 +337,7 @@ impl Presenter {
                 error: Some(PlanUsageError::AuthenticationRequired),
                 ..empty()
             };
-        } else if endpoint.credential == Some(Credential::AnthropicPlan) && !self.claude_usage {
+        } else if self.usage_disabled(endpoint) {
             state = UsageState {
                 error: Some(PlanUsageError::Disabled),
                 ..empty()

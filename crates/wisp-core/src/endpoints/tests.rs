@@ -317,7 +317,7 @@ fn every_error_class_has_a_wisp_message() {
             format!("{base}provider = \"unknown\"\n"),
             at(
                 4,
-                "provider must be \"anthropic\", \"openai\" or \"gemini\"",
+                "provider must be \"anthropic\", \"openai\", \"gemini\" or \"antigravity\"",
             ),
         ),
         (
@@ -1161,12 +1161,18 @@ fn provider_kinds_dispatch_through_one_table() {
     assert_eq!(ProviderKind::default(), ProviderKind::Anthropic);
     assert_eq!(
         ProviderKind::ALL.map(ProviderKind::keeps_warm),
-        [true, false, false]
+        [true, false, false, false]
     );
     for kind in ProviderKind::ALL {
         assert!(ProviderKind::accepted().contains(kind.as_str()));
-        assert!(http_url(kind.default_url()).is_some());
-        assert!(!kind.implicit_variables().is_empty());
+        if kind.external() {
+            assert!(kind.default_url().is_empty());
+            assert!(kind.implicit_variables().is_empty());
+            assert!(kind.url_variable().raw().is_empty());
+        } else {
+            assert!(http_url(kind.default_url()).is_some());
+            assert!(!kind.implicit_variables().is_empty());
+        }
     }
     assert_eq!(
         ProviderKind::Anthropic.auth("api_key"),
@@ -1743,22 +1749,22 @@ fn a_stored_endpoint_resolves_from_its_record() {
     );
 }
 
+struct CountingSecrets(std::sync::atomic::AtomicUsize);
+
+impl SecretLookup for CountingSecrets {
+    fn get(
+        &self,
+        _: StoreKind,
+        _: &EndpointName,
+    ) -> Result<Option<StoredRecord>, crate::secrets::StoreError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(None)
+    }
+}
+
 #[test]
 fn antigravity_app_resolves_without_reading_any_credential() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct Counting(AtomicUsize);
-
-    impl SecretLookup for Counting {
-        fn get(
-            &self,
-            _: StoreKind,
-            _: &EndpointName,
-        ) -> Result<Option<StoredRecord>, crate::secrets::StoreError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(None)
-        }
-    }
 
     let mut cfg = stored_config("");
     crate::test_support::with_antigravity_app_inputs(&mut cfg);
@@ -1770,7 +1776,7 @@ fn antigravity_app_resolves_without_reading_any_credential() {
         assert_eq!(endpoint.url(), None, "{alias}");
         assert!(!endpoint.url_has_credentials(), "{alias}");
     }
-    let secrets = Counting(AtomicUsize::new(0));
+    let secrets = CountingSecrets(AtomicUsize::new(0));
     let env_reads = AtomicUsize::new(0);
     let env = |key: &str| -> Option<String> {
         assert!(!key.starts_with("AG_SHOULD_NOT_READ_"), "{key}");
@@ -1822,6 +1828,107 @@ fn antigravity_app_resolves_without_reading_any_credential() {
     assert!(matches!(direct, Availability::Ready(_)));
     assert_eq!(env_direct_reads.load(Ordering::SeqCst), 0);
     assert_eq!(secrets.0.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_app_config_parses_and_resolves_without_reading_any_credential() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for text in [
+        "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
+        "[endpoints.ag]\nprovider = \"antigravity\"\nmark = 2\n",
+    ] {
+        let cfg = config(text);
+        let secrets = CountingSecrets(AtomicUsize::new(0));
+        let env_reads = AtomicUsize::new(0);
+        let env = |_: &str| -> Option<String> {
+            env_reads.fetch_add(1, Ordering::SeqCst);
+            None
+        };
+        let entries = EndpointBook::entries(Some(&cfg), &secrets, &Keychain::Available("keys.env"));
+        let resolved = ready(&entries, "ag");
+        assert_eq!(
+            (resolved.provider, &resolved.credential, &resolved.source),
+            (ProviderKind::Antigravity, &Credential::App, &Source::App)
+        );
+        assert!(!resolved.priced());
+        let direct = named_endpoint(
+            &name("ag"),
+            &cfg.endpoints[&name("ag")],
+            &cfg,
+            &secrets,
+            &absent(&env, None, false),
+        );
+        let Availability::Ready(direct) = direct else {
+            panic!("{direct:?}");
+        };
+        assert_eq!(
+            (direct.credential, direct.source),
+            (Credential::App, Source::App)
+        );
+        assert_eq!(
+            (
+                secrets.0.load(Ordering::SeqCst),
+                env_reads.load(Ordering::SeqCst)
+            ),
+            (0, 0)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_account_refuses_extra_fields_wrong_auth_and_a_second_account() {
+    for (text, line, expected) in [
+        (
+            "[endpoints.first]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n[endpoints.second]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
+            4,
+            "Only one Antigravity account is allowed: first and second are both Antigravity.",
+        ),
+        (
+            "[endpoints.second]\nprovider = \"antigravity\"\n[endpoints.first]\nprovider = \"antigravity\"\n",
+            3,
+            "Only one Antigravity account is allowed: second and first are both Antigravity.",
+        ),
+        (
+            "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"api_key\"\n",
+            3,
+            "auth must be \"antigravity_app\"",
+        ),
+        (
+            "[endpoints.work]\nauth = \"antigravity_app\"\n",
+            2,
+            "auth must be \"api_key\", \"bearer\" or \"anthropic_subscription\"",
+        ),
+    ] {
+        assert_eq!(error(text), at(line, expected), "{text}");
+    }
+    for (field, value) in [
+        ("key_env", "\"AG_KEY\""),
+        ("key_store", "\"file\""),
+        ("url", "\"not-even-a-url\""),
+        ("url_env", "\"AG_URL\""),
+        ("pricing", "\"list\""),
+        ("max_in_flight", "4"),
+    ] {
+        let text = format!(
+            "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n{field} = {value}\n"
+        );
+        let expected = format!(
+            "ag: an Antigravity account takes only provider, auth and mark; remove {field}."
+        );
+        assert_eq!(error(&text), at(4, &expected), "{field}");
+    }
+}
+
+#[cfg(not(unix))]
+#[test]
+fn antigravity_account_is_refused_outside_unix() {
+    assert_eq!(
+        error("[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n"),
+        at(1, "Antigravity accounts need Linux or macOS.")
+    );
 }
 
 #[test]
@@ -2391,7 +2498,10 @@ fn every_ready_endpoint_logs_the_billing_mode_its_provider_bills() {
             assert_eq!(err.kind, wisp_protocol::ErrorKind::InvalidRequest);
             assert_eq!(err.detail.retry, wisp_protocol::RetryClass::Never);
             assert_eq!(err.message, crate::acp::OWN_CHAT);
-            for other in ProviderKind::ALL {
+            for other in ProviderKind::ALL
+                .into_iter()
+                .filter(|other| *other != provider)
+            {
                 let mismatched = ResolvedEndpoint {
                     base_url: other.default_url().into(),
                     ..endpoint.clone()
@@ -2494,10 +2604,13 @@ fn the_registry_lists_every_word_the_core_parsers_take() {
         AuthKind::Bearer.credential("placeholder".to_owned()),
         Credential::AuthToken("placeholder".to_owned())
     );
-    assert_eq!(ProviderKind::parse(PROVIDER_ANTIGRAVITY), None);
-    assert!(!ProviderKind::ALL.contains(&ProviderKind::Antigravity));
-    assert!(!AuthKind::ALL.contains(&AuthKind::AntigravityApp));
-    for provider in ProviderKind::ALL {
+    assert_eq!(
+        ProviderKind::parse(PROVIDER_ANTIGRAVITY),
+        Some(ProviderKind::Antigravity)
+    );
+    assert!(ProviderKind::ALL.contains(&ProviderKind::Antigravity));
+    assert!(AuthKind::ALL.contains(&AuthKind::AntigravityApp));
+    for provider in ProviderKind::ALL.into_iter().filter(|p| !p.external()) {
         assert_eq!(provider.auth(AUTH_ANTIGRAVITY_APP), None);
     }
     assert_eq!(

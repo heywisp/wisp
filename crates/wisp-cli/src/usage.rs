@@ -10,12 +10,13 @@ use wisp_protocol::{CacheTtl, Effort, MessageTime};
 pub(crate) const USAGE_EXIT: u8 = 2;
 
 pub(crate) fn choices<T: Copy + Send + Sync + 'static>(
-    all: &'static [T],
+    all: impl AsRef<[T]> + Clone + Send + Sync + 'static,
     name: fn(T) -> &'static str,
 ) -> impl TypedValueParser<Value = T> {
-    let fallback = all[0];
-    PossibleValuesParser::new(all.iter().map(|v| name(*v))).map(move |text| {
-        all.iter()
+    let fallback = all.as_ref()[0];
+    PossibleValuesParser::new(all.as_ref().iter().map(|v| name(*v))).map(move |text| {
+        all.as_ref()
+            .iter()
             .copied()
             .find(|v| name(*v) == text)
             .unwrap_or(fallback)

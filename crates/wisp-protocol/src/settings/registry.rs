@@ -443,7 +443,12 @@ pub fn resolve_preload(preset: Option<&[String]>, setting: Option<&[String]>) ->
         <[String]>::to_vec,
     )
 }
-pub const PROVIDERS: &[&str] = &[PROVIDER_ANTHROPIC, PROVIDER_OPENAI, PROVIDER_GEMINI];
+pub const PROVIDERS: &[&str] = &[
+    PROVIDER_ANTHROPIC,
+    PROVIDER_OPENAI,
+    PROVIDER_GEMINI,
+    PROVIDER_ANTIGRAVITY,
+];
 pub fn provider_plugin(id: &str) -> bool {
     PROVIDERS.contains(&id)
 }
@@ -454,6 +459,7 @@ pub const AUTHS: &[&str] = &[
     AUTH_ANTHROPIC_SUBSCRIPTION,
     AUTH_CHATGPT_SUBSCRIPTION,
     AUTH_ANTIGRAVITY_SUBSCRIPTION,
+    AUTH_ANTIGRAVITY_APP,
 ];
 pub const KEY_STORES: &[&str] = &[KEY_STORE_FILE, KEY_STORE_KEYRING];
 const KEYCHAINS: &[&str] = &["auto", "on", "off"];

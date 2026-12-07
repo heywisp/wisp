@@ -10,7 +10,7 @@ Running per tree: a whole number, 1 to 50, or none
 Wake when stuck: a whole number, 0 to 1440
 Keep-warm refreshes: a whole number, 0 to 24
 Aliases: needs a list of model IDs
-Sign-in: must be one of api_key, bearer, anthropic_subscription, chatgpt_subscription, antigravity_subscription
+Sign-in: must be one of api_key, bearer, anthropic_subscription, chatgpt_subscription, antigravity_subscription, antigravity_app
 Cache lifetime: must be 5m or 1h
 Claude usage lookup: must be on or off
 Client version: a version such as 1.2.3
@@ -65,7 +65,7 @@ Cache read price: US dollars
 Input price: US dollars
 Output price: US dollars
 Pricing: must be list or none
-Provider: must be one of anthropic, openai, gemini
+Provider: must be one of anthropic, openai, gemini, antigravity
 Refusal fallback: must be on or off
 Retry budget: US dollars, or none
 Wait out usage limits: must be on or off

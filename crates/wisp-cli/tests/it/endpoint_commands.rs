@@ -1219,3 +1219,149 @@ fn claude_logout_removes_setup_token_endpoints_even_as_the_start_or_a_presets_ac
         }
     }
 }
+
+#[test]
+fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_flags() {
+    fn ag_add<'a>(flags: &[&'a str]) -> Vec<&'a str> {
+        let mut argv = vec!["--env-file", "missing.env"];
+        argv.extend(["account", "add", "ag", "--provider", "antigravity"]);
+        argv.extend_from_slice(flags);
+        argv
+    }
+    let home = Home::new("ag-add");
+    home.write(CREDENTIALS, "{corrupt json");
+    let mut cmd = home.endpoint_command(&ag_add(&[]));
+    cmd.env("AG_KEY", "sk-ant-CANARYENV0001");
+    let added = run(&mut cmd, "");
+    assert!(added.status.success(), "{}", both(&added));
+    assert_eq!(out(&added), "Saved \"ag\".\n");
+    assert!(err(&added).is_empty(), "{}", err(&added));
+    assert_eq!(
+        home.read(CONFIG),
+        "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n"
+    );
+    assert_eq!(home.read(CREDENTIALS), "{corrupt json");
+    assert_clean(&added, &["CANARYENV0001"]);
+
+    let second = home.endpoint_run(
+        &["account", "add", "second", "--provider", "antigravity"],
+        "",
+    );
+    assert!(!second.status.success());
+    assert_eq!(
+        err(&second),
+        "wisp: Only one Antigravity account is allowed: ag and second are both Antigravity.\n"
+    );
+
+    let extra_err = |field| {
+        format!(
+            "wisp: ag: an Antigravity account takes only provider, auth and mark; remove {field}.\n"
+        )
+    };
+    for (args, expected) in [
+        (
+            &["account", "edit", "ag", "--url", "https://example.invalid"][..],
+            extra_err("url"),
+        ),
+        (
+            &["account", "edit", "ag", "--key-env", "AG_KEY"][..],
+            extra_err("key_env"),
+        ),
+        (
+            &["account", "edit", "ag", "--store", "file"][..],
+            extra_err("key_store"),
+        ),
+        (
+            &["account", "edit", "ag", "--key-var", "AG_KEY"][..],
+            extra_err("key_store"),
+        ),
+        (
+            &["config", "set", "endpoints.ag.url_env", "AG_URL"][..],
+            extra_err("url_env"),
+        ),
+        (
+            &["account", "edit", "ag"][..],
+            "wisp: nothing to change: give --name (see wisp account edit --help)\n".to_owned(),
+        ),
+        (
+            &["login", "ag"][..],
+            "wisp: ag signs in with the Antigravity app itself, not with Wisp.\n".to_owned(),
+        ),
+    ] {
+        let mut argv = Vec::new();
+        if args[0] == "account" {
+            argv.extend(["--env-file", "missing.env"]);
+        }
+        argv.extend_from_slice(args);
+        let output = home.endpoint_run(&argv, "");
+        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(err(&output), expected, "{args:?}");
+    }
+
+    let removed = home.endpoint_run(&["account", "remove", "ag", "--yes"], "");
+    assert!(removed.status.success(), "{}", both(&removed));
+    assert_eq!(out(&removed), "Removed \"ag\".\n");
+    assert!(err(&removed).is_empty(), "{}", err(&removed));
+    assert!(!both(&removed).contains("key"), "{}", both(&removed));
+    assert!(!home.read(CONFIG).contains("[endpoints.ag]"));
+    assert_eq!(home.read(CREDENTIALS), "{corrupt json");
+
+    let fresh = Home::new("ag-refused");
+    fresh.write(CREDENTIALS, "{corrupt json");
+    for (flags, field) in [
+        (&["--url", "https://example.invalid"][..], "url"),
+        (&["--url-env", "AG_URL"][..], "url_env"),
+        (&["--key-env", "AG_KEY"][..], "key_env"),
+        (&["--store", "file"][..], "key_store"),
+        (&["--key-stdin"][..], "key_store"),
+        (
+            &["--key-var", "AG_KEY", "--from-environment"][..],
+            "key_store",
+        ),
+        (&["--url-var", "AG_URL", "--from-environment"][..], "url"),
+        (&["--pricing", "none"][..], "pricing"),
+    ] {
+        let mut cmd = fresh.endpoint_command(&ag_add(flags));
+        cmd.env("AG_KEY", "sk-ant-CANARYENV0002");
+        let output = run(&mut cmd, "");
+        assert!(!output.status.success(), "{flags:?}");
+        assert_eq!(err(&output), extra_err(field), "{flags:?}");
+        assert!(!fresh.exists(CONFIG), "{flags:?}");
+        assert_clean(&output, &["CANARYENV0002"]);
+    }
+
+    for (provider, auth, expected) in [
+        (
+            None,
+            "antigravity_app",
+            "wisp: Anthropic takes its key as one of: api_key, bearer, anthropic_subscription\n",
+        ),
+        (
+            Some("openai"),
+            "antigravity_app",
+            "wisp: OpenAI takes its key as one of: api_key, chatgpt_subscription\n",
+        ),
+        (
+            Some("gemini"),
+            "antigravity_app",
+            "wisp: Gemini takes its key as one of: api_key, bearer, antigravity_subscription\n",
+        ),
+        (
+            Some("antigravity"),
+            "api_key",
+            "wisp: Antigravity takes its key as one of: antigravity_app\n",
+        ),
+    ] {
+        let mut argv = vec!["account", "add", "work", "--auth", auth];
+        if let Some(provider) = provider {
+            argv.extend(["--provider", provider]);
+        }
+        if provider != Some("antigravity") {
+            argv.push("--key-stdin");
+        }
+        let output = fresh.endpoint_run(&argv, "");
+        assert!(!output.status.success(), "{argv:?}");
+        assert_eq!(err(&output), expected, "{argv:?}");
+        assert!(!fresh.exists(CONFIG), "{argv:?}");
+    }
+}

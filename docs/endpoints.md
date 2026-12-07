@@ -74,9 +74,9 @@ background_tokens = 40000            # how far below the point it starts (the de
 |---|---|
 | `default` | Optional. Names an endpoint in the file, or `env` for the [keys-file endpoint](#the-keys-file-endpoint) |
 | Account name | 1 to 32 of a-z, 0-9, _ and -, starting with a letter or digit. `env` names the [keys-file endpoint](#the-keys-file-endpoint): its table takes settings only |
-| `provider` | Optional, default `anthropic`. Accepts `anthropic`, `openai` or `gemini` |
-| `auth` | Required and explicit. `anthropic` accepts `api_key`, `bearer` or `anthropic_subscription`; `openai` accepts `api_key` or `chatgpt_subscription`; `gemini` accepts `api_key` or `bearer` (`antigravity_subscription` is parsed as reserved while direct mode is locked off; see [Gemini and Antigravity](gemini.md)). The provider/auth table below describes their transports. Never guessed from the URL or a token prefix |
-| `key_env` | The name of the variable that holds the secret (letters, digits and `_`). Each endpoint has `key_env` or `key_store`, never both. ChatGPT browser credentials are created with `wisp login` and require a store |
+| `provider` | Optional, default `anthropic`. Accepts `anthropic`, `openai`, `gemini` or `antigravity` |
+| `auth` | Required and explicit (optional on `antigravity`, where it means `antigravity_app`). `anthropic` accepts `api_key`, `bearer` or `anthropic_subscription`; `openai` accepts `api_key` or `chatgpt_subscription`; `gemini` accepts `api_key` or `bearer` (`antigravity_subscription` is parsed as reserved while direct mode is locked off; see [Gemini and Antigravity](gemini.md)); `antigravity` accepts `antigravity_app` (see [Antigravity](antigravity.md)). The provider/auth table below describes their transports. Never guessed from the URL or a token prefix |
+| `key_env` | The name of the variable that holds the secret (letters, digits and `_`). Each endpoint has `key_env` or `key_store`, never both; an Antigravity account has neither. ChatGPT browser credentials are created with `wisp login` and require a store |
 | `key_store` | `"file"`: the key (and a URL, if it has one) is in `credentials.json`, beside this file (see [Stored keys](#stored-keys)). `"keyring"`: they are in the system keychain (see [Keychain](#keychain)). Browser OAuth stores an opaque profile handle here; `login` manages its protected token bundle |
 | `url`, `url_env` | At most one for API keys and ordinary bearer endpoints. Neither means the provider's API (`https://api.anthropic.com`, `https://api.openai.com` or `https://generativelanguage.googleapis.com`). Must be an `http` or `https` URL. `url_env` names a variable, so a URL with a token in its path can stay in the env file. A `key_store` endpoint takes `url` or a URL in its record, never `url_env`. Claude and ChatGPT subscription modes use fixed official endpoints and refuse URL overrides; dormant `antigravity_subscription` direct mode defaults to the shipped Cloud Code PA host in `[providers.gemini.antigravity]` (`https://daily-cloudcode-pa.googleapis.com`) and accepts an explicit `url` override on `https://*.googleapis.com` (or loopback) in `config.toml` |
 | `store_id` | Top level. 16 lowercase hex characters naming this file's records in `credentials.json`; required when any endpoint has `key_store` |
@@ -101,7 +101,8 @@ Anything else is an error. A field named `key`, `api_key`, `token` or
 ### Providers
 
 Every endpoint has a `provider`. Wisp keeps its own conversation, tools,
-history and agent loop across all three providers:
+history and agent loop across `anthropic`, `openai` and `gemini`, and drives
+the official app for `antigravity`:
 
 | Provider | Auth | Transport and setup |
 |---|---|---|
@@ -112,9 +113,10 @@ history and agent loop across all three providers:
 | `openai` | `chatgpt_subscription` | Fixed ChatGPT Codex Responses endpoint, Manifest-compatible Codex profile; browser `wisp login` |
 | `gemini` | `api_key` | Native Gemini API, `x-goog-api-key`; `wisp account add --provider gemini` |
 | `gemini` | `bearer` | Native Gemini API, `Authorization: Bearer`, including gateways |
-| `gemini` | `antigravity_subscription` | Direct mode (Cloud Code PA, `daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed): locked off (`ANTIGRAVITY_DIRECT = false`) until Google's terms allow it (an Antigravity app route is coming later); existing tables stay untouched in `config.toml`, are not loaded and keep their names reserved; their stored records stay in Wisp's store and move with the others through the ordinary write path, and nothing signs in, refreshes, sends or shows them |
+| `gemini` | `antigravity_subscription` | Direct mode (Cloud Code PA, `daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed): locked off (`ANTIGRAVITY_DIRECT = false`) until Google's terms allow it (an Antigravity subscription works through the `antigravity_app` row below); existing tables stay untouched in `config.toml`, are not loaded and keep their names reserved; their stored records stay in Wisp's store and move with the others through the ordinary write path, and nothing signs in, refreshes, sends or shows them |
+| `antigravity` | `antigravity_app` | Official Antigravity app (`agy acp`) on Linux and macOS; keeps its own Google sign-in; `wisp account add NAME --provider antigravity` (see [Antigravity](antigravity.md)) |
 
-These subscription profiles deliberately send the reference client's identity.
+Apart from `antigravity_app`, which runs the official app, these subscription profiles deliberately send the reference client's identity.
 They use no official CLI subprocess. Live login acceptance, account entitlement,
 cache reuse and subscription billing remain unverified by the offline tests.
 See [OpenAI](openai.md), [Anthropic subscriptions](anthropic-subscriptions.md)
@@ -625,9 +627,10 @@ wisp account remove work            # asks first (Remove or Keep); --yes for scr
   provider's API, or a gateway at a URL you type), how the gateway takes the
   key (`x-api-key` or `Authorization: Bearer`), the key (hidden as you type or
   paste; only its last four characters are shown back), and a name. Flags:
-  `--provider anthropic|openai|gemini`, `--url`, `--auth` (the provider's choices above), `--store
+  `--provider anthropic|openai|gemini|antigravity`, `--url`, `--auth` (the provider's choices above), `--store
   auto|keyring|file` (see [Keychain](#keychain)),
   `--pricing list|none`, `--default`, `--no-check` and `--key-stdin`.
+  - `--provider antigravity` asks for nothing and reads no key (see [Antigravity](antigravity.md)).
   - `--key-stdin` reads one line from a pipe (never a terminal), for scripts.
     Without a terminal, `--url` needs `--auth`: it is never guessed.
   - A key is never taken as a flag: `--key`, `--api-key` and `--token` are
@@ -2147,7 +2150,7 @@ log: each move logs as that agent's `settings_changed`, and a refused send as
   introduced.
 
 The provider implementation list is composed once by the CLI, with sign-in availability derived from `wisp_protocol::subscription_auth::SubscriptionProvider::sign_in_providers()`, independently of `claude_usage`.
-ChatGPT and Claude are active for in-chat sign-in and config-first endpoint deletion; Antigravity's direct mode stays compiled behind `ANTIGRAVITY_DIRECT = false` until Google's terms allow it (an Antigravity app route is coming later).
+ChatGPT and Claude are active for in-chat sign-in and config-first endpoint deletion; Antigravity's direct mode stays compiled behind `ANTIGRAVITY_DIRECT = false` until Google's terms allow it (an Antigravity subscription works through the official app: see [Antigravity](antigravity.md)).
 
 The terminal exposes this contract through `/login [claude|chatgpt] [NAME]`,
 `/login status [NAME]` and `/logout [NAME|all]` (see [commands](commands.md#subscription-sign-in)); `/login antigravity` is refused while direct mode is locked off.
