@@ -438,7 +438,7 @@ impl ModelCapabilities {
     }
 
     pub fn selectable(&self, kind: ProviderKind) -> bool {
-        matches!(kind, ProviderKind::OpenAi | ProviderKind::Gemini) || self.adaptive_thinking
+        kind != ProviderKind::Anthropic || self.adaptive_thinking
     }
 
     pub fn check_selectable(&self, kind: ProviderKind, model: &str) -> Result<(), String> {

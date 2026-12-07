@@ -16,7 +16,7 @@ use wisp_protocol::settings::{
     ClientVersion, Form, HOOKS_TABLE, PLUGIN_HOOK, PLUGIN_SLOT, PLUGINS_GROUP, PRESETS_GROUP,
     PRESETS_TABLE, PRICING_LIST, PRICING_NONE, PROVIDER_ANTHROPIC, PROVIDER_ANTIGRAVITY,
     PROVIDER_GEMINI, PROVIDER_OPENAI, Place, SLOTS_TABLE, SettingSpec, SettingValue, Site,
-    SitePath, names, quoted_or,
+    SitePath, account_serves, names, quoted_or,
 };
 use wisp_protocol::subscription_auth::SubscriptionProvider;
 use wisp_protocol::{
@@ -384,7 +384,7 @@ impl ProviderKind {
     ) -> Result<Option<CheckRequest<'a>>, EndpointError> {
         Ok(match self {
             Self::Anthropic => {
-                let model = anthropic_check_model(endpoint, model)?;
+                let model = anthropic_check_model(endpoint, model, false)?;
                 AnthropicProvider::from_endpoint(endpoint)?.check_request(model)
             }
             Self::OpenAi => OpenAiProvider::from_endpoint(endpoint)?.check_request(),
@@ -402,7 +402,7 @@ impl ProviderKind {
     ) -> Result<CheckOutcome, EndpointError> {
         match self {
             Self::Anthropic => {
-                let model = anthropic_check_model(endpoint, model)?;
+                let model = anthropic_check_model(endpoint, model, false)?;
                 let provider = AnthropicProvider::from_endpoint(endpoint)?;
                 Ok(provider
                     .with_client_version(models)
@@ -462,7 +462,10 @@ impl ProviderKind {
                     provider.with_client_version(models).with_saved_list(models),
                 ))
             }
-            Self::Antigravity => Ok(Arc::new(AcpProvider::from_endpoint(endpoint)?)),
+            Self::Antigravity => {
+                let provider = AcpProvider::from_endpoint(endpoint)?;
+                Ok(Arc::new(provider.with_saved_list(models)))
+            }
         }
     }
 }
@@ -589,14 +592,19 @@ pub enum EndpointError {
 fn anthropic_check_model<'a>(
     endpoint: &ResolvedEndpoint,
     model: &'a str,
+    listed: bool,
 ) -> Result<&'a str, EndpointError> {
     ensure_sendable_model(model)?;
-    if endpoint.official()
-        && goes::model_provider(model).is_some_and(|p| p != ProviderKind::Anthropic)
-    {
-        Ok(ProviderKind::Anthropic.default_model())
-    } else {
+    let vendor = goes::model_provider(model).map(ProviderKind::as_str);
+    if account_serves(
+        endpoint.official(),
+        ProviderKind::Anthropic.as_str(),
+        vendor,
+        listed,
+    ) {
         Ok(model)
+    } else {
+        Ok(ProviderKind::Anthropic.default_model())
     }
 }
 
@@ -2192,16 +2200,14 @@ impl ResolvedEndpoint {
 
     pub fn default_model(&self, models_folder: Option<&Path>) -> String {
         let auth = self.credential.subscription().map(AuthKind::from);
-        if auth == Some(AuthKind::AntigravitySubscription) {
-            let base = self.base_url.trim_end_matches('/');
-            let key = crate::models::list::key(base, &self.credential, self.name.as_str());
-            if let Some(live_default) =
-                crate::models::list::SavedList::take_with_meta(models_folder, key.as_deref())
-                    .1
-                    .default_model
-            {
-                return live_default;
-            }
+        let base = self.base_url.trim_end_matches('/');
+        let key = crate::models::list::key(base, &self.credential, self.name.as_str());
+        if let Some(live_default) =
+            crate::models::list::SavedList::take_with_meta(models_folder, key.as_deref())
+                .1
+                .default_model
+        {
+            return live_default;
         }
         default_model(self.provider, auth).to_owned()
     }

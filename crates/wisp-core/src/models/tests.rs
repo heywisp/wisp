@@ -303,7 +303,7 @@ fn shipped_gemini_slices_matrix_and_non_gemini_rejection() {
             .capabilities(ProviderKind::Gemini, "gemini-unlisted")
             .is_none()
     );
-    assert!(crate::provider::gemini::LISTED_ONLY.slices.is_empty());
+    assert!(crate::models::list::LISTED_ONLY.slices.is_empty());
     for provider in ["provider = \"anthropic\"", "provider = \"openai\"", ""] {
         let row = format!("[models.m]\nslices = [\"pages\"]\n{provider}\nsource = \"s\"\n");
         let error = ModelTable::parse_shipped(&row).unwrap_err();

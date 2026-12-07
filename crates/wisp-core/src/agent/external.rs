@@ -19,6 +19,7 @@ use super::{
     output_view, todo_provenance, translate, withdraw,
 };
 use crate::acp::{self, AcpError, Control, Link, OpenSource, wire};
+use crate::models::list::{ListMeta, ModelList};
 use crate::provider::{Assembler, Delta, MODEL_CANT_TAKE, ProviderEvent};
 
 const ACP_STEP_TOOL: &str = "acp_step";
@@ -51,6 +52,31 @@ impl Offers {
         {
             current.current = Some(value);
         }
+    }
+
+    fn levels(&self) -> Vec<Effort> {
+        self.level
+            .as_ref()
+            .into_iter()
+            .flat_map(|offer| offer.values.iter())
+            .filter_map(|v| v.parse().ok())
+            .collect()
+    }
+
+    fn listed(&self) -> Option<(ModelList, ListMeta)> {
+        let model = self.model.as_ref()?;
+        let list = ModelList::from_offer(model.values.iter().cloned(), &self.levels()).ok()?;
+        let default_model = model
+            .current
+            .as_deref()
+            .filter(|id| list.find(id).is_some())
+            .map(str::to_owned)
+            .or_else(|| list.ids().into_iter().next());
+        let meta = ListMeta {
+            default_model,
+            ..ListMeta::default()
+        };
+        Some((list, meta))
     }
 }
 
@@ -489,14 +515,7 @@ impl Agent {
             .filter(|offer| !offer.values.contains(&self.session.model))
             .and_then(|offer| offer.current.clone())
             .unwrap_or_else(|| self.session.model.clone());
-        let levels: Vec<Effort> = acp
-            .offer
-            .level
-            .as_ref()
-            .into_iter()
-            .flat_map(|offer| offer.values.iter())
-            .filter_map(|v| v.parse().ok())
-            .collect();
+        let levels = acp.offer.levels();
         let effort = wisp_protocol::settings::effort_on(&levels, Some(self.session.effort))
             .unwrap_or(self.session.effort);
         if model != self.session.model || effort != self.session.effort {
@@ -647,10 +666,22 @@ impl Agent {
         &mut self,
         event: acp::Event,
         control: Option<&Control>,
-        offer: Option<&mut Offers>,
+        mut offer: Option<&mut Offers>,
         stream: Option<(&mut LiveStream, bool)>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        let watched = matches!(
+            &event,
+            acp::Event::ConfigOptions { .. }
+                | acp::Event::Update {
+                    update: wire::SessionUpdate::ConfigOptionUpdate { .. },
+                    ..
+                }
+        );
+        let before = offer
+            .as_deref()
+            .filter(|_| watched)
+            .and_then(Offers::listed);
         match event {
             acp::Event::Update {
                 update,
@@ -660,7 +691,7 @@ impl Agent {
                 self.map_update(
                     update,
                     (replay, in_prompt),
-                    offer,
+                    offer.as_deref_mut(),
                     stream.map(|(s, _)| s),
                     events,
                 )
@@ -682,19 +713,31 @@ impl Agent {
                     .await;
             }
             acp::Event::ConfigOptions { options, applied } => match (options.is_empty(), applied) {
-                (false, _) => self.update_offer(offer, &options),
+                (false, _) => self.update_offer(offer.as_deref_mut(), &options),
                 (true, None) => {
-                    if let Some(offer) = offer {
+                    if let Some(offer) = offer.as_deref_mut() {
                         *offer = Offers::default();
                     }
                 }
                 (true, Some((id, value))) => {
-                    if let Some(offer) = offer {
+                    if let Some(offer) = offer.as_deref_mut() {
                         offer.set_current(&id, value);
                     }
                 }
             },
             acp::Event::Ended(_) => {}
+        }
+        let after = offer
+            .as_deref()
+            .filter(|_| watched)
+            .and_then(Offers::listed);
+        if after != before
+            && let Some((list, meta)) = after
+            && let Some(catalog) = self.endpoint_catalog.clone()
+        {
+            let alias = self.endpoint_name().to_owned();
+            let now = self.clock.now().as_second();
+            catalog.save_list(&alias, list, meta, now).await;
         }
     }
 
@@ -1319,7 +1362,12 @@ mod tests {
                 },
             ],
         };
-        let offers = agent.model_offer(&[opt, level_opt]);
+        let options = [opt, level_opt];
+        let offers = agent.model_offer(&options);
+        assert_eq!(offers.levels(), [Effort::Low, Effort::High]);
+        let (list, meta) = offers.listed().unwrap();
+        assert_eq!(list.ids(), ["model-a", "model-b"]);
+        assert_eq!(meta.default_model.as_deref(), Some("model-a"));
         let model = offers.model.unwrap();
         assert_eq!((model.id.as_str(), model.current), ("model", None));
         assert_eq!(model.values, ["model-a", "model-b"]);
@@ -1329,6 +1377,10 @@ mod tests {
             ("thought_level", Some("high"))
         );
         assert_eq!(level.values, ["low", "high"]);
+        let mut second = agent.model_offer(&options);
+        second.set_current("model", "model-b".into());
+        let (_, meta) = second.listed().unwrap();
+        assert_eq!(meta.default_model.as_deref(), Some("model-b"));
     }
 
     #[tokio::test]

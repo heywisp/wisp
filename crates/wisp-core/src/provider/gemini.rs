@@ -36,7 +36,9 @@ use crate::endpoints::{
     Unreachable, UrlSource, clean,
 };
 use crate::models::ModelTable;
-use crate::models::list::{self, ListCell, ListMeta, ModelList, SavedList, Unusable, listable};
+use crate::models::list::{
+    self, LISTED_ONLY, ListCell, ListMeta, ModelList, SavedList, Unusable, listable,
+};
 
 pub const ID_PREFIX: &str = "gemini-";
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -118,21 +120,6 @@ const FIRST_BYTE: Duration = Duration::from_secs(10 * 60);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const LIST_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_MODEL_PAGES: usize = 5;
-
-pub(crate) const LISTED_ONLY: ModelCapabilities = ModelCapabilities {
-    slices: &[],
-    efforts: &[],
-    default_effort: None,
-    per_message_effort: false,
-    effort_in_id: None,
-    inline_tools: false,
-    tools_after_results: false,
-    deferred_tools: false,
-    adaptive_thinking: false,
-    thinking_budgets: None,
-    max_output: None,
-    images: None,
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

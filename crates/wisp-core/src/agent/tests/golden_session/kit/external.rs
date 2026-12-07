@@ -1882,6 +1882,89 @@ async fn agy_beside_ordinary(
 }
 
 #[tokio::test]
+async fn external_offer_is_saved_and_a_listed_gemini_pick_reaches_agy() {
+    use crate::models::list::{ModelList, SavedList};
+
+    let levels = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+    let ids = ["gemini-4-carbon", "gemini-4-neon"];
+    let list = ModelList::from_offer(ids.map(str::to_owned), &levels).unwrap();
+    let offer = Arc::new(list);
+    let open = async |case: &str, scenario: &str| {
+        let (env, _, agy, ordinary, agent) = agy_beside_ordinary(case, scenario).await;
+        agy.knobs(|k| {
+            k.list = Some(offer.clone());
+            k.fresh = Some(offer.clone());
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = crate::endpoints::catalog::LiveCatalog::new(kit::Connected {
+            provider: agy.clone(),
+            ready: vec![
+                Connection {
+                    name: "antigravity".into(),
+                    provider: agy,
+                    context: log_context(),
+                    priced: false,
+                },
+                Connection {
+                    name: "work".into(),
+                    provider: ordinary,
+                    context: log_context(),
+                    priced: true,
+                },
+            ],
+            unavailable: Vec::new(),
+            active: "antigravity".into(),
+            env_account: None,
+        })
+        .with_lists(Some(dir.path().to_path_buf()));
+        let session = Session::start(agent.with_endpoint_catalog(Some(catalog)));
+        (env, dir, session)
+    };
+
+    let (env, dir, mut session) = open("ext-offer-saved", "gemini-offer").await;
+    session.turn("u1", "one").await;
+    set_setting(&mut session, 1, names::MODEL, "gemini-4-neon").await;
+    set_setting(&mut session, 2, names::EFFORT, "low").await;
+    session.turn("u2", "two").await;
+    session.finish().await;
+
+    let frames = received(&env);
+    let prompts: Vec<usize> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| (f["method"] == "session/prompt").then_some(i))
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let sets: Vec<(usize, &str, &str)> = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f["method"] == "session/set_config_option")
+        .map(|(i, f)| {
+            let id = f["params"]["configId"].as_str().unwrap();
+            let value = f["params"]["value"].as_str().unwrap();
+            (i, id, value)
+        })
+        .collect();
+    assert_eq!(sets.len(), 2);
+    assert_eq!((sets[0].1, sets[0].2), ("model", "gemini-4-neon"));
+    assert_eq!((sets[1].1, sets[1].2), ("thought_level", "low"));
+    assert!(prompts[0] < sets[0].0 && sets[0].0 < prompts[1]);
+    assert!(prompts[0] < sets[1].0 && sets[1].0 < prompts[1]);
+    let saved = SavedList::load(dir.path(), "fake-list").unwrap();
+    assert_eq!(saved.list.ids(), ["gemini-4-carbon", "gemini-4-neon"]);
+    assert_eq!(saved.list.find("gemini-4-neon").unwrap().levels(), levels);
+    assert_eq!(saved.default_model.as_deref(), Some("gemini-4-neon"));
+
+    let (_env, dir, mut session) = open("ext-offer-update", "set-option-then-update").await;
+    set_setting(&mut session, 1, names::MODEL, "model-2").await;
+    session.turn("u1", "one").await;
+    session.finish().await;
+    let saved = SavedList::load(dir.path(), "fake-list").unwrap();
+    assert_eq!(saved.list.ids(), ["model-1", "model-2"]);
+    assert_eq!(saved.default_model.as_deref(), Some("model-1"));
+}
+
+#[tokio::test]
 async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_targets() {
     use crate::endpoints::ProviderKind;
     use crate::endpoints::goes::crossing;
