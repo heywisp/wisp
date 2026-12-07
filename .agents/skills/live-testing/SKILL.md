@@ -10,6 +10,7 @@ This skill spells out how to run against a real model; AGENTS.md's rules, its Se
 ## Before any run
 
 - Before any other `wisp` command, run `wisp doctor` with the same `HOME`, flags and environment as that command; it sends nothing (`--check` does). The command stays local only when every account doctor lists shows a local host (`127.0.0.1`, `localhost` or `[::1]`, with any port: a fake server or a closed port), and the command neither signs in nor saves an account whose URL isn't local.
+- For an Antigravity account (`provider = "antigravity"`), `wisp doctor` shows the `agy` program on `PATH` instead of a host. A local run uses a fake `agy` executable on a scratch `PATH` (confirmed by `wisp doctor` showing that scratch path) and never starts the real Antigravity app or uses a Google account.
 - Any run that fails that check is a live run, fake keys included: start one only when the task asks for a live run, and follow the rest of this skill.
 
 ## Credentials

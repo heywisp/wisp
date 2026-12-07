@@ -103,7 +103,6 @@ enum Ask {
 
 enum AskAction {
     Live,
-    Duplicate,
     Cancel,
     Ignore,
 }
@@ -129,7 +128,7 @@ impl AskState {
         }
         if let Some((_, state)) = self.asks.iter_mut().find(|(seen, _)| seen == id) {
             return match std::mem::replace(state, Ask::Settled) {
-                Ask::Open(_) => AskAction::Duplicate,
+                Ask::Open(_) => AskAction::Cancel,
                 Ask::Settled => AskAction::Ignore,
             };
         }
@@ -208,8 +207,9 @@ impl Control {
         Ok(())
     }
 
-    pub fn queue_permission(&self, id: &Value, option_id: Option<&str>) -> Result<(), AcpError> {
-        self.enqueue_permission(id, option_id).map(|_| ())
+    pub fn queue_permission(&self, id: &Value, option_id: Option<&str>) -> Result<bool, AcpError> {
+        self.enqueue_permission(id, option_id)
+            .map(|rx| rx.is_some())
     }
 
     fn enqueue_permission(
@@ -574,19 +574,13 @@ pub(super) async fn dispatch_incoming(
                     let mut locked = lock(asks);
                     let action = locked.accept(&id, allowed, item.replay);
                     let rx = match action {
-                        AskAction::Duplicate | AskAction::Cancel => {
-                            enqueue_cancels(peer, vec![id.clone()]).ok()
-                        }
+                        AskAction::Cancel => enqueue_cancels(peer, vec![id.clone()]).ok(),
                         AskAction::Live | AskAction::Ignore => None,
                     };
                     (action, rx)
                 };
                 let rx = match action {
                     AskAction::Ignore => return,
-                    AskAction::Duplicate => {
-                        let _ = events_tx.send(Event::PermissionSettled { id });
-                        rx
-                    }
                     AskAction::Cancel => rx,
                     AskAction::Live => {
                         if events_tx

@@ -333,23 +333,25 @@ fn the_endpoint_flags_print_the_registry_words() {
     use wisp_core::endpoints::KeyFrom;
     use wisp_protocol::settings::{Applies, SETTINGS, Secrecy, Site};
 
+    let values = |arg: &clap::Arg| -> BTreeSet<String> {
+        arg.get_possible_values()
+            .iter()
+            .map(|v| v.get_name().to_owned())
+            .collect()
+    };
     let login = crate::Args::command();
     let login = login.find_subcommand("login").unwrap();
-    let store = login
-        .get_arguments()
-        .find(|a| a.get_id() == "store")
-        .unwrap();
-    let words: BTreeSet<String> = store
-        .get_possible_values()
-        .iter()
-        .map(|v| v.get_name().to_owned())
-        .collect();
+    let login_arg = |id| login.get_arguments().find(|a| a.get_id() == id).unwrap();
+    let set = |names: &[&str]| names.iter().copied().map(str::to_owned).collect();
+    let stores = StoreChoice::ALL.map(StoreChoice::as_str);
+    assert_eq!(values(login_arg("store")), set(&stores));
     assert_eq!(
-        words,
-        StoreChoice::ALL
-            .map(|c| c.as_str().to_owned())
+        values(login_arg("provider")),
+        ProviderKind::ALL
             .into_iter()
-            .collect::<BTreeSet<_>>()
+            .filter(|p| !p.external())
+            .map(|p| p.as_str().to_owned())
+            .collect()
     );
 
     let read = |field: &str, word: &str| {
@@ -381,16 +383,10 @@ fn the_endpoint_flags_print_the_registry_words() {
         #[command(flatten)]
         args: AddArgs,
     }
-    let want_providers: BTreeSet<String> = ProviderKind::ALL
-        .map(|p| p.as_str().to_owned())
-        .into_iter()
-        .collect();
-    let want_auths: BTreeSet<String> = AuthKind::ALL
-        .map(|a| a.as_str().to_owned())
-        .into_iter()
-        .collect();
+    let want_providers = set(&ProviderKind::ALL.map(ProviderKind::as_str));
+    let want_auths = set(&AuthKind::ALL.map(AuthKind::as_str));
     for cmd in [Add::command(), One::command()] {
-        for (flag, want, rejected) in [
+        for (flag, want, required) in [
             (
                 "provider",
                 &want_providers,
@@ -403,13 +399,15 @@ fn the_endpoint_flags_print_the_registry_words() {
             ),
         ] {
             let arg = cmd.get_arguments().find(|a| a.get_id() == flag).unwrap();
-            let offered: BTreeSet<String> = arg
-                .get_possible_values()
-                .iter()
-                .map(|v| v.get_name().to_owned())
-                .collect();
+            let offered = values(arg);
             assert_eq!(&offered, want, "{flag}");
-            assert!(!offered.contains(rejected), "{flag}: {offered:?}");
+            assert!(offered.contains(required), "{flag}: {offered:?}");
+            if flag == "provider" {
+                assert_eq!(
+                    arg.get_help().unwrap().to_string(),
+                    "The provider: anthropic, openai, gemini or antigravity"
+                );
+            }
         }
     }
     let edit = One::command();

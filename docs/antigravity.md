@@ -1,0 +1,49 @@
+# Antigravity
+
+An Antigravity account (`provider = "antigravity"`, `auth = "antigravity_app"`) runs the official, unmodified Antigravity app through its Agent Client Protocol mode (`agy acp`). Antigravity keeps its own Google sign-in and talks to Google itself: Wisp never reads, copies or uses that sign-in, holds no key or URL for the account, and sends only a minimal environment (`PATH`, `HOME`, and the user, shell, locale, terminal, temporary folder, time zone and session bus variables) to the subprocess. Antigravity accounts work on Linux and macOS only.
+
+## Setup
+
+Install the Antigravity CLI and sign in with the Antigravity app ([CLI installation](https://antigravity.google/docs/install/?tab=cli), [ACP guide](https://antigravity.google/docs/cli/acp/)).
+
+Add the account in Wisp:
+
+```sh
+wisp account add antigravity --provider antigravity
+```
+
+Or add the table to `config.toml`:
+
+```toml
+[endpoints.antigravity]
+provider = "antigravity"
+auth = "antigravity_app"
+```
+
+Omitting `auth` on a `provider = "antigravity"` account means `antigravity_app`. The command reads no key, credential store, environment variable or stdin, and works without a terminal.
+
+Run `wisp doctor` to confirm that Wisp finds `agy` on `PATH`, then start a chat with `wisp --account antigravity` (or pass `--default` when adding it).
+
+## What works today
+
+- Interactive chats (`wisp`), single-turn runs (`wisp --output jsonl`) and resuming saved chats (`wisp --resume`).
+- Streaming replies and thinking, Esc to stop a turn, and Antigravity's reported context fill.
+- Antigravity's own tools shown as read-only cards; Wisp allows each of Antigravity's permission requests at once.
+
+Not supported on Antigravity accounts yet:
+
+- Wisp's own tools and MCP servers.
+- Sub-agents and helpers.
+- `/compact`, `/rewind` and forks.
+- Token counts and price figures (Antigravity reports context fill only).
+- Adding or picking models for Antigravity through `/login` and `/model`.
+
+## Limits
+
+- **One account per config.** A `config.toml` may define at most one Antigravity account; a second one is refused at load and on add or edit.
+- **No extra fields.** An Antigravity account accepts only `provider`, `auth` and `mark`. Any other field (`key_env`, `key_store`, `url`, `url_env`, `pricing`, `max_in_flight`, `models`, and so on) is refused.
+- **No automatic crossing.** Wisp never moves, falls back or adopts an account automatically across the boundary between Antigravity and ordinary accounts, whether on chat start, resume, account removal, plugin switches or agent spawns.
+
+## Google's terms
+
+Use of the official Antigravity app is governed by Google's [Antigravity Terms of Service](https://antigravity.google/terms/) and [Antigravity FAQ](https://antigravity.google/docs/faq/). Wisp runs only the unmodified `agy acp` interface Google documents ([ACP guide](https://antigravity.google/docs/cli/acp/), [CLI installation](https://antigravity.google/docs/install/?tab=cli)) and allows one Antigravity account per config.

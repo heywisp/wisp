@@ -131,17 +131,14 @@ fn maybe_finish(
             scenario,
             "close-after-answer" | "cancel-grace" | "cancel-race-end"
         )
-        && (scenario != "cancel" || saw_cancel)
+        && (!matches!(scenario, "cancel" | "perm-cancelling") || saw_cancel)
         && let Some(pid) = pending.take()
     {
-        if matches!(
-            scenario,
-            "perm-ask" | "perm-busy" | "perm-unsafe" | "perm-dup"
-        ) && !saw_cancel
-        {
+        if scenario.starts_with("perm-") && !saw_cancel {
             send(out, &chunk(sid, false, "perm done"))?;
         }
-        let mut done = prompt_done(&pid, (scenario == "cancel").then_some("cancelled"))?;
+        let cancelled = matches!(scenario, "cancel" | "perm-cancelling");
+        let mut done = prompt_done(&pid, cancelled.then_some("cancelled"))?;
         if scenario == "unknown-and-method" {
             done["envelopeExtra"] = json!(7);
             done["result"]["promptExtra"] = json!(true);
@@ -171,26 +168,35 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
         ("load", _) => vec![chunk(sid, true, "live")],
         ("no-images", _) => vec![chunk(sid, false, "got note")],
         ("set-option-refused" | "set-option-then-update", _) => vec![chunk(sid, false, "ok")],
-        ("perm-ask", 1) => {
-            let title = fs::read_to_string("acp-ask-title")
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Run cargo test".into());
-            let mut frame = ask_titled(json!("perm-1"), &title)?;
+        ("perm-ask", _) => {
+            let mut frame = ask_titled(json!("perm-1"), "Run cargo test")?;
+            let opt = json!({
+                "optionId": "allow-always", "name": "Always allow", "kind": "allow_always"
+            });
             if let Some(opts) = frame["params"]["options"].as_array_mut() {
-                opts.insert(
-                    1,
-                    json!({
-                        "optionId": "allow-always",
-                        "name": "Always allow",
-                        "kind": "allow_always",
-                    }),
-                );
+                opts.insert(0, opt);
             }
             vec![frame]
         }
-        ("perm-ask", _) => vec![chunk(sid, false, "follow done")],
+        ("perm-allow-always", _) => {
+            let mut frame = ask_titled(json!("always-1"), "Run build")?;
+            frame["params"]["options"] = json!([
+                {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
+                {"optionId": "allow-always", "name": "Always allow", "kind": "allow_always"},
+            ]);
+            vec![frame]
+        }
+        ("perm-no-allow", _) => {
+            let reject = json!([
+                {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
+                {"optionId": "reject-always", "name": "Always reject", "kind": "reject_always"},
+            ]);
+            let mut titled = ask_titled(json!("no-allow-1"), "Delete temp")?;
+            titled["params"]["options"] = reject.clone();
+            let mut plain = ask(json!("no-allow-2"), false, false)?;
+            plain["params"]["options"] = reject;
+            vec![titled, plain]
+        }
         ("perm-busy", _) => vec![
             ask_titled(json!("busy-1"), "First command")?,
             ask_titled(json!("busy-2"), "Second command")?,
@@ -468,6 +474,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if scenario == "cancel" {
                     send(&mut out, &ask(json!(6), false, false)?)?;
                     waiting.push(json!(6));
+                } else if scenario == "perm-cancelling" {
+                    send(&mut out, &ask_titled(json!("stop-1"), "Stop ask")?)?;
+                    waiting.push(json!("stop-1"));
                 } else if matches!(scenario.as_str(), "cancel-grace" | "cancel-race-end")
                     && let Some(pid) = pending.take()
                 {
@@ -725,16 +734,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 send(&mut out, &chunk(&sid, false, "waiting on ask"))?;
                 std::thread::sleep(Duration::from_secs(60));
             }
-            "session/prompt" if matches!(scenario.as_str(), "perm-end" | "perm-exit") => {
-                send(&mut out, &ask_titled(json!(scenario), "Open ask")?)?;
-                wait_file("acp-release");
-                if scenario == "perm-exit" {
-                    std::process::exit(7);
-                }
-                send(&mut out, &chunk(&sid, false, "ended"))?;
-                send(&mut out, &prompt_done(id, None)?)?;
-            }
-            "session/prompt" if matches!(scenario.as_str(), "cancel-grace" | "cancel-race-end") => {
+            "session/prompt"
+                if matches!(
+                    scenario.as_str(),
+                    "cancel-grace" | "cancel-race-end" | "perm-cancelling"
+                ) =>
+            {
                 prompts += 1;
                 if prompts == 1 {
                     send(&mut out, &chunk(&sid, false, "partial"))?;

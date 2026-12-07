@@ -22,7 +22,7 @@ fn joined(tokens: &[Placed]) -> String {
 
 fn provider_variables() -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    for provider in ProviderKind::ALL {
+    for provider in ProviderKind::ALL.into_iter().filter(|p| !p.external()) {
         names.extend(
             provider
                 .implicit_variables()

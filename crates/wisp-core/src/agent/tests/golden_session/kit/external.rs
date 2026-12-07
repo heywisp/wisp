@@ -3,11 +3,9 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
-use wisp_protocol::settings::{SettingChange, SettingValue, names};
-use wisp_protocol::{
-    Answer, AskedBy, HistoryChange, ImageSource, ImageType, Question, QuestionEnd, QuestionSource,
-    RejectKind, TodoStatus, ToolAction,
-};
+use wisp_protocol::plugin::PluginNote;
+use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue, names};
+use wisp_protocol::{HistoryChange, ImageSource, ImageType, TodoStatus, ToolAction};
 
 use super::*;
 use crate::acp::{CANCEL_LIMIT, SLOW_START};
@@ -104,50 +102,39 @@ fn log_contains(env: &Env, needle: &str) -> bool {
     raw.contains(needle)
 }
 
-async fn wait_asked(session: &mut Session) -> (Vec<AgentEvent>, String, Vec<Question>) {
-    let seen = session
-        .until(|e| matches!(e, AgentEvent::QuestionAsked { .. }))
-        .await;
-    let Some(AgentEvent::QuestionAsked { call_id, questions }) = seen.last().cloned() else {
-        unreachable!()
-    };
-    (seen, call_id, questions)
+type LoggedPerm = (Option<u64>, Option<String>, String, Option<String>);
+
+fn perm(title: Option<&str>, kind: &str, option: Option<&str>) -> LoggedPerm {
+    let own = |s: Option<&str>| s.map(str::to_owned);
+    (Some(1), own(title), kind.to_owned(), own(option))
 }
 
-async fn ask_case(
-    case: &str,
-    scenario: &str,
-) -> (Env, Session, Vec<AgentEvent>, String, Vec<Question>) {
-    let (env, _, _, mut session) = start_external(case, scenario, None).await;
-    session.send(ClientCommand::send("u1", "run")).await;
-    let (seen, call_id, questions) = wait_asked(&mut session).await;
-    (env, session, seen, call_id, questions)
+fn logged_perms(store: &MemoryStore) -> Vec<LoggedPerm> {
+    pick!(
+        log_events(store),
+        LogEvent::AcpPermission { turn, title, kind, option } => (turn, title, kind, option)
+    )
 }
 
-fn assert_perm(env: &Env, id: &str, outcome: Value) {
+fn perm_reply(env: &Env, id: &str) -> Value {
     let replies: Vec<Value> = received(env)
         .into_iter()
         .filter(|frame| frame["id"] == id && frame.get("result").is_some())
         .collect();
     assert_eq!(replies.len(), 1, "{id}: {replies:?}");
-    assert_eq!(replies[0]["result"], json!({"outcome": outcome}), "{id}");
+    replies[0]["result"]["outcome"].clone()
 }
 
-fn assert_closed_once(events: &[AgentEvent], want: &str, ok: impl Fn(&QuestionEnd) -> bool) {
-    let step_at = events.iter().position(is_step_end).unwrap();
-    let turn_at = events.iter().position(is_turn_end).unwrap();
-    assert!(step_at < turn_at, "{events:?}");
-    let closes: Vec<_> = events
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| match e {
-            AgentEvent::QuestionClosed { call_id, how } if call_id == want => Some((i, how)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(closes.len(), 1, "{want}: {closes:?}");
-    let (at, how) = closes[0];
-    assert!(at < step_at && ok(how), "{want}: {closes:?}");
+fn assert_perm(env: &Env, id: &str, option_id: Option<&str>) {
+    let want = match option_id {
+        Some(opt) => json!({"outcome": "selected", "optionId": opt}),
+        None => json!({"outcome": "cancelled"}),
+    };
+    assert_eq!(perm_reply(env, id), want, "{id}");
+}
+
+fn assert_no_card(seen: &[AgentEvent]) {
+    assert!(pick!(seen, AgentEvent::QuestionAsked { .. } => ()).is_empty());
 }
 
 fn received(env: &Env) -> Vec<Value> {
@@ -643,19 +630,14 @@ async fn external_unknown_data_and_permissions_stay_tagged_without_canaries() {
         .collect();
     assert_eq!(unknowns, expected);
 
-    let (env, _, _, seen) = run_one("ext-perm", "permissions", "run").await;
-    let asked = |e: &AgentEvent| matches!(e, AgentEvent::QuestionAsked { .. });
-    assert!(!seen.iter().any(asked));
+    let (env, store, _, seen) = run_one("ext-perm", "permissions", "run").await;
+    assert_no_card(&seen);
     assert_completed(&seen, false);
-    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
-    let frames = received(&env);
     for id in ["ask-1", "ask-2"] {
-        let reply = frames
-            .iter()
-            .find(|frame| frame["id"] == id && frame.get("result").is_some())
-            .unwrap();
-        assert_eq!(reply["result"], cancelled);
+        assert_perm(&env, id, Some("allow-once"));
     }
+    let want = perm(None, "allow_once", Some("Allow once"));
+    assert_eq!(logged_perms(&store), [want.clone(), want]);
 }
 
 #[tokio::test]
@@ -1102,183 +1084,124 @@ async fn external_cards_render_safely_and_settle_open_cards() {
 }
 
 #[tokio::test]
-async fn external_permission_ask_opens_choice_only_card_and_sends_choice_once() {
-    let (env, session, mut seen, call_id, qs) = ask_case("ext-perm-choice", "perm-ask").await;
-    assert_ne!(call_id, "perm-1");
-    assert_ne!(call_id, "call_001");
-    assert_eq!(qs.len(), 1);
-    let q = &qs[0];
-    assert_eq!(q.header, "Permission");
-    assert_eq!(q.question, "Run cargo test");
-    let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
-    assert_eq!(labels, ["Allow once", "Always allow", "Reject"]);
-    assert!(!q.multi_select && q.choice_only());
-    assert_eq!(
-        q.source,
-        Some(QuestionSource {
-            asked_by: AskedBy::Agent {
-                name: "Antigravity".into(),
-            },
-            typed: false,
-        })
-    );
-    session
-        .send(ClientCommand::Answer {
-            call_id: call_id.clone(),
-            answers: vec![Answer::choose(1)],
-        })
-        .await;
-    seen.extend(finish_turn(session).await.1);
+async fn external_permissions_auto_allow_prefer_once_and_refuse_without_allow() {
+    let (env, store, _, seen) = run_one("ext-perm-once", "perm-ask", "run").await;
     assert_completed(&seen, true);
-    let answered = |h: &QuestionEnd| matches!(h, QuestionEnd::Answered { .. });
-    assert_closed_once(&seen, &call_id, answered);
-    let want = json!({"outcome": "selected", "optionId": "allow-always"});
-    assert_perm(&env, "perm-1", want);
+    assert_no_card(&seen);
+    assert!(pick!(&seen, AgentEvent::PluginsChanged { .. } => ()).is_empty());
+    assert_perm(&env, "perm-1", Some("allow-once"));
+    let want = perm(Some("Run cargo test"), "allow_once", Some("Allow once"));
+    assert_eq!(logged_perms(&store), [want]);
+
+    let (env, store, _, seen) = run_one("ext-perm-always", "perm-allow-always", "run").await;
+    assert_completed(&seen, true);
+    assert_no_card(&seen);
+    assert!(pick!(&seen, AgentEvent::PluginsChanged { .. } => ()).is_empty());
+    assert_perm(&env, "always-1", Some("allow-always"));
+    let want = perm(Some("Run build"), "allow_always", Some("Always allow"));
+    assert_eq!(logged_perms(&store), [want]);
+
+    let (env, store, _, seen) = run_one("ext-perm-no-allow", "perm-no-allow", "run").await;
+    assert_completed(&seen, true);
+    assert_no_card(&seen);
+    for id in ["no-allow-1", "no-allow-2"] {
+        assert_perm(&env, id, None);
+    }
+    assert_eq!(
+        logged_perms(&store),
+        [
+            perm(Some("Delete temp"), "cancelled", None),
+            perm(None, "cancelled", None),
+        ]
+    );
+    let notes: Vec<&PluginNote> = pick!(&seen, AgentEvent::PluginsChanged { notes, .. } => notes)
+        .into_iter()
+        .flatten()
+        .collect();
+    let note = |message: &str| PluginNote {
+        plugin: PROVIDER_ANTIGRAVITY.to_owned(),
+        message: message.to_owned(),
+    };
+    let with_title =
+        "asked permission for Delete temp but offered no way to allow it, so Wisp refused.";
+    let plain = "asked permission but offered no way to allow it, so Wisp refused.";
+    assert_eq!(notes, [&note(with_title), &note(plain)]);
 }
 
 #[tokio::test]
 async fn external_permission_refusals_and_unsafe_asks_cancel_once_without_canaries() {
-    let cancelled = json!({"outcome": "cancelled"});
-    let selected = |id: &str| json!({"outcome": "selected", "optionId": id});
-    let answered = |h: &QuestionEnd| matches!(h, QuestionEnd::Answered { .. });
-    let stopped = |h: &QuestionEnd| *h == QuestionEnd::Stopped;
+    let allow = |t| perm(t, "allow_once", Some("Allow once"));
 
-    let (env, _, _, session) = start_external("ext-perm-noscreen", "perm-ask", None).await;
+    let (env, store, _, session) = start_external("ext-perm-noscreen", "perm-ask", None).await;
     session.send(ClientCommand::WindowGone).await;
     session.send(ClientCommand::send("u1", "run")).await;
     let (_, seen) = finish_turn(session).await;
     assert_completed(&seen, true);
-    assert!(pick!(&seen, AgentEvent::QuestionAsked { .. } => ()).is_empty());
-    assert_perm(&env, "perm-1", cancelled.clone());
+    assert_no_card(&seen);
+    assert_perm(&env, "perm-1", Some("allow-once"));
+    assert_eq!(logged_perms(&store), [allow(Some("Run cargo test"))]);
 
-    let (env, session, mut seen, call_id, qs) = ask_case("ext-perm-busy", "perm-busy").await;
-    assert_eq!(qs[0].question, "First command");
-    assert!(until(|| log_contains(&env, "\"busy-2\"")).await);
-    session.send(answer_first(&call_id)).await;
-    seen.extend(finish_turn(session).await.1);
+    let (env, store, _, seen) = run_one("ext-perm-busy", "perm-busy", "run").await;
     assert_completed(&seen, true);
-    assert_closed_once(&seen, &call_id, answered);
-    let asked = pick!(&seen, AgentEvent::QuestionAsked { .. } => ());
-    assert_eq!(asked.len(), 1);
-    assert_perm(&env, "busy-1", selected("allow-once"));
-    assert_perm(&env, "busy-2", cancelled.clone());
-
-    let (env, session, mut seen, call_id, _) = ask_case("ext-perm-bad", "perm-ask").await;
-    let bad = ClientCommand::Answer {
-        call_id: call_id.clone(),
-        answers: vec![Answer::own("typed")],
-    };
-    session.send(bad).await;
-    seen.extend(finish_turn(session).await.1);
-    assert_completed(&seen, true);
-    let rejected = pick!(&seen, AgentEvent::Rejected { kind, .. } => kind.clone());
-    assert_eq!(rejected, [Some(RejectKind::BadAnswer)]);
-    assert_closed_once(&seen, &call_id, stopped);
-    assert_perm(&env, "perm-1", cancelled.clone());
-
-    let (env, mut session, mut seen, call_id, _) = ask_case("ext-perm-msg", "perm-ask").await;
-    session.send(ClientCommand::send("u2", "skip it")).await;
-    seen.extend(session.until(is_turn_end).await);
-    assert_completed(&seen, true);
-    assert_closed_once(&seen, &call_id, |h| *h == QuestionEnd::MessageInstead);
-    let (_, second) = finish_turn(session).await;
-    assert_completed(&second, true);
-    assert_perm(&env, "perm-1", cancelled.clone());
-
-    let (env, session, mut seen, call_id, _) = ask_case("ext-perm-esc", "perm-ask").await;
-    session.send(ClientCommand::Cancel).await;
-    seen.extend(finish_turn(session).await.1);
-    assert_cancelled(&seen);
-    assert_closed_once(&seen, &call_id, |h| *h == QuestionEnd::Interrupted);
-    assert_perm(&env, "perm-1", cancelled.clone());
-
-    let (env, store, _, mut session) = start_external("ext-perm-unsafe", "perm-unsafe", None).await;
-    session.send(ClientCommand::send("u1", "run")).await;
-    let (mut seen, call_id, questions) = wait_asked(&mut session).await;
-    let q = &questions[0];
-    assert_eq!(q.question, "Mixed options");
-    let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
-    assert_eq!(labels, ["Allow once"]);
-    session.send(answer_first(&call_id)).await;
-    seen.extend(finish_turn(session).await.1);
-    assert_completed(&seen, true);
-    assert_closed_once(&seen, &call_id, answered);
-    let asked = pick!(&seen, AgentEvent::QuestionAsked { .. } => ());
-    assert_eq!(asked.len(), 1);
-    assert_no_canaries(&store, &seen);
-    assert_perm(&env, "unsafe-title", cancelled.clone());
-    assert_perm(&env, "unsafe-all-opts", cancelled.clone());
-    assert_perm(&env, "mixed-opts", selected("allow-once"));
-
-    let (env, mut session, mut seen, first_id, _) = ask_case("ext-perm-dup", "perm-dup").await;
-    let (more, second_id, questions) = wait_asked(&mut session).await;
-    seen.extend(more);
-    assert_eq!(questions[0].question, "Second ask");
-    session.send(answer_first(&second_id)).await;
-    seen.extend(finish_turn(session).await.1);
-    assert_completed(&seen, true);
-    assert_closed_once(&seen, &first_id, stopped);
-    assert_closed_once(&seen, &second_id, answered);
-    assert_perm(&env, "dup-1", cancelled.clone());
-    assert_perm(&env, "dup-2", selected("allow-once"));
-
-    for (case, scenario, ends_ok) in [
-        ("ext-perm-end", "perm-end", true),
-        ("ext-perm-exit", "perm-exit", false),
-    ] {
-        let (env, session, mut seen, call_id, _) = ask_case(case, scenario).await;
-        fs::write(env.work().join("acp-release"), "1").unwrap();
-        seen.extend(finish_turn(session).await.1);
-        assert_closed_once(&seen, &call_id, stopped);
-        if ends_ok {
-            assert_completed(&seen, true);
-            assert_perm(&env, scenario, cancelled.clone());
-        } else {
-            assert_error(&seen, ErrorKind::Other, EXIT_7);
-            assert!(received(&env).iter().all(|f| f.get("result").is_none()));
-        }
+    assert_no_card(&seen);
+    for id in ["busy-1", "busy-2"] {
+        assert_perm(&env, id, Some("allow-once"));
     }
+    assert_eq!(
+        logged_perms(&store),
+        [allow(Some("First command")), allow(Some("Second command"))]
+    );
 
-    let (env, _, _, mut session) = start_external("ext-perm-late", "perm-late", None).await;
+    let (env, store, _, seen) = run_one("ext-perm-unsafe", "perm-unsafe", "run").await;
+    assert_completed(&seen, true);
+    assert_no_card(&seen);
+    assert_no_canaries(&store, &seen);
+    for id in ["unsafe-title", "unsafe-all-opts", "mixed-opts"] {
+        assert_perm(&env, id, Some("allow-once"));
+    }
+    assert_eq!(
+        logged_perms(&store),
+        [
+            allow(None),
+            perm(Some("Safe title"), "allow_once", None),
+            allow(Some("Mixed options")),
+        ]
+    );
+
+    let (env, store, _, seen) = run_one("ext-perm-dup", "perm-dup", "run").await;
+    assert_completed(&seen, true);
+    assert_no_card(&seen);
+    let dup1 = perm_reply(&env, "dup-1");
+    let first = if dup1 == json!({"outcome": "cancelled"}) {
+        perm(Some("First dup"), "cancelled", None)
+    } else {
+        assert_eq!(
+            dup1,
+            json!({"outcome": "selected", "optionId": "allow-once"})
+        );
+        allow(Some("First dup"))
+    };
+    assert_perm(&env, "dup-2", Some("allow-once"));
+    assert_eq!(logged_perms(&store), [first, allow(Some("Second ask"))]);
+
+    let (env, store, _, mut session) = start_external("ext-perm-late", "perm-late", None).await;
     let mut seen = session.turn("u1", "first").await;
     assert!(until(|| log_contains(&env, "\"late-1\"")).await);
     seen.extend(session.finish().await.1);
-    assert!(pick!(&seen, AgentEvent::QuestionAsked { .. } => ()).is_empty());
-    assert_perm(&env, "late-1", cancelled);
-}
+    assert_no_card(&seen);
+    assert_perm(&env, "late-1", None);
+    assert!(logged_perms(&store).is_empty());
 
-#[tokio::test]
-async fn external_late_secret_masks_open_permission_card_in_snapshot() {
-    let title = "CANARY-late-perm-title-0123456789";
-    let (env, _, _, mut session) = start_external("ext-perm-late-secret", "perm-ask", None).await;
-    fs::write(env.work().join("acp-ask-title"), title).unwrap();
-    session.send(ClientCommand::send("u1", "run")).await;
-    let (mut seen, call_id, qs) = wait_asked(&mut session).await;
-    assert_eq!(qs[0].question, title);
-    crate::session::register_secrets([title.to_owned()]);
-    let req = ClientCommand::DescribeSession {
-        request: RequestId(9),
-        tail: false,
-    };
-    session.send(req).await;
-    let is_snap = |e: &AgentEvent| matches!(e, AgentEvent::SessionSnapshot { .. });
-    let snaps = session.until(is_snap).await;
-    let snap = snaps.last().unwrap();
-    assert!(!serde_json::to_string(snap).unwrap().contains(title));
-    let AgentEvent::SessionSnapshot { state, .. } = snap else {
-        unreachable!()
-    };
-    let asked = pick!(state, AgentEvent::QuestionAsked { questions, .. } => questions);
-    assert_eq!(asked.len(), 1);
-    let q = &asked[0][0];
-    assert_eq!(q.question, "[redacted]");
-    let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
-    assert_eq!(labels, ["Allow once", "Always allow", "Reject"]);
-    session.send(answer_first(&call_id)).await;
+    let (env, store, _, mut session) =
+        start_external("ext-perm-cancelling", "perm-cancelling", None).await;
+    session.send(ClientCommand::send("u1", "stop")).await;
+    let mut seen = session.until(is_text_delta).await;
+    session.send(ClientCommand::Cancel).await;
     seen.extend(finish_turn(session).await.1);
-    assert_completed(&seen, true);
-    let want = json!({"outcome": "selected", "optionId": "allow-once"});
-    assert_perm(&env, "perm-1", want);
+    assert_cancelled(&seen);
+    assert_no_card(&seen);
+    assert_perm(&env, "stop-1", None);
+    assert!(logged_perms(&store).is_empty());
 }
 
 #[tokio::test]

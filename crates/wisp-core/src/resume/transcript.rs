@@ -869,6 +869,7 @@ impl<'a> Replay<'a> {
             | LogEvent::EndpointsChanged { .. }
             | LogEvent::AcpUnknown(_)
             | LogEvent::AcpSession { .. }
+            | LogEvent::AcpPermission { .. }
             | LogEvent::Unknown => {}
         }
     }

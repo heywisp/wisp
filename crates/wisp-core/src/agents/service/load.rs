@@ -470,7 +470,10 @@ impl Walk<'_> {
                 kind: LoggedKind::read(Some(provider)),
                 billing: pending.billing,
             };
-            let Some(ready) = view.exact(&selected) else {
+            let Some(ready) = view
+                .exact(&selected)
+                .filter(|ready| ready.kind().external() == external_marker(records))
+            else {
                 self.tree.warnings.push(format!(
                     "{path}'s selected {} is no longer available as chosen",
                     named(name)

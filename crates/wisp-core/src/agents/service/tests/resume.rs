@@ -2446,11 +2446,21 @@ async fn a_rebound_pending_child_account_does_not_replace_the_last_turn_pair() {
         models: Some("[endpoints.gpt]\nnative_web_search = false\n"),
         ..child_switch_setup()
     };
-    for (rebound, missing_billing) in [
-        (Some(endpoint("gpt")), false),
-        (Some(openai("gpt", Billing::ChatGptPlan)), false),
-        (Some(openai("gpt", Billing::Metered)), true),
-        (None, false),
+    for (rebound, missing_billing, external_pending) in [
+        (Some(endpoint("gpt")), false, false),
+        (Some(openai("gpt", Billing::ChatGptPlan)), false, false),
+        (Some(openai("gpt", Billing::Metered)), true, false),
+        (
+            Some(FakeEndpoint {
+                table: Table::Antigravity,
+                billing: Some(Billing::AntigravityPlan),
+                priced: false,
+                ..endpoint("gpt")
+            }),
+            false,
+            true,
+        ),
+        (None, false, false),
     ] {
         let run = manually_switch_child(setup()).await.quit().await;
         let run = if rebound.is_none() {
@@ -2468,14 +2478,26 @@ async fn a_rebound_pending_child_account_does_not_replace_the_last_turn_pair() {
         } else {
             setup.endpoints.remove(1);
         }
-        if missing_billing {
+        if missing_billing || external_pending {
             run.store.edit(&session_name("/w"), |records| {
                 for record in records {
                     if let LogEvent::SettingsChanged {
-                        credential_source, ..
+                        provider,
+                        credential_source,
+                        ..
                     } = &mut record.event
                     {
-                        *credential_source = None;
+                        if missing_billing {
+                            *credential_source = None;
+                        }
+                        if external_pending {
+                            *provider =
+                                Some(wisp_protocol::settings::PROVIDER_ANTIGRAVITY.to_owned());
+                            *credential_source = Some(wisp_protocol::log::CredentialSource::Mode {
+                                billing: Billing::AntigravityPlan,
+                                source: Box::new(wisp_protocol::log::CredentialSource::App),
+                            });
+                        }
                     }
                 }
             });

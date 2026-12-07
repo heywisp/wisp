@@ -148,18 +148,7 @@ fn every_all_list_names_each_variant_of_its_enum_once() {
     ] {
         assert!(tied.contains(known), "{known}: {tied:?}");
     }
-    const NOT_LISTED_YET: [(&str, &str); 2] = [
-        ("ProviderKind", "Antigravity"),
-        ("AuthKind", "AntigravityApp"),
-    ];
-    let mut found = problems(&files);
-    for (name, variant) in NOT_LISTED_YET {
-        let expected = format!(": {name}::ALL misses {variant}");
-        let before = found.len();
-        found.retain(|line| !line.ends_with(&expected));
-        assert_eq!(before - found.len(), 1, "{expected}: {found:?}");
-    }
-    assert_eq!(found, Vec::<String>::new());
+    assert_eq!(problems(&files), Vec::<String>::new());
 }
 
 #[test]

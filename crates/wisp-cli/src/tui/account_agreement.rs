@@ -9,7 +9,7 @@ use crate::endpoints::auth_credential;
 #[test]
 fn the_model_and_account_classify_every_summary_shape_alike() {
     let mut shapes = 0;
-    for provider in ProviderKind::ALL {
+    for provider in ProviderKind::ALL.into_iter().filter(|p| !p.external()) {
         let mut credentials: Vec<Option<CredentialKind>> = provider
             .auths()
             .iter()

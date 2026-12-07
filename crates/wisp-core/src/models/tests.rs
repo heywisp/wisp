@@ -549,7 +549,7 @@ fn the_shipped_file_refuses_unknown_keys() {
     );
     assert_eq!(
         shipped_error("[providers.mistral]\nwrite_1h = 1.0\n").to_string(),
-        "provider must be \"anthropic\", \"openai\" or \"gemini\""
+        "provider must be \"anthropic\", \"openai\", \"gemini\" or \"antigravity\""
     );
 }
 

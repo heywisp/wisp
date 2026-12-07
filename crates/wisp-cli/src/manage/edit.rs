@@ -11,14 +11,15 @@ use wisp_core::secrets::{
     Change, ChangeError, Edit, FileStore, KeyringError, Secret, StoreKind, StoredRecord,
     VariableName, keychain_off_for_flag,
 };
+use wisp_protocol::settings::names;
 use wisp_tui::term::prompt::Prompter;
 
 use super::{
     Asked, Checked, Context, Draft, KEY_ON_COMMAND_LINE, NothingWas, Retry, VarSource, after_check,
     apply_change, ask_auth, ask_key, ask_url, auths, cancelled, change_error, choose, declined,
-    early_store_check, fail, given_variable, hide, key_from_var, named_variable, no_check_help,
-    parse_name_for, pricings, probe, probe_endpoint, providers, read_stdin_key, report,
-    store_kinds, typed, url_from_var, usage_fail, var_source,
+    early_store_check, fail, given_variable, hide, hold, key_from_var, named_variable,
+    no_check_help, parse_name_for, pricings, probe, probe_endpoint, provider_help, providers,
+    read_stdin_key, report, store_kinds, typed, url_from_var, usage_fail, var_source,
 };
 
 #[cfg_attr(test, derive(Debug))]
@@ -51,7 +52,7 @@ pub(crate) struct EditArgs {
         help = "With --key-var or --url-var, read the variables from the environment instead of a file"
     )]
     from_environment: bool,
-    #[arg(long, value_name = "PROVIDER", value_parser = providers(), help = "The provider: anthropic, openai or gemini")]
+    #[arg(long, value_name = "PROVIDER", value_parser = providers(), help = provider_help())]
     provider: Option<ProviderKind>,
     #[arg(
         long,
@@ -245,60 +246,81 @@ pub(crate) fn key_args(name: &str) -> Result<EditArgs, String> {
     EditArgs::from_arg_matches(&matches).map_err(|e| e.to_string())
 }
 
+fn check_antigravity_wanted(
+    name: &EndpointName,
+    wanted: &Wanted,
+    existing: Option<&EndpointConfig>,
+) -> Result<(), String> {
+    wisp_core::endpoints::check_antigravity_unix()?;
+    let extra = [
+        wanted.key_env.is_some().then_some(names::KEY_ENV),
+        (wanted.store.is_some() || wanted.key != NewKey::Keep).then_some(names::KEY_STORE),
+        (wanted.url != NewUrl::Keep).then_some(names::URL),
+        wanted.url_env.is_some().then_some(names::URL_ENV),
+        wanted.pricing.is_some().then_some(names::PRICING),
+    ];
+    let existing = existing.map_or_else(Vec::new, EndpointConfig::extra_fields);
+    wisp_core::endpoints::check_antigravity_fields(
+        name,
+        extra.into_iter().flatten().chain(existing),
+    )
+}
+
+fn held<T>(ctx: &Context<'_>, f: impl FnOnce(T) -> ExitCode, message: T) -> ExitCode {
+    hold(ctx);
+    f(message)
+}
+
 pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
     if args.key.is_some() || args.api_key.is_some() || args.token.is_some() {
-        return usage_fail(KEY_ON_COMMAND_LINE);
+        return held(ctx, usage_fail, KEY_ON_COMMAND_LINE);
     }
     let mut wanted = match wanted(args) {
         Ok(wanted) => wanted,
-        Err(e) => return usage_fail(e),
+        Err(e) => return held(ctx, usage_fail, e),
     };
-    let source = if wanted.reads() {
-        match var_source(ctx, args.from_environment) {
-            Ok(Some(source)) => Some(source),
-            Ok(None) => {
-                return usage_fail(
-                    "--key-var and --url-var need --env-file FILE or --from-environment, to say where to read them",
-                );
-            }
-            Err(e) if e == super::BOTH_SOURCES => return usage_fail(e),
-            Err(e) => return fail(e),
-        }
-    } else {
-        if ctx.env_file.is_some() {
-            eprintln!("--env-file isn't used by wisp account edit without --key-var; ignoring it");
-        }
-        None
-    };
+    if wanted.provider.is_some_and(ProviderKind::external)
+        && let Ok(name) = parse_name_for(&args.name, &host::no_table("edit"))
+        && let Err(e) = check_antigravity_wanted(&name, &wanted, None)
+    {
+        return held(ctx, fail, e);
+    }
     let home = ctx.home_text();
     let home = home.as_deref();
     let (path, shown) = match ctx.target(true) {
         Ok(target) => target,
-        Err(e) => return fail(e),
+        Err(e) => return held(ctx, fail, e),
     };
     let name = match parse_name_for(&args.name, &host::no_table("edit")) {
         Ok(name) => name,
-        Err(e) => return usage_fail(e),
+        Err(e) => return held(ctx, usage_fail, e),
     };
     if std::fs::symlink_metadata(&path).is_err() {
-        return fail(ChangeError::NoSuchEndpoint(name));
+        return held(ctx, fail, ChangeError::NoSuchEndpoint(name));
     }
     let config = match ConfigText::read(&path, shown).and_then(|t| t.current()) {
         Ok(config) => config,
-        Err(e) => return fail(e),
+        Err(e) => return held(ctx, fail, e),
     };
     let Some(endpoint) = config.endpoints.get(&name).cloned() else {
-        return fail(ChangeError::NoSuchEndpoint(name));
+        return held(ctx, fail, ChangeError::NoSuchEndpoint(name));
     };
+    let effective_provider = wanted.provider.unwrap_or(endpoint.provider);
+    let staying_external = endpoint.provider.external() && effective_provider.external();
+    if !staying_external {
+        hold(ctx);
+    }
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let prompter = ctx.prompter("Cancelled; nothing was changed.");
     let prompter = interactive.then_some(&prompter);
     let variable = endpoint.key_env().is_some();
     if wanted.is_empty() {
         let Some(prompter) = prompter else {
-            return fail(
-                "nothing to change: give a flag such as --replace-key, --url or --pricing (see wisp account edit --help)",
-            );
+            return fail(if endpoint.provider.external() {
+                "nothing to change: give --name (see wisp account edit --help)"
+            } else {
+                "nothing to change: give a flag such as --replace-key, --url or --pricing (see wisp account edit --help)"
+            });
         };
         match pick(prompter, &endpoint, variable) {
             Asked::Answer(picked) => wanted = picked,
@@ -317,6 +339,37 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
         return fail(reason);
     }
     let effective_auth = wanted.auth.unwrap_or(endpoint.auth);
+    if (wanted.provider.is_some() || wanted.auth.is_some())
+        && let Err(e) =
+            wisp_core::endpoints::auth_for_provider(effective_provider, effective_auth.as_str())
+    {
+        return fail(e);
+    }
+    if effective_provider.external()
+        && let Err(e) = wisp_core::endpoints::check_one_antigravity(&config, &name)
+            .and_then(|()| check_antigravity_wanted(&name, &wanted, Some(&endpoint)))
+    {
+        return fail(e);
+    }
+    let source = if staying_external {
+        None
+    } else if wanted.reads() {
+        match var_source(ctx, args.from_environment) {
+            Ok(Some(source)) => Some(source),
+            Ok(None) => {
+                return usage_fail(
+                    "--key-var and --url-var need --env-file FILE or --from-environment, to say where to read them",
+                );
+            }
+            Err(e) if e == super::BOTH_SOURCES => return usage_fail(e),
+            Err(e) => return fail(e),
+        }
+    } else {
+        if ctx.env_file.is_some() {
+            eprintln!("--env-file isn't used by wisp account edit without --key-var; ignoring it");
+        }
+        None
+    };
     if let Some(kind) = wanted
         .auth
         .and_then(AuthKind::subscription)
@@ -343,7 +396,15 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
         prompter,
         no_check: args.no_check,
     };
-    if variable {
+    if staying_external {
+        let edit = Edit {
+            rename: wanted.rename.clone().filter(|new| *new != name),
+            provider: wanted.provider,
+            auth: wanted.auth,
+            ..Edit::default()
+        };
+        job.finish(edit, &wanted, None)
+    } else if variable {
         job.table(wanted)
     } else {
         job.stored(wanted)
@@ -400,6 +461,12 @@ enum Field {
 }
 
 fn pick(prompter: &Prompter, endpoint: &EndpointConfig, variable: bool) -> Asked<Wanted> {
+    if endpoint.provider.external() {
+        return Asked::Answer(Wanted {
+            rename: Some(answer!(ask_rename(prompter))),
+            ..Wanted::default()
+        });
+    }
     let fields: &[(Field, &str)] = if variable {
         &[
             (Field::KeyEnv, "The variable that holds the key"),

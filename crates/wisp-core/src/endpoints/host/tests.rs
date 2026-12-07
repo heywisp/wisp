@@ -151,3 +151,89 @@ fn oauth_only_subscriptions_are_refused_in_check_spec_with_their_login_hint() {
         Err("ChatGPT subscription sign-in uses wisp login chatgpt".to_owned())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn antigravity_spec_and_edit_refuse_extra_fields_and_wrong_auth_before_key_checks() {
+    let bad_key = Secret::new("bad CANARY key");
+    for (name, provider, auth, url, expected) in [
+        (
+            "work",
+            "anthropic",
+            "antigravity_app",
+            None,
+            "Anthropic takes its key as one of: api_key, bearer, anthropic_subscription",
+        ),
+        (
+            "ag",
+            "antigravity",
+            "api_key",
+            None,
+            "Antigravity takes its key as one of: antigravity_app",
+        ),
+        (
+            "ag",
+            "antigravity",
+            "antigravity_app",
+            Some("ftp://bad"),
+            "ag: an Antigravity account takes only provider, auth and mark; remove key_store.",
+        ),
+    ] {
+        let entry = EndpointSpec {
+            provider: provider.to_owned(),
+            auth: auth.to_owned(),
+            ..spec(name, url)
+        };
+        assert_eq!(check_spec(&entry, &bad_key), Err(expected.to_owned()));
+    }
+    let var = |v| {
+        Some(VariableEdit::Set(
+            wisp_protocol::VariableName::parse(v).unwrap(),
+        ))
+    };
+    let ag = |set: &dyn Fn(&mut EndpointEdit)| {
+        let mut edit = EndpointEdit {
+            provider: Some("antigravity".to_owned()),
+            ..EndpointEdit::default()
+        };
+        set(&mut edit);
+        edit
+    };
+    let field_err =
+        |f| format!("ag: an Antigravity account takes only provider, auth and mark; remove {f}.");
+    for (edit, store, expected) in [
+        (
+            ag(&|e| e.key_env = var("AG_KEY")),
+            None,
+            field_err("key_env"),
+        ),
+        (ag(&|_| {}), Some(StoreChoice::File), field_err("key_store")),
+        (
+            ag(&|e| e.key = Some(bad_key.clone())),
+            None,
+            field_err("key_store"),
+        ),
+        (
+            ag(&|e| e.url = Some(UrlEdit::Set(Secret::new("ftp://bad")))),
+            None,
+            field_err("url"),
+        ),
+        (
+            ag(&|e| e.url_env = var("AG_URL")),
+            None,
+            field_err("url_env"),
+        ),
+    ] {
+        assert_eq!(check_edit("ag", &edit, store), Err(expected));
+    }
+    let wrong = EndpointEdit {
+        provider: Some("openai".to_owned()),
+        auth: Some("antigravity_app".to_owned()),
+        key: Some(bad_key),
+        ..EndpointEdit::default()
+    };
+    assert_eq!(
+        check_edit("work", &wrong, None),
+        Err("OpenAI takes its key as one of: api_key, chatgpt_subscription".to_owned())
+    );
+}

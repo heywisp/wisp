@@ -371,6 +371,24 @@ async fn invalid_edits_are_refused_without_echoing_them() {
         no_canary(&refused.0);
     }
     assert_eq!(place.read("config.toml"), before);
+    #[cfg(unix)]
+    {
+        std::fs::write(
+            place.config(),
+            "[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
+        )
+        .unwrap();
+        let url_edit = EndpointEdit {
+            url: Some(UrlEdit::Set(Secret::new("https://example.invalid"))),
+            ..EndpointEdit::default()
+        };
+        const PREFIX: &str =
+            "agy: an Antigravity account takes only provider, auth and mark; remove ";
+        for (edit, field) in [(url_edit, "url"), (key_edit(), "key_store")] {
+            let err = host.edit("agy".into(), edit, None, false).await;
+            assert_eq!(err.unwrap_err().0, format!("{PREFIX}{field}."));
+        }
+    }
 }
 
 #[tokio::test]

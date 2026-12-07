@@ -521,6 +521,46 @@ async fn usage_opened_at_start_follows_the_start_facts_claude_usage() {
         })
         .await;
     }
+    let mut facts = facts();
+    facts.claude_usage = true;
+    facts.provider = "Antigravity".to_owned();
+    facts.credential = Some(Credential::AntigravityApp);
+    facts.endpoint_name = Some("antigravity".to_owned());
+    facts.endpoints = vec![
+        wisp_render::chrome::EndpointFacts {
+            provider: "antigravity".to_owned(),
+            credential: Some(Credential::AntigravityApp),
+            priced: false,
+            ..super::retry::endpoint("antigravity", Endpoint::Official)
+        },
+        crate::session_account(Endpoint::Official),
+    ];
+    steering::steering_facts(
+        Screen::new(30, 80),
+        options(Start::Stalled),
+        facts,
+        |mut a| async move {
+            a.nothing_sent().await;
+            a.paste("/usage").key(KeyCode::Enter);
+            let spend = spend_request(&mut a).await;
+            assert!(matches!(a.next().await, ClientCommand::ListAgents { .. }));
+            a.emit(spend_answer(spend)).await;
+            a.nothing_sent().await;
+            for refresh in [false, true] {
+                if refresh {
+                    a.key(KeyCode::Char('r'));
+                    spend_request(&mut a).await;
+                    a.nothing_sent().await;
+                }
+                let page = a.settle().await.join("\n");
+                assert!(page.contains("Antigravity subscription"), "{page}");
+                for gone in ["usage unavailable right now", "r try again"] {
+                    assert!(!page.contains(gone), "{page}");
+                }
+            }
+        },
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1440,7 +1480,7 @@ async fn expired_usage_status_and_page_use_the_shared_sign_in_hint() {
                 .await;
                 let mut plugin = super::settings_screen::catalog_plugin(
                     "gemini",
-                    "Your Antigravity subscription and Gemini API accounts",
+                    "Your Gemini API accounts",
                     Vec::new(),
                 );
                 plugin.enabled = false;

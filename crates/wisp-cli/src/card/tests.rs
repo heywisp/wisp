@@ -24,8 +24,17 @@ CARD_CHATGPT_KEY=CANARYCARDCHATGPT\n";
 #[test]
 fn the_catalogue_lists_each_provider_with_its_auths_in_order() {
     let entries = catalogue();
-    assert_eq!(entries.len(), ProviderKind::ALL.len());
-    for (entry, provider) in entries.iter().zip(ProviderKind::ALL) {
+    let keyed: Vec<ProviderKind> = ProviderKind::ALL
+        .into_iter()
+        .filter(|provider| !provider.external())
+        .collect();
+    assert_eq!(entries.len(), keyed.len());
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.name == ProviderKind::Antigravity.as_str())
+    );
+    for (entry, provider) in entries.iter().zip(keyed) {
         assert_eq!(entry.name, provider.as_str());
         assert_eq!(entry.default_url, provider.default_url());
         assert_eq!(entry.official_auth, provider.official_auth().as_str());

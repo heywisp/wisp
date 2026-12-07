@@ -232,6 +232,8 @@ Provider-specific cache-write multipliers live in each `[providers.NAME]` table 
 
 Subscription estimates are marked in rebuild/switch/retry dialogs and context report as well as turn/session summaries. Context reports distinguish the current endpoint's estimate provenance from historical spend. `pricing = "none"` suppresses context dollar figures, including historical compaction amounts on that endpoint. Generic plugin-authored dollar spans describe plugin-defined amounts, not necessarily model inference, and are not relabelled as subscription usage.
 
+Antigravity app accounts (`provider = "antigravity"`, `docs/antigravity.md`) report no token counts or prices: the official app exposes context fill only, so Wisp shows no token or dollar figures for Antigravity turns and adds nothing to session spend.
+
 ## Subscription allowance display
 
 `/usage` and the status line show account-wide percent used, independently of

@@ -10,13 +10,19 @@ use crate::keychain::{EnvScan, EnvText, KeychainInputs, Unscanned};
 pub fn provider_keys() -> BTreeSet<VariableName> {
     ProviderKind::ALL
         .iter()
+        .filter(|p| !p.external())
         .flat_map(|p| p.implicit_variables().iter().cloned())
         .collect()
 }
 
 pub fn provider_names() -> BTreeSet<VariableName> {
     let mut names = provider_keys();
-    names.extend(ProviderKind::ALL.iter().map(|p| p.url_variable().clone()));
+    names.extend(
+        ProviderKind::ALL
+            .iter()
+            .filter(|p| !p.external())
+            .map(|p| p.url_variable().clone()),
+    );
     names
 }
 
@@ -110,7 +116,7 @@ impl Presence {
             Place::File => &self.file,
         };
         let mut names: Vec<String> = keys.iter().map(ToString::to_string).collect();
-        for provider in ProviderKind::ALL {
+        for provider in ProviderKind::ALL.into_iter().filter(|p| !p.external()) {
             if set.contains(provider.url_variable()) {
                 names.push(provider.url_variable().to_string());
             }

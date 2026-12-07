@@ -43,8 +43,9 @@ pub const DATA_BLOCK: &str = "data-block";
 pub const NO_USER: &str = "no-user";
 pub const KERNEL_CAPABILITIES: [&str; 2] = [DATA_BLOCK, NO_USER];
 
-pub const BUNDLED_IDS: [&str; 26] = [
+pub const BUNDLED_IDS: [&str; 27] = [
     "anthropic",
+    "antigravity",
     "gemini",
     "openai",
     "shell",

@@ -107,12 +107,13 @@ pub enum AuthKind {
 }
 
 impl AuthKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ApiKey,
         Self::Bearer,
         Self::ChatGptSubscription,
         Self::AnthropicSubscription,
         Self::AntigravitySubscription,
+        Self::AntigravityApp,
     ];
 
     pub fn billing(self) -> wisp_protocol::Billing {
@@ -215,7 +216,12 @@ impl From<SubscriptionKind> for AuthKind {
 }
 
 impl ProviderKind {
-    pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Gemini];
+    pub const ALL: [Self; 4] = [
+        Self::Anthropic,
+        Self::OpenAi,
+        Self::Gemini,
+        Self::Antigravity,
+    ];
     pub const IMPLICIT: Self = Self::Anthropic;
 
     pub fn keeps_warm(self) -> bool {
@@ -765,6 +771,20 @@ impl EndpointConfig {
             !u.username().is_empty() || u.password().is_some() || u.query().is_some()
         })
     }
+
+    pub fn extra_fields(&self) -> Vec<&'static str> {
+        if self.provider.external() {
+            return Vec::new();
+        }
+        [
+            self.client_version.as_ref().map(|_| names::CLIENT_VERSION),
+            self.key_env().map(|_| names::KEY_ENV),
+            self.store().map(|_| names::KEY_STORE),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 }
 
 type ParsedEndpoint = (
@@ -955,6 +975,15 @@ pub enum Problem {
     },
     SubscriptionUrl,
     AntigravityUrl,
+    AntigravityExtraField {
+        endpoint: EndpointName,
+        field: &'static str,
+    },
+    AntigravitySecondAccount {
+        first: EndpointName,
+        second: EndpointName,
+    },
+    AntigravityNotUnix,
     NoStoreId,
     UnknownDefault,
     EndpointsNotTable,
@@ -1061,6 +1090,13 @@ impl fmt::Display for FileError {
             ),
             Problem::SubscriptionUrl => f.write_str("subscription accounts use a fixed provider URL; remove url and url_env"),
             Problem::AntigravityUrl => f.write_str("Antigravity subscription url must be an https://*.googleapis.com or loopback URL"),
+            Problem::AntigravityExtraField { endpoint, field } => {
+                f.write_str(&antigravity_extra_field(endpoint, field))
+            }
+            Problem::AntigravitySecondAccount { first, second } => {
+                f.write_str(&antigravity_second_account(first, second))
+            }
+            Problem::AntigravityNotUnix => f.write_str(ANTIGRAVITY_NOT_UNIX),
             Problem::NoStoreId => write!(
                 f,
                 "key_store needs store_id at the top of the file ({})",
@@ -1458,11 +1494,25 @@ impl Walk<'_> {
                     let Some(table) = value.get_ref().as_table() else {
                         return Err(self.fail(Some(at), Problem::EndpointsNotTable));
                     };
-                    for (name, entry) in in_order(table) {
+                    let mut first_antigravity: Option<EndpointName> = None;
+                    for (entry_key, entry) in in_order(table) {
+                        let entry_at = entry_key.span();
                         let (name, parsed, store_at, rows, mark) =
-                            self.endpoint(name, entry, &mut saved)?;
+                            self.endpoint(entry_key, entry, &mut saved)?;
                         match parsed {
                             Parsed::Named(config) => {
+                                if config.provider.external() {
+                                    if let Some(first) = &first_antigravity {
+                                        return Err(self.fail(
+                                            Some(entry_at),
+                                            Problem::AntigravitySecondAccount {
+                                                first: first.clone(),
+                                                second: name,
+                                            },
+                                        ));
+                                    }
+                                    first_antigravity = Some(name.clone());
+                                }
                                 marks.push((name.clone(), mark));
                                 if first_store.is_none() {
                                     first_store = store_at;
@@ -1606,6 +1656,11 @@ impl Walk<'_> {
                 marks::Mark::Unset,
             ));
         }
+        let antigravity = !env
+            && table
+                .get("provider")
+                .and_then(|v| v.get_ref().as_str())
+                .is_some_and(|p| p == PROVIDER_ANTIGRAVITY);
         let mut provider = ProviderKind::default();
         let mut auth: Option<(String, Range<usize>)> = None;
         let mut key_env = None;
@@ -1617,12 +1672,22 @@ impl Walk<'_> {
         let mut mark = marks::Mark::Unset;
         let mut recorded: Vec<(&'static str, String, usize)> = Vec::new();
         let mut values: Vec<(&'static str, SettingValue, usize)> = Vec::new();
+        let mut disallowed: BTreeMap<&'static str, Range<usize>> = BTreeMap::new();
         for (field, value) in in_order(table) {
             let at = field.span();
             let value = value.get_ref();
             let field_name: &str = field.get_ref();
             if env && ENV_CONNECTION_FIELDS.contains(&field_name) {
                 return Err(self.fail(Some(at), Problem::EnvConnection));
+            }
+            if antigravity
+                && !ANTIGRAVITY_FIELDS.contains(&field_name)
+                && let Some(known) = config::endpoint_keys()
+                    .into_iter()
+                    .find(|k| *k == field_name)
+            {
+                disallowed.entry(known).or_insert(at);
+                continue;
             }
             if let Some(text) = value.as_str()
                 && let Some(spec) = config::site_spec(Site::Endpoint, field_name)
@@ -1632,7 +1697,7 @@ impl Walk<'_> {
             }
             match field_name {
                 "models" => models_table = Some((at, value)),
-                "mark" => mark = marks::Mark::parse(config::integer(value)),
+                marks::FIELD => mark = marks::Mark::parse(config::integer(value)),
                 "provider" => {
                     let text = self.string("provider", &at, value)?;
                     provider = self.choose(
@@ -1708,6 +1773,29 @@ impl Walk<'_> {
             }
             None => None,
         };
+        if provider.external() {
+            check_antigravity_platform().map_err(|problem| self.fail(Some(at), problem))?;
+            if let Some((field, field_at)) = disallowed.into_iter().next() {
+                return Err(self.fail(
+                    Some(field_at),
+                    Problem::AntigravityExtraField {
+                        endpoint: name,
+                        field,
+                    },
+                ));
+            }
+            record_endpoint_settings(&name, recorded, Vec::new(), saved);
+            let config = EndpointConfig {
+                provider,
+                auth: auth.unwrap_or(AuthKind::AntigravityApp),
+                key: KeyFrom::Variable(NO_VARIABLE.clone()),
+                url: None,
+                url_env: None,
+                pricing: PricingMode::None,
+                client_version: None,
+            };
+            return Ok((name, Parsed::Named(config), None, Vec::new(), mark));
+        }
         if let (Some((_, first)), Some((_, second))) = (&url, &url_env) {
             let later = if first.start > second.start {
                 first
@@ -1827,6 +1915,80 @@ impl Walk<'_> {
         VariableName::parse(text)
             .ok_or_else(|| self.fail(Some(at.clone()), Problem::BadVariable { field }))
     }
+}
+
+pub const ANTIGRAVITY_NOT_UNIX: &str = "Antigravity accounts need Linux or macOS.";
+
+pub fn antigravity_extra_field(endpoint: &EndpointName, field: &str) -> String {
+    format!(
+        "{endpoint}: an Antigravity account takes only provider, auth and mark; remove {field}."
+    )
+}
+
+pub fn antigravity_second_account(first: &EndpointName, second: &EndpointName) -> String {
+    format!("Only one Antigravity account is allowed: {first} and {second} are both Antigravity.")
+}
+
+pub fn check_antigravity_unix() -> Result<(), String> {
+    check_antigravity_platform().map_err(|_| ANTIGRAVITY_NOT_UNIX.to_owned())
+}
+
+fn check_antigravity_platform() -> Result<(), Problem> {
+    #[cfg(unix)]
+    {
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        Err(Problem::AntigravityNotUnix)
+    }
+}
+
+const ANTIGRAVITY_FIELDS: [&str; 3] = [names::PROVIDER, names::AUTH, marks::FIELD];
+
+pub fn check_antigravity_fields<'a>(
+    endpoint: &EndpointName,
+    present: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let set: Vec<&str> = present
+        .into_iter()
+        .filter(|field| !ANTIGRAVITY_FIELDS.contains(field))
+        .collect();
+    if let Some(field) = config::endpoint_keys()
+        .into_iter()
+        .find(|field| set.contains(field))
+        .or_else(|| set.first().copied())
+    {
+        return Err(antigravity_extra_field(endpoint, field));
+    }
+    Ok(())
+}
+
+pub fn check_one_antigravity(config: &ConfigFile, adding: &EndpointName) -> Result<(), String> {
+    if let Some(first) = config
+        .endpoints
+        .iter()
+        .find(|(name, endpoint)| *name != adding && endpoint.provider.external())
+        .map(|(name, _)| name)
+    {
+        return Err(antigravity_second_account(first, adding));
+    }
+    Ok(())
+}
+
+pub fn auth_for_provider(provider: ProviderKind, text: &str) -> Result<AuthKind, String> {
+    provider.auth(text).ok_or_else(|| {
+        format!(
+            "{} takes its key as one of: {}",
+            provider.title(),
+            provider
+                .auths()
+                .iter()
+                .map(|a| a.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 pub(crate) fn is_refused_table(table: &DeTable<'_>) -> bool {

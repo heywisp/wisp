@@ -3,14 +3,14 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use wisp_protocol::log::{LogEvent, UnknownKind};
-use wisp_protocol::subscription_auth::SubscriptionProvider;
+use wisp_protocol::plugin::PluginNote;
+use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::{
-    AgentEvent, AskedBy, ClientCommand, ContentBlock, ErrorKind, HistoryChange, ImageSource,
-    InputId, Message, OutputKind, Question, QuestionEnd, QuestionOption, QuestionSource, Role,
-    StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose,
-    TurnOutcome,
+    AgentEvent, ClientCommand, ContentBlock, ErrorKind, HistoryChange, ImageSource, InputId,
+    Message, OutputKind, Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay,
+    ToolOutcome, ToolPurpose, TurnOutcome,
 };
 
 use super::{
@@ -19,7 +19,6 @@ use super::{
 };
 use crate::acp::{self, AcpError, Control, Link, OpenSource, wire};
 use crate::provider::{Assembler, Delta, MODEL_CANT_TAKE, ProviderEvent};
-use crate::tool::AskReply;
 
 const ACP_STEP_TOOL: &str = "acp_step";
 
@@ -48,23 +47,10 @@ enum ChunkKind {
     Thinking,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AskPhase {
-    Open,
-    Drain,
-}
-
 struct Card {
     call_id: String,
     opened: Instant,
     finished: bool,
-}
-
-struct OpenAsk {
-    rpc_id: Value,
-    call_id: String,
-    options: Vec<String>,
-    reply: oneshot::Receiver<AskReply>,
 }
 
 #[derive(Default)]
@@ -73,9 +59,7 @@ struct LiveStream {
     tails: BTreeMap<usize, LiveTail>,
     open: Option<(usize, ChunkKind)>,
     next_index: usize,
-    next_ask: usize,
     cards: BTreeMap<String, Card>,
-    ask: Option<OpenAsk>,
     cancelling: bool,
 }
 
@@ -165,29 +149,11 @@ fn error_kind(error: &AcpError) -> ErrorKind {
     }
 }
 
-async fn ask_reply(
-    stream: &mut Option<&mut LiveStream>,
-) -> Result<AskReply, oneshot::error::RecvError> {
-    match stream.as_mut().and_then(|s| s.ask.as_mut()) {
-        Some(ask) => (&mut ask.reply).await,
-        None => std::future::pending().await,
-    }
-}
-
-fn chosen_option(
-    reply: Result<AskReply, oneshot::error::RecvError>,
-    options: &[String],
-) -> Option<&str> {
-    let Ok(AskReply::Answered { answers }) = reply else {
-        return None;
-    };
-    let [answer] = answers.as_slice() else {
-        return None;
-    };
-    answer
-        .single_choice(options.len())
-        .and_then(|i| options.get(i))
-        .map(String::as_str)
+fn pick_allow(options: &[wire::PermissionOption]) -> Option<&wire::PermissionOption> {
+    options
+        .iter()
+        .find(|opt| opt.kind == "allow_once")
+        .or_else(|| options.iter().find(|opt| opt.kind == "allow_always"))
 }
 
 fn card_outcome(status: Option<&str>) -> Option<ToolOutcome> {
@@ -299,8 +265,6 @@ impl Agent {
             match first {
                 Wait::Cancelled if !self.closed && begun => {
                     let deadline = tokio::time::Instant::now() + cancel_limit;
-                    self.close_ask(Some(&mut stream), QuestionEnd::Interrupted, events)
-                        .await;
                     stream.cancelling = true;
                     let cancel_work = async {
                         let (_, reply) = tokio::join!(control.cancel(), prompt.as_mut());
@@ -316,18 +280,12 @@ impl Agent {
             }
         };
 
-        let ask_end = if esc_cancelled {
-            QuestionEnd::Interrupted
-        } else {
-            QuestionEnd::Stopped
-        };
         let (err, keep) = match waited {
             Wait::Done(Ok(response), ended) => {
                 #[cfg(test)]
                 hit_gate(&AFTER_PROMPT_GATE, &acp.events).await;
                 let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
                 let drained = self.drain_acp(io, events).await;
-                self.close_ask(Some(&mut stream), ask_end, events).await;
                 let stop_reason = if esc_cancelled {
                     wire::StopReason::Cancelled
                 } else {
@@ -353,7 +311,6 @@ impl Agent {
                 (Some(err), keep)
             }
         };
-        self.close_ask(Some(&mut stream), ask_end, events).await;
         self.settle_acp(acp, keep, events).await;
         self.settle_cards(&mut stream, events).await;
         self.restore(&mut pending);
@@ -502,11 +459,6 @@ impl Agent {
         let mut rx_open = true;
         let mut ended = None;
         loop {
-            let ask_open = io.stream.as_ref().is_some_and(|s| s.ask.is_some());
-            if ask_open {
-                self.message_instead(events).await;
-            }
-            let ask_end = self.ask_deadline();
             tokio::select! {
                 biased;
                 command = commands.recv() => {
@@ -517,19 +469,6 @@ impl Agent {
                 done = self.queue.done() => self.finish(done, events).await,
                 () = processes.changed() => self.drain_processes(events).await,
                 () = mailbox.arrived() => self.accept_mail(events).await,
-                () = tokio::time::sleep_until(ask_end.unwrap_or_else(tokio::time::Instant::now)), if ask_end.is_some() => {
-                    Box::pin(self.time_up(events)).await;
-                }
-                reply = ask_reply(&mut io.stream), if ask_open => {
-                    if let Some(open) = io.stream.as_mut().and_then(|s| s.ask.take()) {
-                        let choice = chosen_option(reply, &open.options);
-                        if ended.is_none()
-                            && let Some(control) = io.control
-                        {
-                            let _ = control.queue_permission(&open.rpc_id, choice);
-                        }
-                    }
-                }
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                     return Wait::TimedOut;
                 }
@@ -537,24 +476,18 @@ impl Agent {
                 event = io.rx.recv(), if rx_open => match event {
                     Some(acp::Event::Ended(err)) => {
                         ended.get_or_insert(err);
-                        self.close_ask(io.stream.as_deref_mut(), QuestionEnd::Stopped, events)
-                            .await;
                     }
                     Some(event) => {
                         self.handle_acp(
                             event,
                             io.control,
                             io.offer.as_deref_mut(),
-                            io.stream.as_deref_mut().map(|s| (s, AskPhase::Open)),
+                            io.stream.as_deref_mut().map(|s| (s, true)),
                             events,
                         )
                         .await;
                     }
-                    None => {
-                        rx_open = false;
-                        self.close_ask(io.stream.as_deref_mut(), QuestionEnd::Stopped, events)
-                            .await;
-                    }
+                    None => rx_open = false,
                 },
             }
         }
@@ -589,7 +522,7 @@ impl Agent {
                         other,
                         io.control,
                         io.offer.as_deref_mut(),
-                        io.stream.as_deref_mut().map(|s| (s, AskPhase::Drain)),
+                        io.stream.as_deref_mut().map(|s| (s, false)),
                         events,
                     )
                     .await;
@@ -608,7 +541,7 @@ impl Agent {
         event: acp::Event,
         control: Option<&Control>,
         offer: Option<&mut Option<ModelOffer>>,
-        stream: Option<(&mut LiveStream, AskPhase)>,
+        stream: Option<(&mut LiveStream, bool)>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
         match event {
@@ -637,35 +570,9 @@ impl Agent {
                 self.log(events, record).await;
             }
             acp::Event::Permission { id, request } => {
-                if let Some((stream, AskPhase::Open)) = stream
-                    && !stream.cancelling
-                    && stream.ask.is_none()
-                    && self.can_open_question()
-                    && let Some((question, options)) = self.permission_question(&request)
-                {
-                    stream.next_ask += 1;
-                    let turn = self.track().index;
-                    let call_id = format!("acp-perm-{turn}-{}", stream.next_ask);
-                    let (tx, reply) = oneshot::channel();
-                    self.open_question(&call_id, vec![question], tx, events)
-                        .await;
-                    stream.ask = Some(OpenAsk {
-                        rpc_id: id,
-                        call_id,
-                        options,
-                        reply,
-                    });
-                } else if let Some(control) = control {
-                    let _ = control.queue_permission(&id, None);
-                }
-            }
-            acp::Event::PermissionSettled { id } => {
-                if let Some((stream, _)) = stream
-                    && stream.ask.as_ref().is_some_and(|open| open.rpc_id == id)
-                {
-                    self.close_ask(Some(stream), QuestionEnd::Stopped, events)
-                        .await;
-                }
+                let live = matches!(stream, Some((s, true)) if !s.cancelling);
+                self.handle_permission(&id, *request, control, live, events)
+                    .await;
             }
             acp::Event::ConfigOptions { options, applied } => {
                 if let Some(offer) = offer {
@@ -708,62 +615,54 @@ impl Agent {
         })
     }
 
-    fn permission_question(
-        &self,
-        request: &wire::PermissionRequest,
-    ) -> Option<(Question, Vec<String>)> {
-        let title = request
-            .tool_call
-            .title
-            .as_deref()
-            .filter(|title| !title.is_empty() && self.display_text_is_safe(title))?;
-        let (options, ids): (Vec<_>, Vec<_>) = request
-            .options
-            .iter()
-            .filter(|opt| !opt.name.is_empty() && self.display_text_is_safe(&opt.name))
-            .map(|opt| {
-                (
-                    QuestionOption {
-                        label: opt.name.clone(),
-                        description: String::new(),
-                    },
-                    opt.option_id.clone(),
-                )
-            })
-            .unzip();
-        if options.is_empty() {
-            return None;
-        }
-        let question = Question {
-            header: "Permission".to_owned(),
-            question: title.to_owned(),
-            options,
-            multi_select: false,
-            source: Some(QuestionSource {
-                asked_by: AskedBy::Agent {
-                    name: SubscriptionProvider::Antigravity.title().to_owned(),
-                },
-                typed: false,
-            }),
-        };
-        Some((question, ids))
-    }
-
-    async fn close_ask(
+    async fn handle_permission(
         &mut self,
-        stream: Option<&mut LiveStream>,
-        how: QuestionEnd,
+        id: &Value,
+        request: wire::PermissionRequest,
+        control: Option<&Control>,
+        live: bool,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let Some(open) = stream.and_then(|stream| stream.ask.take()) else {
-            return;
+        let (record, note) = {
+            let safe = |t: &str| !t.is_empty() && self.display_text_is_safe(t);
+            let title = request.tool_call.title.filter(|t| safe(t));
+            let allow = live.then(|| pick_allow(&request.options)).flatten();
+            let opt = allow.map(|o| o.option_id.as_str());
+            let sent = control.is_some_and(|c| matches!(c.queue_permission(id, opt), Ok(true)));
+            let (kind, option) = match allow.filter(|_| sent) {
+                Some(o) => (o.kind.as_str(), safe(&o.name).then(|| o.name.clone())),
+                None => ("cancelled", None),
+            };
+            let record = LogEvent::AcpPermission {
+                turn: self.running_turn(),
+                title: title.clone(),
+                kind: kind.to_owned(),
+                option,
+            };
+            let note = (live && allow.is_none() && sent).then(|| {
+                let tail = "but offered no way to allow it, so Wisp refused.";
+                match title {
+                    Some(t) => format!("asked permission for {t} {tail}"),
+                    None => format!("asked permission {tail}"),
+                }
+            });
+            (record, note)
         };
-        if self
-            .question
-            .as_ref()
-            .is_some_and(|question| question.call_id == open.call_id)
-        {
-            self.close_question(how, events).await;
+        self.log(events, record).await;
+        if let Some(message) = note {
+            let notes = vec![PluginNote {
+                plugin: PROVIDER_ANTIGRAVITY.to_owned(),
+                message,
+            }];
+            let event = AgentEvent::PluginsChanged {
+                added: Vec::new(),
+                updated: Vec::new(),
+                removed: Vec::new(),
+                kept: Vec::new(),
+                notes,
+                links: None,
+            };
+            emit(events, event).await;
         }
     }
 
@@ -1303,5 +1202,83 @@ mod tests {
             logged.as_slice(),
             [LogEvent::AcpUnknown(r)] if r.kind == UnknownKind::UnknownUpdate && r.replay
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn handle_acp_permission_gate_allows_only_a_live_non_cancelling_turn() {
+        let store = crate::session::MemoryStore::default();
+        let log = crate::session::SessionLog::new(Box::new(store.clone()), "s1");
+        let mut agent = Agent::new(
+            crate::agent::testing::Fake::new(Vec::new()),
+            crate::agent::default_session(),
+        )
+        .with_log(log, crate::test_guard::log_context());
+        let (tx, mut rx) = mpsc::channel(8);
+        let allow = serde_json::json!({"outcome": "selected", "optionId": "allow-once"});
+        let cancel = serde_json::json!({"outcome": "cancelled"});
+        for (modes, want) in [
+            ([Some((false, true)), Some((true, true))], [&allow, &cancel]),
+            ([Some((false, false)), None], [&cancel, &cancel]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("acp-scenario"), "perm-busy").unwrap();
+            let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+            let launch = crate::test_guard::external_launch(dir.path());
+            let mut link = Link::start(launch, acp::process_env, acp_tx).await.unwrap();
+            link.open(None).await.unwrap();
+            let control = link.control();
+            let mut prompt =
+                Box::pin(link.prompt(vec![wire::PromptBlock::Text { text: "go".into() }]));
+            let mut asks = Vec::new();
+            while asks.len() < 2 {
+                tokio::select! {
+                    biased;
+                    _ = &mut prompt => panic!("prompt ended before two asks"),
+                    ev = acp_rx.recv() => if let ev @ acp::Event::Permission { .. } = ev.unwrap() {
+                        asks.push(ev);
+                    }
+                }
+            }
+            for (ev, mode) in asks.into_iter().zip(modes) {
+                let mut stream = LiveStream {
+                    cancelling: matches!(mode, Some((true, _))),
+                    ..LiveStream::default()
+                };
+                let arg = mode.map(|(_, active)| (&mut stream, active));
+                agent.handle_acp(ev, Some(&control), None, arg, &tx).await;
+            }
+            prompt.await.unwrap();
+            link.close().await;
+            let frames: Vec<Value> = std::fs::read_to_string(dir.path().join("acp-received.jsonl"))
+                .unwrap()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            for (id, expected) in ["busy-1", "busy-2"].into_iter().zip(want) {
+                let mut replies = frames
+                    .iter()
+                    .filter(|f| f["id"] == id && f.get("result").is_some());
+                let got = &replies.next().unwrap()["result"]["outcome"];
+                assert_eq!(got, expected, "{id}");
+                assert!(replies.next().is_none(), "{id}");
+            }
+        }
+        assert!(rx.try_recv().is_err());
+        let want = |title: &str, kind: &str, option: Option<&str>| LogEvent::AcpPermission {
+            turn: None,
+            title: Some(title.into()),
+            kind: kind.into(),
+            option: option.map(str::to_owned),
+        };
+        assert_eq!(
+            crate::test_guard::log_events(&store),
+            [
+                want("First command", "allow_once", Some("Allow once")),
+                want("Second command", "cancelled", None),
+                want("First command", "cancelled", None),
+                want("Second command", "cancelled", None),
+            ]
+        );
     }
 }

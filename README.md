@@ -29,7 +29,8 @@
 - A full-screen terminal chat with Markdown, highlighted code and diffs.
 - Sign-in with a Claude or ChatGPT subscription, or an API key for Claude,
   OpenAI, Gemini or a compatible gateway (Antigravity's direct mode is locked
-  off until Google's terms allow it; an Antigravity app route is planned).
+  off until Google's terms allow it; an Antigravity subscription works through
+  the official app, see [Antigravity](docs/antigravity.md)).
 - Switching account, model and thinking effort mid-chat with `/account`,
   `/model` and `/effort`.
 - Tools for the model: shell commands and background processes, reading files,
@@ -103,7 +104,7 @@ roles are listed in [AGENTS.md](AGENTS.md#architecture).
 |---|---|
 | Using Wisp | [Commands and keys](docs/commands.md), [accounts](docs/endpoints.md), [settings](docs/settings.md), [context and compaction](docs/context.md), [rewind](docs/rewind.md) |
 | Agents and tools | [Agents](docs/agents.md), [tools](docs/tools.md), [MCP](docs/mcp.md), [skills](docs/skills.md), [running sessions](docs/daemon.md) |
-| Providers and cost | [OpenAI](docs/openai.md), [Gemini](docs/gemini.md), [pricing](docs/pricing.md) |
+| Providers and cost | [OpenAI](docs/openai.md), [Gemini](docs/gemini.md), [Antigravity](docs/antigravity.md), [pricing](docs/pricing.md) |
 | Extending | [Plugins](docs/plugins.md) |
 | Learning app | [Learn](docs/learn.md), [voice](docs/voice.md) |
 | Internals | [Architecture design](docs/architecture.md), [session log](docs/session-log.md), [testing](docs/testing.md) |

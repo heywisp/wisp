@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 pub use link::{AcpError, Control, Link, OpenResult, OpenSource, extra_fields, update_of};
+pub use peer::{find_agy, find_agy_in};
 pub use provider::AcpProvider;
 pub use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 
@@ -103,9 +104,6 @@ pub enum Event {
     Permission {
         id: Value,
         request: Box<wire::PermissionRequest>,
-    },
-    PermissionSettled {
-        id: Value,
     },
     ConfigOptions {
         options: Vec<wire::ConfigOption>,

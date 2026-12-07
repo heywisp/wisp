@@ -1,6 +1,6 @@
 [package]
 name = "wisp-plugin-gemini"
-description = "Your Antigravity subscription and Gemini API accounts, as a bundled Wisp plugin"
+description = "Your Gemini API accounts, as a bundled Wisp plugin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

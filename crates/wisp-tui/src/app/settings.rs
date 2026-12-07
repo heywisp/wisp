@@ -3,9 +3,11 @@ use std::time::Duration;
 
 use wisp_protocol::log::FeatureState;
 use wisp_protocol::settings::{
-    AppliedChange, OverrideScope, PROVIDER_ANTHROPIC, PROVIDER_GEMINI, PROVIDER_OPENAI, Restored,
-    SettingTarget, SettingValue, SwitchTarget, TtlPicks, Withdrawal, names,
+    AppliedChange, OverrideScope, PROVIDER_ANTHROPIC, PROVIDER_ANTIGRAVITY, PROVIDER_GEMINI,
+    PROVIDER_OPENAI, Restored, SettingTarget, SettingValue, SwitchTarget, TtlPicks, Withdrawal,
+    names,
 };
+use wisp_protocol::subscription_auth::SubscriptionProvider;
 use wisp_protocol::{
     AgentEvent, BlockKind, CacheEffect, CacheTtl, Effort, Feature, NoSearch, RebuildReason,
     RequestId, SearchForm, TurnOutcome,
@@ -1322,6 +1324,7 @@ pub fn provider_title(provider: &str) -> Option<&'static str> {
         PROVIDER_ANTHROPIC => Some("Anthropic"),
         PROVIDER_OPENAI => Some("OpenAI"),
         PROVIDER_GEMINI => Some("Gemini"),
+        PROVIDER_ANTIGRAVITY => Some(SubscriptionProvider::Antigravity.title()),
         _ => None,
     }
 }

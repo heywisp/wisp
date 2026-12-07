@@ -12,7 +12,7 @@ use wisp_protocol::settings::{
 
 use crate::config_file::SiteEdit;
 use crate::context::CompactAt;
-use crate::endpoints::{line_of, not_toml};
+use crate::endpoints::{line_of, marks, not_toml};
 use crate::models::{ConfigModels, ModelRow};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -344,7 +344,7 @@ pub fn top_fields() -> String {
 }
 
 pub fn endpoint_keys() -> Vec<&'static str> {
-    let mut keys: BTreeSet<&'static str> = BTreeSet::from(["mark", "models"]);
+    let mut keys: BTreeSet<&'static str> = BTreeSet::from([marks::FIELD, "models"]);
     for spec in SETTINGS
         .iter()
         .filter(|s| s.is_built() && s.has_site(Site::Endpoint))

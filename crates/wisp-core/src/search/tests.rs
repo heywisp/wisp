@@ -350,7 +350,7 @@ fn gemini_wire_searches_by_default_even_with_a_saved_list_and_accepts_an_overrid
 
 #[test]
 fn listed_version_names_each_providers_native_search_tool() {
-    for kind in ProviderKind::ALL {
+    for kind in ProviderKind::ALL.into_iter().filter(|k| !k.external()) {
         let version = listed_version(kind);
         assert!(speaks(kind, version), "{kind:?}: {version}");
         for other in ProviderKind::ALL {

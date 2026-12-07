@@ -8,6 +8,7 @@ use crate::presence::Presence;
 pub(crate) fn catalogue() -> Vec<ProviderEntry> {
     ProviderKind::ALL
         .iter()
+        .filter(|provider| !provider.external())
         .map(|provider| ProviderEntry {
             name: provider.as_str().to_owned(),
             title: provider.title().to_owned(),

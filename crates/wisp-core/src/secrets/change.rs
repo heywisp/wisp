@@ -75,6 +75,7 @@ pub enum Outcome {
         was_default: bool,
         kept: Option<String>,
         new_start: Option<EndpointName>,
+        takes_credential: bool,
     },
     LeftoverRemoved,
     DefaultSet,
@@ -866,6 +867,7 @@ impl Plan<'_> {
             return self.remove_leftover(name);
         };
         let store = endpoint.store();
+        let takes_credential = endpoint.takes_credential();
         let was_default = self.config.default.as_ref() == Some(&name);
         let detach = self.remove_shape(&name, keep_key)?;
         let mut notes = self.lock_notes();
@@ -912,6 +914,7 @@ impl Plan<'_> {
                 was_default,
                 kept,
                 new_start,
+                takes_credential,
             },
             notes,
             detached,

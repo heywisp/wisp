@@ -18,6 +18,7 @@ const URL: &str = "https://claude.ai/oauth/authorize?state=STATE_CANARY";
 fn account(name: &str, held: Held, health: Health) -> Account {
     let kind = match &held {
         Held::Subscription(provider) => AccountKind::from(*provider),
+        Held::App => AccountKind::Antigravity,
         Held::SetupToken => AccountKind::ClaudeSubscription,
         Held::Stored | Held::Variable { .. } => AccountKind::ClaudeApi,
     };
@@ -1444,6 +1445,7 @@ fn every_sign_in_line_says_none_of_the_banned_words() {
         mixed.variable_line("claude-api", Ending::Change).unwrap(),
         mixed.variable_line("work-shell", Ending::Change).unwrap(),
         setup_token_line("claude-token"),
+        app_sign_in_line("antigravity"),
         wisp_protocol::marked_amount("$0.41", true, false).to_string(),
     ];
     for provider in SubscriptionProvider::ALL {

@@ -954,6 +954,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
         ("todos_updated", json!({"items": [{"text": secret, "status": "pending", "section": secret}]})),
         ("hook_ran", json!({"outcome": {"type": "failed", "message": secret}})),
         ("hook_applied", json!({"change": {"type": "input", "before": {(secret): secret}, "after": secret}})),
+        ("acp_permission", json!({"title": secret, "option": secret})),
     ].into_iter().collect();
     let registered_store = MemoryStore::default();
     let mut registered_log = SessionLog::new(Box::new(registered_store.clone()), "registered");
@@ -2637,6 +2638,7 @@ fn masked_rule(event: &LogEvent) -> &'static str {
         LogEvent::ContextCompacted { .. } => "epoch",
         LogEvent::CompactionFailed { .. } => "dropped",
         LogEvent::AcpUnknown(_) | LogEvent::AcpSession { .. } => "dropped",
+        LogEvent::AcpPermission { .. } => "dropped",
         LogEvent::Unknown => "dropped",
     }
 }
@@ -3608,6 +3610,12 @@ fn one_of_every_event() -> Vec<LogEvent> {
         }),
         LogEvent::AcpSession {
             session_id: "sess_1".into(),
+        },
+        LogEvent::AcpPermission {
+            turn: Some(1),
+            title: Some("Check build".into()),
+            kind: "allow_once".into(),
+            option: Some("Allow once".into()),
         },
     ]
 }

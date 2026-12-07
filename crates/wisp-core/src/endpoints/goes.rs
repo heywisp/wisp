@@ -241,6 +241,25 @@ pub fn stays(name: &str, reason: Option<&str>) -> String {
     }
 }
 
+pub fn stays_for<'a>(
+    name: &str,
+    own_reason: Option<&str>,
+    unready_external: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    if own_reason.is_some() {
+        return stays(name, own_reason);
+    }
+    let mut first = None;
+    for (other, reason) in unready_external {
+        if other == name {
+            return stays(other, Some(reason));
+        }
+        first.get_or_insert((other, reason));
+    }
+    let (who, reason) = first.map_or((name, None), |(other, reason)| (other, Some(reason)));
+    stays(who, reason)
+}
+
 pub fn stays_while_off() -> String {
     let lead = stays_on();
     let title = ProviderKind::Antigravity.title();

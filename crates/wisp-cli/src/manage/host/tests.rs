@@ -876,3 +876,50 @@ fn the_keys_file_account_keeps_its_list_row_when_its_provider_is_off() {
         ))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unavailable_view_recovers_provider_from_the_live_catalog() {
+    let place = Place::new();
+    std::fs::write(
+        place.config(),
+        "[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
+    )
+    .unwrap();
+    let host = place.host(Keychain::off());
+    let view = host.reconnect().unwrap();
+    let provider = view.ready[0].provider.clone();
+    let catalog = wisp_core::endpoints::catalog::LiveCatalog::new(wisp_core::kit::Connected {
+        provider: provider.clone(),
+        ready: view.ready,
+        unavailable: Vec::new(),
+        active: "agy".into(),
+        env_account: None,
+    });
+    let from_ready = unavailable_view(&catalog, "agy", None, None);
+    assert!(from_ready.ready.is_empty());
+    assert_eq!(
+        from_ready.unavailable,
+        vec![wisp_core::agents::endpoints::Unavailable {
+            name: "agy".into(),
+            reason: NOT_USABLE_YET.into(),
+            provider: Some(ProviderKind::Antigravity),
+        }]
+    );
+    assert_eq!(from_ready.endpoints.len(), 1);
+    assert_eq!(from_ready.endpoints[0].provider, "antigravity");
+
+    let unready_catalog =
+        wisp_core::endpoints::catalog::LiveCatalog::new(wisp_core::kit::Connected {
+            provider,
+            ready: Vec::new(),
+            unavailable: from_ready.unavailable,
+            active: "agy".into(),
+            env_account: None,
+        });
+    let from_unready = unavailable_view(&unready_catalog, "agy", None, None);
+    assert_eq!(
+        from_unready.unavailable[0].provider,
+        Some(ProviderKind::Antigravity)
+    );
+}

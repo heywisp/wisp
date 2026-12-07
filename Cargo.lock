@@ -6100,6 +6100,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wisp-plugin-antigravity"
+version = "0.1.0"
+dependencies = [
+ "wisp-plugin-api",
+]
+
+[[package]]
 name = "wisp-plugin-api"
 version = "0.1.0"
 dependencies = [
@@ -6392,6 +6399,7 @@ dependencies = [
  "wisp-plugin-agent-viz",
  "wisp-plugin-agents",
  "wisp-plugin-anthropic",
+ "wisp-plugin-antigravity",
  "wisp-plugin-api",
  "wisp-plugin-ask-user",
  "wisp-plugin-chat",

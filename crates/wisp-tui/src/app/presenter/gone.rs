@@ -236,14 +236,19 @@ impl Presenter {
     pub(super) fn gone_event(&mut self, event: &AgentEvent) {
         match event {
             AgentEvent::EndpointsChanged { endpoints } => {
-                let listed = |name: &String| endpoints.iter().any(|e| e.name == *name);
+                let listed = |name: &str| endpoints.iter().any(|e| e.name == name);
                 self.authentication
                     .drawn_gone
-                    .retain(|names| !names.iter().any(listed));
-                let dropped = self.facts.endpoints.iter().map(|e| e.name.clone());
-                let dropped: Vec<String> = dropped.filter(|name| !listed(name)).collect();
+                    .retain(|names| !names.iter().any(|name| listed(name)));
+                let dropped: Vec<(String, Option<AccountKind>)> = self
+                    .facts
+                    .endpoints
+                    .iter()
+                    .filter(|e| !listed(&e.name))
+                    .map(|e| (e.name.clone(), e.account_kind()))
+                    .collect();
                 let auth = &mut self.authentication;
-                auth.unlisted.retain(|name| !listed(name));
+                auth.unlisted.retain(|name, _| !listed(name));
                 auth.unlisted.extend(dropped);
             }
             AgentEvent::AccountsGone {
@@ -309,6 +314,7 @@ impl Presenter {
 
     pub(super) fn gone_refused(&mut self, event: &AgentEvent, at: Duration) {
         let AgentEvent::Rejected {
+            reason,
             id,
             kind: Some(RejectKind::AccountGone),
             ..
@@ -322,6 +328,13 @@ impl Presenter {
         };
         let then = if sent { Then::Send } else { Then::Release };
         if ways.is_empty() {
+            if names
+                .first()
+                .is_some_and(|name| self.kind_of(name) == Some(AccountKind::Antigravity))
+            {
+                self.transcript.ephemeral_notice(reason);
+                return;
+            }
             self.login_command("", at);
             if let Some(sign_in) = &mut self.authentication.sign_in {
                 sign_in.wizard.note =

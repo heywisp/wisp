@@ -2460,6 +2460,8 @@ const PLUGIN_LIST: &[&str] = &[
     "  tools: list_agents, rename_agent, report, send_message, spawn_agent, stop_agent\n",
     "anthropic 0.1.0 on\n",
     "  Your Claude subscription and Claude API accounts\n",
+    "antigravity 0.1.0 on\n",
+    "  Your Antigravity subscription through the official app\n",
     "ask-user 0.1.0 on\n",
     "  Asks the user multiple-choice questions\n",
     "  tools: ask_user\n",
@@ -2473,7 +2475,7 @@ const PLUGIN_LIST: &[&str] = &[
     "  Tells the model how full its context is\n",
     "  settings: context.context_note\n",
     "gemini 0.1.0 on\n",
-    "  Your Antigravity subscription and Gemini API accounts\n",
+    "  Your Gemini API accounts\n",
     "idle 0.1.0 on\n",
     "  Ends turns without a reply while the user is idle\n",
     "instructions 0.1.0 on\n",
@@ -3008,4 +3010,13 @@ fn account_commands_hide_a_held_name_and_keep_the_real_one_saved() {
         "\"[redacted]\" is now the default account.",
     );
     said(&["logout", &added, "--yes"], "[redacted]");
+    let val = "canary0123456789abcdef0123456789";
+    home.write(KEYS_FILE, &format!("LOCAL_KEY={val}\n"));
+    let output = run(&["account", "edit", val, "--pricing", "none"]);
+    assert_eq!(code(&output), 1);
+    assert_eq!(
+        err(&output),
+        "wisp: there is no account \"[redacted]\"; nothing was changed\n"
+    );
+    assert!(!both(&output).contains(val), "{}", both(&output));
 }

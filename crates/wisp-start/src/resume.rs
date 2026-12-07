@@ -5,7 +5,7 @@ use wisp_core::agent::{Agent, Connection, account_listing};
 use wisp_core::endpoints::goes::{
     Account, Goes, Leaving, ModelGoes, billing_provider, chat_goes, crossing, leaving_side,
     model_goes, model_provider, shown as shown_name, start_asks, start_goes, start_order,
-    starts_charging, stays,
+    starts_charging, stays_for,
 };
 use wisp_core::endpoints::{
     AuthKind, Availability, Cause, EndpointError, EndpointName, ProviderKind, StartReason,
@@ -121,11 +121,17 @@ fn goes_to(
         },
         Goes::Ask(names) if names.is_empty() => {
             let line = if external {
-                let reason = match &left.why {
+                let own = match &left.why {
                     Why::Unusable(reason) => Some(reason.as_str()),
                     Why::Gone | Why::Lacks(_) => None,
                 };
-                stays(&left.name, reason)
+                let unready = entries.iter().filter_map(|(name, entry)| match entry {
+                    Availability::Unavailable(u) if u.provider.external() => {
+                        Some((name.as_str(), u.reason.as_str()))
+                    }
+                    _ => None,
+                });
+                stays_for(&left.name, own, unready)
             } else {
                 authentication_required(&left.name).to_string()
             };
@@ -138,9 +144,10 @@ fn goes_to(
 fn unusable<'a>(
     entries: &'a BTreeMap<EndpointName, Availability>,
     name: &str,
+    external: bool,
 ) -> (Why, Option<&'a wisp_core::endpoints::Unready>) {
     match EndpointName::parse(name).and_then(|n| entries.get(&n)) {
-        Some(Availability::Unavailable(unready)) => {
+        Some(Availability::Unavailable(unready)) if !external || unready.provider.external() => {
             (Why::Unusable(unready.reason.clone()), Some(unready))
         }
         _ => (Why::Gone, None),
@@ -207,13 +214,13 @@ pub fn select_endpoint(
             },
         };
     }
-    let (why, unready) = unusable(entries, name);
+    let external = external_marker(records);
+    let (why, unready) = unusable(entries, name, external);
     let guessed = unready
         .map(|u| u.provider)
         .or_else(|| implicit(name))
         .or_else(|| billing_provider(mode))
         .or_else(|| model_provider(&logged.current.model));
-    let external = external_marker(records);
     let provider = leaving_side(external, guessed);
     let leaving = Leaving {
         name,

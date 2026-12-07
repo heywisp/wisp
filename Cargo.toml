@@ -22,6 +22,7 @@ wisp-media = { path = "crates/wisp-media" }
 wisp-plugin-agent-viz = { path = "plugins/agent-viz" }
 wisp-plugin-agents = { path = "plugins/agents" }
 wisp-plugin-anthropic = { path = "plugins/anthropic" }
+wisp-plugin-antigravity = { path = "plugins/antigravity" }
 wisp-plugin-gemini = { path = "plugins/gemini" }
 wisp-plugin-openai = { path = "plugins/openai" }
 wisp-plugin-api = { path = "crates/wisp-plugin-api" }

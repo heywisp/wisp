@@ -69,12 +69,22 @@ pub(super) struct Peer {
 }
 
 #[cfg(unix)]
-fn find_agy() -> Option<PathBuf> {
+pub fn find_agy() -> Option<PathBuf> {
     crate::jobs::exec::find_program("agy")
 }
 
 #[cfg(not(unix))]
-fn find_agy() -> Option<PathBuf> {
+pub fn find_agy() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(unix)]
+pub fn find_agy_in(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    crate::jobs::exec::find_program_in("agy", path)
+}
+
+#[cfg(not(unix))]
+pub fn find_agy_in(_path: &std::ffi::OsStr) -> Option<PathBuf> {
     None
 }
 

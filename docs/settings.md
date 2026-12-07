@@ -134,7 +134,7 @@ The kernel reads these tables without starting servers. `command` can also be an
 
 | Setting | Values (default) | Saved at | Command line | Applies | |
 |---|---|---|---|---|---|
-| `auth` | one of `api_key`, `bearer`, `anthropic_subscription`, `chatgpt_subscription`, `antigravity_subscription` (none) | `endpoints.<e>.auth` | `wisp account edit` | new chats for the current account; at the next switch for another | How the account takes its key: api_key, bearer or anthropic_subscription for Anthropic, api_key or chatgpt_subscription for OpenAI, api_key, bearer or antigravity_subscription for Gemini. |
+| `auth` | one of `api_key`, `bearer`, `anthropic_subscription`, `chatgpt_subscription`, `antigravity_subscription`, `antigravity_app` (none) | `endpoints.<e>.auth` | `wisp account edit` | new chats for the current account; at the next switch for another | How the account takes its key: api_key, bearer or anthropic_subscription for Anthropic, api_key or chatgpt_subscription for OpenAI, api_key, bearer or antigravity_subscription for Gemini. |
 | `client_version` | a version such as 1.2.3 (latest release) | `endpoints.<e>.client_version` | `--set PATH=…` | new chats | The version to report. |
 | `key` | a secret, never typed as a value (none) | `endpoints.<e>.key` | `wisp account edit` | new chats for the current account; at the next switch for another | The account's key, kept in credentials.json; change it with wisp account edit. |
 | `key_env` | a variable name (none) | `endpoints.<e>.key_env` | `wisp account edit` | new chats for the current account; at the next switch for another | The variable that holds the account's key, where no keychain is available. |
@@ -142,7 +142,7 @@ The kernel reads these tables without starting servers. `command` can also be an
 | `max_in_flight` | 1 to 64, or `none` (by account kind) | `endpoints.<e>.max_in_flight` | `--set PATH=…` | new chats | How many requests the whole agent tree may have open on this account at once; the rest wait their turn, the main agent first. |
 | `native_web_search` | `true` or `false` in `config.toml`, `on` or `off` on the command line (on) | `endpoints.<e>.native_web_search` | `--set PATH=…` | new chats | Send the provider's own web search tool through this account. |
 | `pricing` | `list` or `none` (list) | `endpoints.<e>.pricing` | `--set PATH=…` | now | Estimate costs at list prices, or show tokens only. |
-| `provider` | one of `anthropic`, `openai`, `gemini` (anthropic) | `endpoints.<e>.provider` | `wisp account edit` | new chats for the current account; at the next switch for another | Which provider the account speaks to. |
+| `provider` | one of `anthropic`, `openai`, `gemini`, `antigravity` (anthropic) | `endpoints.<e>.provider` | `wisp account edit` | new chats for the current account; at the next switch for another | Which provider the account speaks to. |
 | `store_id` | written by Wisp (none) | `store_id` | written by Wisp | new chats | Which records in credentials.json belong to this config; written by Wisp. |
 | `url` | a secret, never typed as a value (none) | `endpoints.<e>.url` | `wisp account edit` | new chats for the current account; at the next switch for another | The account's URL; change it with wisp account edit. |
 | `url_env` | a variable name (none) | `endpoints.<e>.url_env` | `wisp account edit` | new chats for the current account; at the next switch for another | The variable that holds the account's URL, where no keychain is available. |

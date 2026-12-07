@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use wisp_core::acp::find_agy;
 use wisp_core::endpoints::PathShown;
 use wisp_core::secrets::{LockKind, PathNote, PathNoteKind};
 use wisp_render::chrome::account::AccountKind;
 
-use super::{Flags, Sources, doctor, note_words};
+use super::{Flags, Sources, note_words};
 
 const ID: &str = "5f0c2a9e41d7b388";
 const OTHER_ID: &str = "0123456789abcdef";
@@ -34,7 +35,7 @@ impl Home {
     }
 
     fn doctor(&self, config: Option<&str>) -> String {
-        self.doctor_with(&crate::keychain::Keychain::off(), config, None)
+        self.doctor_with(&crate::keychain::Keychain::off(), config, None, find_agy)
             .text
     }
 
@@ -43,6 +44,7 @@ impl Home {
         keychain: &crate::keychain::Keychain,
         config: Option<&str>,
         env_file: Option<&str>,
+        find_agy: impl Fn() -> Option<PathBuf>,
     ) -> super::Report {
         let given = config.map(|c| self.path(c));
         let env_file = env_file.map(|e| self.path(e));
@@ -56,11 +58,12 @@ impl Home {
         let sources = Sources::load(&flags, None, Some(self.root()));
         let home = self.root().display().to_string();
         let variables = crate::keychain::keychain(&sources.inputs);
-        doctor(
+        super::doctor_with_agy(
             &sources,
             keychain,
             variables.as_ref().map_err(String::as_str),
             Some(&home),
+            find_agy,
         )
     }
 }
@@ -269,6 +272,47 @@ fn a_stored_endpoint_row_names_its_store_and_no_variable() {
     );
     assert!(!text.contains("ANTHROPIC_API_KEY"), "{text}");
     assert_clean(&text);
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt;
+
+        let app = Home::new();
+        app.write(
+            ".config/wisp/config.toml",
+            "[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
+        );
+        let agy = app.write("bin/agy", "#!/bin/sh\n");
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let off = crate::keychain::Keychain::off();
+        let dir = agy.parent().unwrap().as_os_str();
+        let found = app
+            .doctor_with(&off, None, None, || wisp_core::acp::find_agy_in(dir))
+            .text;
+        let expected_found = "  agy                Antigravity subscription · Antigravity's own sign-in \u{2192} ~/bin/agy · from Antigravity";
+        assert!(
+            found.lines().any(|line| line == expected_found),
+            "missing {expected_found:?} in\n{found}"
+        );
+        assert_eq!(
+            wisp_render::chrome::account::vocabulary_slips(expected_found),
+            Vec::<&str>::new()
+        );
+        let empty = OsStr::new("");
+        let missing = app
+            .doctor_with(&off, None, None, || wisp_core::acp::find_agy_in(empty))
+            .text;
+        let expected_missing = "  agy                Antigravity subscription · Antigravity's own sign-in \u{2192} agy not found on PATH · from Antigravity";
+        assert!(
+            missing.lines().any(|line| line == expected_missing),
+            "missing {expected_missing:?} in\n{missing}"
+        );
+        assert_eq!(
+            wisp_render::chrome::account::vocabulary_slips(expected_missing),
+            Vec::<&str>::new()
+        );
+    }
 }
 
 #[test]
@@ -748,7 +792,8 @@ fn keychain_home() -> Home {
 #[test]
 fn on_a_keychain_machine_doctor_scans_the_env_file_for_names_only() {
     let home = keychain_home();
-    let report = home.doctor_with(&crate::keychain::Keychain::available_down(), None, None);
+    let down = crate::keychain::Keychain::available_down();
+    let report = home.doctor_with(&down, None, None, find_agy);
     let text = &report.text;
     assert!(!report.broken, "{text}");
     assert_eq!(row_line(text, "keys file"), None, "{text}");
@@ -780,7 +825,7 @@ fn on_a_keychain_machine_doctor_scans_the_env_file_for_names_only() {
     );
     assert_clean(text);
 
-    let off = home.doctor_with(&crate::keychain::Keychain::off(), None, None);
+    let off = home.doctor_with(&crate::keychain::Keychain::off(), None, None, find_agy);
     assert_eq!(
         row_line(&off.text, "keys file").as_deref(),
         Some("~/.config/wisp/.env")
@@ -803,9 +848,7 @@ fn on_a_keychain_machine_doctor_scans_the_env_file_for_names_only() {
         ".config/wisp/credentials.json",
         &credentials(&[(ID, &[("direct", None), (&held, None)])]),
     );
-    let text = home
-        .doctor_with(&crate::keychain::Keychain::available_down(), None, None)
-        .text;
+    let text = home.doctor_with(&down, None, None, find_agy).text;
     assert!(
         text.contains(
             " \u{b7} a keychain is available: wisp account edit NAME --store keyring moves it\n"
@@ -822,7 +865,8 @@ fn a_broken_env_file_is_a_warning_on_a_keychain_machine_and_an_error_without_one
         ".config/wisp/.env",
         "ANTHROPIC_API_KEY=sk-ant-CANARYFILEKEY\nnot a line CANARYBROKEN\n",
     );
-    let report = home.doctor_with(&crate::keychain::Keychain::available_down(), None, None);
+    let down = crate::keychain::Keychain::available_down();
+    let report = home.doctor_with(&down, None, None, find_agy);
     assert!(!report.broken, "{}", report.text);
     assert_warning(
         &report.text,
@@ -833,7 +877,7 @@ fn a_broken_env_file_is_a_warning_on_a_keychain_machine_and_an_error_without_one
         Some("direct (default in config.toml)")
     );
     assert_clean(&report.text);
-    let off = home.doctor_with(&crate::keychain::Keychain::off(), None, None);
+    let off = home.doctor_with(&crate::keychain::Keychain::off(), None, None, find_agy);
     assert!(off.broken);
     assert!(
         row_line(&off.text, "keys file").is_some_and(|l| l.starts_with("error: ")
@@ -852,6 +896,7 @@ fn a_given_env_file_is_named_but_not_read_on_a_keychain_machine() {
         &crate::keychain::Keychain::available_down(),
         None,
         Some("x.env"),
+        find_agy,
     );
     assert_eq!(
         row_line(&report.text, "keys file").as_deref(),

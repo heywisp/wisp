@@ -11,8 +11,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["openai", "gemini", "anthropic", "agent-viz", "agents", "ask-user", "chat", "compaction", "context", "idle", "instructions", "mcp", "memory", "menus", "page", "search", "secret", "self-check", "shell", "show-diff", "skills", "time", "todos", "view-file", "web-search", "workspace"]
+default = ["openai", "gemini", "antigravity", "anthropic", "agent-viz", "agents", "ask-user", "chat", "compaction", "context", "idle", "instructions", "mcp", "memory", "menus", "page", "search", "secret", "self-check", "shell", "show-diff", "skills", "time", "todos", "view-file", "web-search", "workspace"]
 anthropic = ["dep:wisp-plugin-anthropic"]
+antigravity = ["dep:wisp-plugin-antigravity"]
 gemini = ["dep:wisp-plugin-gemini"]
 openai = ["dep:wisp-plugin-openai"]
 agent-viz = ["dep:wisp-plugin-agent-viz"]
@@ -43,6 +44,7 @@ workspace = ["dep:wisp-plugin-workspace"]
 [dependencies]
 wisp-plugin-openai = { workspace = true, optional = true }
 wisp-plugin-gemini = { workspace = true, optional = true }
+wisp-plugin-antigravity = { workspace = true, optional = true }
 wisp-plugin-anthropic = { workspace = true, optional = true }
 wisp-plugin-agent-viz = { workspace = true, optional = true }
 wisp-plugin-agents = { workspace = true, optional = true }
