@@ -7,6 +7,7 @@ use super::*;
 use crate::endpoints::ProviderKind;
 
 const PRESETS: &str = "[agents.presets.reviewer]\ndescription = \"Reviews\"\nendpoint = \"b\"\nmodel = \"claude-opus-5-5\"\n[agents.presets.lost]\ndescription = \"Lost\"\nendpoint = \"sk-ant-api03-canaryCANARY6789\"\nmodel = \"claude-haiku-4-5\"\n";
+const AG_PRESET: &str = "[agents.presets.ag]\ndescription = 'Reviews'\nendpoint = 'agy'\nfallback = [{endpoint = 'env', model = 'claude-haiku-4-5'}]\n";
 
 fn two() -> Vec<FakeEndpoint> {
     vec![endpoint(ENV), endpoint("b")]
@@ -234,10 +235,8 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
     assert_eq!(spawned_entry(&run, "/x").endpoint.as_deref(), Some(ENV));
 }
 
-#[test]
-fn no_stand_in_is_taken_from_an_antigravity_caller() {
-    use wisp_protocol::Billing::{AnthropicPlan, AntigravityPlan};
-    let ready = |name, kind, billing| agent::Connection {
+fn ready(name: &str, kind: ProviderKind, billing: wisp_protocol::Billing) -> agent::Connection {
+    agent::Connection {
         provider: Fake::with(
             Knobs {
                 kind: Some(kind),
@@ -247,12 +246,11 @@ fn no_stand_in_is_taken_from_an_antigravity_caller() {
             [],
         ),
         ..crate::agents::testing::connection(name, None)
-    };
-    let agy = ready("agy", ProviderKind::Antigravity, AntigravityPlan);
-    let sub = ready("sub", ProviderKind::Anthropic, AnthropicPlan);
-    let view = EndpointView::new(&[agy, sub], &[], None);
-    let tree = Tree::default();
-    let caller = |endpoint: &str| Caller {
+    }
+}
+
+fn caller(endpoint: &str) -> Caller {
+    Caller {
         session_id: String::new(),
         model: MODEL.into(),
         effort: Effort::Medium,
@@ -266,10 +264,66 @@ fn no_stand_in_is_taken_from_an_antigravity_caller() {
         endpoint: endpoint.into(),
         can_inherit_endpoint: true,
         plugins: crate::plugin::PluginSwitches::default(),
-    };
-    assert!(fallback(&tree, &view, "b", &caller("agy")).is_none());
-    let chosen = fallback(&tree, &view, "b", &caller("sub"));
+    }
+}
+
+#[test]
+fn no_stand_in_is_taken_from_an_antigravity_caller() {
+    use wisp_protocol::Billing::{AnthropicPlan, AntigravityPlan};
+    let agy = ready("agy", ProviderKind::Antigravity, AntigravityPlan);
+    let sub = ready("sub", ProviderKind::Anthropic, AnthropicPlan);
+    let view = EndpointView::new(&[agy, sub], &[], None);
+    let tree = Tree::default();
+    assert!(fallback(&tree, &view, None, "b", &caller("agy")).is_none());
+    let chosen = fallback(&tree, &view, None, "b", &caller("sub"));
     assert_eq!(chosen.map(|r| r.name.as_str()), Some("sub"));
+}
+
+#[test]
+fn a_removed_antigravity_account_is_read_from_the_newest_record_and_gets_no_stand_in() {
+    use wisp_protocol::Billing::{AnthropicPlan, AntigravityPlan};
+    let agy = ready("agy", ProviderKind::Antigravity, AntigravityPlan);
+    let sub = ready("sub", ProviderKind::Anthropic, AnthropicPlan);
+    let catalog = crate::endpoints::catalog::LiveCatalog::new(crate::kit::Connected {
+        provider: sub.provider.clone(),
+        ready: vec![sub.clone(), agy.clone()],
+        unavailable: Vec::new(),
+        active: "sub".into(),
+        env_account: None,
+    });
+    let change = catalog.begin_logout("agy").unwrap();
+    let mut after = catalog.view();
+    after.ready.retain(|c| c.name != "agy");
+    change.publish(after);
+    let reader = catalog.reader();
+    let only_sub = EndpointView::new(std::slice::from_ref(&sub), &[], None);
+    let mut tree = Tree::default();
+    let taken = fallback(&tree, &only_sub, Some(&reader), "agy", &caller("sub"));
+    assert!(taken.is_none());
+    tree.gone.insert(
+        "agy".into(),
+        crate::agents::endpoints::GoneAccount {
+            billing: Some(AnthropicPlan),
+            provider: Some(ProviderKind::Anthropic),
+        },
+    );
+    tree.gone.insert(
+        "sub".into(),
+        crate::agents::endpoints::GoneAccount {
+            billing: Some(AntigravityPlan),
+            provider: Some(ProviderKind::Antigravity),
+        },
+    );
+    let view = EndpointView::new(&[agy, sub], &[], None);
+    assert!(external(&tree, &view, None, "agy"));
+    assert!(!external(&tree, &view, None, "sub"));
+    let unavail = EndpointView::new(
+        &[],
+        &[unavailable("agy", "off", Some(ProviderKind::Antigravity))],
+        None,
+    );
+    assert!(external(&tree, &unavail, None, "agy"));
+    assert!(external(&tree, &only_sub, Some(&reader), "agy"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1163,7 +1217,6 @@ async fn an_endpoint_main_removes_is_refused_to_every_later_spawn() {
         table: Table::Only(&["claude-haiku-4-5"]),
         ..endpoint(ENV)
     };
-    let ag_preset = "[agents.presets.ag]\ndescription = 'Reviews'\nendpoint = 'agy'\nfallback = [{endpoint = 'env', model = 'claude-haiku-4-5'}]\n";
     let mut run = start(
         "endpoints-removed",
         Setup {
@@ -1174,7 +1227,7 @@ async fn an_endpoint_main_removes_is_refused_to_every_later_spawn() {
                 Some(ProviderKind::Antigravity),
             )],
             endpoint_host: Some(Arc::new(Removing)),
-            preset_config: Some(ag_preset),
+            preset_config: Some(AG_PRESET),
             ..Setup::default()
         },
         vec![("/", vec![done("noted")])],
@@ -1269,7 +1322,7 @@ async fn an_endpoint_main_removes_is_refused_to_every_later_spawn() {
         "endpoints-removed-catalog",
         Setup {
             endpoint_host: Some(host.clone()),
-            preset_config: Some(ag_preset),
+            preset_config: Some(AG_PRESET),
             kernels: kernels.clone(),
             ..Setup::default()
         },
@@ -1336,6 +1389,81 @@ async fn an_endpoint_main_removes_is_refused_to_every_later_spawn() {
     assert_eq!(still_gone, crate::agents::endpoints::gone_text("agy"));
     assert!(env_provider.sent().is_empty());
     assert!(!run.env.root.join("work/acp-received.jsonl").exists());
+    let _ = run.quit().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_antigravity_account_removed_mid_turn_does_not_fall_back_to_native() {
+    let gate = Arc::new(Semaphore::new(0));
+    let env_provider = scripted([
+        gated(
+            uses(&[call(
+                "s1",
+                SPAWN_AGENT,
+                json!({"name": "ag", "preset": "ag", "task": "Review"}),
+            )]),
+            &gate,
+        ),
+        done("noted"),
+    ]);
+    let agy_provider = Fake::with(
+        Knobs {
+            billing: Some(wisp_protocol::Billing::AntigravityPlan),
+            ..Knobs::default()
+        },
+        [],
+    );
+    table(&agy_provider, Table::Antigravity);
+    let host = crate::endpoints::testing::AuthHost::with_connections(
+        agent::Connection {
+            name: ENV.into(),
+            provider: env_provider.clone(),
+            context: context_with(&[]),
+            priced: true,
+        },
+        vec![agent::Connection {
+            name: "agy".into(),
+            provider: agy_provider.clone(),
+            context: context_with(&[]),
+            priced: false,
+        }],
+    );
+    let mut run = start(
+        "endpoints-spawn-gap",
+        Setup {
+            endpoint_host: Some(host.clone()),
+            preset_config: Some(AG_PRESET),
+            ..Setup::default()
+        },
+        Vec::new(),
+    )
+    .await;
+    run.say("spawn").await;
+    run.until("turn started", |e| {
+        matches!(e, AgentEvent::TurnStarted { .. })
+    })
+    .await;
+    let change = host.catalog.begin_logout("agy").unwrap();
+    let mut view = host.catalog.view();
+    view.ready.retain(|connection| connection.name != "agy");
+    view.endpoints.retain(|endpoint| endpoint.name != "agy");
+    change.publish(view);
+    gate.add_permits(1);
+    run.root_ended().await;
+    let requests = env_provider.sent();
+    assert_eq!(requests.len(), 2);
+    let (is_error, text) = result_of(&requests[1], "s1");
+    assert!(is_error, "{text}");
+    assert_eq!(
+        text,
+        crate::agents::endpoints::unknown_text("agy", "env (Claude API)")
+    );
+    assert!(
+        !run.seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AgentSpawned { .. }))
+    );
+    assert!(agy_provider.sent().is_empty());
     let _ = run.quit().await;
 }
 
