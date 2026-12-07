@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use wisp_protocol::Secret;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientCapabilities {}
@@ -53,6 +54,21 @@ pub struct InitializeResponse {
     pub protocol_version: u16,
     #[serde(default)]
     pub agent_capabilities: AgentCapabilities,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpHttpHeader {
+    pub name: String,
+    pub value: Secret,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpServerHttp {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub url: String,
+    pub headers: Vec<McpHttpHeader>,
 }
 
 #[derive(Debug, Clone, Serialize)]

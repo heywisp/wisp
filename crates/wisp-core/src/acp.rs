@@ -1,3 +1,8 @@
+#[allow(
+    dead_code,
+    reason = "wired to external agents in MR5b1; tested directly here"
+)]
+mod bridge;
 mod link;
 mod peer;
 mod provider;
