@@ -992,8 +992,17 @@ impl Agent {
         changes: (Vec<AppliedChange>, Vec<LoggedChange>),
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        self.settings_event(target, cache, account_bound, answers, changes, None, events)
-            .await;
+        self.settings_event(
+            target,
+            cache,
+            account_bound,
+            answers,
+            changes,
+            None,
+            None,
+            events,
+        )
+        .await;
     }
 
     pub(super) async fn finish_withdrawal(&mut self, events: &mpsc::Sender<AgentEvent>) {
@@ -1084,6 +1093,7 @@ impl Agent {
             None,
             (applied, logged),
             Some((why, restored)),
+            None,
             events,
         )
         .await;
@@ -1158,6 +1168,7 @@ impl Agent {
                 Vec::new(),
                 changes,
                 None,
+                None,
             );
             self.record_logged_sync(writer, record, Durability::Sync)
         };
@@ -1174,6 +1185,7 @@ impl Agent {
         account_bound: Vec<String>,
         changes: Vec<LoggedChange>,
         withdrawn: Option<Withdrawal>,
+        turn: Option<u64>,
     ) -> LogEvent {
         let endpoint = self.connection_name(target.endpoint).to_owned();
         let (tools, tools_sha256) = self.tools_to_log(&endpoint, &target.model);
@@ -1191,6 +1203,7 @@ impl Agent {
             tools_sha256,
             changes,
             withdrawn,
+            turn,
         }
     }
 
@@ -1206,6 +1219,7 @@ impl Agent {
         answers: Option<RequestId>,
         (changes, logged): (Vec<AppliedChange>, Vec<LoggedChange>),
         withdrawal: Option<(Withdrawal, Restored)>,
+        turn: Option<u64>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
         let (withdrawn, restored) = withdrawal.unzip();
@@ -1216,6 +1230,7 @@ impl Agent {
             account_bound.clone(),
             logged,
             withdrawn.clone(),
+            turn,
         );
         self.log(events, record).await;
         self.refresh_plan_usage_for(&endpoint, &target.model);
@@ -1231,6 +1246,7 @@ impl Agent {
                 changes,
                 withdrawn,
                 restored,
+                turn,
             },
         )
         .await;
@@ -1250,6 +1266,32 @@ impl Agent {
             events,
         )
         .await;
+    }
+
+    pub(super) async fn apply_external_pair(
+        &mut self,
+        model: String,
+        effort: Effort,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        self.session.model = model;
+        self.session.effort = effort;
+        if self.settings.pending.is_none() {
+            let target = self.next_pair();
+            let cache = self.pending_cache(&target);
+            let turn = self.running_turn();
+            self.settings_event(
+                target,
+                cache,
+                Vec::new(),
+                None,
+                (Vec::new(), Vec::new()),
+                None,
+                turn,
+                events,
+            )
+            .await;
+        }
     }
 
     pub(super) fn falls_back(

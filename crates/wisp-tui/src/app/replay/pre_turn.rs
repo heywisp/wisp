@@ -167,6 +167,7 @@ impl Settings {
             changes,
             withdrawn: Some(Withdrawal::SwitchCompactionCancelled),
             restored: Some(restored),
+            turn: None,
         }
     }
 }

@@ -952,6 +952,20 @@ impl Tracker {
                 (facts, set),
             ),
             AgentEvent::SettingsChanged {
+                model,
+                effort,
+                turn: Some(_),
+                ..
+            } => {
+                let same = self.next == self.session;
+                self.session.model.clone_from(model);
+                self.session.effort = Some(*effort);
+                if same {
+                    self.next = self.session.clone();
+                }
+                Answer::Other
+            }
+            AgentEvent::SettingsChanged {
                 endpoint,
                 model,
                 effort,

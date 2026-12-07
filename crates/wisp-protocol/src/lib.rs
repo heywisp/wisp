@@ -1526,6 +1526,8 @@ pub enum AgentEvent {
         withdrawn: Option<settings::Withdrawal>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restored: Option<settings::Restored>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
     },
     SettingsSnapshot(settings::SettingsSnapshot),
     FeatureStateChanged {

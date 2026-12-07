@@ -1744,6 +1744,7 @@ async fn spawned_sessions_take_settings_while_idle() {
         AgentEvent::SettingsChanged {
             withdrawn: None,
             restored: None,
+            turn: None,
             changes: vec![AppliedChange {
                 target: SettingTarget::Name(SettingName::parse("effort").unwrap()),
                 value: Some(SettingValue::Text("low".into())),

@@ -346,6 +346,21 @@ impl History {
                 endpoint,
                 model,
                 effort,
+                turn: Some(_),
+                withdrawn: None,
+                ..
+            } => {
+                self.pair = Some(Pair {
+                    endpoint: endpoint.clone(),
+                    model: model.clone(),
+                    effort: *effort,
+                });
+                false
+            }
+            AgentEvent::SettingsChanged {
+                endpoint,
+                model,
+                effort,
                 cache,
                 account_bound,
                 withdrawn: None,

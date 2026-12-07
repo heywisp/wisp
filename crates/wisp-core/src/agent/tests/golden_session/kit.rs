@@ -1054,6 +1054,7 @@ async fn an_old_log_naming_a_key_shaped_model_resumes_with_the_placeholder() {
             tools_sha256: None,
             changes: Vec::new(),
             withdrawn: None,
+            turn: None,
         });
         for (turn, (message, detail)) in [
             (
@@ -1269,7 +1270,7 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
         assert_eq!(reason, expected);
         seen.extend(events);
     }
-    let saved = |event: &AgentEvent| matches!(event, AgentEvent::SettingsChanged { .. });
+    let saved = |e: &AgentEvent| matches!(e, AgentEvent::SettingsChanged { turn: None, .. });
     assert!(!seen.iter().any(saved));
     host.open();
     let changed = session

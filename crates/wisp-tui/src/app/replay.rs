@@ -191,6 +191,7 @@ impl Settings {
             changes: Vec::new(),
             withdrawn: None,
             restored: None,
+            turn: None,
         }
     }
 
@@ -248,6 +249,7 @@ impl Settings {
                 changes: Vec::new(),
                 withdrawn: None,
                 restored: None,
+                turn: None,
             },
             other => other,
         }

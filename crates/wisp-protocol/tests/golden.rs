@@ -1257,6 +1257,7 @@ fn settings_answers_match_their_fixtures() {
         }],
         withdrawn: None,
         restored: None,
+        turn: None,
     };
     golden("event_settings_changed_answered", &answered);
     golden(
@@ -1339,6 +1340,7 @@ fn settings_changed(cache: CacheEffect) -> AgentEvent {
     AgentEvent::SettingsChanged {
         withdrawn: None,
         restored: None,
+        turn: None,
         changes: Vec::new(),
         answers: None,
         endpoint: "env".into(),
@@ -1383,6 +1385,7 @@ fn settings_events_match_their_fixtures() {
             AgentEvent::SettingsChanged {
                 withdrawn: None,
                 restored: None,
+                turn: None,
                 changes: Vec::new(),
                 answers: None,
                 endpoint: "direct".into(),
@@ -1399,6 +1402,7 @@ fn settings_events_match_their_fixtures() {
             AgentEvent::SettingsChanged {
                 withdrawn: None,
                 restored: None,
+                turn: None,
                 changes: Vec::new(),
                 answers: None,
                 endpoint: "manifest".into(),
@@ -1465,6 +1469,49 @@ fn settings_events_match_their_fixtures() {
 }
 
 #[test]
+fn settings_changed_turn_round_trips_and_is_omitted_when_none() {
+    for turn in [None, Some(3)] {
+        let mut wire = settings_changed(CacheEffect::Kept);
+        if let AgentEvent::SettingsChanged { turn: slot, .. } = &mut wire {
+            *slot = turn;
+        }
+        let json = serde_json::to_string(&wire).unwrap();
+        if turn.is_some() {
+            assert!(json.contains("\"turn\":3"), "{json}");
+        } else {
+            assert!(!json.contains("\"turn\""), "{json}");
+        }
+        assert_eq!(serde_json::from_str::<AgentEvent>(&json).unwrap(), wire);
+
+        let logged = record(
+            8,
+            LogEvent::SettingsChanged {
+                model: "claude-sonnet-5-5".into(),
+                effort: Effort::Low,
+                cache: CacheEffect::Kept,
+                endpoint_name: None,
+                provider: None,
+                endpoint: None,
+                credential_source: None,
+                account_bound: Vec::new(),
+                tools: Vec::new(),
+                tools_sha256: None,
+                changes: Vec::new(),
+                withdrawn: None,
+                turn,
+            },
+        );
+        let json = serde_json::to_string(&logged).unwrap();
+        if turn.is_some() {
+            assert!(json.contains("\"turn\":3"), "{json}");
+        } else {
+            assert!(!json.contains("\"turn\""), "{json}");
+        }
+        assert_eq!(serde_json::from_str::<LogRecord>(&json).unwrap(), logged);
+    }
+}
+
+#[test]
 fn settings_log_records_match_their_fixtures() {
     let records = [
         (
@@ -1486,6 +1533,7 @@ fn settings_log_records_match_their_fixtures() {
                     tools_sha256: None,
                     changes: Vec::new(),
                     withdrawn: None,
+                    turn: None,
                 },
             ),
         ),
@@ -1578,6 +1626,7 @@ fn settings_records_carry_their_changes_and_request_settings_from_version_sixtee
                 tools_sha256: None,
                 changes,
                 withdrawn: None,
+                turn: None,
             },
         ),
     );
@@ -1983,6 +2032,7 @@ fn version_six_fields_are_left_out_when_absent() {
         tools_sha256: None,
         changes: Vec::new(),
         withdrawn: None,
+        turn: None,
     };
     assert_eq!(
         serde_json::to_string(&event).unwrap(),
@@ -3330,6 +3380,7 @@ fn web_search_events() -> Vec<(&'static str, AgentEvent)> {
             AgentEvent::SettingsChanged {
                 withdrawn: None,
                 restored: None,
+                turn: None,
                 changes: Vec::new(),
                 answers: None,
                 endpoint: "direct".into(),
@@ -3496,6 +3547,7 @@ fn web_search_records() -> Vec<(&'static str, LogRecord)> {
                     tools_sha256: None,
                     changes: Vec::new(),
                     withdrawn: None,
+                    turn: None,
                 },
             ),
         ),

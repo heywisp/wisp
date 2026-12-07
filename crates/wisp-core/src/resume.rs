@@ -1487,6 +1487,7 @@ impl Fold {
                 tools_sha256,
                 changes,
                 withdrawn,
+                turn,
                 ..
             } => {
                 if matches!(withdrawn, Some(Withdrawal::SwitchCompactionCancelled))
@@ -1521,18 +1522,29 @@ impl Fold {
                 let pair_moved = (endpoint_name.is_some()
                     && endpoint_name.as_deref() != prev_endpoint.as_deref())
                     || model.as_str() != prev_model;
-                self.change = Some(PendingPair {
-                    endpoint: endpoint_name.clone(),
-                    model: model.clone(),
-                    effort: *effort,
-                    provider: provider.clone(),
-                    billing: match credential_source {
-                        Some(wisp_protocol::log::CredentialSource::Mode { billing, .. }) => {
-                            Some(*billing)
-                        }
-                        _ => None,
-                    },
-                });
+                if let Some(turn) = *turn
+                    && self.turn_in_run
+                    && let Some(last) = self.out.last_turn.as_mut().filter(|t| t.open(Some(turn)))
+                {
+                    last.model.clone_from(model);
+                    last.effort = *effort;
+                    self.out.current.model.clone_from(model);
+                    self.out.current.effort = *effort;
+                    self.change = None;
+                } else {
+                    self.change = Some(PendingPair {
+                        endpoint: endpoint_name.clone(),
+                        model: model.clone(),
+                        effort: *effort,
+                        provider: provider.clone(),
+                        billing: match credential_source {
+                            Some(wisp_protocol::log::CredentialSource::Mode {
+                                billing, ..
+                            }) => Some(*billing),
+                            _ => None,
+                        },
+                    });
+                }
                 self.keep_committed_tools();
                 for change in changes {
                     self.options.set_logged(change);

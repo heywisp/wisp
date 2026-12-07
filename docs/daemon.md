@@ -351,6 +351,7 @@ A newer window on an older host gets no `next_cache_ttl` in `SettingsChanged`
 and follows lifetime picks as before. An older window on a newer host ignores
 that field: a shortening pick now says cache kept, so the window quotes at the
 old lifetime until it reopens. Requests are the same in either direction.
+An older window on a newer host ignores `turn` in `SettingsChanged`, so it draws the model or level an external agent's turn takes as any change made during a turn.
 An older host sends no `cache_ttl` in a child's agent entry, so the window uses the main chat's lifetime for that child's quotes.
 An older host also omits `SettingsSnapshot.context.cache_ttl`, so `/config` keeps its previous Cache lifetime wording.
 A new host leaves hidden model and account paths out of settings snapshots and replies

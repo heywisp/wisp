@@ -3150,6 +3150,7 @@ fn one_of_every_event() -> Vec<LogEvent> {
             tools_sha256: None,
             changes: Vec::new(),
             withdrawn: None,
+            turn: None,
         },
         LogEvent::PluginsChanged {
             turn: 2,

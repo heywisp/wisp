@@ -5,7 +5,9 @@ use rustix::process::{Pid, test_kill_process};
 use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue, names};
-use wisp_protocol::{HistoryChange, ImageSource, ImageType, RetryOffer, TodoStatus, ToolAction};
+use wisp_protocol::{
+    CacheEffect, HistoryChange, ImageSource, ImageType, RetryOffer, TodoStatus, ToolAction,
+};
 
 use super::*;
 use crate::acp::{AUTH_REQUIRED, CANCEL_LIMIT, SLOW_START};
@@ -16,9 +18,10 @@ const RPC_ERR: &str = "Antigravity reported an error (code -32005).";
 const EXIT_7: &str = "Antigravity stopped (exit code 7). Your next message starts it again.";
 const SHORT_CANCEL: Duration = Duration::from_millis(250);
 
-async fn start_external_with(
+async fn start_external_choices(
     case: &str,
     scenario: &str,
+    choices: kit::Choices,
     configure: impl FnOnce(&mut crate::acp::Launch),
 ) -> (Env, MemoryStore, Arc<Fake>, Session) {
     let env = Env::new(case);
@@ -35,9 +38,21 @@ async fn start_external_with(
     );
     let store = MemoryStore::default();
     let kit = kit_with(fake.clone(), &env, &store);
-    let built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
+    let start = kit::Spec {
+        choices,
+        ..spec(kit::Start::Fresh)
+    };
+    let built = kit.build(start).await.unwrap();
     assert!(built.agent.toolbox().is_empty());
     (env, store, fake, Session::start(built.agent))
+}
+
+async fn start_external_with(
+    case: &str,
+    scenario: &str,
+    configure: impl FnOnce(&mut crate::acp::Launch),
+) -> (Env, MemoryStore, Arc<Fake>, Session) {
+    start_external_choices(case, scenario, choices(), configure).await
 }
 
 async fn start_external(
@@ -81,9 +96,9 @@ async fn resume_external(env: &Env, store: &MemoryStore, scenario: &str) -> (Arc
     (fake, Session::start(agent))
 }
 
-async fn set_model(session: &mut Session, req: u64, model: &str) {
-    let val = SettingValue::Text(model.into());
-    let change = SettingChange::named(names::MODEL, val).unwrap();
+async fn set_setting(session: &mut Session, req: u64, name: &str, value: &str) {
+    let val = SettingValue::Text(value.into());
+    let change = SettingChange::named(name, val).unwrap();
     session
         .send(ClientCommand::ChangeSettings {
             request: RequestId(req),
@@ -1430,10 +1445,10 @@ async fn external_model_offer_and_images_sent_to_agy() {
     let (env, _, _, mut session) = start_external("ext-model", "hello", None).await;
     session.turn("u1", "one").await;
     assert!(method_frames(&env, "session/set_config_option").is_empty());
-    set_model(&mut session, 1, "model-2").await;
+    set_setting(&mut session, 1, names::MODEL, "model-2").await;
     session.turn("u2", "two").await;
     assert!(method_frames(&env, "session/set_config_option").is_empty());
-    set_model(&mut session, 2, "model-1").await;
+    set_setting(&mut session, 2, names::MODEL, "model-1").await;
     session.turn("u3", "three").await;
     session.finish().await;
 
@@ -1454,14 +1469,14 @@ async fn external_model_offer_and_images_sent_to_agy() {
 
     let (env, store, _, mut session) =
         start_external("ext-model-refused", "set-option-refused", None).await;
-    set_model(&mut session, 1, "model-2").await;
+    set_setting(&mut session, 1, names::MODEL, "model-2").await;
     session.send(ClientCommand::send("u1", "refuse")).await;
     let first = session.until(is_turn_end).await;
     let refused = "Antigravity refused that model (code -32602).";
     assert_error(&first, ErrorKind::Server, refused);
     assert_nothing_committed(&store);
     assert_no_canaries(&store, &first);
-    set_model(&mut session, 2, "model-1").await;
+    set_setting(&mut session, 2, names::MODEL, "model-1").await;
     let second = session.turn("u2", "keep alive").await;
     session.finish().await;
     assert_completed(&second, true);
@@ -1469,7 +1484,7 @@ async fn external_model_offer_and_images_sent_to_agy() {
 
     let (env, _, _, mut session) =
         start_external("ext-model-order", "set-option-then-update", None).await;
-    set_model(&mut session, 1, "model-2").await;
+    set_setting(&mut session, 1, names::MODEL, "model-2").await;
     session.turn("u1", "one").await;
     session.turn("u2", "two").await;
     session.finish().await;
@@ -1498,6 +1513,284 @@ async fn external_model_offer_and_images_sent_to_agy() {
     assert_eq!(logged_w, [(1, 1)]);
     let want = [text(note), text("describe this")];
     assert_eq!(agent.history()[0].content, want);
+}
+
+#[tokio::test]
+async fn external_effort_is_sent_to_agy_and_max_fits_to_xhigh() {
+    let medium = kit::Choices {
+        effort: Effort::Medium,
+        ..choices()
+    };
+    let (env, _, _, mut session) =
+        start_external_choices("ext-effort-med", "hello", medium, |_| {}).await;
+    session.turn("u1", "one").await;
+    set_setting(&mut session, 1, names::EFFORT, "low").await;
+    session.turn("u2", "two").await;
+    session.finish().await;
+
+    let frames = received(&env);
+    let prompts: Vec<usize> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| (f["method"] == "session/prompt").then_some(i))
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let levels: Vec<(usize, &str)> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let is_level = f["method"] == "session/set_config_option"
+                && f["params"]["configId"] == "thought_level";
+            is_level.then(|| (i, f["params"]["value"].as_str().unwrap()))
+        })
+        .collect();
+    assert_eq!(levels.len(), 2);
+    assert_eq!(levels[0].1, "medium");
+    assert!(levels[0].0 < prompts[0]);
+    assert_eq!(levels[1].1, "low");
+    assert!(prompts[0] < levels[1].0 && levels[1].0 < prompts[1]);
+
+    let max = kit::Choices {
+        effort: Effort::Max,
+        ..choices()
+    };
+    let (env, store, _, mut session) =
+        start_external_choices("ext-effort-max", "hello", max, |_| {}).await;
+    let mut seen = session.turn("u1", "go").await;
+    seen.extend(session.finish().await.1);
+
+    let set_frames = method_frames(&env, "session/set_config_option");
+    assert_eq!(set_frames.len(), 1);
+    assert_eq!(set_frames[0]["params"]["configId"], "thought_level");
+    assert_eq!(set_frames[0]["params"]["value"], "xhigh");
+    let changed = pick!(
+        &seen,
+        AgentEvent::SettingsChanged {
+            answers,
+            model,
+            effort,
+            cache,
+            turn,
+            ..
+        } => (*answers, model.as_str(), *effort, cache, *turn)
+    );
+    assert_eq!(
+        changed,
+        [(None, "model-1", Effort::Xhigh, &CacheEffect::Kept, Some(1))]
+    );
+    let logged = log_events(&store);
+    let log_changes = pick!(
+        &logged,
+        LogEvent::SettingsChanged {
+            model,
+            effort,
+            cache,
+            turn,
+            ..
+        } => (model.as_str(), *effort, cache, *turn)
+    );
+    assert_eq!(
+        log_changes,
+        [("model-1", Effort::Xhigh, &CacheEffect::Kept, Some(1))]
+    );
+
+    let refused = kit::Choices {
+        effort: Effort::Medium,
+        ..choices()
+    };
+    let (env, store, _, mut session) =
+        start_external_choices("ext-lvl-refused", "set-option-refused", refused, |_| {}).await;
+    session.send(ClientCommand::send("u1", "refuse")).await;
+    let first = session.until(is_turn_end).await;
+    assert_error(
+        &first,
+        ErrorKind::Server,
+        "Antigravity reported an error (code -32602).",
+    );
+    assert_nothing_committed(&store);
+    set_setting(&mut session, 1, names::EFFORT, "high").await;
+    let second = session.turn("u2", "keep alive").await;
+    session.finish().await;
+    assert_completed(&second, true);
+    assert_eq!(method_frames(&env, "initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn external_failed_turn_resumes_on_agys_pair_without_pending_change() {
+    let max = kit::Choices {
+        effort: Effort::Max,
+        ..choices()
+    };
+    let (env, store, _, mut session) =
+        start_external_choices("ext-lvl-resume", "set-option-refused", max, |_| {}).await;
+    session.send(ClientCommand::send("u1", "refuse")).await;
+    let first = session.until(is_turn_end).await;
+    assert_error(
+        &first,
+        ErrorKind::Server,
+        "Antigravity reported an error (code -32602).",
+    );
+    session.finish().await;
+
+    let (_, resumed) = resume_external_agent(&env, &store, "hello").await;
+    let now = resumed.now();
+    assert_eq!(now.model, "model-1");
+    assert_eq!(now.effort, Effort::Xhigh);
+    assert_eq!(now.next, None);
+
+    let mut session = Session::start(resumed);
+    session
+        .send(ClientCommand::Retry {
+            turn: 1,
+            endpoint: None,
+            request: RequestId(1),
+        })
+        .await;
+    let second = session.until(is_turn_end).await;
+    session.finish().await;
+    assert_completed(&second, true);
+    let logged = log_events(&store);
+    let retried = pick!(
+        &logged,
+        LogEvent::TurnStarted {
+            retry_of: Some(1),
+            model,
+            effort,
+            ..
+        } => (model.as_deref(), *effort)
+    );
+    assert_eq!(retried, [(Some("model-1"), Some(Effort::Xhigh))]);
+}
+
+#[tokio::test]
+async fn external_empty_or_unoffered_model_takes_agys_current_and_replays_turn() {
+    for (case, start_model) in [
+        ("ext-fill-empty", String::new()),
+        ("ext-fill-unoffered", MODEL.to_owned()),
+    ] {
+        let pick = kit::Choices {
+            model: start_model,
+            ..choices()
+        };
+        let (env, store, _, mut session) =
+            start_external_choices(case, "hello", pick, |_| {}).await;
+        let mut seen = session.turn("u1", "hi").await;
+        seen.extend(session.finish().await.1);
+
+        assert!(
+            method_frames(&env, "session/set_config_option").is_empty(),
+            "{case}"
+        );
+        let changed = pick!(
+            &seen,
+            AgentEvent::SettingsChanged {
+                answers,
+                model,
+                effort,
+                cache,
+                turn,
+                ..
+            } => (*answers, model.as_str(), *effort, cache, *turn)
+        );
+        assert_eq!(
+            changed,
+            [(None, "model-1", Effort::High, &CacheEffect::Kept, Some(1))],
+            "{case}"
+        );
+        let logged = log_events(&store);
+        let log_changes = pick!(
+            &logged,
+            LogEvent::SettingsChanged {
+                model,
+                effort,
+                cache,
+                turn,
+                ..
+            } => (model.as_str(), *effort, cache, *turn)
+        );
+        assert_eq!(
+            log_changes,
+            [("model-1", Effort::High, &CacheEffect::Kept, Some(1))],
+            "{case}"
+        );
+        let replayed = crate::resume::transcript(
+            &crate::test_guard::records(&store),
+            &crate::tool::Toolbox::default(),
+            None,
+        );
+        let replayed_changes = pick!(
+            &replayed,
+            AgentEvent::SettingsChanged {
+                answers,
+                model,
+                effort,
+                cache,
+                turn,
+                ..
+            } => (*answers, model.as_str(), *effort, cache, *turn)
+        );
+        assert_eq!(
+            replayed_changes,
+            [(None, "model-1", Effort::High, &CacheEffect::Kept, Some(1))],
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn external_pending_pick_during_startup_suppresses_first_turn_fill_and_runs_next_turn() {
+    let (env, store, _, mut session) = start_external("ext-gate-pick", "gate-init", None).await;
+    session.send(ClientCommand::send("u1", "first")).await;
+    pid_in(&env.work().join("acp-agent.pid")).await;
+    set_setting(&mut session, 1, names::EFFORT, "low").await;
+    fs::write(env.work().join("acp-release"), "1").unwrap();
+    let first = session.until(is_turn_end).await;
+    assert_completed(&first, true);
+    assert!(pick!(&first, AgentEvent::SettingsChanged { .. } => ()).is_empty());
+    let after_first = log_events(&store);
+    let logged_first = pick!(
+        &after_first,
+        LogEvent::SettingsChanged {
+            model,
+            effort,
+            turn,
+            ..
+        } => (model.as_str(), *effort, *turn)
+    );
+    assert_eq!(logged_first.last(), Some(&(MODEL, Effort::Low, None)));
+
+    let second = session.turn("u2", "second").await;
+    session.finish().await;
+    assert_completed(&second, true);
+    let changed = pick!(
+        &second,
+        AgentEvent::SettingsChanged {
+            answers,
+            model,
+            effort,
+            cache,
+            turn,
+            ..
+        } => (*answers, model.as_str(), *effort, cache, *turn)
+    );
+    assert_eq!(
+        changed,
+        [(None, "model-2", Effort::Low, &CacheEffect::Kept, Some(2))]
+    );
+    let frames = received(&env);
+    let set_at = frames
+        .iter()
+        .position(|f| f["method"] == "session/set_config_option")
+        .unwrap();
+    let second_prompt = frames
+        .iter()
+        .rposition(|f| f["method"] == "session/prompt")
+        .unwrap();
+    assert!(set_at < second_prompt);
+    let set_frames = method_frames(&env, "session/set_config_option");
+    assert_eq!(set_frames.len(), 1);
+    assert_eq!(set_frames[0]["params"]["configId"], "thought_level");
+    assert_eq!(set_frames[0]["params"]["value"], "low");
 }
 
 #[tokio::test]

@@ -518,6 +518,85 @@ fn a_logged_model_change_shows_its_note() {
 }
 
 #[test]
+fn a_turn_scoped_change_updates_history_pair_without_a_note() {
+    let mut history = History::new(GlyphSet::Unicode, Some(pair("")));
+    let mut t = transcript();
+    let facts = known();
+    history.apply(&started(None), &facts, &mut t);
+    let mine = history.apply(
+        &settings_changed(Changed {
+            endpoint: "work".to_owned(),
+            model: "gemini-4-neon".to_owned(),
+            effort: Effort::Medium,
+            cache: CacheEffect::Kept,
+            turn: Some(1),
+            ..Changed::default()
+        }),
+        &facts,
+        &mut t,
+    );
+    assert!(!mine);
+    assert!(rendered(&mut t).trim().is_empty());
+
+    let mine = history.apply(
+        &settings_changed(Changed {
+            endpoint: "work".to_owned(),
+            model: "gemini-4-neon".to_owned(),
+            effort: Effort::High,
+            cache: CacheEffect::Kept,
+            ..Changed::default()
+        }),
+        &facts,
+        &mut t,
+    );
+    assert!(!mine);
+    let text = rendered(&mut t);
+    assert!(text.contains("Effort \u{2192} high"), "{text}");
+    assert!(!text.contains("Model"), "{text}");
+
+    let start = Pair {
+        effort: Effort::Max,
+        ..pair("")
+    };
+    let mut history = History::new(GlyphSet::Unicode, Some(start));
+    let mut t = transcript();
+    history.apply(&started(None), &facts, &mut t);
+    let mine = history.apply(
+        &settings_changed(Changed {
+            endpoint: "work".to_owned(),
+            model: "gemini-4-neon".to_owned(),
+            effort: Effort::Xhigh,
+            cache: CacheEffect::Kept,
+            turn: Some(1),
+            ..Changed::default()
+        }),
+        &facts,
+        &mut t,
+    );
+    assert!(!mine);
+    assert!(rendered(&mut t).trim().is_empty());
+
+    let mine = history.apply(
+        &settings_changed(Changed {
+            endpoint: "work".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            effort: Effort::Xhigh,
+            cache: CacheEffect::Rebuilt {
+                reason: RebuildReason::ModelSwitch,
+            },
+            ..Changed::default()
+        }),
+        &facts,
+        &mut t,
+    );
+    assert!(!mine);
+    let text = rendered(&mut t);
+    assert!(text.contains("claude-opus-5-5"), "{text}");
+    assert!(!text.contains("xhigh"), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("effort"), "{text}");
+}
+
+#[test]
 fn a_replayed_retry_says_what_it_retried_on() {
     for takes_effort in [true, false] {
         let mut facts = known();
