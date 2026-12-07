@@ -25,8 +25,7 @@ use wisp_render::chrome::{
     releasable, rewind_notes, short_model, waiting_rows, welcome, welcome_next_change,
     without_models,
 };
-use wisp_render::highlight::Highlighter;
-use wisp_render::markdown::{CodeStyle, Layout, Renderer};
+use wisp_render::markdown::{Layout, Renderer};
 use wisp_render::motion::{MotionCtx, MotionPolicy, OrbFrame, Pacing, ms};
 use wisp_render::picture::{ramps, raster};
 use wisp_render::styled::{Look, StyledLine, StyledSpan};
@@ -41,7 +40,7 @@ use super::agents::{Child, agent_facts};
 use super::commands::{self, CommandId, Parsed};
 use super::frames::Frames;
 use super::help::first_keys;
-use super::highlight::{Highlights, Reply, Start};
+use super::highlight::{Highlights, Reply, Start, pending_key};
 use super::inputs::Inputs;
 use super::keymap::{Action, Context, ViewScroll, action};
 use super::list::Pick;
@@ -50,7 +49,7 @@ use super::picker::{Picked, Picker, Step, display_effort, effort_levels, offers_
 use super::settings::{Answer, CYCLE_HINT, Tracker};
 use super::suggest::Suggest;
 use super::tool_files::{Loader, PAGER_BUDGET};
-use super::view::{Caret, Origin, SliceClock, Source, View, Wait};
+use super::view::{Caret, CellId, Origin, SliceClock, Source, View, Wait};
 use super::{Session, SessionFacts};
 use crate::term::clipboard::reader::{self, Got, Job, Reader};
 use crate::term::clipboard::{Clipboard, Osc52, Outcome};
@@ -821,6 +820,18 @@ struct Parts<'a> {
     plugin_echo: &'a mut BTreeMap<RequestId, (String, wisp_protocol::Secret)>,
 }
 
+fn feed_page(
+    code: &mut Highlights,
+    live: &mut BTreeSet<CellId>,
+    page: &mut Transcript,
+    id: impl Fn(usize) -> CellId,
+) {
+    for (cell, feed) in page.take_code() {
+        code.send(id(cell), feed);
+    }
+    live.extend(page.code_streams().into_iter().map(id));
+}
+
 fn host_exit(ended: Option<wisp_client::link::LinkEnd>, quitting: bool, saving: bool) -> Exit {
     use wisp_client::link::LinkEnd;
     match ended {
@@ -1115,7 +1126,7 @@ impl Presenter {
         let transcript = Transcript::new(config)
             .with_reset_time(move |at| super::reset_time::absolute(&reset_zone, at))
             .with_home(facts.home.clone())
-            .with_code(Highlighter::pending().key())
+            .with_code(pending_key())
             .with_view(view);
         let cx = MotionCtx::new(options.motion, options.glyphs, options.theme.depth());
         let code = Highlights::start(options.code);
@@ -1826,21 +1837,33 @@ impl Presenter {
         while let Some(reply) = self.code.try_recv() {
             match reply {
                 Reply::Ready(_) => self.transcript.wait_for_code(true),
-                Reply::Failed(_) => self.transcript.code_failed(),
+                Reply::Failed(_) => {
+                    self.transcript.code_failed();
+                    self.earlier.code_failed();
+                }
                 Reply::Updates { stream, updates } => {
-                    for update in updates {
-                        self.transcript.apply_code(stream, update);
+                    if let Some(transcript) = self.earlier.of_mut(&mut self.transcript, stream) {
+                        for update in updates {
+                            transcript.apply_code(stream.cell(), update);
+                        }
                     }
                 }
             }
         }
     }
 
-    fn feed_code(&mut self) {
-        for (stream, feed) in self.transcript.take_code() {
-            self.code.send(stream, feed);
+    pub(super) fn feed_code(&mut self) {
+        let mut live = BTreeSet::new();
+        for (part, page) in self.earlier.parts.iter_mut().enumerate() {
+            let id = |cell| CellId::Part { part, cell };
+            feed_page(&mut self.code, &mut live, page, id);
         }
-        let live: BTreeSet<usize> = self.transcript.code_streams().into_iter().collect();
+        feed_page(
+            &mut self.code,
+            &mut live,
+            &mut self.transcript,
+            CellId::Tail,
+        );
         for gone in self.code.streams().difference(&live) {
             self.code.finish(*gone);
         }
@@ -2878,7 +2901,7 @@ impl Presenter {
         let views = self.transcript.views().clone();
         for stream in self.transcript.code_streams() {
             if !views.contains(&stream) {
-                self.code.cancel(stream);
+                self.code.cancel(CellId::Tail(stream));
             }
         }
     }

@@ -891,7 +891,7 @@ fn a_narrow_key_row_drops_whole_parts_keeping_the_way_back_and_search_longest() 
 }
 
 fn reader_of(rows: usize, size: Size, seek: Seek) -> Pager {
-    let mut pager = Pager::reader(3, seek);
+    let mut pager = Pager::reader(CellId::Tail(3), seek);
     pager.fit(size, |_| numbered_rows(rows));
     match seek {
         Seek::Bottom => pager.seek_bottom(),
@@ -907,7 +907,7 @@ fn the_reader_draws_its_title_and_rule_above_one_body_and_its_keys_below() {
         height: 12,
     };
     let mut pager = reader_of(30, size, Seek::Top);
-    assert_eq!(pager.reader_cell(), Some(3));
+    assert_eq!(pager.reader_cell(), Some(CellId::Tail(3)));
     assert_eq!(pager.body(size), Rect::new(0, 2, 40, 9));
     pager.set_title(Some(StyledLine::new(vec![StyledSpan::plain("title row")])));
     let theme = Theme::new(Mode::Dark, Depth::None);
@@ -1115,7 +1115,7 @@ fn the_readers_stamp_follows_its_cells_version() {
         },
         Duration::ZERO,
     );
-    let cell = Content::Cell(0);
+    let cell = Content::Cell(CellId::Tail(0));
     let before = Stamp::of(&t, &cell);
     assert!(before.cell.is_some());
     t.apply(
@@ -1127,7 +1127,7 @@ fn the_readers_stamp_follows_its_cells_version() {
     );
     assert_ne!(Stamp::of(&t, &cell), before);
     assert_eq!(Stamp::of(&t, &Content::Transcript).cell, None);
-    assert_eq!(Stamp::of(&t, &Content::Cell(9)).cell, None);
+    assert_eq!(Stamp::of(&t, &Content::Cell(CellId::Tail(9))).cell, None);
 }
 
 #[test]

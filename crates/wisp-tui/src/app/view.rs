@@ -79,6 +79,37 @@ pub enum Source {
     Note(Vec<String>, Token),
 }
 
+impl Source {
+    pub fn cell_id(&self) -> Option<CellId> {
+        match *self {
+            Source::Cell(cell) => Some(CellId::Tail(cell)),
+            Source::Earlier { part, cell } => Some(CellId::Part { part, cell }),
+            Source::Banner | Source::Note(..) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CellId {
+    Part { part: usize, cell: usize },
+    Tail(usize),
+}
+
+impl CellId {
+    pub fn cell(self) -> usize {
+        match self {
+            CellId::Part { cell, .. } | CellId::Tail(cell) => cell,
+        }
+    }
+
+    pub fn tail(self) -> Option<usize> {
+        match self {
+            CellId::Tail(cell) => Some(cell),
+            CellId::Part { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stamp {
     Fixed,

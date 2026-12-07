@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -9,8 +10,10 @@ use tokio::sync::Notify;
 use wisp_render::highlight::{
     CodeCursor, CodeLine, CodeUpdate, CodeWorker, FenceDelta, Grammars, Highlighter, Limits,
 };
+use wisp_render::markdown::{CodeKey, CodeStyle};
 use wisp_render::stream::CodeFeed;
 
+use super::view::CellId;
 use crate::term::contain;
 
 pub const GOVERNOR: Duration = Duration::from_secs(1);
@@ -21,6 +24,10 @@ static STOP: AtomicBool = AtomicBool::new(true);
 pub type Feed =
     Box<dyn FnMut(&mut CodeWorker, &FenceDelta, &AtomicBool) -> Option<CodeUpdate> + Send>;
 
+pub fn pending_key() -> CodeKey {
+    Highlighter::pending().key()
+}
+
 pub fn default_feed() -> Feed {
     Box::new(|worker, delta, cancel| worker.apply_with_cancel(delta, cancel))
 }
@@ -30,7 +37,7 @@ pub enum Reply {
     Ready(Arc<Grammars>),
     Failed(String),
     Updates {
-        stream: usize,
+        stream: CellId,
         updates: Vec<CodeUpdate>,
     },
 }
@@ -46,7 +53,7 @@ struct Request {
 
 #[derive(Default)]
 struct Queue {
-    streams: BTreeMap<usize, Request>,
+    streams: BTreeMap<CellId, Request>,
     stop: bool,
 }
 
@@ -60,10 +67,10 @@ pub struct Highlights {
     shared: Shared,
     replies: Receiver<(u64, Reply)>,
     wake: Arc<Notify>,
-    cancels: BTreeMap<usize, Arc<AtomicBool>>,
-    cancel_list: Arc<Mutex<BTreeMap<usize, Arc<AtomicBool>>>>,
-    retired: BTreeMap<usize, usize>,
-    generations: BTreeMap<usize, u64>,
+    cancels: BTreeMap<CellId, Arc<AtomicBool>>,
+    cancel_list: Arc<Mutex<BTreeMap<CellId, Arc<AtomicBool>>>>,
+    retired: BTreeMap<CellId, usize>,
+    generations: BTreeMap<CellId, u64>,
     last_generation: u64,
     thread: Option<JoinHandle<()>>,
     _keep: Option<Sender<(u64, Reply)>>,
@@ -141,7 +148,7 @@ impl Highlights {
         Arc::clone(&self.wake)
     }
 
-    fn cancel_flag(&mut self, stream: usize) -> Arc<AtomicBool> {
+    fn cancel_flag(&mut self, stream: CellId) -> Arc<AtomicBool> {
         let flag = self
             .cancels
             .entry(stream)
@@ -155,7 +162,7 @@ impl Highlights {
         flag
     }
 
-    pub fn send(&mut self, stream: usize, feed: CodeFeed) {
+    pub fn send(&mut self, stream: CellId, feed: CodeFeed) {
         if feed.restart {
             self.restart(stream);
         }
@@ -182,7 +189,7 @@ impl Highlights {
         cv.notify_all();
     }
 
-    fn restart(&mut self, stream: usize) {
+    fn restart(&mut self, stream: CellId) {
         if let Some(flag) = self.cancels.remove(&stream) {
             flag.store(true, Ordering::SeqCst);
         }
@@ -205,11 +212,11 @@ impl Highlights {
         );
     }
 
-    pub fn cancel(&mut self, stream: usize) {
+    pub fn cancel(&mut self, stream: CellId) {
         self.cancel_flag(stream).store(true, Ordering::SeqCst);
     }
 
-    pub fn finish(&mut self, stream: usize) {
+    pub fn finish(&mut self, stream: CellId) {
         if let Some(flag) = self.cancels.remove(&stream) {
             flag.store(true, Ordering::SeqCst);
         }
@@ -227,7 +234,7 @@ impl Highlights {
         cv.notify_all();
     }
 
-    pub fn streams(&self) -> BTreeSet<usize> {
+    pub fn streams(&self) -> BTreeSet<CellId> {
         self.retired.keys().copied().collect()
     }
 
@@ -278,7 +285,7 @@ struct Worker {
     shared: Shared,
     send: Sender<(u64, Reply)>,
     wake: Arc<Notify>,
-    cancels: Arc<Mutex<BTreeMap<usize, Arc<AtomicBool>>>>,
+    cancels: Arc<Mutex<BTreeMap<CellId, Arc<AtomicBool>>>>,
     feed: Feed,
 }
 
@@ -315,15 +322,15 @@ impl Worker {
         sent
     }
 
-    fn waiting_above(&self, id: usize) -> bool {
+    fn waiting_above(&self, id: CellId) -> bool {
         let (m, _) = &*self.shared;
         lock(m)
             .streams
-            .range(id.saturating_add(1)..)
+            .range((Bound::Excluded(id), Bound::Unbounded))
             .any(|(_, r)| r.drop || !r.deltas.is_empty())
     }
 
-    fn requeue(&self, id: usize, request: &Request, from: usize) {
+    fn requeue(&self, id: CellId, request: &Request, from: usize) {
         let mut rest = request.deltas.get(from..).unwrap_or_default().to_vec();
         let (m, _) = &*self.shared;
         let mut q = lock(m);
@@ -352,7 +359,7 @@ impl Worker {
         }
     }
 
-    fn take(&self) -> Option<(usize, Request)> {
+    fn take(&self) -> Option<(CellId, Request)> {
         let (m, cv) = &*self.shared;
         let mut q = lock(m);
         loop {
@@ -405,7 +412,7 @@ impl Worker {
     }
 
     fn serve(&mut self, grammars: &Arc<Grammars>) {
-        let mut streams: BTreeMap<usize, StreamWork> = BTreeMap::new();
+        let mut streams: BTreeMap<CellId, StreamWork> = BTreeMap::new();
         while let Some((id, request)) = self.take() {
             if request.drop {
                 streams.remove(&id);

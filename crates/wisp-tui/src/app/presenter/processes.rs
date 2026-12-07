@@ -24,6 +24,7 @@ use crate::app::processes::{
     told_on_exit,
 };
 use crate::app::question::Settle;
+use crate::app::view::CellId;
 use crate::term::{Console, Key, KeyCode};
 
 const NO_CODE_FOR: Duration = Duration::from_secs(2);
@@ -319,7 +320,7 @@ impl Presenter {
             .iter()
             .rposition(|c| c.tool_call() == Some(call_id))
         {
-            self.open_reader(cell);
+            self.open_reader(CellId::Tail(cell));
         }
     }
 

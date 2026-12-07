@@ -7,7 +7,7 @@ use super::Presenter;
 use super::card::hit_at;
 use crate::app::opener::{Act, Opener, entries_of};
 use crate::app::pager::{Pager, Seek};
-use crate::app::view::Source;
+use crate::app::view::{CellId, Source};
 use crate::term::{Key, Mouse};
 
 impl Presenter {
@@ -130,7 +130,7 @@ impl Presenter {
             Act::Close => self.close_opener(),
             Act::Open(OpenTarget::Cell(cell)) => {
                 self.opener = None;
-                self.open_reader(cell);
+                self.open_reader(CellId::Tail(cell));
             }
             Act::Open(OpenTarget::Transcript) | Act::Transcript(OpenTarget::Transcript) => {
                 let top = self.opener.as_ref().is_some_and(Opener::top);

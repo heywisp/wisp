@@ -1324,7 +1324,7 @@ fn restored(id: u32, call_id: Option<&str>, target: &str) -> AgentEvent {
     }
 }
 
-fn in_reader(lines: &[String]) -> bool {
+pub(super) fn in_reader(lines: &[String]) -> bool {
     lines.iter().any(|l| l.contains(&back_keys().text()))
 }
 

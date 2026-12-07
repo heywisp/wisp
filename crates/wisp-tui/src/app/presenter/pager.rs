@@ -9,7 +9,7 @@ use wisp_render::chrome::{help_page, welcome_in_detail};
 use wisp_render::markdown::{Layout, Renderer};
 use wisp_render::styled::{StyledLine, StyledSpan};
 use wisp_render::theme::Token;
-use wisp_render::transcript::CellKind;
+use wisp_render::transcript::{CellKind, Transcript};
 
 use super::{AppError, Presenter};
 use crate::app::help::{Terminal, sections};
@@ -21,7 +21,7 @@ use crate::app::processes::Key as ProcessKey;
 use crate::app::question::SETTLE;
 use crate::app::sidebar::{AGENTS_SECTION, NOTHING_YET};
 use crate::app::tool_files::RELOAD_EVERY;
-use crate::app::view::{SliceClock, Source};
+use crate::app::view::{CellId, SliceClock, Source};
 use crate::term::clipboard::Purpose;
 use crate::term::{Console, Key, KeyCode, Mouse, MouseKind, RESIZE_DEBOUNCE, contain};
 
@@ -46,17 +46,16 @@ impl Presenter {
         self.frames.mark();
     }
 
-    pub(super) fn open_reader(&mut self, cell: usize) {
+    pub(super) fn open_reader(&mut self, id: CellId) {
         self.clear_selection();
         self.select.forget_clicks();
-        let live = self
-            .transcript
-            .cells()
-            .get(cell)
-            .is_some_and(|c| c.is_open())
-            || self.transcript.tool_follows_output(cell);
+        let page = self.earlier.of(&self.transcript, id);
+        let live = page.is_some_and(|page| {
+            let cell = id.cell();
+            page.cells().get(cell).is_some_and(|c| c.is_open()) || page.tool_follows_output(cell)
+        });
         let seek = if live { Seek::Bottom } else { Seek::Top };
-        self.pager = Some(Pager::reader(cell, seek));
+        self.pager = Some(Pager::reader(id, seek));
         self.painter.invalidate();
         self.frames.mark();
     }
@@ -106,10 +105,8 @@ impl Presenter {
     }
 
     fn reader_screen(&mut self) {
-        let Some(key) = self
-            .pager
-            .as_ref()
-            .and_then(Pager::reader_cell)
+        let Some(key) = (self.pager.as_ref().and_then(Pager::reader_cell))
+            .and_then(CellId::tail)
             .and_then(|cell| self.transcript.tool_job(cell))
             .map(ProcessKey::main)
             .filter(|key| self.live_screen(key))
@@ -121,16 +118,20 @@ impl Presenter {
     }
 
     fn reader_follow(&mut self, now: Instant) {
-        let Some(cell) = self.pager.as_ref().and_then(Pager::reader_cell) else {
+        let Some(id) = self.pager.as_ref().and_then(Pager::reader_cell) else {
             return;
         };
-        let follows = self.transcript.tool_follows_output(cell);
-        let ticks = self.transcript.tool_ticks(cell);
-        let screen = self
-            .transcript
-            .tool_job(cell)
-            .is_some_and(|id| self.live_screen(&ProcessKey::main(id)));
-        let code = self.transcript.tool_code(cell).is_some();
+        let Some(page) = self.earlier.of(&self.transcript, id) else {
+            return;
+        };
+        let cell = id.cell();
+        let follows = page.tool_follows_output(cell);
+        let ticks = page.tool_ticks(cell);
+        let screen = id.tail().is_some_and(|cell| {
+            (self.transcript.tool_job(cell))
+                .is_some_and(|job| self.live_screen(&ProcessKey::main(job)))
+        });
+        let code = page.tool_code(cell).is_some();
         let Some(pager) = self.pager.as_mut() else {
             return;
         };
@@ -145,26 +146,35 @@ impl Presenter {
         pager.reload_at = Some(now + RELOAD_EVERY);
         let width = pager.rendered_width().unwrap_or(self.size.width);
         let plain = Renderer::new(Layout::new(usize::from(width), self.glyphs));
-        let transcript = &self.transcript;
-        if let Ok(title) = contain(|| transcript.cell_title(cell, &plain)) {
+        if let Ok(title) = contain(|| page.cell_title(cell, &plain)) {
             pager.set_title(title);
         }
         if !pager.follows() {
             return;
         }
         let reading = follows
-            && (self.files.reading(cell) || self.files.reload_cell(&mut self.transcript, cell));
+            && (self.files.reading(cell) || {
+                let page = self.earlier.of_mut(&mut self.transcript, id);
+                page.is_some_and(|page| self.files.reload_cell(page, cell))
+            });
         if !reading {
             pager.refresh();
         }
     }
 
     fn reader_detail(&mut self) {
-        let Some(cell) = self.pager.as_ref().and_then(Pager::reader_cell) else {
+        let Some(id) = self.pager.as_ref().and_then(Pager::reader_cell) else {
             return;
         };
         self.clear_selection();
-        self.pager = Some(Pager::opening(Seek::Cell(cell)));
+        let seek = match id {
+            CellId::Tail(cell) => Seek::Cell(cell),
+            CellId::Part { part, cell } => {
+                self.reset_files(Some(id));
+                Seek::Part { part, cell }
+            }
+        };
+        self.pager = Some(Pager::opening(seek));
         self.painter.invalidate();
     }
 
@@ -173,6 +183,7 @@ impl Presenter {
             .pager
             .as_ref()
             .and_then(Pager::reader_cell)
+            .and_then(CellId::tail)
             .is_some_and(|cell| cell >= cut)
         {
             self.close_pager();
@@ -183,10 +194,9 @@ impl Presenter {
         self.pager
             .as_ref()
             .and_then(Pager::reader_cell)
-            .is_some_and(|cell| {
-                self.transcript
-                    .cells()
-                    .get(cell)
+            .is_some_and(|id| {
+                (self.earlier.of(&self.transcript, id))
+                    .and_then(|page| page.cells().get(id.cell()))
                     .is_none_or(|c| c.kind() == CellKind::Discarded)
             })
     }
@@ -220,6 +230,12 @@ impl Presenter {
         }
     }
 
+    fn reset_files(&mut self, id: Option<CellId>) {
+        if let Some(page) = self.earlier.reading_mut(&mut self.transcript, id) {
+            self.files.reset(page);
+        }
+    }
+
     pub(super) fn close_pager(&mut self) {
         self.clear_selection();
         if self.pager.as_ref().is_some_and(Pager::prompting) {
@@ -232,7 +248,7 @@ impl Presenter {
                 self.sync_slots(&on);
             }
             if !pager.is_help() {
-                self.files.reset(&mut self.transcript);
+                self.reset_files(pager.reader_cell());
             }
             self.painter.invalidate();
             self.frames.mark();
@@ -304,8 +320,12 @@ impl Presenter {
             PagerAction::Detail => self.reader_detail(),
             PagerAction::Screen => self.reader_screen(),
             PagerAction::Copy => {
-                let cell = self.pager.as_ref().and_then(Pager::reader_cell);
-                if let Some(code) = cell.and_then(|c| self.transcript.tool_code(c)) {
+                let id = self.pager.as_ref().and_then(Pager::reader_cell);
+                let page = id.and_then(|id| self.earlier.of(&self.transcript, id));
+                if let Some(code) = id
+                    .zip(page)
+                    .and_then(|(id, page)| page.tool_code(id.cell()))
+                {
                     let code = code.to_owned();
                     self.clear_selection();
                     self.copy_text(console, code, Purpose::Selection, at)?;
@@ -517,6 +537,7 @@ impl Presenter {
         let at = self.at(now);
         let cx = self.cx();
         self.transcript.tick(at, cx);
+        self.feed_code();
         let size = self.size;
         let glyphs = self.glyphs;
         let theme = self.theme;
@@ -527,18 +548,36 @@ impl Presenter {
         self.reader_follow(now);
         self.section_follow(now);
         let help = self.pager.as_ref()?.is_help();
-        let arrived = !help && self.files.receive(&mut self.transcript);
+        let id = self.pager.as_ref()?.reader_cell();
+        let page = self.earlier.reading_mut(&mut self.transcript, id);
+        let arrived = !help && page.is_some_and(|page| self.files.receive(page));
         let stamp = match self.open_page() {
             Some(name) => Stamp {
                 running: self.transcript.is_running(),
                 section: Some(self.sidebar.revision(&name)),
                 ..Stamp::default()
             },
-            None => Stamp::of(&self.transcript, self.pager.as_ref()?.content()),
+            None => {
+                let page = id.and_then(|id| self.earlier.of(&self.transcript, id));
+                Stamp::of(
+                    page.unwrap_or(&self.transcript),
+                    self.pager.as_ref()?.content(),
+                )
+            }
+        };
+        let parts = if self.pager.as_ref()?.is_transcript() {
+            self.earlier
+                .parts
+                .iter()
+                .map(Transcript::code_version)
+                .fold(0, u64::saturating_add)
+        } else {
+            0
         };
         let stamp = Stamp {
             running: stamp.running && self.chat.is_none(),
             hidden: self.view.hidden().count(),
+            code: stamp.code.saturating_add(parts),
             ..stamp
         };
         let pager = self.pager.as_mut()?;
@@ -562,8 +601,12 @@ impl Presenter {
             pager.rewrap_at = None;
             let content = pager.content().clone();
             let starts = match content {
-                Content::Cell(index) => {
-                    let transcript = &mut self.transcript;
+                Content::Cell(id) => {
+                    let Some(transcript) = self.earlier.of_mut(&mut self.transcript, id) else {
+                        self.close_pager();
+                        return None;
+                    };
+                    let index = id.cell();
                     self.files.request_cell(transcript, index);
                     let mut page = None;
                     pager.fit_kept_at_width(size, |width| {

@@ -11,13 +11,14 @@ use wisp_protocol::{
     RewindPoint, SessionView,
 };
 use wisp_render::theme::glyphs::Glyphs;
-use wisp_render::transcript::{NoticeId, Transcript, View as TranscriptView, copy};
+use wisp_render::transcript::{NoticeId, Transcript, copy};
 
 use super::Presenter;
 use super::rewind::running_turn_line;
+use crate::app::highlight::pending_key;
 use crate::app::pager::{Pager, RowCounts, Section};
 use crate::app::resumed::{EARLIER_UNREAD_REASON, Folded, fold};
-use crate::app::view::Source;
+use crate::app::view::{CellId, Source};
 
 #[derive(Default)]
 pub(super) struct Earlier {
@@ -27,6 +28,7 @@ pub(super) struct Earlier {
     marker: Option<(usize, NoticeId)>,
     cursor: Option<u64>,
     pub(super) rewind: Option<RewindPoint>,
+    failed: bool,
     asked: Option<RequestId>,
     folding: Option<(RequestId, JoinHandle<Option<Folded>>)>,
 }
@@ -121,6 +123,19 @@ impl Presenter {
                 self.view.hide_earlier(part, 0);
             }
             self.view.hide_earlier(holder, cell);
+            self.select.cancel_fold();
+            let cut = |id: CellId| match id {
+                CellId::Part { part, cell: at } => part < holder || (part == holder && at >= cell),
+                CellId::Tail(_) => false,
+            };
+            if self
+                .pager
+                .as_ref()
+                .and_then(Pager::reader_cell)
+                .is_some_and(cut)
+            {
+                self.close_pager();
+            }
         }
     }
 
@@ -154,7 +169,7 @@ impl Presenter {
         let at = self.at(Instant::now());
         let facts = self.facts.clone();
         let glyphs = self.glyphs;
-        let transcript = self.agent_models.fresh();
+        let transcript = self.agent_models.fresh().with_code(pending_key());
         let task = fold_task(move || fold(&view, &facts, glyphs, transcript, at));
         self.earlier.folding = Some((request, task));
     }
@@ -181,7 +196,10 @@ impl Presenter {
             cursor,
         }: Folded,
     ) {
-        transcript.set_view(passive_view(self.transcript.view()));
+        transcript.set_view(self.transcript.view());
+        if self.earlier.failed {
+            transcript.code_failed();
+        }
         let part = self.earlier.parts.len();
         let cells = transcript.cells().len();
         self.earlier.parts.push(transcript);
@@ -240,6 +258,40 @@ impl Earlier {
         self.cursor.is_none_or(|cursor| to.turn() > cursor)
     }
 
+    pub(super) fn code_failed(&mut self) {
+        self.failed = true;
+        self.parts.iter_mut().for_each(Transcript::code_failed);
+    }
+
+    pub(super) fn of<'a>(&'a self, tail: &'a Transcript, id: CellId) -> Option<&'a Transcript> {
+        match id {
+            CellId::Tail(_) => Some(tail),
+            CellId::Part { part, .. } => self.parts.get(part),
+        }
+    }
+
+    pub(super) fn of_mut<'a>(
+        &'a mut self,
+        tail: &'a mut Transcript,
+        id: CellId,
+    ) -> Option<&'a mut Transcript> {
+        match id {
+            CellId::Tail(_) => Some(tail),
+            CellId::Part { part, .. } => self.parts.get_mut(part),
+        }
+    }
+
+    pub(super) fn reading_mut<'a>(
+        &'a mut self,
+        tail: &'a mut Transcript,
+        id: Option<CellId>,
+    ) -> Option<&'a mut Transcript> {
+        match id {
+            Some(id) => self.of_mut(tail, id),
+            None => Some(tail),
+        }
+    }
+
     pub(super) fn loading(&self) -> bool {
         self.asked.is_some()
     }
@@ -276,13 +328,6 @@ impl Earlier {
             .map(|transcript| transcript.cells().len())
             .sum::<usize>()
             + cell
-    }
-}
-
-pub(super) fn passive_view(view: TranscriptView) -> TranscriptView {
-    TranscriptView {
-        mouse: false,
-        ..view
     }
 }
 
