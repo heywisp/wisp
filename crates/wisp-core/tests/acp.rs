@@ -31,7 +31,7 @@ mod acp_unknowns;
 
 const BIN: &str = env!("CARGO_BIN_EXE_acp-test-agent");
 
-const APPROVED_ENV: [&str; 13] = [
+const APPROVED_ENV: [&str; 19] = [
     "PATH",
     "HOME",
     "USER",
@@ -45,6 +45,12 @@ const APPROVED_ENV: [&str; 13] = [
     "TZ",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
 ];
 
 fn alive(pid: i32) -> bool {

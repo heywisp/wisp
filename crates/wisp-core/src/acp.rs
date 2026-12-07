@@ -18,7 +18,7 @@ pub use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 
 type EnvReader = (&'static str, fn() -> Option<OsString>);
 
-const ENV_READERS: [EnvReader; 13] = [
+const ENV_READERS: [EnvReader; 19] = [
     ("PATH", || std::env::var_os("PATH")),
     ("HOME", || std::env::var_os("HOME")),
     ("USER", || std::env::var_os("USER")),
@@ -34,6 +34,12 @@ const ENV_READERS: [EnvReader; 13] = [
     ("DBUS_SESSION_BUS_ADDRESS", || {
         std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
     }),
+    ("HTTPS_PROXY", || std::env::var_os("HTTPS_PROXY")),
+    ("https_proxy", || std::env::var_os("https_proxy")),
+    ("HTTP_PROXY", || std::env::var_os("HTTP_PROXY")),
+    ("http_proxy", || std::env::var_os("http_proxy")),
+    ("NO_PROXY", || std::env::var_os("NO_PROXY")),
+    ("no_proxy", || std::env::var_os("no_proxy")),
 ];
 
 pub const REFUSED_METHODS: [&str; 7] = [

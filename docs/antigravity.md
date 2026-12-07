@@ -1,6 +1,6 @@
 # Antigravity
 
-An Antigravity account (`provider = "antigravity"`, `auth = "antigravity_app"`) runs the official, unmodified Antigravity app through its Agent Client Protocol mode (`agy acp`). Antigravity keeps its own Google sign-in and talks to Google itself: Wisp never reads, copies or uses that sign-in, holds no key or URL for the account, and sends only a minimal environment (`PATH`, `HOME`, and the user, shell, locale, terminal, temporary folder, time zone and session bus variables) to the subprocess. Antigravity accounts work on Linux and macOS only.
+An Antigravity account (`provider = "antigravity"`, `auth = "antigravity_app"`) runs the official, unmodified Antigravity app through its Agent Client Protocol mode (`agy acp`). Antigravity keeps its own Google sign-in and talks to Google itself: Wisp never reads, copies or uses that sign-in, holds no key or URL for the account, and sends only a minimal environment (`PATH`, `HOME`, and the user, shell, locale, terminal, temporary folder, time zone, session bus and proxy variables) to the subprocess. Antigravity accounts work on Linux and macOS only.
 
 ## Setup
 
