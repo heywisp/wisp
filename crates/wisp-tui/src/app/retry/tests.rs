@@ -243,6 +243,8 @@ fn both_rows_show_with_the_focus_the_offer_names() {
     };
     rig.account(Credential::ApiKey, Some(var));
     assert_eq!(rig.labels(), ["Retry", "Switch account"]);
+    rig.account(Credential::AntigravityApp, None);
+    assert_eq!(rig.labels(), ["Retry", "Switch account"]);
     let rig = Rig::new(&limited(offer(true, true, RetryFocus::Switch), 100));
     assert_eq!(rig.labels(), ["Switch account"]);
     assert_eq!(rig.rows().1, 0);
@@ -418,6 +420,8 @@ fn keys_move_act_and_dismiss() {
             account: "manifest".to_owned()
         })
     );
+    rig.account(Credential::AntigravityApp, None);
+    assert_eq!(rig.key(KeyCode::Enter), Some(Act::Retry { endpoint: None }));
     let mut rig = Rig::new(&limited(offer(true, false, RetryFocus::Retry), 100));
     rig.wall = 99;
     assert_eq!(rig.labels(), ["+ Sign in to another account\u{2026}"]);

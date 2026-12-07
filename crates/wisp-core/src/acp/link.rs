@@ -15,13 +15,13 @@ use wisp_protocol::ExitStatus;
 use super::peer::{self, Incoming, Peer};
 use super::wire;
 use super::{
-    AGY_NOT_FOUND, Event, Launch, NOT_SIGNED_IN, REFUSED_METHODS, SLOW_START, UnknownKind, lock,
+    AGY_NOT_FOUND, AUTH_REQUIRED, Event, Launch, REFUSED_METHODS, SLOW_START, UnknownKind, lock,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpError {
     NotFound,
-    NotSignedIn,
+    AuthRequired,
     UnsupportedVersion(u16),
     SlowStart,
     Stopped(Option<ExitStatus>),
@@ -35,7 +35,7 @@ impl fmt::Display for AcpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => f.write_str(AGY_NOT_FOUND),
-            Self::NotSignedIn => f.write_str(NOT_SIGNED_IN),
+            Self::AuthRequired => f.write_str(AUTH_REQUIRED),
             Self::UnsupportedVersion(version) => write!(
                 f,
                 "This Antigravity speaks ACP version {version}; Wisp speaks version 1."

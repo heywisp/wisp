@@ -1,3 +1,4 @@
+use wisp_protocol::Billing;
 use wisp_protocol::context::{
     Category, CategoryEstimate, CompactPoint, ContextReport, EstimateReason, FigureSource, Fill,
     FillPart, ItemEstimate, PointSource, ReportBasis, Window, WindowSource, fill_percent,
@@ -796,7 +797,7 @@ fn legend(
             let over = format!("over the window by {}", num(space.over));
             lines.extend(wrapped(&over, Token::Error.into(), text_room, view));
         }
-    } else {
+    } else if report.billing != Billing::AntigravityPlan {
         let unknown = unknown_window(&one_line(view.model));
         lines.extend(wrapped(&unknown, Token::Text.into(), room, view));
     }

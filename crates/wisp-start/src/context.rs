@@ -129,6 +129,17 @@ pub fn unknown_places(loaded: &Loaded, endpoints: &[&str], model: &str) -> Vec<S
     out
 }
 
+fn is_external(endpoint: &str, ready: &[Connection], kinds: &[(String, ProviderKind)]) -> bool {
+    ready
+        .iter()
+        .find(|c| c.name == endpoint)
+        .is_some_and(|c| c.provider.kind().external())
+        || kinds
+            .iter()
+            .find(|(name, _)| name == endpoint)
+            .is_some_and(|(_, kind)| kind.external())
+}
+
 pub fn start_warnings(
     loaded: &Loaded,
     endpoint: &str,
@@ -140,7 +151,7 @@ pub fn start_warnings(
     let resolved = loaded
         .settings
         .resolve(endpoint, model, listed.as_ref(), DEFAULT_MAX_TOKENS);
-    if resolved.window.is_none() {
+    if resolved.window.is_none() && !is_external(endpoint, ready, &[]) {
         out.push(unknown_window(model));
     }
     if let Some(conn) = ready.iter().find(|c| c.name == endpoint)
@@ -255,28 +266,32 @@ pub fn doctor_rows(
     let resolved = loaded
         .settings
         .resolve(endpoint, model, listed.as_ref(), max_tokens);
+    let external = is_external(endpoint, ready, kinds);
     let mut rows = vec![("model", wisp_protocol::shown_model(model).to_owned())];
     match &resolved.window {
         Some(window) => {
             rows.push(("window", window_text(window)));
-            let point = compact_at(window.tokens, max_tokens, resolved.compact_at);
-            let off = if run.auto_compact {
-                ""
-            } else {
-                "; automatic compaction is off"
-            };
-            rows.push((
-                "compaction",
-                format!(
-                    "{} {} ({}); reserve {}{off}",
-                    point_verb(run.auto_compact),
-                    group(point.tokens),
-                    point_reason(&point, &Glyphs::of(GlyphSet::Unicode), group),
-                    group(settings::reserve(window.tokens, max_tokens))
-                ),
-            ));
+            if !external {
+                let point = compact_at(window.tokens, max_tokens, resolved.compact_at);
+                let off = if run.auto_compact {
+                    ""
+                } else {
+                    "; automatic compaction is off"
+                };
+                rows.push((
+                    "compaction",
+                    format!(
+                        "{} {} ({}); reserve {}{off}",
+                        point_verb(run.auto_compact),
+                        group(point.tokens),
+                        point_reason(&point, &Glyphs::of(GlyphSet::Unicode), group),
+                        group(settings::reserve(window.tokens, max_tokens))
+                    ),
+                ));
+            }
         }
-        None => rows.push(("window", unknown_window(model))),
+        None if !external => rows.push(("window", unknown_window(model))),
+        None => {}
     }
     rows.extend(loaded.refused.iter().map(|e| ("error", e.clone())));
     rows.extend(loaded.warnings.iter().map(|w| ("warning", w.clone())));

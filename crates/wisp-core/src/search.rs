@@ -181,6 +181,9 @@ impl SearchFacts {
         if refused {
             return SearchForm::None(NoSearch::Refused);
         }
+        if self.wire.external() {
+            return SearchForm::Native;
+        }
         if self.native().is_none() {
             return SearchForm::None(NoSearch::NotSupported);
         }

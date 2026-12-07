@@ -1298,6 +1298,17 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
         assert_eq!(err(&output), expected, "{args:?}");
     }
 
+    let kept = home.endpoint_run(&["account", "remove", "ag", "--keep-key", "--yes"], "");
+    assert!(!kept.status.success(), "{}", both(&kept));
+    assert_eq!(
+        err(&kept),
+        "wisp: --keep-key is for keys in the keychain; ag has no key\n"
+    );
+    assert_eq!(
+        home.read(CONFIG),
+        "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n"
+    );
+
     let removed = home.endpoint_run(&["account", "remove", "ag", "--yes"], "");
     assert!(removed.status.success(), "{}", both(&removed));
     assert_eq!(out(&removed), "Removed \"ag\".\n");

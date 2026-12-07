@@ -1132,6 +1132,7 @@ pub struct Agent {
     naming: Box<naming::Naming>,
     acp: Option<external::Acp>,
     acp_session_id: Option<String>,
+    wisp_dirs: Vec<PathBuf>,
 }
 
 impl Agent {
@@ -1299,6 +1300,7 @@ impl Agent {
             naming: Box::default(),
             acp: None,
             acp_session_id: None,
+            wisp_dirs: Vec::new(),
         }
         .with_start_flags()
         .with_test_turn_lines()
@@ -1326,6 +1328,12 @@ impl Agent {
     #[must_use]
     pub fn with_model_settings(mut self, models: ModelSettings) -> Self {
         self.models = models;
+        self
+    }
+
+    #[must_use]
+    pub fn with_wisp_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.wisp_dirs = dirs;
         self
     }
 

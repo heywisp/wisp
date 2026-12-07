@@ -290,6 +290,12 @@ fn context_cell_with_an_unknown_window() {
         "context_unknown_window",
         render(&unknown_window_report(), &cell)
     );
+    let agy = ContextReport {
+        billing: Billing::AntigravityPlan,
+        ..unknown_window_report()
+    };
+    let rendered = render(&agy, &cell);
+    assert!(!rendered.contains("Window unknown"), "{rendered}");
 }
 
 #[test]

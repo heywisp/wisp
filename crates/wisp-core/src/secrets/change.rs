@@ -137,6 +137,7 @@ pub enum ChangeError {
     KeepKeyNotKeychain {
         name: EndpointName,
         store: Option<StoreKind>,
+        keyless: bool,
     },
     Interrupted,
 }
@@ -179,10 +180,15 @@ impl fmt::Debug for ChangeError {
                 .field("name", name)
                 .field("error", error)
                 .finish(),
-            Self::KeepKeyNotKeychain { name, store } => f
+            Self::KeepKeyNotKeychain {
+                name,
+                store,
+                keyless,
+            } => f
                 .debug_struct("KeepKeyNotKeychain")
                 .field("name", name)
                 .field("store", store)
+                .field("keyless", keyless)
                 .finish(),
             Self::Interrupted => f.write_str("Interrupted"),
         }
@@ -300,16 +306,28 @@ impl fmt::Display for ChangeError {
                 }
                 error => write!(f, "{error}, so nothing was saved"),
             },
-            Self::KeepKeyNotKeychain { name, store } => match store {
-                Some(StoreKind::File) => write!(
-                    f,
-                    "--keep-key is for keys in the keychain; {name}'s key is in {CREDENTIALS}"
-                ),
-                _ => write!(
-                    f,
-                    "--keep-key is for keys in the keychain; {name}'s key is in a variable, which remove never touches"
-                ),
-            },
+            Self::KeepKeyNotKeychain {
+                name,
+                store,
+                keyless,
+            } => {
+                if *keyless {
+                    return write!(
+                        f,
+                        "--keep-key is for keys in the keychain; {name} has no key"
+                    );
+                }
+                match store {
+                    Some(StoreKind::File) => write!(
+                        f,
+                        "--keep-key is for keys in the keychain; {name}'s key is in {CREDENTIALS}"
+                    ),
+                    _ => write!(
+                        f,
+                        "--keep-key is for keys in the keychain; {name}'s key is in a variable, which remove never touches"
+                    ),
+                }
+            }
             Self::Interrupted => f.write_str("the change was interrupted"),
         }
     }
@@ -482,9 +500,12 @@ impl Plan<'_> {
     fn remove_shape(&self, name: &EndpointName, keep_key: bool) -> Result<bool, ChangeError> {
         let kind = self.kind_of(name);
         if keep_key && kind != Some(StoreKind::Keyring) {
+            let endpoint = self.config.endpoints.get(name);
+            let keyless = endpoint.is_some_and(|e| !e.takes_credential());
             return Err(ChangeError::KeepKeyNotKeychain {
                 name: name.clone(),
                 store: kind,
+                keyless,
             });
         }
         let keep: Vec<EndpointName> = self

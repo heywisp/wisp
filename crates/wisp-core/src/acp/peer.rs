@@ -256,7 +256,7 @@ async fn handle_frame(peer: &Peer, frame: Value) -> Result<(), ()> {
             let extras = link::extra_fields(err, &known);
             link::emit_extras(&peer.inner.events_tx, false, false, extras);
             Err(if code == -32000 {
-                AcpError::NotSignedIn
+                AcpError::AuthRequired
             } else {
                 AcpError::Rpc { code }
             })

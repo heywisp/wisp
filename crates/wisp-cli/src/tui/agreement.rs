@@ -429,7 +429,10 @@ impl Harness {
                 )
             })
             .collect();
-        let ids: Vec<String> = facts.models.iter().map(|m| m.id.clone()).collect();
+        let mut ids: Vec<String> = facts.models.iter().map(|m| m.id.clone()).collect();
+        if !ids.contains(&facts.model) {
+            ids.push(facts.model.clone());
+        }
         let loaded = crate::context::load_text(config);
         facts.search = crate::context::search_forms(&loaded, &listed, &ids, true, true, None, &[]);
         Harness {

@@ -19,7 +19,7 @@ A limit that leaves no room below the reserve is refused, naming the reserve: `c
 
 A `max_output` you set for a model lowers its reply limit, and with it the reserve: in the session, `wisp doctor`, the `wisp config set` notes and the limit check. The check judges each model on each account as the session will, the account's table over yours for either value and `--set` flags over both. A window in `[models]` applies on every account, so it is judged with the `max_output` in `[models]`: put a `max_output` that only one account has beside a window under that account. The check reads `config.toml` and the flags, not an account's model list: a small `max_output` that only a list gives needs a line in `config.toml` before a small window is saved.
 
-With no window from any of these, the window is unknown: the meter shows tokens only and the start warnings say `Window unknown for my-model: set context_window under [models."my-model"] in config.toml to enable automatic compaction.`
+With no window from any of these, the window is unknown: the meter shows tokens only and the start warnings say `Window unknown for my-model: set context_window under [models."my-model"] in config.toml to enable automatic compaction.` An Antigravity chat gets no such warning and no compaction row in `wisp doctor`: Antigravity manages its own window and compaction.
 
 ```toml
 compact_at = 400000

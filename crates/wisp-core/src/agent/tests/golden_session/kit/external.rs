@@ -5,10 +5,10 @@ use rustix::process::{Pid, test_kill_process};
 use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue, names};
-use wisp_protocol::{HistoryChange, ImageSource, ImageType, TodoStatus, ToolAction};
+use wisp_protocol::{HistoryChange, ImageSource, ImageType, RetryOffer, TodoStatus, ToolAction};
 
 use super::*;
-use crate::acp::{CANCEL_LIMIT, SLOW_START};
+use crate::acp::{AUTH_REQUIRED, CANCEL_LIMIT, SLOW_START};
 use crate::agent::external::{AFTER_PROMPT_GATE, AFTER_SNAPSHOT_GATE, BEFORE_PROMPT_GATE, Gate};
 use crate::test_guard::{acp_unknowns, external_launch, gone, is_turn_end, pid_in, text};
 
@@ -53,7 +53,11 @@ async fn start_external(
     .await
 }
 
-async fn resume_external(env: &Env, store: &MemoryStore, scenario: &str) -> (Arc<Fake>, Session) {
+async fn resume_external_agent(
+    env: &Env,
+    store: &MemoryStore,
+    scenario: &str,
+) -> (Arc<Fake>, Agent) {
     fs::write(env.work().join("acp-scenario"), scenario).unwrap();
     let fake = Fake::with(
         Knobs {
@@ -69,7 +73,12 @@ async fn resume_external(env: &Env, store: &MemoryStore, scenario: &str) -> (Arc
         .build(spec_resumed(log, &recovered, &logged, rebuilt))
         .await
         .unwrap();
-    (fake, Session::start(built.agent))
+    (fake, built.agent)
+}
+
+async fn resume_external(env: &Env, store: &MemoryStore, scenario: &str) -> (Arc<Fake>, Session) {
+    let (fake, agent) = resume_external_agent(env, store, scenario).await;
+    (fake, Session::start(agent))
 }
 
 async fn set_model(session: &mut Session, req: u64, model: &str) {
@@ -249,7 +258,11 @@ fn assert_error(events: &[AgentEvent], want_kind: ErrorKind, want_msg: &str) {
                 usage: None,
                 cost: None,
                 committed_steps: 0,
-                offer: None,
+                offer: Some(RetryOffer {
+                    retry: true,
+                    switch: false,
+                    ..
+                }),
                 ..
             } if *kind == want_kind && message == want_msg
         ),
@@ -1126,6 +1139,61 @@ async fn external_permissions_auto_allow_prefer_once_and_refuse_without_allow() 
         "asked permission for Delete temp but offered no way to allow it, so Wisp refused.";
     let plain = "asked permission but offered no way to allow it, so Wisp refused.";
     assert_eq!(notes, [&note(with_title), &note(plain)]);
+
+    let env = Env::new("ext-perm-wisp");
+    fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
+    fs::write(env.work().join("acp-scenario"), "perm-wisp-files").unwrap();
+    let config_dir = env.root.join("config");
+    let data_dir = env.root.join("data");
+    let outside_dir = env.root.join("outside");
+    for dir in [&config_dir, &data_dir, &outside_dir] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let cfg_file = config_dir.join("credentials.json");
+    let data_file = data_dir.join("sessions/chat.jsonl");
+    let outside_file = outside_dir.join("notes.txt");
+    let lines = [
+        ("all", &cfg_file),
+        ("all", &data_file),
+        ("always", &cfg_file),
+        ("allow", &data_file),
+        ("all", &outside_file),
+    ]
+    .map(|(offer, path)| format!("{offer}\t{}", path.display()))
+    .join("\n");
+    fs::write(env.work().join("acp-wisp-paths"), format!("{lines}\n")).unwrap();
+    let fake = Fake::with(
+        Knobs {
+            external: Some(external_launch(&env.work())),
+            ..Knobs::default()
+        },
+        Vec::new(),
+    );
+    let store = MemoryStore::default();
+    let mut kit = kit_with(fake, &env, &store);
+    kit.plugin_data = Some(data_dir.join("plugin-data"));
+    let built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
+    let session = Session::start(built.agent);
+    session.send(ClientCommand::send("u1", "run")).await;
+    let (_, seen) = finish_turn(session).await;
+    assert_completed(&seen, true);
+    assert_no_card(&seen);
+    assert!(pick!(&seen, AgentEvent::PluginsChanged { .. } => ()).is_empty());
+    assert_perm(&env, "wisp-1", Some("reject-once"));
+    assert_perm(&env, "wisp-2", Some("reject-once"));
+    assert_perm(&env, "wisp-3", Some("reject-always"));
+    assert_perm(&env, "wisp-4", None);
+    assert_perm(&env, "wisp-5", Some("allow-once"));
+    assert_eq!(
+        logged_perms(&store),
+        [
+            perm(None, "reject_once", Some("Reject")),
+            perm(None, "reject_once", Some("Reject")),
+            perm(None, "reject_always", Some("Always reject")),
+            perm(None, "cancelled", None),
+            perm(None, "allow_once", Some("Allow once")),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1471,15 +1539,15 @@ async fn external_chat_starts_agy_in_the_workspace_root() {
     assert!(!method_frames(&env, "session/prompt").is_empty());
 }
 
-#[tokio::test]
-async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_targets() {
+async fn agy_beside_ordinary(
+    case: &str,
+    scenario: &str,
+) -> (Env, MemoryStore, Arc<Fake>, Arc<Fake>, Agent) {
     use crate::endpoints::ProviderKind;
-    use crate::endpoints::goes::crossing;
-    use wisp_protocol::settings::SwitchTarget;
 
-    let env = Env::new("ext-no-switch");
+    let env = Env::new(case);
     fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
-    fs::write(env.work().join("acp-scenario"), "hello").unwrap();
+    fs::write(env.work().join("acp-scenario"), scenario).unwrap();
     let agy = Fake::with(
         Knobs {
             kind: Some(ProviderKind::Antigravity),
@@ -1505,11 +1573,11 @@ async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_ta
             priced: true,
         },
     ];
-    let active_provider = agy.clone();
+    let active = agy.clone();
     kit.connect = Arc::new(move |path: &str| {
         assert_eq!(path, kit::ROOT);
         Ok(kit::Connected {
-            provider: active_provider.clone(),
+            provider: active.clone(),
             ready: ready.clone(),
             unavailable: Vec::new(),
             active: "antigravity".into(),
@@ -1517,7 +1585,17 @@ async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_ta
         })
     });
     let built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
-    let targets = built.agent.switch_targets(&built.agent.next_pair());
+    (env, store, agy, ordinary, built.agent)
+}
+
+#[tokio::test]
+async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_targets() {
+    use crate::endpoints::ProviderKind;
+    use crate::endpoints::goes::crossing;
+    use wisp_protocol::settings::SwitchTarget;
+
+    let (env, _, agy, ordinary, agent) = agy_beside_ordinary("ext-no-switch", "hello").await;
+    let targets = agent.switch_targets(&agent.next_pair());
     let names = |t: &SwitchTarget, account: &str| match t {
         SwitchTarget::Endpoint(n) | SwitchTarget::Pair { endpoint: n, .. } => n == account,
         _ => false,
@@ -1525,7 +1603,7 @@ async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_ta
     assert!(targets.iter().any(|(t, ..)| names(t, "antigravity")));
     let has_work = targets.iter().any(|(t, ..)| names(t, "work"));
     assert!(!has_work, "{targets:?}");
-    let mut session = Session::start(built.agent);
+    let mut session = Session::start(agent);
     let first = session.turn("u1", "one").await;
     assert_completed(&first, true);
     assert_eq!(method_frames(&env, "initialize").len(), 1);
@@ -1559,4 +1637,71 @@ async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_ta
     assert_eq!(method_frames(&env, "initialize").len(), 1);
     assert!(ordinary.sent().is_empty());
     assert!(agy.sent().is_empty());
+}
+
+#[tokio::test]
+async fn external_auth_error_offers_retry_without_switch_and_retry_completes() {
+    let (env, store, _, _, agent) = agy_beside_ordinary("ext-auth-retry", "auth-once").await;
+    let mut session = Session::start(agent);
+
+    session.send(ClientCommand::send("u1", "hello")).await;
+    let first = session.until(is_turn_end).await;
+    assert_error(&first, ErrorKind::Auth, AUTH_REQUIRED);
+    assert_nothing_committed(&store);
+    assert_no_canaries(&store, &first);
+
+    session
+        .send(ClientCommand::Retry {
+            turn: 1,
+            endpoint: None,
+            request: RequestId(1),
+        })
+        .await;
+    let second = session.until(is_turn_end).await;
+    let (agent, rest) = session.finish().await;
+    assert_completed(&second, true);
+    assert!(turn_ends(&rest).is_empty());
+    assert_eq!(
+        pick!(&second, AgentEvent::TextDelta { text, .. } => text.as_str()).concat(),
+        "retried ok"
+    );
+    assert_eq!(agent.history().len(), 2);
+    assert_eq!(agent.history()[0].content, [text("hello")]);
+    assert_eq!(agent.history()[1].content, [text("retried ok")]);
+    assert_eq!(method_frames(&env, "session/new").len(), 2);
+}
+
+#[tokio::test]
+async fn external_auth_error_restores_retry_offer_after_resume_and_completes() {
+    let (env, store, _, mut session) =
+        start_external("ext-auth-resume-retry", "auth-once", None).await;
+    session.send(ClientCommand::send("u1", "hello")).await;
+    let first = session.until(is_turn_end).await;
+    assert_error(&first, ErrorKind::Auth, AUTH_REQUIRED);
+    session.finish().await;
+
+    let (_, resumed) = resume_external_agent(&env, &store, "auth-once").await;
+    let (turn, offer) = resumed.retry_offer().unwrap();
+    assert_eq!(turn, 1);
+    assert!(offer.retry && !offer.switch, "{offer:?}");
+    let mut session = Session::start(resumed);
+    session
+        .send(ClientCommand::Retry {
+            turn: 1,
+            endpoint: None,
+            request: RequestId(1),
+        })
+        .await;
+    let second = session.until(is_turn_end).await;
+    let (agent, rest) = session.finish().await;
+    assert_completed(&second, true);
+    assert!(turn_ends(&rest).is_empty());
+    assert_eq!(
+        pick!(&second, AgentEvent::TextDelta { text, .. } => text.as_str()).concat(),
+        "retried ok"
+    );
+    assert_eq!(agent.history().len(), 2);
+    assert_eq!(agent.history()[0].content, [text("hello")]);
+    assert_eq!(agent.history()[1].content, [text("retried ok")]);
+    assert_eq!(method_frames(&env, "session/new").len(), 2);
 }

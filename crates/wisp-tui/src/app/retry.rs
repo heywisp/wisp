@@ -111,6 +111,7 @@ impl Failed {
                     | Credential::AntigravityPlan,
                 ),
             ) => Route::SignIn,
+            (ErrorKind::Auth, Some(Credential::AntigravityApp)) => Route::Retry,
             (ErrorKind::Auth, _) if account.is_some_and(|a| a.key_var.is_none()) => Route::NewKey,
             _ => Route::Retry,
         }

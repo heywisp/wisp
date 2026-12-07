@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use wisp_protocol::{AgentEvent, ErrorKind, starts_charging};
 use wisp_render::chrome::account::{self, AccountState, Ending};
-use wisp_render::chrome::{dock_room, docked_rows};
+use wisp_render::chrome::{Credential, dock_room, docked_rows};
 use wisp_render::markdown::Layout;
 use wisp_render::styled::StyledLine;
 use wisp_render::theme::glyphs::Glyphs;
@@ -132,6 +132,9 @@ impl Presenter {
     fn auth_title(&mut self, failed: &Failed) -> Option<(String, String)> {
         let name = failed.endpoint.as_str();
         let facts = self.facts.endpoint_facts(name)?;
+        if facts.credential == Some(Credential::AntigravityApp) {
+            return None;
+        }
         let kind = facts
             .account_kind()
             .filter(|_| failed.kind == ErrorKind::Auth)?;
