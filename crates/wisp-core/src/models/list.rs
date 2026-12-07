@@ -101,6 +101,21 @@ pub struct ListedModel {
     pub search: bool,
 }
 
+pub(crate) const LISTED_ONLY: ModelCapabilities = ModelCapabilities {
+    slices: &[],
+    efforts: &[],
+    default_effort: None,
+    per_message_effort: false,
+    effort_in_id: None,
+    inline_tools: false,
+    tools_after_results: false,
+    deferred_tools: false,
+    adaptive_thinking: false,
+    thinking_budgets: None,
+    max_output: None,
+    images: None,
+};
+
 #[derive(Clone, Default)]
 pub struct ListCell(Arc<Mutex<Held>>);
 
@@ -182,6 +197,7 @@ pub fn key(url: &str, credential: &Credential, account: &str) -> Option<String> 
         Credential::ApiKey(_) | Credential::AuthToken(_) => {
             (crate::endpoints::origin(url), "account", account.as_bytes())
         }
+        Credential::App => (url.to_owned(), "app", account.as_bytes()),
         _ => return None,
     };
     let mut hash = Sha256::new();
@@ -233,32 +249,52 @@ impl ModelList {
         }
     }
 
-    pub(crate) fn from_gemini_ids(
-        ids: impl IntoIterator<Item = (String, Option<u64>, Option<u32>)>,
-        default_model: Option<&str>,
-    ) -> Result<Self, Unusable> {
+    fn listed_models(
+        items: impl IntoIterator<Item = (String, Option<u64>, Option<u32>)>,
+        levels: &[Effort],
+    ) -> Vec<ListedModel> {
         let mut seen = BTreeSet::new();
         let mut models = Vec::new();
-        for (id, input_limit, output_limit) in ids {
+        for (id, window, max_output) in items {
             if !listable(&id) || !seen.insert(id.clone()) {
                 continue;
             }
             models.push(ListedModel {
                 shown: true,
-                window: window(input_limit),
+                window,
                 default_window: None,
                 max_window: None,
-                levels: Vec::new(),
+                levels: levels.to_vec(),
                 default_level: None,
-                max_output: max_output(&id, output_limit),
+                max_output,
                 adaptive: None,
                 images: false,
                 search: false,
                 id,
             });
         }
+        models
+    }
+
+    pub(crate) fn from_gemini_ids(
+        ids: impl IntoIterator<Item = (String, Option<u64>, Option<u32>)>,
+        default_model: Option<&str>,
+    ) -> Result<Self, Unusable> {
+        let items = ids.into_iter().map(|(id, input_limit, output_limit)| {
+            let output = max_output(&id, output_limit);
+            (id, window(input_limit), output)
+        });
+        let mut models = Self::listed_models(items, &[]);
         sort_gemini(&mut models, default_model);
         Self::new(models)
+    }
+
+    pub(crate) fn from_offer(
+        ids: impl IntoIterator<Item = String>,
+        levels: &[Effort],
+    ) -> Result<Self, Unusable> {
+        let items = ids.into_iter().map(|id| (id, None, None));
+        Self::new(Self::listed_models(items, levels))
     }
 
     pub(crate) fn sorted_gemini(&self, default_model: Option<&str>) -> Self {
@@ -526,6 +562,13 @@ impl ListCell {
         if grown != *list {
             held.list = Some(Arc::new(grown));
         }
+    }
+
+    pub fn replace(&self, list: Arc<ModelList>, meta: ListMeta) {
+        let mut held = self.held();
+        held.list = Some(list);
+        held.meta = meta;
+        held.sent.clear();
     }
 
     pub(crate) fn begin(

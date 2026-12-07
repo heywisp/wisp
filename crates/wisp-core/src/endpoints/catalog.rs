@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use super::generation::{Change, Guarded, Unavailable};
 use super::host::Reconnected;
 use crate::kit::{Connect, Connected};
-use crate::models::list::{LIST_WAIT, ListWait};
+use crate::models::list::{LIST_WAIT, ListMeta, ListWait, ModelList, SavedList};
 
 #[derive(Clone)]
 pub struct LiveCatalog {
@@ -46,6 +46,9 @@ impl CatalogReader {
     }
     pub async fn refetch(&self, alias: &str, always: bool) {
         self.0.refetch(alias, always).await;
+    }
+    pub async fn save_list(&self, alias: &str, list: ModelList, meta: ListMeta, now: i64) {
+        self.0.save_list(alias, list, meta, now).await;
     }
     pub(crate) fn needs_refetch(&self, alias: &str, model: &str) -> bool {
         self.0.state().needs_refetch(alias, model)
@@ -305,6 +308,24 @@ impl LiveCatalog {
             state.revision += 1;
             self.changed.send_replace(state.revision);
         }
+    }
+
+    pub async fn save_list(&self, alias: &str, list: ModelList, meta: ListMeta, now: i64) {
+        let Some(folder) = self.lists.clone() else {
+            return;
+        };
+        let key = self
+            .state()
+            .connected
+            .ready
+            .iter()
+            .find(|connection| connection.name == alias)
+            .and_then(|connection| connection.provider.list_key().map(str::to_owned));
+        let Some(key) = key else {
+            return;
+        };
+        SavedList::record_with_meta(&folder, Some(&key), Some(list), meta, now);
+        self.refetch(alias, true).await;
     }
 
     pub fn with_summaries(self, endpoints: Vec<wisp_protocol::settings::EndpointSummary>) -> Self {

@@ -1087,4 +1087,44 @@ async fn start_warnings_and_model_switch_share_one_listed_only_warning() {
     assert!(start_warnings(&loaded, "agy", "gemini-9-unlisted", &agy_ready).is_empty());
     let agy_rows = doctor_rows(&loaded, "agy", "gemini-9-unlisted", ON, &agy_ready, &[]);
     assert_eq!(agy_rows, [("model", "gemini-9-unlisted".to_owned())]);
+
+    let agy_key = wisp_core::models::list::key("", &Credential::App, "agy").unwrap();
+    let saved: wisp_core::models::list::SavedList = serde_json::from_value(serde_json::json!({
+        "attempted": 1_800_000_000,
+        "default_model": "gemini-4-neon",
+        "list": [
+            {
+                "id": "gemini-4-carbon",
+                "shown": true,
+                "levels": ["low", "medium", "high", "xhigh"],
+                "images": false,
+                "search": false
+            },
+            {
+                "id": "gemini-4-neon",
+                "shown": true,
+                "levels": ["low", "medium", "high", "xhigh"],
+                "images": false,
+                "search": false
+            }
+        ]
+    }))
+    .unwrap();
+    saved.save(dir.path(), &agy_key).unwrap();
+    let agy_default = agy_ep.default_model(Some(dir.path()));
+    assert_eq!(agy_default, "gemini-4-neon");
+    let agy_listed: Arc<dyn wisp_core::provider::Provider> = Arc::new(
+        wisp_core::acp::AcpProvider::from_endpoint(&agy_ep)
+            .unwrap()
+            .with_saved_list(Some(dir.path())),
+    );
+    let agy_ready = [Connection {
+        name: "agy".into(),
+        provider: agy_listed,
+        context: agy_ep.log_context(),
+        priced: false,
+    }];
+    assert!(start_warnings(&loaded, "agy", &agy_default, &agy_ready).is_empty());
+    let agy_rows = doctor_rows(&loaded, "agy", &agy_default, ON, &agy_ready, &[]);
+    assert_eq!(agy_rows[0], ("model", "gemini-4-neon".to_owned()));
 }

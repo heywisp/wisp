@@ -30,6 +30,7 @@ If a chat says Antigravity may not be signed in or can't reach Google, run `agy`
 
 - Interactive chats (`wisp`), single-turn runs (`wisp --output jsonl`) and resuming saved chats (`wisp --resume`).
 - Streaming replies and thinking, Esc to stop a turn, and Antigravity's reported context fill.
+- Picking Antigravity's models and effort in `/model`, from the list Antigravity offered last. A new account shows no models until its first chat has sent a message, and that chat runs the model Antigravity picks. Effort is sent as Antigravity's thinking level (`low`, `medium`, `high` or `xhigh`). A chat set to a level Antigravity doesn't offer runs at the nearest one below it, so `max` runs at `xhigh`. Antigravity reports no prices, so its models say `cost unknown`.
 - Antigravity's own tools shown as read-only cards; Wisp allows each of Antigravity's permission requests at once, except reads of Wisp's own files (see Your files below).
 
 Not supported on Antigravity accounts yet:
@@ -38,7 +39,7 @@ Not supported on Antigravity accounts yet:
 - Sub-agents and helpers.
 - `/compact`, `/rewind` and forks.
 - Token counts and price figures (Antigravity reports context fill only).
-- Adding or picking models for Antigravity through `/login` and `/model`.
+- Adding Antigravity through `/login`.
 
 ## Limits
 

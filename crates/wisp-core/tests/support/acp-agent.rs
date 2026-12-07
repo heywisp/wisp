@@ -193,7 +193,9 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
         ],
         ("load", _) => vec![chunk(sid, true, "live")],
         ("no-images", _) => vec![chunk(sid, false, "got note")],
-        ("set-option-refused" | "set-option-then-update", _) => vec![chunk(sid, false, "ok")],
+        ("set-option-refused" | "set-option-then-update" | "gemini-offer", _) => {
+            vec![chunk(sid, false, "ok")]
+        }
         ("perm-ask", _) => {
             let mut frame = ask_titled(json!("perm-1"), "Run cargo test")?;
             let opt = json!({
@@ -603,6 +605,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 if scenario == "unknown-and-method" {
                     reply["result"]["openExtra"] = json!(1);
+                }
+                if scenario == "gemini-offer" {
+                    let model = &mut reply["result"]["configOptions"][1];
+                    model["currentValue"] = json!("gemini-4-carbon");
+                    model["options"] = json!([
+                        {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                    ]);
                 }
                 if scenario == "secret-session" {
                     reply["result"]["sessionId"] =

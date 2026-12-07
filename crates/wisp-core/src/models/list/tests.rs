@@ -103,7 +103,7 @@ fn gemini_lists_keep_only_limits_and_ignore_saved_copies_of_shipped_facts() {
             ..caps
         };
         assert_eq!(
-            list.capabilities(kind, id, Some(caps), crate::provider::gemini::LISTED_ONLY),
+            list.capabilities(kind, id, Some(caps), LISTED_ONLY),
             Some(expected)
         );
         let row = entry.row(kind);
@@ -134,7 +134,7 @@ fn gemini_lists_keep_only_limits_and_ignore_saved_copies_of_shipped_facts() {
         saved[0]["search"] = json!(true);
         let old: ModelList = serde_json::from_value(saved).unwrap();
         assert_eq!(
-            old.capabilities(kind, id, Some(caps), crate::provider::gemini::LISTED_ONLY),
+            old.capabilities(kind, id, Some(caps), LISTED_ONLY),
             Some(expected)
         );
         assert_eq!(old.find(id).unwrap().row(kind), row);
@@ -145,9 +145,7 @@ fn gemini_lists_keep_only_limits_and_ignore_saved_copies_of_shipped_facts() {
         let list = ModelList::from_gemini_ids([(id.to_owned(), Some(500_000), Some(output))], None)
             .unwrap();
         assert_eq!(list.find(id).unwrap().max_output, expected);
-        let caps = list
-            .capabilities(kind, id, None, crate::provider::gemini::LISTED_ONLY)
-            .unwrap();
+        let caps = list.capabilities(kind, id, None, LISTED_ONLY).unwrap();
         assert_eq!(caps.max_output, expected);
     }
 }
@@ -326,6 +324,18 @@ fn a_gap_keeps_both_sides_and_a_default_outside_the_levels_is_dropped() {
     );
     assert!(model(&[], Some(Low)).levels().is_empty());
     assert_eq!(model(&[Xhigh, Max], Some(Max)).default_level(), Some(Max));
+    let ids = [
+        "gemini-4-neon",
+        "",
+        "gemini-pro-orchestrator",
+        "gemini-4-neon",
+    ];
+    let offered = ModelList::from_offer(ids.map(str::to_owned), &[Xhigh, Low]).unwrap();
+    assert_eq!(offered.ids(), ["gemini-4-neon", "gemini-pro-orchestrator"]);
+    let neon = offered.find("gemini-4-neon").unwrap();
+    assert_eq!(neon.levels(), [Low, Xhigh]);
+    assert_eq!(neon.default_level(), None);
+    assert_eq!(ModelList::from_offer([], &[Low]), Err(Unusable::Empty));
 }
 
 #[test]
@@ -449,6 +459,9 @@ fn a_sign_ins_key_keeps_its_saved_file_name_and_an_api_keys_comes_from_its_accou
         key("https://gw.example.org/CANARY_path_token", &bearer, "work"),
         gateway
     );
+    let app = key("", &Credential::App, "agy");
+    assert!(app.is_some());
+    assert_ne!(app, key("", &Credential::App, "other"));
 }
 
 #[test]
@@ -563,6 +576,33 @@ fn a_cell_that_started_empty_stays_empty_and_one_that_found_nothing_new_keeps_it
     other.add(&fresh);
     assert_eq!(
         other.get().unwrap().ids(),
+        ["claude-opus-5-5", "claude-opus-6"]
+    );
+    let meta = ListMeta {
+        default_model: Some("claude-opus-6".into()),
+        ..ListMeta::default()
+    };
+    empty.replace(Arc::new(fresh.clone()), meta);
+    assert_eq!(
+        empty.get().unwrap().ids(),
+        ["claude-opus-5-5", "claude-opus-6"]
+    );
+    assert_eq!(empty.default_model().as_deref(), Some("claude-opus-6"));
+    cell.replace(Arc::new(fresh.clone()), ListMeta::default());
+    assert_eq!(
+        cell.get().unwrap().ids(),
+        ["claude-opus-5-5", "claude-opus-6"]
+    );
+    let one = Arc::new(claude_list(&[claude_entry(
+        "claude-opus-5-5",
+        "opus",
+        500_000,
+    )]));
+    cell.replace(one, ListMeta::default());
+    assert_eq!(cell.get().unwrap().ids(), ["claude-opus-5-5"]);
+    cell.add(&fresh);
+    assert_eq!(
+        cell.get().unwrap().ids(),
         ["claude-opus-5-5", "claude-opus-6"]
     );
 }

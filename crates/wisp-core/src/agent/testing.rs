@@ -659,12 +659,7 @@ impl Provider for Fake {
         if self.kind() == ProviderKind::Gemini
             && let Some(list) = self.complete_model_list()
         {
-            return list.capabilities(
-                self.kind(),
-                model,
-                row,
-                crate::provider::gemini::LISTED_ONLY,
-            );
+            return list.capabilities(self.kind(), model, row, crate::models::list::LISTED_ONLY);
         }
         let row = row?;
         let list = self.model_list();

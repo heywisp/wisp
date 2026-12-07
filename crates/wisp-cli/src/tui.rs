@@ -490,6 +490,55 @@ mod tests {
         assert_eq!(runs_on(&offers, to, chat), new.id);
         assert!(new.rates.is_none() && new.selectable());
         assert!(!facts("claude-opus-7").selectable());
+        use wisp_core::endpoints::{EndpointName, PricingMode, ResolvedEndpoint, UrlSource};
+        use wisp_core::models::list::ModelList;
+        use wisp_core::provider::credential::{Credential, Source};
+        let agy_ep = ResolvedEndpoint {
+            client_version: None,
+            name: EndpointName::parse("agy").unwrap(),
+            provider: ProviderKind::Antigravity,
+            credential: Credential::App,
+            base_url: String::new(),
+            source: Source::App,
+            key_env: None,
+            url_source: UrlSource::Official,
+            pricing: PricingMode::None,
+        };
+        let agy_list: ModelList = serde_json::from_value(serde_json::json!([
+            {
+                "id": "claude-opus-5-5",
+                "shown": true,
+                "levels": ["low", "medium", "high", "xhigh"],
+                "images": false,
+                "search": false
+            },
+            {
+                "id": "gemini-pro-orchestrator",
+                "shown": true,
+                "levels": ["low", "medium", "high", "xhigh"],
+                "images": false,
+                "search": false
+            }
+        ]))
+        .unwrap();
+        let agy = [listed_connection(&agy_ep, agy_list, "agy-facts")];
+        let listing = wisp_core::agent::account_listing(&agy, "agy");
+        let orch = listing
+            .models
+            .iter()
+            .find(|m| m.id == "gemini-pro-orchestrator")
+            .unwrap();
+        let caps = orch.caps.as_ref().unwrap();
+        assert_eq!(
+            caps.efforts,
+            [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]
+        );
+        assert_eq!(caps.default_effort, None);
+        assert!(caps.supported);
+        let lists = super::models(&agy);
+        let (kind, row) = shipped_capabilities("claude-opus-5-5").unwrap();
+        let opus = lists.iter().find(|m| m.id == "claude-opus-5-5").unwrap();
+        assert_eq!(opus.caps, Some(caps_of(&row, kind)));
     }
 
     fn claude_connection(entries: &[(&str, bool)]) -> Connection {
@@ -524,8 +573,16 @@ mod tests {
             url_source: UrlSource::Official,
             pricing: PricingMode::List,
         };
-        let dir = crate::scratch_dir("claude-facts");
-        let key = ProviderKind::Anthropic.connect(&endpoint, None).unwrap();
+        listed_connection(&endpoint, list, "claude-facts")
+    }
+
+    fn listed_connection(
+        endpoint: &wisp_core::endpoints::ResolvedEndpoint,
+        list: wisp_core::models::list::ModelList,
+        scratch: &str,
+    ) -> Connection {
+        let dir = crate::scratch_dir(scratch);
+        let key = endpoint.provider.connect(endpoint, None).unwrap();
         let key = key.list_key().unwrap().to_owned();
         let saved = wisp_core::models::list::SavedList {
             attempted: 1,
@@ -535,10 +592,10 @@ mod tests {
             web_search_models: Vec::new(),
         };
         saved.save(&dir.root, &key).unwrap();
-        let provider = ProviderKind::Anthropic.connect(&endpoint, Some(&dir.root));
+        let provider = endpoint.provider.connect(endpoint, Some(&dir.root));
         Connection {
             provider: provider.unwrap(),
-            ..crate::resume::tests::connection("claude-api", None)
+            ..crate::resume::tests::connection(endpoint.name.as_str(), None)
         }
     }
 

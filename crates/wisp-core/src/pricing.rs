@@ -140,6 +140,9 @@ pub fn resolve<'a>(
     table: &ModelTable,
     account: ProviderKind,
 ) -> Option<ModelInfo> {
+    if account.external() {
+        return None;
+    }
     let Some(set) = layers.into_iter().find(|row| sets_a_price(row)) else {
         return info_of(table, shipped?);
     };
@@ -452,6 +455,8 @@ mod tests {
             None
         );
         assert_eq!(model_info("gemini-3.1-flash-image"), None);
+        let neon = table.find("gemini-4-neon");
+        assert_eq!(resolve([], neon, table, ProviderKind::Antigravity), None);
     }
 
     #[test]

@@ -1278,6 +1278,16 @@ async fn check_request_names_what_each_account_check_sends() {
     ] {
         assert_eq!(ep.provider.check_request(ep, id).unwrap(), expected);
     }
+    for (ep, listed, expected) in [
+        (&official, false, default),
+        (&custom, false, gemini_model),
+        (&official, true, gemini_model),
+    ] {
+        assert_eq!(
+            anthropic_check_model(ep, gemini_model, listed).unwrap(),
+            expected
+        );
+    }
     const KEY: &str = "sk-ant-api03-CANARYMODEL0000";
     for (ep, id) in [
         (&official, KEY),
@@ -2510,6 +2520,92 @@ fn every_ready_endpoint_logs_the_billing_mode_its_provider_bills() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn an_antigravity_offer_is_saved_listed_and_read_back() {
+    use ProviderKind::{Anthropic, Antigravity};
+    use wisp_protocol::Effort;
+    use wisp_protocol::settings::EndpointSummary;
+
+    use crate::agents::endpoints::provider_mismatch;
+    use crate::models::list::{ListMeta, ModelList, SavedList};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ep = ResolvedEndpoint {
+        client_version: None,
+        name: name("agy"),
+        provider: Antigravity,
+        credential: Credential::App,
+        base_url: String::new(),
+        source: Source::App,
+        key_env: None,
+        url_source: UrlSource::Official,
+        pricing: PricingMode::None,
+    };
+    let provider = Antigravity.connect(&ep, Some(dir.path())).unwrap();
+    assert!(provider.model_list().is_none());
+    let catalog = catalog::LiveCatalog::new(crate::kit::Connected {
+        provider: provider.clone(),
+        ready: vec![crate::agent::Connection {
+            name: "agy".into(),
+            provider,
+            context: ep.log_context(),
+            priced: false,
+        }],
+        unavailable: Vec::new(),
+        active: "agy".into(),
+        env_account: None,
+    })
+    .with_lists(Some(dir.path().to_path_buf()))
+    .with_summaries(vec![EndpointSummary {
+        name: "agy".into(),
+        provider: "antigravity".into(),
+        ..Default::default()
+    }]);
+
+    let levels = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+    let ids = ["gemini-4-carbon", "gemini-4-neon", "claude-opus-5-5"];
+    let list = ModelList::from_offer(ids.map(str::to_owned), &levels).unwrap();
+    let meta = ListMeta {
+        default_model: Some("gemini-4-neon".into()),
+        ..ListMeta::default()
+    };
+    let before = catalog.revision();
+    catalog
+        .save_list("agy", list, meta.clone(), 1_800_000_000)
+        .await;
+    assert!(catalog.revision() > before);
+
+    let view = catalog.view();
+    let summary = view.endpoints.iter().find(|e| e.name == "agy").unwrap();
+    let listed: Vec<&str> = summary.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(listed, ids);
+    assert!(summary.complete);
+    assert_eq!(summary.default_model.as_deref(), Some("gemini-4-neon"));
+
+    let second = Antigravity.connect(&ep, Some(dir.path())).unwrap();
+    assert_eq!(second.model_list().unwrap().ids(), ids);
+    for id in ids {
+        let caps = second.capabilities(id).unwrap();
+        assert_eq!(caps.efforts, levels, "{id}");
+        assert_eq!(caps.default_effort, None, "{id}");
+        assert!(caps.check_selectable(Antigravity, id).is_ok());
+        assert!(caps.check_selectable(Anthropic, id).is_err());
+    }
+    assert!(provider_mismatch(second.as_ref(), "claude-opus-5-5").is_ok());
+    assert!(provider_mismatch(second.as_ref(), "claude-sonnet-5-5").is_err());
+    assert_eq!(ep.default_model(Some(dir.path())), "gemini-4-neon");
+    assert_eq!(second.default_model(), "gemini-4-neon");
+
+    let only = ModelList::from_offer(["gemini-4-neon".to_owned()], &levels).unwrap();
+    let key = second.list_key();
+    SavedList::record_with_meta(dir.path(), key, Some(only), meta, 1_800_000_010);
+    catalog.refetch("agy", false).await;
+    let view = catalog.view();
+    let summary = view.endpoints.iter().find(|e| e.name == "agy").unwrap();
+    let listed: Vec<&str> = summary.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(listed, ["gemini-4-neon"]);
 }
 
 #[test]
