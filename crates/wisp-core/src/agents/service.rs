@@ -975,14 +975,14 @@ impl AgentsService {
         };
         let mut choices = choices(request, preset.as_ref(), name);
         let named_fallbacks = choices.len() > 1;
-        if external(tree, view, &choices[0].endpoint) {
+        if external(tree, view, catalog, &choices[0].endpoint) {
             choices.truncate(1);
         } else {
-            choices.retain(|choice| !external(tree, view, &choice.endpoint));
+            choices.retain(|choice| !external(tree, view, catalog, &choice.endpoint));
         }
         let cascading = choices.len() > 1;
         let adopted = match fixed {
-            Fixed::Preset(_) if !named_fallbacks => fallback(tree, view, name, caller),
+            Fixed::Preset(_) if !named_fallbacks => fallback(tree, view, catalog, name, caller),
             _ => None,
         };
         let fixed = if let Some(target) = adopted {
@@ -2099,24 +2099,29 @@ fn choices(
         .collect()
 }
 
-fn external(tree: &Tree, view: &EndpointView, name: &str) -> bool {
-    let kind = match tree.gone.get(name) {
-        Some(gone) => gone.provider,
-        None => view
-            .ready(name)
-            .map(Ready::kind)
-            .or_else(|| view.unavailable_provider(name)),
-    };
+fn external(
+    tree: &Tree,
+    view: &EndpointView,
+    catalog: Option<&crate::endpoints::catalog::CatalogReader>,
+    name: &str,
+) -> bool {
+    let kind = view
+        .ready(name)
+        .map(Ready::kind)
+        .or_else(|| view.unavailable_provider(name))
+        .or_else(|| catalog.and_then(|catalog| catalog.dropped_provider(name)))
+        .or_else(|| tree.gone.get(name).and_then(|gone| gone.provider));
     kind.is_some_and(crate::endpoints::ProviderKind::external)
 }
 
 fn fallback<'v>(
     tree: &Tree,
     view: &'v EndpointView,
+    catalog: Option<&crate::endpoints::catalog::CatalogReader>,
     name: &str,
     caller: &Caller,
 ) -> Option<&'v Ready> {
-    if external(tree, view, name) {
+    if external(tree, view, catalog, name) {
         return None;
     }
     let missing = tree.gone.contains_key(name)
