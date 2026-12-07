@@ -224,6 +224,7 @@ fn an_account_named_like_a_model_is_preserved_in_snapshots_and_menus() {
         models: vec![AccountModel {
             id: MODEL.into(),
             listed: Some(0),
+            caps: None,
         }],
         default_model: Some(MODEL.into()),
         voice_model: Some(MODEL.into()),
@@ -303,6 +304,7 @@ fn held_names_leave_settings_values_sources_saved_rows_and_accounts() {
         models: vec![AccountModel {
             id: model.into(),
             listed: None,
+            caps: None,
         }],
         ..EndpointSummary::default()
     });

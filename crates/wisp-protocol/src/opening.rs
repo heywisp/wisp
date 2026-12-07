@@ -124,10 +124,6 @@ impl ModelFacts {
     pub fn selectable(&self) -> bool {
         self.caps.as_ref().is_some_and(|caps| caps.supported)
     }
-
-    pub fn per_message(&self) -> bool {
-        self.caps.as_ref().is_some_and(|c| c.per_message_effort)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

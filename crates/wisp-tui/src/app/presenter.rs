@@ -1146,8 +1146,13 @@ impl Presenter {
             ),
             None => (Tracker::new(&facts), 0, None, None, None),
         };
-        facts.effort = display_effort(&facts, &facts.model, facts.effort_level())
-            .map_or_else(String::new, |e| e.as_str().to_owned());
+        facts.effort = display_effort(
+            &facts,
+            &tracker.session().endpoint,
+            &facts.model,
+            facts.effort_level(),
+        )
+        .map_or_else(String::new, |e| e.as_str().to_owned());
         let select = Selecting::new(options.clipboard, options.copy_on_release, code.wake());
         let images = Reader::new(options.images, code.wake());
         let Unsent {
@@ -3271,8 +3276,8 @@ impl Presenter {
         let cx = self.cx();
         self.status.submitted(at, cx);
         let next = self.tracker.next();
-        self.status
-            .turn_effort(display_effort(&self.facts, &next.model, next.effort).map(Effort::as_str));
+        let effort = display_effort(&self.facts, &next.endpoint, &next.model, next.effort);
+        self.status.turn_effort(effort.map(Effort::as_str));
     }
 
     fn image_tier(&self) -> Result<ImageTier, String> {
@@ -3467,8 +3472,9 @@ impl Presenter {
             (CommandId::Model, "") => self.open_accounts(self.chat_models(), at),
             (CommandId::Model, id) => {
                 let (facts, tracker) = self.chat_pair();
+                let wanted = tracker.wanted();
                 let typed = offers_typed(&facts, tracker, id)
-                    .then(|| switch_to(id, &facts, tracker.wanted().effort, None));
+                    .then(|| switch_to(id, &facts, wanted.effort, None, &wanted.endpoint));
                 match typed {
                     Some(picked) => self.picked(picked, at),
                     None => self.open_accounts(self.chat_models().queried(id), at),
@@ -3476,12 +3482,12 @@ impl Presenter {
             }
             (CommandId::Effort, "") => {
                 let (facts, tracker) = self.chat_pair();
-                let model = tracker.wanted().model;
-                if takes_no_effort(effort_levels(&facts, &model)) {
-                    let text = copy::no_effort_levels(&short_model(&model));
+                let wanted = tracker.wanted();
+                if takes_no_effort(effort_levels(&facts, &wanted.endpoint, &wanted.model)) {
+                    let text = copy::no_effort_levels(&short_model(&wanted.model));
                     self.hint(&text, at);
                 } else {
-                    self.open(Picker::efforts(model, false, None), at);
+                    self.open(Picker::efforts(wanted.model, false, None), at);
                 }
             }
             (CommandId::Effort, level) => match level.parse::<Effort>() {
@@ -3874,8 +3880,13 @@ impl Presenter {
         self.process_event(event, at);
         self.retry_event(event, at);
         let session = self.tracker.session();
-        let effort =
-            display_effort(&self.facts, &session.model, session.effort).map(Effort::as_str);
+        let effort = display_effort(
+            &self.facts,
+            &session.endpoint,
+            &session.model,
+            session.effort,
+        )
+        .map(Effort::as_str);
         let layout = self.layout();
         feed_status(
             &mut self.status,

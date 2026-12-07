@@ -685,9 +685,9 @@ impl Choice {
         let endpoint = sent.on.as_deref().unwrap_or(&failed.endpoint);
         let model = model_on(cx.facts, &failed.endpoint, endpoint, &failed.model);
         let effort = if endpoint == failed.endpoint {
-            display_effort(cx.facts, &model, failed.effort)
+            display_effort(cx.facts, endpoint, &model, failed.effort)
         } else {
-            shown_effort(cx.facts, &model, failed.effort)
+            shown_effort(cx.facts, endpoint, &model, failed.effort)
         };
         let mut parts = copy::retrying_on(
             failed.step(),
@@ -703,7 +703,7 @@ impl Choice {
         }
         let next = cx.tracker.next();
         let model_waits = next.model != model;
-        let next_effort = display_effort(cx.facts, &next.model, next.effort);
+        let next_effort = display_effort(cx.facts, &next.endpoint, &next.model, next.effort);
         let effort_waits = next_effort != effort;
         let waiting = match (model_waits, effort_waits, next_effort) {
             (true, true, effort) => Some(copy::model_at(&next.model, effort.map(Effort::as_str))),
@@ -742,7 +742,7 @@ impl Choice {
                 ..
             } if let Some(failed) = &self.failed => {
                 let on = cx.tracker.session();
-                let effort = display_effort(cx.facts, &on.model, on.effort);
+                let effort = display_effort(cx.facts, &on.endpoint, &on.model, on.effort);
                 let label = SignedAlias::label(cx.signed_alias, &on.endpoint);
                 let seen = Seen::Retried {
                     used: copy::retried((on.endpoint != failed.endpoint).then_some(label)),

@@ -668,7 +668,8 @@ impl Harness {
                 }
                 _ => {}
             }
-            let (model, effort) = match switch_to(&id, &self.facts, wanted.effort, None) {
+            let picked = switch_to(&id, &self.facts, wanted.effort, None, &wanted.endpoint);
+            let (model, effort) = match picked {
                 Picked::Settings { model, effort, .. } => (model, effort),
                 Picked::Effort {
                     model, preselect, ..
@@ -679,10 +680,7 @@ impl Harness {
             assert_eq!(kernel, Some(want), "{label}: the {id} row");
             self.checked += 1;
         }
-        let caps = self
-            .facts
-            .model_facts(&wanted.model)
-            .and_then(|m| m.caps.clone());
+        let caps = self.facts.caps_on(&wanted.endpoint, &wanted.model).cloned();
         let levels = caps
             .as_ref()
             .map_or(Effort::ALL.to_vec(), |c| c.efforts.clone());

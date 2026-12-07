@@ -15,9 +15,9 @@ pub const CACHE_LIFETIME_CHANGED: &str = "cache lifetime changed";
 
 pub use docs::render_docs;
 pub use listed::{
-    Chat, EffortVariant, Landed, Landing, Offer, Remembered, display_effort, effort_on, every,
-    fallback_effort, lands_on, offered, offers, reachable, runs_on, serves, siblings,
-    takes_no_effort,
+    Chat, EffortVariant, Landed, Landing, Offer, Remembered, account_serves, display_effort,
+    effort_on, every, fallback_effort, is_vendor, lands_on, offered, offers, reachable, runs_on,
+    serves, siblings, takes_no_effort,
 };
 pub(crate) use path::name_segment;
 pub use path::{

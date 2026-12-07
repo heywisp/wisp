@@ -1,0 +1,34 @@
+---
+source: crates/wisp-tui/src/app/picker/tests.rs
+expression: text
+---
+== scene B
+----------------------------------------
+   Model
+   * claude-subscription
+   * antigravity
+     gemini-4-neon +
+ >   gemini-4-carbon
+     gemini-4-hydrogen
+   v 6 more
+   Only the model changes
+   cache rebuild ~20k tokens
+
+
+
+   enter switch - esc close
+== scene A
+----------------------------------------
+   Model
+   * claude-subscription +
+   * antigravity
+ >   gemini-4-neon
+     gemini-4-carbon
+   v 7 more
+   Moves this chat to * antigravity
+   cache rebuild ~20k tokens
+   On antigravity, earlier reasoning
+   won't carry over.
+
+
+   enter switch - esc close

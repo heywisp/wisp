@@ -93,6 +93,14 @@ pub fn serves(a: Option<&str>, b: &str) -> bool {
     a.is_some_and(|a| a.eq_ignore_ascii_case(b))
 }
 
+pub fn is_vendor(account: &str, vendor: Option<&str>) -> bool {
+    vendor.is_none_or(|vendor| vendor.eq_ignore_ascii_case(account))
+}
+
+pub fn account_serves(official: bool, account: &str, vendor: Option<&str>, listed: bool) -> bool {
+    listed || !official || is_vendor(account, vendor)
+}
+
 pub fn offered(models: &[Offer<'_>], to: Landing<'_>, chat: Chat<'_>) -> Vec<String> {
     let mut listed: Vec<(u16, &str)> = match to.models {
         Some(own) => own

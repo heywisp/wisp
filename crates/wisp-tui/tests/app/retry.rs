@@ -643,6 +643,7 @@ async fn switch_endpoint_opens_the_retry_picker_and_enter_retries_there() {
     f.endpoints[1].models = vec![wisp_protocol::settings::AccountModel {
         id: "gpt-6.1-sol".into(),
         listed: Some(0),
+        caps: None,
     }];
     retrying_on(f, options(Start::Stalled), |mut a| async move {
         failed_turn(&mut a, 1, true, true, RetryFocus::Retry).await;

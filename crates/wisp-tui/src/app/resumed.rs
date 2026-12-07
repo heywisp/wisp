@@ -245,7 +245,7 @@ impl History {
         let pair = self.retried_on.get(&turn).or(self.pair.as_ref())?;
         let failed = self.failed_steps?;
         let step = (failed > 0).then(|| failed.saturating_add(1));
-        let effort = display_effort(facts, &pair.model, Some(pair.effort));
+        let effort = display_effort(facts, &pair.endpoint, &pair.model, Some(pair.effort));
         Some(
             copy::retrying_on(
                 step,
@@ -287,7 +287,7 @@ impl History {
             endpoint: (endpoint_changed && !endpoint.is_empty()).then_some(endpoint),
             account_bound,
             model,
-            effort: display_effort(facts, model, Some(effort)),
+            effort: display_effort(facts, endpoint, model, Some(effort)),
             cache,
             model_changed: before.as_ref().is_none_or(|p| p.model != model),
             effort_changed: before.as_ref().is_none_or(|p| p.effort != effort),

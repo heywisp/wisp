@@ -540,7 +540,7 @@ impl Presenter {
                     state,
                     from: None,
                     model: short_model(&f.model),
-                    effort: display_effort(&self.facts, &f.model, Some(f.effort))
+                    effort: display_effort(&self.facts, to, &f.model, Some(f.effort))
                         .map(|e| e.as_str().to_owned()),
                     rebuild: priced
                         .iter()

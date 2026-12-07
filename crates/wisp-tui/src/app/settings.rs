@@ -464,7 +464,9 @@ impl Tracker {
     }
 
     pub fn pair_on(&self, facts: &Facts, endpoint: &str, model: &str) -> Pair {
-        let per_message = facts.model_facts(model).is_some_and(|m| m.per_message());
+        let per_message = facts
+            .caps_on(endpoint, model)
+            .is_some_and(|c| c.per_message_effort);
         if !per_message {
             return Pair::NotPerMessage;
         }
@@ -687,10 +689,10 @@ impl Tracker {
         } else if wanted.endpoint != self.session.endpoint {
             Effect::WithEndpointSwitch
         } else if model == self.session.model {
-            let level = match switch_to(model, facts, wanted.effort, None) {
+            let level = match switch_to(model, facts, wanted.effort, None, &wanted.endpoint) {
                 Picked::Effort { preselect, .. } => preselect,
                 Picked::Settings { .. } => {
-                    shown_effort(facts, model, wanted.effort).or(wanted.effort)
+                    shown_effort(facts, &wanted.endpoint, model, wanted.effort).or(wanted.effort)
                 }
             };
             level.map_or_else(
@@ -736,9 +738,7 @@ impl Tracker {
             self.rebuild_on(facts, &wanted.endpoint, model, Scope::UpTo, at)
                 .amount(set)
         };
-        let caps = facts
-            .model_facts(&wanted.model)
-            .and_then(|m| m.caps.as_ref());
+        let caps = facts.caps_on(&wanted.endpoint, &wanted.model);
         let Some(caps) = caps else {
             return Err(copy::effort_rebuilds(&short, &amount(None)));
         };
@@ -811,7 +811,7 @@ impl Tracker {
             &self.next
         };
         facts.model = now.model.clone();
-        facts.effort = display_effort(facts, &now.model, now.effort)
+        facts.effort = display_effort(facts, &now.endpoint, &now.model, now.effort)
             .map_or_else(String::new, |e| e.as_str().to_owned());
         let shown = facts
             .endpoint_name
@@ -838,6 +838,7 @@ impl Tracker {
         facts.next = self.next_turn().filter(|_| self.running).map(|mut next| {
             next.effort = display_effort(
                 facts,
+                next.endpoint.as_deref().unwrap_or(&now.endpoint),
                 next.model.as_deref().unwrap_or(&now.model),
                 next.effort,
             );
@@ -891,9 +892,13 @@ impl Tracker {
                     &self.session.model,
                 );
                 if self.session.endpoint != self.next.endpoint {
-                    self.session.effort =
-                        shown_effort(facts, &self.session.model, self.session.effort)
-                            .or(self.session.effort);
+                    self.session.effort = shown_effort(
+                        facts,
+                        &self.next.endpoint,
+                        &self.session.model,
+                        self.session.effort,
+                    )
+                    .or(self.session.effort);
                 }
                 self.session.endpoint.clone_from(&self.next.endpoint);
                 self.running = true;
@@ -1128,7 +1133,8 @@ impl Tracker {
             from: (d.endpoint_changed && how != Move::Started)
                 .then(|| facts.account_state(&self.session.endpoint)),
             model: facts.model_label(&d.model),
-            effort: display_effort(facts, &d.model, Some(d.effort)).map(|e| e.as_str().to_owned()),
+            effort: display_effort(facts, &d.endpoint, &d.model, Some(d.effort))
+                .map(|e| e.as_str().to_owned()),
             rebuild: (how != Move::Started).then_some(rebuild),
         };
         let mut after = d.warnings.clone();
@@ -1268,10 +1274,9 @@ impl Tracker {
             ],
             (None, None) => vec![copy::nameless_withdrawn(failed)],
         };
-        if let Some((asked, effort)) = display_effort(facts, &wanted.model, wanted.effort)
-            .zip(display_effort(facts, model, Some(effort)))
-            && asked != effort
-        {
+        let asked = display_effort(facts, &wanted.endpoint, &wanted.model, wanted.effort);
+        let back = display_effort(facts, endpoint, model, Some(effort));
+        if let Some((asked, effort)) = asked.zip(back).filter(|(a, b)| a != b) {
             parts.push(copy::effort_back(
                 effort.as_str(),
                 &facts.model_label(model),
@@ -1302,7 +1307,7 @@ impl Tracker {
             endpoint: d.endpoint_changed.then_some(d.endpoint.as_str()),
             account_bound: &d.account_bound,
             model: &d.model,
-            effort: display_effort(facts, &d.model, Some(d.effort)),
+            effort: display_effort(facts, &d.endpoint, &d.model, Some(d.effort)),
             cache: &d.cache,
             model_changed: d.model_changed,
             effort_changed: d.effort_changed,

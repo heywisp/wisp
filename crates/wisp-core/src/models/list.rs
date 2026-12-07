@@ -307,6 +307,7 @@ impl ModelList {
             .map(|model| AccountModel {
                 id: model.id.clone(),
                 listed: model.shown.then(|| ranks.next()).flatten(),
+                caps: None,
             })
             .collect()
     }

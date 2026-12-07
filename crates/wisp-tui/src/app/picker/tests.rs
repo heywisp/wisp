@@ -6,11 +6,21 @@ use wisp_protocol::{
 use wisp_render::chrome::Endpoint;
 
 use super::*;
-use crate::app::fixture::{endpoint_facts, facts, four_accounts, unglued, with_levels};
+use crate::app::fixture::{
+    ANTIGRAVITY_LIST, claude_and_antigravity, endpoint_facts, facts, four_accounts, unglued,
+    with_levels,
+};
+use crate::app::settings::Pair;
 use crate::events::{Changed, End, Ending, outcome, settings_changed};
 use crate::testing::line_text;
 
 const UNI: GlyphSet = GlyphSet::Unicode;
+
+fn on(f: &Facts) -> &str {
+    f.endpoint_name
+        .as_deref()
+        .unwrap_or(wisp_protocol::CLAUDE_API)
+}
 
 fn key(code: KeyCode) -> Key {
     Key::plain(code)
@@ -311,7 +321,7 @@ fn a_model_without_the_current_effort_chains_the_effort_picker() {
     );
     f.effort = "medium".to_owned();
     assert_eq!(
-        switch_to("claude-sonnet-4-6", &f, Some(Effort::Medium), None),
+        switch_to("claude-sonnet-4-6", &f, Some(Effort::Medium), None, on(&f)),
         Picked::Settings {
             endpoint: None,
             model: Some("claude-sonnet-4-6".to_owned()),
@@ -607,7 +617,7 @@ fn a_model_switch_preselects_by_one_rule_whatever_the_api_default() {
     );
     for model in ["claude-opus-4-5", "claude-sonnet-4-6"] {
         assert_eq!(
-            switch_to(model, &f, Some(Effort::Xhigh), None),
+            switch_to(model, &f, Some(Effort::Xhigh), None, on(&f)),
             Picked::Effort {
                 endpoint: None,
                 model: model.to_owned(),
@@ -616,7 +626,7 @@ fn a_model_switch_preselects_by_one_rule_whatever_the_api_default() {
         );
     }
     assert_eq!(
-        switch_to("claude-sonnet-4-6", &f, None, None),
+        switch_to("claude-sonnet-4-6", &f, None, None, on(&f)),
         Picked::Effort {
             endpoint: None,
             model: "claude-sonnet-4-6".to_owned(),
@@ -635,7 +645,7 @@ fn a_model_switch_with_no_lower_level_preselects_the_lowest_supported() {
         Effort::Max,
     );
     assert_eq!(
-        switch_to("claude-sonnet-4-6", &f, Some(Effort::Low), None),
+        switch_to("claude-sonnet-4-6", &f, Some(Effort::Low), None, on(&f)),
         Picked::Effort {
             endpoint: None,
             model: "claude-sonnet-4-6".to_owned(),
@@ -1616,6 +1626,7 @@ fn live_lists() -> Facts {
     let own = |id: &str, at: usize| AccountModel {
         id: id.to_owned(),
         listed: u16::try_from(at).ok().filter(|at| *at < 5),
+        caps: None,
     };
     let mut every: Vec<AccountModel> = ids.iter().enumerate().map(|(i, id)| own(id, i)).collect();
     let new: Vec<&str> = ids
@@ -1774,6 +1785,128 @@ fn the_grouped_and_folded_docks_over_four_accounts_keep_their_height_at_40_80_an
                 .map(|(name, lines)| format!("== {name}\n{}", lines.join("\n")))
                 .collect();
             insta::assert_snapshot!(format!("four_accounts_{width}_{set:?}"), text.join("\n"));
+        }
+    }
+}
+
+#[test]
+fn each_account_reads_its_own_levels_over_claude_and_antigravity() {
+    let f = claude_and_antigravity();
+    let t = warmed(&f);
+    let agy = Picker::efforts_on(
+        Some("antigravity".to_owned()),
+        "claude-opus-5-5".to_owned(),
+        true,
+        None,
+    )
+    .menu(&f, &t, Duration::ZERO, UNI);
+    let levels: Vec<&str> = agy.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(levels, ["low", "medium", "high", "xhigh"]);
+    assert!(agy.choices.iter().all(|c| c.detail.is_empty()));
+    let claude = Picker::efforts_on(
+        Some("claude-subscription".to_owned()),
+        "claude-opus-5-5".to_owned(),
+        true,
+        None,
+    )
+    .menu(&f, &t, Duration::ZERO, UNI);
+    let levels: Vec<&str> = claude.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(levels, ["low", "medium", "high", "xhigh", "max"]);
+    let defaults: Vec<&str> = claude
+        .choices
+        .iter()
+        .filter(|c| c.detail == copy::DEFAULT)
+        .map(|c| c.label.as_str())
+        .collect();
+    assert_eq!(defaults, ["medium"]);
+    assert!(
+        claude
+            .choices
+            .iter()
+            .filter(|c| c.label != "medium")
+            .all(|c| c.detail.is_empty())
+    );
+    let menu = Picker::models()
+        .opened("antigravity".to_owned())
+        .menu(&f, &t, Duration::ZERO, UNI);
+    for id in ANTIGRAVITY_LIST {
+        let choice = menu
+            .choices
+            .iter()
+            .find(|c| unglued(&c.label).trim() == short_model(id))
+            .unwrap_or_else(|| panic!("{id}"));
+        assert!(choice.enabled, "{id}");
+    }
+    let orch = menu
+        .choices
+        .iter()
+        .find(|c| unglued(&c.label).trim() == short_model("gemini-pro-orchestrator"))
+        .unwrap();
+    assert_eq!(orch.detail, copy::COST_UNKNOWN);
+    let orch_facts = f.model_facts("gemini-pro-orchestrator").unwrap();
+    assert_eq!(orch_facts.caps, None);
+    let opus = "claude-opus-5-5";
+    assert_eq!(
+        shown_effort(&f, "antigravity", opus, Some(Effort::Max)),
+        Some(Effort::Xhigh)
+    );
+    assert_eq!(
+        shown_effort(&f, "claude-subscription", opus, Some(Effort::Max)),
+        Some(Effort::Max)
+    );
+    assert_eq!(
+        t.pair_on(&f, "antigravity", "claude-opus-5-5"),
+        Pair::NotPerMessage
+    );
+    assert_eq!(
+        t.pair_on(&f, "claude-subscription", "claude-opus-5-5"),
+        Pair::Documented
+    );
+    assert!(matches!(
+        switch_to(opus, &f, Some(Effort::Max), None, "antigravity"),
+        Picked::Effort {
+            preselect: Some(Effort::Xhigh),
+            ..
+        }
+    ));
+    assert!(matches!(
+        switch_to(opus, &f, Some(Effort::Max), None, "claude-subscription"),
+        Picked::Settings { effort: None, .. }
+    ));
+}
+
+#[test]
+fn m4_scenes_over_claude_and_antigravity_at_40_80_and_120() {
+    use wisp_protocol::settings::{Remembered, SwitchQuote, SwitchTarget};
+    let a = claude_and_antigravity();
+    let ta = warmed(&a);
+    let mut pa = on_chat(&ta);
+    select(&mut pa, &a, &ta, "gemini-4-neon", "antigravity");
+    let mut b = claude_and_antigravity();
+    b.endpoint_name = Some("antigravity".to_owned());
+    b.model = "gemini-4-neon".to_owned();
+    b.effort = "high".to_owned();
+    b.credential = Some(wisp_render::chrome::Credential::AntigravityPlan);
+    b.provider = "antigravity".to_owned();
+    let mut tb = warmed(&b);
+    let snapshot = crate::app::settings::tests::switch::snapshot_of(vec![SwitchQuote {
+        target: SwitchTarget::Endpoint("claude-subscription".into()),
+        remembered: Some(Remembered {
+            model: "claude-opus-5-5".into(),
+            effort: Effort::Medium,
+        }),
+        consequence: None,
+        retry_compaction: None,
+    }]);
+    tb.apply(&snapshot, &b, Duration::ZERO, UNI);
+    let mut pb = on_chat(&tb);
+    select(&mut pb, &b, &tb, "gemini-4-carbon", "antigravity");
+    for set in [GlyphSet::Unicode, GlyphSet::Ascii] {
+        for width in [40, 80, 120] {
+            let scene_b = painted(&pb, &b, &tb, set, width).join("\n");
+            let scene_a = painted(&pa, &a, &ta, set, width).join("\n");
+            let text = format!("== scene B\n{scene_b}\n== scene A\n{scene_a}");
+            insta::assert_snapshot!(format!("claude_and_antigravity_{width}_{set:?}"), text);
         }
     }
 }
@@ -1958,22 +2091,27 @@ fn listed_only_gemini_model_says_thinking_effort_and_images_are_off() {
             AccountModel {
                 id: "gemini-3.1-flash-image".to_owned(),
                 listed: Some(0),
+                caps: None,
             },
             AccountModel {
                 id: "gemini-4-carbon-medium".to_owned(),
                 listed: Some(1),
+                caps: None,
             },
             AccountModel {
                 id: "gemini-9-future-exp".to_owned(),
                 listed: Some(2),
+                caps: None,
             },
             AccountModel {
                 id: "gemini-9-priced-exp".to_owned(),
                 listed: Some(3),
+                caps: None,
             },
             AccountModel {
                 id: "gemini-10-live-exp".to_owned(),
                 listed: Some(4),
+                caps: None,
             },
         ],
         complete: true,
@@ -2001,6 +2139,7 @@ fn listed_only_gemini_model_says_thinking_effort_and_images_are_off() {
         api.models = vec![AccountModel {
             id: "gemini-4-carbon".into(),
             listed: Some(0),
+            caps: None,
         }];
         api.default_model = Some("gemini-4-carbon".into());
         f.endpoints.push(api);
@@ -2057,7 +2196,7 @@ fn listed_only_gemini_model_says_thinking_effort_and_images_are_off() {
     assert!(current.label.contains("gemini-4-carbon-medium"));
     assert_eq!(current.detail, "");
     assert_eq!(
-        switch_to(&f.model, &f, Some(Effort::Xhigh), None),
+        switch_to(&f.model, &f, Some(Effort::Xhigh), None, on(&f)),
         Picked::Settings {
             endpoint: None,
             model: Some(f.model.clone()),
@@ -2065,7 +2204,7 @@ fn listed_only_gemini_model_says_thinking_effort_and_images_are_off() {
         }
     );
     assert_eq!(
-        shown_effort(&f, "gemini-10-live-exp", Some(Effort::Xhigh)),
+        shown_effort(&f, "antigravity", "gemini-10-live-exp", Some(Effort::Xhigh)),
         Some(Effort::Xhigh)
     );
     let (set, width) = (GlyphSet::Unicode, 120);
@@ -2080,12 +2219,18 @@ fn listed_only_gemini_model_says_thinking_effort_and_images_are_off() {
         Effort::High,
     );
     for effort in [None, Some(Effort::Xhigh)] {
-        assert_eq!(display_effort(&f, "claude-opus-5-5", effort), effort);
-        assert_eq!(display_effort(&f, "gemini-10-live-exp", effort), effort);
-        assert_eq!(display_effort(&f, &f.model, effort), None);
+        assert_eq!(
+            display_effort(&f, "antigravity", "claude-opus-5-5", effort),
+            effort
+        );
+        assert_eq!(
+            display_effort(&f, "antigravity", "gemini-10-live-exp", effort),
+            effort
+        );
+        assert_eq!(display_effort(&f, "antigravity", &f.model, effort), None);
     }
     assert_eq!(
-        shown_effort(&f, "claude-opus-5-5", Some(Effort::Xhigh)),
+        shown_effort(&f, "antigravity", "claude-opus-5-5", Some(Effort::Xhigh)),
         Some(Effort::High)
     );
     f.models
@@ -2097,7 +2242,7 @@ fn listed_only_gemini_model_says_thinking_effort_and_images_are_off() {
         effort: Effort::Medium,
     });
     assert_eq!(
-        display_effort(&f, &f.model, Some(Effort::Xhigh)),
+        display_effort(&f, "antigravity", &f.model, Some(Effort::Xhigh)),
         Some(Effort::Medium)
     );
 }
@@ -2130,6 +2275,7 @@ fn a_listed_effort_family_folds_only_matching_ids_and_quotes_sibling_switches() 
             account.models.push(AccountModel {
                 id,
                 listed: Some(u16::try_from(account.models.len()).unwrap()),
+                caps: None,
             });
             f.models.push(row);
         }
@@ -2141,6 +2287,7 @@ fn a_listed_effort_family_folds_only_matching_ids_and_quotes_sibling_switches() 
     account.models.push(AccountModel {
         id: tiered.id.clone(),
         listed: Some(9),
+        caps: None,
     });
     f.models.push(tiered);
     f.endpoints = vec![account];
@@ -2194,7 +2341,7 @@ fn a_listed_effort_family_folds_only_matching_ids_and_quotes_sibling_switches() 
         })
     );
     assert_eq!(
-        switch_to("gemini-4-argon-low", &f, Some(Effort::Xhigh), None),
+        switch_to("gemini-4-argon-low", &f, Some(Effort::Xhigh), None, on(&f)),
         Picked::Settings {
             endpoint: None,
             model: Some("gemini-4-argon-low".into()),
@@ -2264,6 +2411,7 @@ fn a_listed_effort_family_folds_only_matching_ids_and_quotes_sibling_switches() 
         .map(|(i, m)| AccountModel {
             id: m.id.clone(),
             listed: Some(u16::try_from(i).unwrap()),
+            caps: None,
         })
         .collect();
     f.model = "gemini-4-hydrogen-high".into();
@@ -2295,7 +2443,7 @@ fn a_listed_effort_family_folds_only_matching_ids_and_quotes_sibling_switches() 
     for effort in hydrogen_efforts {
         let sibling = format!("gemini-4-hydrogen-{}", effort.as_str());
         assert_eq!(
-            switch_to(&sibling, &f, Some(Effort::Max), None),
+            switch_to(&sibling, &f, Some(Effort::Max), None, on(&f)),
             Picked::Settings {
                 endpoint: None,
                 model: Some(sibling.clone()),
