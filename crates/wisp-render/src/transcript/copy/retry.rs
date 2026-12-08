@@ -59,6 +59,7 @@ pub fn retrying_on(
 pub fn model_at(model: &str, effort: Option<&str>) -> String {
     let model = crate::chrome::model_line(model);
     match effort {
+        Some(effort) if model.is_empty() => effort.to_owned(),
         Some(effort) => format!("{model} at {effort}"),
         None => model,
     }
