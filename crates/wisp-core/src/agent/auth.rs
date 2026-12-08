@@ -274,7 +274,7 @@ impl Agent {
             }
         }
         self.unavailable = view.unavailable;
-        self.settings.layers.endpoints = view.endpoints.clone();
+        self.settings.layers.endpoints = view.endpoints;
         self.configure_plan_usage();
         if self.plan_usage.held(&self.session_id) {
             self.refresh_all_plan_usage(false);
@@ -293,13 +293,7 @@ impl Agent {
             self.inbox.clear_returned();
             self.connection_replaced(events).await;
         }
-        super::emit(
-            events,
-            AgentEvent::EndpointsChanged {
-                endpoints: view.endpoints,
-            },
-        )
-        .await;
+        super::emit(events, self.endpoints_now()).await;
     }
 }
 
@@ -2313,12 +2307,16 @@ mod tests {
             events.iter().any(|e| matches!(e, AgentEvent::SettingsChanged { changes, .. } if changes.iter().any(|c| !c.warnings.is_empty())))
         };
         let shown = |event: &AgentEvent| match event {
-            AgentEvent::EndpointsChanged { endpoints } => endpoints
+            AgentEvent::EndpointsChanged { endpoints, .. } => endpoints
                 .iter()
                 .any(|e| e.models.iter().any(|m| m.id == "claude-opus-6")),
             _ => false,
         };
         assert!(refused.iter().any(shown));
+        let with_rows = |events: &[AgentEvent]| {
+            events.iter().any(|e| matches!(e, AgentEvent::EndpointsChanged { on_accounts: Some(rows), .. } if rows.iter().any(|r| r.account == "plan")))
+        };
+        assert!(with_rows(&refused));
         assert!(!format!("{refused:?}").contains("EndpointSwitch"));
         let first = switch("claude-opus-6", None).await;
         assert_eq!((provider.refreshes(), warned(&first)), (1, false));

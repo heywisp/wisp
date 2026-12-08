@@ -670,7 +670,7 @@ fn account_facts_follow_your_tables() {
         ("gw".to_owned(), Anthropic),
         ("own".to_owned(), Anthropic),
     ];
-    let facts = account_facts(&loaded.settings, &endpoints);
+    let facts = loaded.settings.account_facts(&endpoints);
     let on = |account: &str, model: &str| {
         let found = facts
             .iter()
@@ -693,13 +693,14 @@ fn account_facts_follow_your_tables() {
     assert_eq!(on("gateway", "my-model").rates, None);
     assert_eq!(on("own", "my-model").rates, None);
     assert_eq!(on("direct", "my-model").rates, None);
-    let shipped = wisp_core::pricing::model_info("claude-opus-5-5").map(crate::models::rates_of);
+    let shipped =
+        wisp_core::pricing::model_info("claude-opus-5-5").map(wisp_core::pricing::rates_of);
     assert_eq!(on("gateway", "claude-opus-5-5").rates, shipped);
     assert_eq!(on("gateway", "claude-opus-5-5").max_output, None);
     let sets = ["endpoints.gw.models.\"my-model\".price_input=2".to_owned()];
     let flags = crate::settings::flag_layer(Vec::new(), &sets).unwrap();
     let loaded = load_text(Some(text)).with_flags(&flags);
-    let facts = account_facts(&loaded.settings, &endpoints);
+    let facts = loaded.settings.account_facts(&endpoints);
     let gw = facts
         .iter()
         .find(|f| f.account == "gw" && f.model == "my-model");

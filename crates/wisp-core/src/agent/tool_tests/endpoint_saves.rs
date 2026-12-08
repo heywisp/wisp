@@ -237,13 +237,19 @@ async fn a_save_announces_the_new_set_then_answers_and_logs_neither_notes_nor_se
     let env = Env::new("endpoint-save");
     let store = MemoryStore::default();
     let host = Host::new(saved_work(), with_work(scripted(Vec::new())));
-    let mut agent =
-        two_sided(scripted(vec![done("hi")]), &env, &store).with_endpoint_host(host.clone());
+    let priced =
+        "[models.\"claude-opus-5-5\"]\nprice_input = 1\nprice_output = 2\nprice_cache_read = 0.1";
+    let mut agent = two_sided(scripted(vec![done("hi")]), &env, &store)
+        .with_endpoint_host(host.clone())
+        .with_model_settings(test_guard::models(priced));
     let (_, first) = turn_with(&mut agent, "hello", None).await;
     no_canary(&serde_json::to_string(&first).unwrap());
     let events = queue_save(&mut agent, save(7, "work"), &host).await;
     let [
-        AgentEvent::EndpointsChanged { endpoints },
+        AgentEvent::EndpointsChanged {
+            endpoints,
+            on_accounts: Some(rows),
+        },
         AgentEvent::EndpointSaved {
             answers,
             name,
@@ -264,6 +270,11 @@ async fn a_save_announces_the_new_set_then_answers_and_logs_neither_notes_nor_se
         endpoints,
         &[summary("direct", true), summary("work", false)]
     );
+    let row = rows
+        .iter()
+        .find(|row| row.account == "work" && row.model == "claude-opus-5-5");
+    let input = row.and_then(|row| row.rates).map(|r| r.input_per_mtok);
+    assert_eq!(input, Some(1.0));
     assert_eq!(host.saves(), [(spec("work"), true)]);
     assert_eq!(host.keys.lock().unwrap()[0].expose(), KEY);
     let names: Vec<&str> = agent.connections.iter().map(|c| c.name.as_str()).collect();
@@ -295,6 +306,7 @@ async fn a_save_announces_the_new_set_then_answers_and_logs_neither_notes_nor_se
     };
     assert_eq!(name, "work");
     let log = serde_json::to_string(&test_guard::records(&store)).unwrap();
+    assert!(!log.contains("on_accounts"), "{log}");
     assert!(!log.contains("dotfiles"), "{log}");
     no_canary(&log);
 }

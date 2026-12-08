@@ -19,7 +19,7 @@ use crate::output::{RunEnd, SAVE_CUT};
 pub(crate) use wisp_core::provider::caps_of;
 pub(crate) use wisp_start::models::{Chosen, models};
 #[cfg(test)]
-pub(crate) use wisp_start::models::{image_tier_of, rates_of, write_multipliers};
+pub(crate) use wisp_start::models::{image_tier_of, write_multipliers};
 use wisp_start::scrub::Scrub;
 
 pub(crate) fn notes(warnings: Vec<String>) -> Vec<String> {
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn openai_ui_write_rates_come_from_the_central_price_table() {
-        let rates = rates_of(pricing::model_info("gpt-6.1-sol").unwrap());
+        let rates = pricing::rates_of(pricing::model_info("gpt-6.1-sol").unwrap());
         let writes = rates.writes.unwrap();
         assert_eq!(writes.prefix, 1.0);
         assert_eq!(writes.at(CacheTtl::FiveMinutes).tail, 1.0);

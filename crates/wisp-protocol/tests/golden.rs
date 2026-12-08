@@ -4647,7 +4647,9 @@ fn endpoint_saves_match_their_fixtures_and_log_without_notes() {
     use wisp_protocol::endpoint::{
         CheckKind, CheckResult, EndpointSpec, NotSavedReason, StoreChoice, StoreKind,
     };
+    use wisp_protocol::opening::{AccountFacts, ModelRates, WriteMultipliers};
     const { assert!(LOG_SCHEMA_VERSION >= 16) };
+    const { assert!(wisp_protocol::link::CONTRACT == 1) };
     golden(
         "command_save_endpoint",
         &ClientCommand::SaveEndpoint {
@@ -4698,8 +4700,42 @@ fn endpoint_saves_match_their_fixtures_and_log_without_notes() {
         "event_endpoints_changed",
         &AgentEvent::EndpointsChanged {
             endpoints: endpoint_summaries(),
+            on_accounts: None,
         },
     );
+    golden(
+        "event_endpoints_changed_with_facts",
+        &AgentEvent::EndpointsChanged {
+            endpoints: Vec::new(),
+            on_accounts: Some(vec![AccountFacts {
+                account: "manifest".into(),
+                model: "claude-opus-5-5".into(),
+                rates: Some(ModelRates {
+                    writes: Some(WriteMultipliers {
+                        prefix: 2.0,
+                        tail: 2.0,
+                        five_minutes: 1.25,
+                        one_hour: 2.0,
+                    }),
+                    input_per_mtok: 4.0,
+                    output_per_mtok: 20.0,
+                    cache_read_per_mtok: 0.2,
+                    long_prompt: None,
+                }),
+                max_output: Some(128_000),
+            }]),
+        },
+    );
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum OldEvent {
+        EndpointsChanged {
+            endpoints: Vec<wisp_protocol::settings::EndpointSummary>,
+        },
+    }
+    let text = fixture_text("event_endpoints_changed_with_facts.json");
+    let OldEvent::EndpointsChanged { endpoints } = serde_json::from_str(&text).unwrap();
+    assert!(endpoints.is_empty());
     golden(
         "event_rejected_endpoint",
         &AgentEvent::endpoint_refused(Some(RequestId(14)), "set up an endpoint first"),

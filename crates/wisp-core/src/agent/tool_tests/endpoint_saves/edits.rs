@@ -254,7 +254,7 @@ async fn an_edit_announces_the_set_then_answers_and_logs_no_notes_or_secrets() {
     turn_with(&mut agent, "hello", None).await;
     let events = run(&mut agent, vec![edit(7, "work", key_edit())], &host).await;
     let [
-        AgentEvent::EndpointsChanged { endpoints },
+        AgentEvent::EndpointsChanged { endpoints, .. },
         AgentEvent::EndpointEdited {
             answers,
             name,
@@ -467,7 +467,7 @@ async fn a_removal_answers_announces_and_the_endpoint_can_no_longer_be_chosen() 
         .with_endpoint_host(host.clone());
     let events = run(&mut agent, vec![remove(4, "work")], &host).await;
     let [
-        AgentEvent::EndpointsChanged { endpoints },
+        AgentEvent::EndpointsChanged { endpoints, .. },
         AgentEvent::EndpointRemoved {
             answers: RequestId(4),
             name,
@@ -692,7 +692,7 @@ async fn a_removal_whose_reload_fails_still_drops_the_endpoint() {
     agent.settings.layers.endpoints = vec![summary("direct", true), summary("work", false)];
     let events = run(&mut agent, vec![remove(1, "work")], &host).await;
     let [
-        AgentEvent::EndpointsChanged { endpoints },
+        AgentEvent::EndpointsChanged { endpoints, .. },
         AgentEvent::EndpointRemoved { notes, .. },
     ] = events.as_slice()
     else {

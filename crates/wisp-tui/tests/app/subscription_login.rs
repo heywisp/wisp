@@ -50,7 +50,10 @@ impl AuthRun {
             let signed_in = account(&endpoint.alias, "subscription", false, false);
             let endpoints = vec![account("claude-api", "key", false, false), signed_in];
             self.events
-                .send(AgentEvent::EndpointsChanged { endpoints })
+                .send(AgentEvent::EndpointsChanged {
+                    endpoints,
+                    on_accounts: None,
+                })
                 .await
                 .unwrap();
         }
@@ -944,6 +947,7 @@ async fn logout_refusals_are_verbatim_and_login_status_opens_the_model_list() {
             s.events
                 .send(AgentEvent::EndpointsChanged {
                     endpoints: Vec::new(),
+                    on_accounts: None,
                 })
                 .await
                 .unwrap();
@@ -1525,7 +1529,10 @@ async fn the_antigravity_row_adds_the_account_and_a_refusal_shows_on_the_name_st
             }
             let endpoints = vec![account("antigravity", "antigravity_app", false, false)];
             s.events
-                .send(AgentEvent::EndpointsChanged { endpoints })
+                .send(AgentEvent::EndpointsChanged {
+                    endpoints,
+                    on_accounts: None,
+                })
                 .await
                 .unwrap();
             let saved = AgentEvent::EndpointSaved {
@@ -1559,7 +1566,10 @@ async fn a_sign_in_another_name_holds_is_refused_on_the_card_and_kept_in_the_tra
             account("chatgpt", "chatgpt_subscription", false, false),
         ];
         s.events
-            .send(AgentEvent::EndpointsChanged { endpoints })
+            .send(AgentEvent::EndpointsChanged {
+                endpoints,
+                on_accounts: None,
+            })
             .await
             .unwrap();
         s.settle().await;

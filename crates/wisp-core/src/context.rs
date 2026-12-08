@@ -4,6 +4,7 @@ use jiff::{SignedDuration, Timestamp};
 use wisp_protocol::context::{
     CompactPoint, PointSource, Window, WindowSource, format_tokens, window_for,
 };
+use wisp_protocol::opening::AccountFacts;
 use wisp_protocol::settings::{self, CompactionCost, POINT_FLOOR, names};
 use wisp_protocol::{
     Billing, CacheTtl, ContentBlock, EffortMarker, ImageSource, Message, Usage, format_usd,
@@ -16,7 +17,7 @@ use crate::config::{SavedSettings, set_row_value};
 use crate::endpoints::{ProviderKind, goes};
 use crate::models::list::{ListedModel, ModelList};
 use crate::models::{ConfigModels, ModelRow, ModelTable, TurnForm};
-use crate::pricing::{self, ModelInfo};
+use crate::pricing::{self, ModelInfo, rates_of};
 use crate::settings::{Current, Found, Given, Layer, Layers, resolve_one};
 use wisp_protocol::settings::{Place, SettingValue, Target, WindowRoom};
 
@@ -792,6 +793,22 @@ impl ModelSettings {
         let rows = self.layered(endpoint, model);
         let own = Self::own_rows(&rows).into_iter().flatten();
         pricing::resolve(own, rows.shipped, &self.shipped, kind)
+    }
+
+    pub fn account_facts(&self, accounts: &[(String, ProviderKind)]) -> Vec<AccountFacts> {
+        let models = self.named_models();
+        let pairs = accounts
+            .iter()
+            .flat_map(|account| models.iter().map(move |m| (account, m)));
+        pairs
+            .filter(|(_, model)| !wisp_protocol::model_withheld(model))
+            .map(|((account, kind), model)| AccountFacts {
+                account: account.clone(),
+                model: model.clone(),
+                rates: self.price(account, model, *kind).as_ref().map(rates_of),
+                max_output: self.max_output(account, model, None),
+            })
+            .collect()
     }
 
     pub fn max_output(&self, endpoint: &str, model: &str, documented: Option<u32>) -> Option<u32> {

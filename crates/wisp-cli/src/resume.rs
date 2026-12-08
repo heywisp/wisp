@@ -18,12 +18,11 @@ pub(crate) use wisp_core::kit::logged_root as root;
 
 #[cfg(test)]
 pub(crate) fn refresh_priced(facts: &mut SessionFacts, agent: &wisp_core::agent::Agent) {
-    wisp_start::resume::refresh_priced(
+    agent.refresh_priced(
         facts
             .endpoints
             .iter_mut()
             .map(|endpoint| (endpoint.name.as_str(), &mut endpoint.priced)),
-        agent,
     );
 }
 

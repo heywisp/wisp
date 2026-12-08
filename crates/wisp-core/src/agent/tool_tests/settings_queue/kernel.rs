@@ -1205,8 +1205,11 @@ async fn pricing_is_kept_per_endpoint_and_binds_to_a_pending_switch() {
     second.name = "other".into();
     let mut agent =
         agent.with_connections(vec![first, second], vec![], crate::agent::IMPLICIT_ENDPOINT);
-    let (events, mut sink) = mpsc::channel(64);
-    tokio::spawn(async move { while sink.recv().await.is_some() {} });
+    agent.settings.layers.endpoints = vec![
+        summary(crate::agent::IMPLICIT_ENDPOINT, true),
+        summary("other", false),
+    ];
+    let (events, mut sink) = mpsc::channel(1024);
     let queued = |changes| Queued::Change {
         request: Some(RequestId(1)),
         changes,
@@ -1254,6 +1257,20 @@ async fn pricing_is_kept_per_endpoint_and_binds_to_a_pending_switch() {
     agent.enqueue(queued(vec![back]), &events).await;
     let priced: Vec<bool> = agent.connections.iter().map(|c| c.priced).collect();
     assert_eq!(priced, [false, true]);
+    let mut seen = Vec::new();
+    while let Ok(event) = sink.try_recv() {
+        seen.push(event);
+    }
+    let announced: Vec<Vec<bool>> = pick!(
+        &seen,
+        AgentEvent::EndpointsChanged { endpoints, .. } => endpoints
+            .iter()
+            .map(|e| e.priced)
+            .collect()
+    );
+    assert_eq!(announced, [[false, true], [false, false], [false, true]]);
+    let now: Vec<bool> = agent.now().endpoints.iter().map(|e| e.priced).collect();
+    assert_eq!(now, [false, true]);
 }
 
 #[tokio::test]

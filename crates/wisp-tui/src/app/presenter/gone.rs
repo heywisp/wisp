@@ -235,7 +235,7 @@ impl Presenter {
 
     pub(super) fn gone_event(&mut self, event: &AgentEvent) {
         match event {
-            AgentEvent::EndpointsChanged { endpoints } => {
+            AgentEvent::EndpointsChanged { endpoints, .. } => {
                 let listed = |name: &str| endpoints.iter().any(|e| e.name == name);
                 self.authentication
                     .drawn_gone

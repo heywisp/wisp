@@ -45,7 +45,7 @@ fn logged_endpoints(store: &MemoryStore) -> Vec<LogEvent> {
 fn defaults(events: &[AgentEvent]) -> Vec<Vec<(String, bool)>> {
     pick!(
         events,
-        AgentEvent::EndpointsChanged { endpoints } => endpoints
+        AgentEvent::EndpointsChanged { endpoints, .. } => endpoints
             .iter()
             .map(|e| (e.name.clone(), e.default))
             .collect()
@@ -74,7 +74,7 @@ async fn a_saved_endpoint_moves_the_default_and_says_so_before_its_answer() {
         .position(|e| matches!(e, AgentEvent::EndpointsChanged { .. }))
         .unwrap_or_else(|| panic!("{events:#?}"));
     assert_eq!(changed + 1, events.len() - 1, "{events:#?}");
-    let AgentEvent::EndpointsChanged { endpoints } = &events[changed] else {
+    let AgentEvent::EndpointsChanged { endpoints, .. } = &events[changed] else {
         panic!("{events:#?}")
     };
     let once = [LogEvent::EndpointsChanged {

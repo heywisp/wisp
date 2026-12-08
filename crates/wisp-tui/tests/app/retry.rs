@@ -253,7 +253,10 @@ fn listed(names: &[&str]) -> AgentEvent {
             summary
         })
         .collect();
-    AgentEvent::EndpointsChanged { endpoints }
+    AgentEvent::EndpointsChanged {
+        endpoints,
+        on_accounts: None,
+    }
 }
 
 fn gone(names: &[&str], moved: &[&str], stay: &[&str], ways: &[(&str, bool)]) -> AgentEvent {
@@ -594,7 +597,11 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
             let mut claude = super::endpoints::summary("claude", true);
             claude.credential = Some(CredentialKind::Other("anthropic_subscription".into()));
             let endpoints = vec![claude, super::endpoints::summary("anthropic", false)];
-            a.emit(AgentEvent::EndpointsChanged { endpoints }).await;
+            a.emit(AgentEvent::EndpointsChanged {
+                endpoints,
+                on_accounts: None,
+            })
+            .await;
             a.emit(super::endpoints::saved(
                 request,
                 "anthropic",
@@ -944,6 +951,7 @@ async fn with_held_messages_enter_acts_on_the_choice_and_after_esc_releases_them
                 );
                 a.emit(AgentEvent::EndpointsChanged {
                     endpoints: vec![claude],
+                    on_accounts: None,
                 })
                 .await;
                 let Some(key) = key else {
@@ -1031,7 +1039,11 @@ async fn with_held_messages_enter_acts_on_the_choice_and_after_esc_releases_them
         };
         assert_eq!(endpoint.provider, "anthropic");
         let endpoints = vec![super::endpoints::summary("anthropic", false)];
-        a.emit(AgentEvent::EndpointsChanged { endpoints }).await;
+        a.emit(AgentEvent::EndpointsChanged {
+            endpoints,
+            on_accounts: None,
+        })
+        .await;
         a.emit(super::endpoints::saved(
             request,
             "anthropic",

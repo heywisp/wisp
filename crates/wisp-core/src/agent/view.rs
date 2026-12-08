@@ -275,7 +275,7 @@ impl Agent {
             effort: self.session.effort,
             cache_ttl: self.cache_ttl_in_use(),
             next: self.next_turn(),
-            endpoints: self.settings.layers.endpoints.clone(),
+            endpoints: self.priced_endpoints(),
         }
     }
 
@@ -372,6 +372,7 @@ impl Agent {
                 agents,
             },
             self.catalog_now(),
+            self.endpoints_now(),
         ];
         state.extend(self.agents.warm_now());
         state.extend(self.agents.live_processes());

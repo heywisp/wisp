@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use wisp_protocol::opening::{LongPromptRate, ModelRates, WriteMultipliers};
 use wisp_protocol::settings::names;
 use wisp_protocol::{CacheTtl, Usage};
 
@@ -313,6 +314,25 @@ pub fn prefix_quote(info: &ModelInfo, prefix_tokens: u64, hour: u64, ttl: CacheT
         estimate_usd(info, &read, ttl),
         info.rewrite_usd(prefix_tokens, 0, hour, ttl),
     )
+}
+
+pub fn rates_of(info: &ModelInfo) -> ModelRates {
+    ModelRates {
+        writes: Some(WriteMultipliers {
+            prefix: info.write_1h,
+            tail: info.write_1h,
+            five_minutes: info.write_5m,
+            one_hour: info.write_1h,
+        }),
+        input_per_mtok: info.rates.input_per_mtok,
+        output_per_mtok: info.rates.output_per_mtok,
+        cache_read_per_mtok: info.rates.cache_read_per_mtok,
+        long_prompt: info.long_prompt.map(|tier| LongPromptRate {
+            prompt_tokens_over: tier.prompt_tokens_over,
+            input_per_mtok: tier.rates.input_per_mtok,
+            cache_read_per_mtok: tier.rates.cache_read_per_mtok,
+        }),
+    }
 }
 
 #[cfg(test)]
