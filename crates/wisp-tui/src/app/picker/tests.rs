@@ -2133,6 +2133,34 @@ fn listed_only_gemini_model_says_thinking_effort_and_images_are_off() {
     {
         let mut f = f.clone();
         let ag_index = f.endpoints.len() - 1;
+        f.endpoints[ag_index].models.clear();
+        f.endpoints[ag_index].complete = false;
+        f.endpoints[ag_index].default_model = Some(String::new());
+        let t = warmed(&f);
+        let model = super::model_on(&f, &t.wanted().endpoint, "antigravity", &f.model);
+        assert_eq!(model, "");
+        assert_eq!(
+            Picker::account_step("antigravity", &f, &t),
+            Step::Done(Picked::Settings {
+                endpoint: Some("antigravity".to_owned()),
+                model: None,
+                effort: None,
+            })
+        );
+        let target = accounts(&f, &t)
+            .into_iter()
+            .find(|a| a.name == "antigravity")
+            .unwrap();
+        let (choice, _, _) = target.folded(&f, &t, 0, &model, Some(Effort::Low), &Glyphs::of(UNI));
+        assert_eq!(choice.effect, "low");
+        assert_eq!(
+            copy::retrying_on(None, "antigravity", &model, Some("low")),
+            ["Retrying your message on antigravity", "low"]
+        );
+    }
+    {
+        let mut f = f.clone();
+        let ag_index = f.endpoints.len() - 1;
         let mut api = f.endpoints[ag_index].clone();
         api.name = "gemini".into();
         api.credential = Some(wisp_render::chrome::Credential::ApiKey);

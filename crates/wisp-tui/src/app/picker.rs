@@ -1403,7 +1403,7 @@ impl Picker {
         }
         let pair = shown_pair(facts, tracker, name);
         let model = pair.model;
-        let then = if pair.remembered || model == wanted.model {
+        let then = if pair.remembered || model == wanted.model || model.is_empty() {
             Picked::Settings {
                 endpoint: Some(name.to_owned()),
                 model: None,
@@ -1531,9 +1531,7 @@ pub(crate) fn display_effort(
 
 pub(crate) fn effect(model: &str, effort: Option<Effort>) -> String {
     let effort = effort.map_or("", Effort::as_str);
-    format!("{} {effort}", short_model(model))
-        .trim_end()
-        .to_owned()
+    format!("{} {effort}", short_model(model)).trim().to_owned()
 }
 
 pub(crate) fn shown_effort(
