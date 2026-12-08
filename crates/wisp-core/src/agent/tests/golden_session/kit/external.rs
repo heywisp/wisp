@@ -5,18 +5,19 @@ use rustix::process::{Pid, test_kill_process};
 use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue, names};
-use wisp_protocol::{
-    CacheEffect, HistoryChange, ImageSource, ImageType, RetryOffer, TodoStatus, ToolAction,
-};
+use wisp_protocol::{CacheEffect, ImageSource, ImageType, RetryOffer, TodoStatus, ToolAction};
 
 use super::*;
 use crate::acp::{AUTH_REQUIRED, CANCEL_LIMIT, SLOW_START};
-use crate::agent::external::{AFTER_PROMPT_GATE, AFTER_SNAPSHOT_GATE, BEFORE_PROMPT_GATE, Gate};
-use crate::test_guard::{acp_unknowns, external_launch, gone, is_turn_end, pid_in, text};
+use crate::agent::external::{
+    AFTER_PROMPT_GATE, AFTER_SNAPSHOT_GATE, BEFORE_PROMPT_GATE, CARRIED_CLOSE, CARRIED_OPEN, Gate,
+};
+use crate::test_guard::{acp_unknowns, external_launch, gone, is_turn_end, pid_in, text, user};
 
 const RPC_ERR: &str = "Antigravity reported an error (code -32005).";
 const EXIT_7: &str = "Antigravity stopped (exit code 7). Your next message starts it again.";
 const SHORT_CANCEL: Duration = Duration::from_millis(250);
+const AGY_REPLY: &str = "I'll analyze your code for potential issues. Let me examine it...";
 
 async fn start_external_choices(
     case: &str,
@@ -175,6 +176,24 @@ fn method_frames(env: &Env, method: &str) -> Vec<Value> {
         .into_iter()
         .filter(|frame| frame["method"] == method)
         .collect()
+}
+
+fn last_prompt(env: &Env) -> Value {
+    let frames = method_frames(env, "session/prompt");
+    frames.last().unwrap()["params"]["prompt"].clone()
+}
+
+fn prompt_text(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn said(role: &str, text: &str) -> String {
+    format!("<{role}>\n{text}\n</{role}>")
+}
+
+fn carried(turns: &[String]) -> Value {
+    let text = format!("{CARRIED_OPEN}\n{}\n{CARRIED_CLOSE}", turns.join("\n"));
+    prompt_text(&text)
 }
 
 fn turn_ends(events: &[AgentEvent]) -> Vec<&TurnOutcome> {
@@ -354,7 +373,7 @@ async fn external_turn_with_image_commits_note_and_reply_and_logs_session() {
     assert!(fake.sent().is_empty());
     assert!(agent.toolbox().is_empty());
 
-    let reply = "I'll analyze your code for potential issues. Let me examine it...";
+    let reply = AGY_REPLY;
     assert_eq!(
         pick!(&seen, AgentEvent::ThinkingDelta { index: 0, text } => text.as_str()),
         ["thinking"]
@@ -827,9 +846,11 @@ async fn external_secret_guards_and_blocked_ask_cancel_cleanly() {
         wait_post_turn(&env).await;
         fs::remove_file(env.work().join("acp-session-id")).unwrap();
         let second = session.turn("u2", "next").await;
-        let fresh = pick!(&second, AgentEvent::HistoryAdapted { change, .. } => change);
-        let want = stale.then_some(&HistoryChange::AgentStartedFresh);
-        assert_eq!(fresh, want.into_iter().collect::<Vec<_>>(), "{case}");
+        let adapted = pick!(&second, AgentEvent::HistoryAdapted { .. } => ());
+        assert!(adapted.is_empty(), "{case}");
+        let earlier = [said("user", "hi"), said("assistant", "turn ok")];
+        let want = json!([carried(&earlier), prompt_text("next")]);
+        assert_eq!(last_prompt(&env), want, "{case}");
         seen.extend(second);
         seen.extend(session.finish().await.1);
         assert_no_canaries(&store, &seen);
@@ -1289,7 +1310,8 @@ async fn external_permission_refusals_and_unsafe_asks_cancel_once_without_canari
 
 #[tokio::test]
 async fn external_esc_cancels_gently_and_stops_before_prompt_is_sent() {
-    let (env, _, _, mut session) = start_external("ext-esc-grace", "cancel-grace", None).await;
+    let (env, store, fake, mut session) =
+        start_external("ext-esc-grace", "cancel-grace", None).await;
     session.send(ClientCommand::send("u1", "first")).await;
     let mut first = session.until(is_text_delta).await;
     session.send(ClientCommand::Cancel).await;
@@ -1300,7 +1322,10 @@ async fn external_esc_cancels_gently_and_stops_before_prompt_is_sent() {
         "partial more"
     );
     let second = session.turn("u2", "next").await;
+    assert_eq!(last_prompt(&env), json!([prompt_text("next")]));
     let (agent, _) = session.finish().await;
+    let (_, _, _, rebuilt) = reopen_with(&store, fake);
+    assert_eq!(rebuilt.unwrap().messages, *agent.history());
     assert_completed(&second, true);
     assert_eq!(method_frames(&env, "initialize").len(), 1);
     assert_eq!(method_frames(&env, "session/cancel").len(), 1);
@@ -1352,20 +1377,37 @@ async fn external_reopen_uses_resume_load_and_fresh_fallback_safely() {
     let resumes = method_frames(&env, "session/resume");
     assert_eq!(resumes.len(), 1);
     assert_eq!(resumes[0]["params"]["sessionId"], "sess_abc123def456");
+    assert_eq!(last_prompt(&env), json!([prompt_text("two")]));
     assert!(pick!(&seen, AgentEvent::HistoryAdapted { .. } => ()).is_empty());
     let logged = log_events(&store);
     assert_eq!(session_ids(), ["sess_abc123def456"]);
     assert!(!pick!(&logged, LogEvent::AcpUnknown(r) => r.replay).contains(&true));
 
-    let (_, mut session) = resume_external(&env, &store, "load").await;
+    let (fake, mut session) = resume_external(&env, &store, "load").await;
     let mut seen = session.turn("u3", "three").await;
     let (agent, rest) = session.finish().await;
     seen.extend(rest);
+    let copy = MemoryStore::default();
+    let mut writer = copy.clone();
+    let all = records(&store);
+    let cut = all
+        .iter()
+        .rposition(
+            |r| matches!(&r.event, LogEvent::InputCommitted { inputs, .. } if inputs.is_empty()),
+        )
+        .unwrap();
+    for record in &all[..=cut] {
+        writer.append("s1", record).unwrap();
+    }
+    let (_, _, logged, rebuilt) = reopen_with(&copy, fake);
+    assert!(logged.unwrap().last_turn.unwrap().opening_committed);
+    assert_eq!(rebuilt.unwrap().messages, *agent.history());
     assert_no_canaries(&store, &seen);
     let loads = method_frames(&env, "session/load");
     assert_eq!(loads.len(), 1);
     assert_eq!(loads[0]["params"]["sessionId"], "sess_abc123def456");
     assert!(pick!(&seen, AgentEvent::HistoryAdapted { .. } => ()).is_empty());
+    assert_eq!(last_prompt(&env), json!([prompt_text("three")]));
     let wire = serde_json::to_string(&seen).unwrap();
     let hist = serde_json::to_string(&*agent.history()).unwrap();
     assert!(!wire.contains("capital of France"));
@@ -1383,21 +1425,30 @@ async fn external_reopen_uses_resume_load_and_fresh_fallback_safely() {
     assert_eq!(replayed.len(), 2);
 
     let mut want_ids = vec!["sess_abc123def456"];
-    let fresh_notice = [(None, &HistoryChange::AgentStartedFresh)];
-    for (scenario, fresh_id, id) in [
-        ("load-missing", "sess_fresh_1", "u4"),
-        ("neither", "sess_held_later_0123456789abcdef", "u5"),
+    let start = [
+        said("user", "one"),
+        said("assistant", AGY_REPLY),
+        said("user", "two"),
+        said("assistant", AGY_REPLY),
+    ];
+    let mut u4 = start.to_vec();
+    u4.push(said("user", "three"));
+    let mut u5 = start.to_vec();
+    u5.push(said("user", "three\nfresh"));
+    u5.push(said("assistant", AGY_REPLY));
+    for (scenario, fresh_id, id, kept) in [
+        ("load-missing", "sess_fresh_1", "u4", &u4),
+        ("neither", "sess_held_later_0123456789abcdef", "u5", &u5),
     ] {
         fs::write(env.work().join("acp-session-id"), fresh_id).unwrap();
         let (_, mut session) = resume_external(&env, &store, scenario).await;
         let mut seen = session.turn(id, "fresh").await;
         seen.extend(session.finish().await.1);
         assert_no_canaries(&store, &seen);
-        let notices = pick!(
-            &seen,
-            AgentEvent::HistoryAdapted { endpoint_name, change } => (endpoint_name.as_deref(), change)
-        );
-        assert_eq!(notices, fresh_notice, "{scenario}");
+        let adapted = pick!(&seen, AgentEvent::HistoryAdapted { .. } => ());
+        assert!(adapted.is_empty(), "{scenario}");
+        let want = json!([carried(kept), prompt_text("fresh")]);
+        assert_eq!(last_prompt(&env), want, "{scenario}");
         want_ids.push(fresh_id);
         assert_eq!(session_ids(), want_ids, "{scenario}");
     }
@@ -1408,11 +1459,12 @@ async fn external_reopen_uses_resume_load_and_fresh_fallback_safely() {
     let (_, mut session) = resume_external(&env, &store, "load").await;
     let mut seen = session.turn("u5b", "after-held").await;
     seen.extend(session.finish().await.1);
-    let notices = pick!(
-        &seen,
-        AgentEvent::HistoryAdapted { endpoint_name, change } => (endpoint_name.as_deref(), change)
-    );
-    assert_eq!(notices, fresh_notice, "after-held");
+    let mut held = u5;
+    held.push(said("user", "fresh"));
+    held.push(said("assistant", AGY_REPLY));
+    assert!(pick!(&seen, AgentEvent::HistoryAdapted { .. } => ()).is_empty());
+    let want = json!([carried(&held), prompt_text("after-held")]);
+    assert_eq!(last_prompt(&env), want);
     assert!(
         !serde_json::to_string(&seen)
             .unwrap()
@@ -1436,8 +1488,115 @@ async fn external_reopen_uses_resume_load_and_fresh_fallback_safely() {
     assert_error(&seen, ErrorKind::Other, EXIT_7);
     assert_no_canaries(&store, &seen);
     assert_eq!(committed(), before);
+    assert_eq!(last_prompt(&env), json!([prompt_text("will fail")]));
     let (_, _, _, rebuilt) = reopen_with(&store, fake);
     assert_eq!(rebuilt.unwrap().messages, *agent.history());
+}
+
+#[tokio::test]
+async fn external_rewind_opens_a_fresh_session_with_the_kept_turns_as_text() {
+    let held = "CANARY-carry-held-0123456789abcdef";
+    let (env, store, _, mut session) = start_external("ext-rewind", "hello", None).await;
+    let raw = format!("first {held}");
+    session.turn("u1", &raw).await;
+    session.turn("u2", "second").await;
+    session.turn("u3", "third").await;
+    crate::session::register_secrets([held.to_owned()]);
+    let first = crate::session::read_held().mask(&raw);
+    assert!(!first.contains(held));
+
+    session
+        .send(ClientCommand::RewindPoints {
+            request: RequestId(1),
+        })
+        .await;
+    let seen = session
+        .until(|e| matches!(e, AgentEvent::RewindPoints { .. }))
+        .await;
+    let Some(AgentEvent::RewindPoints { points, .. }) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!(points.len(), 3);
+
+    session.rewind(3, 2).await;
+    let meter = session
+        .until(|e| matches!(e, AgentEvent::ContextChanged { .. }))
+        .await;
+    assert_eq!(
+        pick!(&meter, AgentEvent::ContextChanged { used_estimated, .. } => *used_estimated),
+        [true]
+    );
+    let after_rewind = "sess_after_rewind";
+    fs::write(env.work().join("acp-session-id"), after_rewind).unwrap();
+    session.turn("u4", "fourth").await;
+    session.turn("u5", "fifth").await;
+    session.rewind(5, 3).await;
+    session.finish().await;
+
+    let earlier = [
+        said("user", &first),
+        said("assistant", AGY_REPLY),
+        said("user", "second"),
+        said("assistant", AGY_REPLY),
+    ];
+    let prompts = method_frames(&env, "session/prompt");
+    let fourth = json!([carried(&earlier), prompt_text("fourth")]);
+    assert_eq!(prompts[3]["params"]["prompt"], fourth);
+    let fifth = json!([prompt_text("fifth")]);
+    assert_eq!(prompts[4]["params"]["prompt"], fifth);
+    assert_eq!(method_frames(&env, "session/new").len(), 2);
+    assert!(!prompts[3].to_string().contains(held));
+
+    let after_quit = "sess_after_quit";
+    fs::write(env.work().join("acp-session-id"), after_quit).unwrap();
+    let (_, mut session) = resume_external(&env, &store, "resume").await;
+    session.turn("u6", "sixth").await;
+    session.finish().await;
+
+    assert!(method_frames(&env, "session/resume").is_empty());
+    let mut kept = earlier.to_vec();
+    kept.push(said("user", "fourth"));
+    kept.push(said("assistant", AGY_REPLY));
+    let prompts = method_frames(&env, "session/prompt");
+    let sixth = json!([carried(&kept), prompt_text("sixth")]);
+    assert_eq!(prompts[5]["params"]["prompt"], sixth);
+    let logged = log_events(&store);
+    let ids = pick!(&logged, LogEvent::AcpSession { session_id } => session_id.as_str());
+    assert_eq!(ids, ["sess_abc123def456", after_rewind, after_quit]);
+
+    let (_, mut session) = resume_external(&env, &store, "text-then-exit").await;
+    session.rewind(6, 4).await;
+    let uncommitted = "sess_uncommitted";
+    fs::write(env.work().join("acp-session-id"), uncommitted).unwrap();
+    session.send(ClientCommand::send("u7", "fails")).await;
+    let (_, failed) = finish_turn(session).await;
+    assert_error(&failed, ErrorKind::Other, EXIT_7);
+
+    let (_, mut session) = resume_external(&env, &store, "resume").await;
+    session.turn("u8", "seventh").await;
+    session.finish().await;
+
+    let resumes = method_frames(&env, "session/resume");
+    assert_eq!(resumes.len(), 1);
+    assert_eq!(resumes[0]["params"]["sessionId"], uncommitted);
+    let seventh = json!([carried(&kept), prompt_text("seventh")]);
+    assert_eq!(last_prompt(&env), seventh);
+}
+
+#[tokio::test]
+async fn external_rewind_across_thinking_only_turn_and_resume() {
+    let (env, store, fake, mut session) = start_external("ext-rewind-thought", "load", None).await;
+    session.turn("u1", "one").await;
+    session.turn("u2", "two").await;
+    session.rewind(2, 1).await;
+    session.turn("u3", "three").await;
+    let want = json!([carried(&[said("user", "one")]), prompt_text("three")]);
+    assert_eq!(last_prompt(&env), want);
+    let (agent, _) = session.finish().await;
+    let (_, _, _, rebuilt) = reopen_with(&store, fake);
+    let expected = [user(vec![text("one"), text("three")])];
+    assert_eq!(rebuilt.unwrap().messages, *agent.history());
+    assert_eq!(*agent.history(), expected);
 }
 
 #[tokio::test]

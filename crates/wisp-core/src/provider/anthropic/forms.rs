@@ -7,7 +7,7 @@ use super::{
     KnownBlock, RenderedText, WireBlock, WireMessage, opaque_str, opaque_type, search, wire_block,
 };
 use crate::provider::forms::{Layout, is_thinking};
-use crate::provider::{NO_TEXT, NotSent, Rendering, not_sent_note};
+use crate::provider::{IMAGE_PLACEHOLDER, NO_TEXT, NotSent, Rendering, not_sent_note};
 
 pub(super) struct Flattener<'a> {
     on: bool,
@@ -206,7 +206,7 @@ fn result_text(content: &[ContentBlock]) -> String {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(text.clone()),
-            ContentBlock::Image { .. } => Some("[image]".to_owned()),
+            ContentBlock::Image { .. } => Some(IMAGE_PLACEHOLDER.to_owned()),
             ContentBlock::Media {
                 source,
                 slice: Some(slice),

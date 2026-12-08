@@ -9,9 +9,9 @@ use wisp_protocol::log::{LogEvent, UnknownKind};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::{
-    AgentEvent, ClientCommand, ContentBlock, Effort, ErrorKind, HistoryChange, ImageSource,
-    InputId, Message, OutputKind, Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay,
-    ToolOutcome, ToolPurpose, TurnOutcome,
+    AgentEvent, ClientCommand, ContentBlock, Effort, ErrorKind, ImageSource, InputId, Message,
+    OutputKind, Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome,
+    ToolPurpose, TurnOutcome,
 };
 
 use super::{
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::acp::{self, AcpError, Control, Link, OpenSource, wire};
 use crate::models::list::{ListMeta, ModelList};
-use crate::provider::{Assembler, Delta, MODEL_CANT_TAKE, ProviderEvent};
+use crate::provider::{Assembler, Delta, IMAGE_PLACEHOLDER, MODEL_CANT_TAKE, ProviderEvent};
 
 const ACP_STEP_TOOL: &str = "acp_step";
 
@@ -275,6 +275,52 @@ fn unknown_log(
     LogEvent::AcpUnknown(record)
 }
 
+pub(super) const CARRIED_OPEN: &str = "<earlier_turns>\nThe user didn't write this; Wisp added it \
+    because this session doesn't have the chat's earlier turns. Thinking and your own earlier \
+    steps are left out.";
+pub(super) const CARRIED_CLOSE: &str = "</earlier_turns>";
+
+pub(super) fn held_blocks(history: &[Message]) -> usize {
+    history.iter().map(|m| m.content.len()).sum()
+}
+
+fn carried_line(block: &ContentBlock) -> Option<String> {
+    match block {
+        ContentBlock::Text { text } => (!text.trim().is_empty()).then(|| text.clone()),
+        ContentBlock::Image { .. } => Some(IMAGE_PLACEHOLDER.to_owned()),
+        _ => None,
+    }
+}
+
+fn carried_text(history: &[Message], held: usize) -> Option<String> {
+    let mut skip = held;
+    let mut turns = Vec::new();
+    for message in history {
+        let start = skip.min(message.content.len());
+        skip -= start;
+        let role = match message.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::System => continue,
+        };
+        let lines: Vec<String> = message
+            .content
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(carried_line)
+            .collect();
+        if !lines.is_empty() {
+            turns.push(format!("<{role}>\n{}\n</{role}>", lines.join("\n")));
+        }
+    }
+    if turns.is_empty() {
+        return None;
+    }
+    let text = format!("{CARRIED_OPEN}\n{}\n{CARRIED_CLOSE}", turns.join("\n"));
+    Some(crate::session::read_held().mask(&text))
+}
+
 impl Agent {
     pub(super) async fn close_acp(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let Some(mut acp) = self.acp.take() else {
@@ -282,6 +328,13 @@ impl Agent {
         };
         acp.link.close().await;
         let _ = self.drain_acp(AcpIo::bare(&mut acp.events), events).await;
+    }
+
+    pub(super) async fn drop_acp_session(&mut self, events: &mpsc::Sender<AgentEvent>) {
+        self.acp_session_id = None;
+        self.acp_held = 0;
+        self.fill.external = None;
+        self.close_acp(events).await;
     }
 
     pub(super) fn run_external(
@@ -471,14 +524,11 @@ impl Agent {
                                     if refused {
                                         self.acp_session_id = None;
                                     }
-                                    if stale_id
-                                        || opened.source == OpenSource::FreshAfterReopenFailed
-                                    {
-                                        let event = AgentEvent::HistoryAdapted {
-                                            endpoint_name: None,
-                                            change: HistoryChange::AgentStartedFresh,
-                                        };
-                                        emit(events, event).await;
+                                    if !matches!(
+                                        opened.source,
+                                        OpenSource::Resumed | OpenSource::Loaded
+                                    ) {
+                                        self.acp_held = 0;
                                     }
                                     return Ok(acp);
                                 }
@@ -891,7 +941,8 @@ impl Agent {
         if !supports_images {
             self.withdraw(pending, MODEL_CANT_TAKE, step);
         }
-        pending
+        let carried = carried_text(&self.history, self.acp_held);
+        let staged = pending
             .user
             .iter()
             .flatten()
@@ -907,7 +958,11 @@ impl Agent {
                     mime_type: media_type.as_str().to_owned(),
                 }),
                 _ => None,
-            })
+            });
+        carried
+            .map(|text| wire::PromptBlock::Text { text })
+            .into_iter()
+            .chain(staged)
             .collect()
     }
 
@@ -1243,7 +1298,9 @@ impl Agent {
 
         let end = withdraw::pending_end(&self.history, pending);
         self.accept_at(end, events).await;
+        let had_input = pending.has_payload();
         let opened = self.commit_pending_input(pending, events).await;
+        self.acp_held = held_blocks(&self.history);
         let mapped = match stop_reason {
             AcpStop::EndTurn => Some(StopReason::EndTurn),
             AcpStop::MaxTokens => Some(StopReason::MaxTokens),
@@ -1251,18 +1308,15 @@ impl Agent {
             AcpStop::Refusal => Some(StopReason::Refusal),
             AcpStop::Cancelled => None,
         };
-        let Some(stop_reason) = mapped else {
-            self.log_heard(opened, events).await;
-            self.keep_partial(asm);
-            self.end_external_step(events).await;
-            return self.cancelled();
-        };
         let model = self.session.model.clone();
-        let content: Vec<ContentBlock> = asm
-            .blocks()
-            .filter(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()))
-            .cloned()
-            .collect();
+        let content: Vec<ContentBlock> = if mapped.is_some() {
+            asm.blocks()
+                .filter(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let committed = !content.is_empty();
         if committed {
             let reply = Message {
@@ -1271,11 +1325,25 @@ impl Agent {
             };
             self.history.push(reply.clone());
             self.sync_history();
+            self.acp_held = held_blocks(&self.history);
             self.commit_record(reply, Some(model.clone()), None, events)
                 .await;
             self.track().committed_steps += 1;
+        } else if had_input {
+            let track = self.track();
+            let record = LogEvent::InputCommitted {
+                turn: track.index,
+                step: track.step,
+                inputs: Vec::new(),
+            };
+            self.commit_logged(record, events).await;
         }
         self.log_heard(opened, events).await;
+        let Some(stop_reason) = mapped else {
+            self.keep_partial(asm);
+            self.end_external_step(events).await;
+            return self.cancelled();
+        };
         self.end_external_step(events).await;
         TurnOutcome::Completed {
             stop_reason,
@@ -1291,9 +1359,10 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use wisp_protocol::ExitStatus;
+    use wisp_protocol::{ExitStatus, ImageType};
 
     use super::*;
+    use crate::test_guard::{assistant, text, user};
 
     #[test]
     fn error_kind_maps_every_acp_error() {
@@ -1312,6 +1381,31 @@ mod tests {
         ] {
             assert_eq!(error_kind(&error), want, "{error:?}");
         }
+    }
+
+    #[test]
+    fn carried_text_sends_what_was_typed_and_replied_after_the_mark() {
+        let image = ContentBlock::image(ImageType::Png, "aGk=");
+        let history = [
+            user(vec![text("look"), image]),
+            assistant(vec![text("on it"), text(" ")]),
+            Message {
+                role: Role::System,
+                content: vec![text("note")],
+            },
+            user(vec![text("next")]),
+        ];
+        let turns = [
+            "<user>\nlook\n[image]\n</user>",
+            "<assistant>\non it\n</assistant>",
+            "<user>\nnext\n</user>",
+        ];
+        let frame = |body: &str| format!("{CARRIED_OPEN}\n{body}\n{CARRIED_CLOSE}");
+        assert_eq!(carried_text(&history, 0), Some(frame(&turns.join("\n"))));
+        let held = held_blocks(&history);
+        assert_eq!(held, 6);
+        assert_eq!(carried_text(&history, held - 1), Some(frame(turns[2])));
+        assert_eq!(carried_text(&history, held), None);
     }
 
     #[test]

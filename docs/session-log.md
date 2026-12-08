@@ -164,9 +164,10 @@ file is fsynced with `sync_data` after every `message_committed` and at the
 end of every turn. A revision (`input_revised`) and a `turn_started`
 carrying a letter revised since acceptance are also fsynced before the revised
 letter can go out. An `input_committed` carrying a checklist brief is fsynced
-before the brief is treated as committed.
-Once the client has gone, the records written after that, `session_ended`
-included, are flushed but not fsynced, so a quit never waits on the disk.
+before the brief is treated as committed. An `input_committed` with empty
+`inputs` is fsynced like a `message_committed`. Once the client has gone, the
+records written after that, `session_ended` included, are flushed but not
+fsynced, so a quit never waits on the disk.
 
 Besides the control characters JSON always escapes, DEL, the C1 controls
 (U+0080 to U+009F) and the characters Wisp's terminal sanitiser shows as
@@ -206,7 +207,7 @@ A record that copies its event comes from the table in core's `session/mirror.rs
 | `input_held` | Queued messages kept after a turn was stopped or failed; they wait until the user's next message or a release. Also, with `by` `turn_failed`, a queued message that reached its turn while the chat's account was signed out in another window and the chat must choose where to go; `input_unheld` follows once the answer moved the chat | `turn` (null outside a turn), `ids`, `by` (`turn_stopped` or `turn_failed`) |
 | `input_unheld` | Held messages became ordinary queued messages again (released during a running turn) | `turn` (null outside a turn), `ids` |
 | `returned_taken` | A window restored or already holds returned messages; ignored ids write no record | `ids`; these messages are no longer handed back, even after a rewind or fall-back |
-| `input_committed` | Steered messages joined history with the reply that answers them, or an internal `wisp-call-note-<turn>-<step>` retry note committed with a succeeding Gemini `MALFORMED_FUNCTION_CALL` retry (skipped on resume when drawing transcript bubbles or collecting user-said text). Written immediately before that reply's `message_committed` | `turn`, `step` (the step whose reply committed them), `inputs`: `[{"id", "text", "images", "note"}]` in delivery order, `note` as in `turn_started.inputs` (version 38), on the last of a batch's messages. Entries may include `checklist_spans` (v44, absent when empty). |
+| `input_committed` | Steered messages joined history with the reply that answers them, or an internal `wisp-call-note-<turn>-<step>` retry note committed with a succeeding Gemini `MALFORMED_FUNCTION_CALL` retry, or, with empty `inputs`, an external agent's turn input that joined history with no reply Wisp keeps (the agent replied with thinking only, or was stopped after the input was sent) (skipped on resume when drawing transcript bubbles or collecting user-said text). Written immediately before that reply's `message_committed`; the empty form is written when the turn's prompt ends, with no reply after it | `turn`, `step` (the step whose reply committed them), `inputs`: `[{"id", "text", "images", "note"}]` in delivery order, `note` as in `turn_started.inputs` (version 38), on the last of a batch's messages. Entries may include `checklist_spans` (v44, absent when empty). |
 | `input_revised` | From version 44: a pending checklist brief was scrubbed again, before live publication or the next provider handoff. From version 46 it covers any pending mail: a letter without a checklist is masked again the same way | `turn` (absent for waiting mail), `inputs` (each with `id`, `text`, and `checklist_spans`, absent for a letter without a checklist). Replaces the same mail's text in place; neither acknowledges mail delivery nor materializes an opening |
 | `input_delivered` | Additive, with no version of its own. Steered messages went out with a step's request: written when the step starts, before its request is sent | `turn`, `step`, `ids` (the messages delivered into that step, in order; never the ones that started the turn). Resume reads it to know which messages a failed or interrupted turn's Retry sends again |
 | `input_withdrawn` | Messages that will never join history: waiting ones removed or replaced by the user, ones returned by a stopped or failed turn, ones a completed turn didn't keep, or ones withdrawn when the session ended (resume hands back messages still waiting or not kept in the turn a stop cut, unless Retry resends them; it writes `session_ended` for those a crash left waiting; the kernel keeps them as `Agent::returned_inputs()`, and the full-screen TUI puts them back in the composer until a window takes them, with their images). Every delivered message either commits or is withdrawn | `turn` (null outside a turn), `ids`, `by` (`user`, `replaced`, `turn_stopped`, `turn_failed`, `not_kept` or `session_ended`; from version 29 also `{"hook": {"hook", "reason"}}`, an input a plugin's `user-input` hook blocked, which no release writes yet). `not_kept`: the turn completed with nothing to keep (`committed: false`), such as a reply cut off with nothing in it, so the messages that started it and any steers delivered to its last step went unanswered and were dropped with it |
@@ -288,7 +289,7 @@ A record that copies its event comes from the table in core's `session/mirror.rs
 | `endpoint_removed` | From version 23 logs, without a bump of their own, as `endpoint_edited`. An endpoint was removed mid-session | `turn`, `name`, `kept_item` (its keychain item was left in place), `default_cleared` (it was the endpoint Wisp starts on, so `config.toml` names none now). Never the keychain account or the event's notes |
 | `endpoints_changed` | From version 18. The session's endpoint list changed after a save, an edit or a removal | `turn`, `endpoints`: one `{"name", "provider", "credential", "official", "host", "unavailable", "priced", "default", "keys_file", "expired", "key_var", "mark", "models", "complete", "default_model", "voice_model"}` per endpoint, the optional fields absent when unknown or false. `keys_file` is true for the account Wisp's keys file defines; `expired` is true when the account's sign-in was refused; `key_var` is `{"name", "in_keys_file"}`, the variable the key is read from as Wisp shows it, with `in_keys_file` true when Wisp's keys file sets that variable rather than the shell (a value that looks like a key reads `(looks like a key, not shown)`), never the key; `mark` is the account's colour on screen, 1 to 6 (`docs/endpoints.md`, "What you see"), additive with no version of its own; `models` is the account's own model list (`{"id", "listed", "caps"}` per entry, `listed` the shown rank, absent for a hidden entry, and `caps` (`{"supported", "efforts", "default_effort", "per_message_effort", "adaptive_thinking", "max_output"}`) the account's own capabilities for a model another known vendor makes, absent otherwise), absent when it has none, also additive; `complete` is true when that list is everything the account serves; `default_model` is the account's default model ID, absent when unknown; `voice_model` is the account's voice model, absent when its provider offers no voice, also additive. It changes no history and no request bytes: the current endpoint keeps its prefix |
 | `acp_unknown` | An external ACP agent sent an unknown update, method, content block or extra field, an update Wisp doesn't show, or reply text, a thought or a step outside a prompt | Wisp's own tags only (`kind`, `request`, `count`, `types`, `replay`, and `method`: Wisp's own name for a refused `fs/*` or `terminal/*` request, absent otherwise); no raw text or field values |
-| `acp_session` | An external ACP agent opened a session for this chat | `session_id` (the ACP session id agy gave, for reopening) |
+| `acp_session` | An external ACP agent opened a session for this chat | `session_id` (the ACP session id agy gave, for reopening). A resume reopens the last one logged unless a `rewound` record follows it, and takes it to hold the whole rebuilt history once an `input_committed` or `message_committed` record follows it; otherwise the next turn sends the history ahead of its input as text, which no `turn_started.lead` records |
 | `acp_permission` | An external ACP agent's permission request reached the chat and Wisp answered it automatically (allowed or refused). Additive, with no schema bump: older readers skip it, and the rebuild ignores it | `turn` (absent outside a turn), `title` (the step's title when safe to display; absent otherwise), `kind` (`allow_once`, `allow_always`, `reject_once`, `reject_always` or `cancelled`) and `option` (the chosen option's display name when safe; absent when cancelled or unsafe). Never the option id |
 
 `ErrorDetail.stream` is optional, additive stream-end metadata in the existing
@@ -804,6 +805,10 @@ from the records it replays.
   change of meaning even when it is optional, since a reader that ignores it
   would rebuild different bytes and miss the prompt cache on resume. Older
   versions stay readable.
+- An `input_committed` with empty `inputs` changes the rebuilt history without
+  a bump. A version that predates it skips it and rebuilds that chat without
+  the kept input, as it did before, and reports a log as damaged when a later
+  `rewound` counts that input.
 - Records with a `schema_version` newer than the reader's are skipped too.
 - Bytes after the last newline are a write cut short by a crash or a full
   disk; readers skip them, even when the cut splits a UTF-8 character. A
@@ -890,6 +895,10 @@ from the records it replays.
     if history ends in a user message (tool results),
     they are appended to it after its `tool_result` blocks; otherwise they
     become a new user message after the assistant's reply.
+  - An `input_committed` with empty `inputs` (an external agent's turn whose
+    input joined history with no reply Wisp keeps) turns the turn's pending
+    user blocks into their message, as a `message_committed` would, and adds
+    no reply; with no pending turn it adds nothing.
   - `input_accepted`, `input_held`, `input_unheld` and `input_withdrawn` add
     nothing to history, nor do `wake_held`, `agent_refused`, `secret_seen`, `agent_spawned`,
     `agent_ended` and `agent_reported` (version 28).

@@ -205,6 +205,19 @@ impl Session {
         events
     }
 
+    async fn rewind(&mut self, turn: u64, request: u64) {
+        self.send(ClientCommand::Rewind {
+            to: wisp_protocol::RewindPoint::Turn { turn },
+            request: RequestId(request),
+        })
+        .await;
+        let events = self
+            .until(|e| matches!(e, AgentEvent::Rewound { .. } | AgentEvent::Rejected { .. }))
+            .await;
+        let rewound = matches!(events.last(), Some(AgentEvent::Rewound { .. }));
+        assert!(rewound, "{events:?}");
+    }
+
     async fn finish(mut self) -> (Agent, Vec<AgentEvent>) {
         self.commands = None;
         within("the agent's end", async {
@@ -1181,7 +1194,7 @@ async fn an_old_log_naming_a_key_shaped_model_resumes_with_the_placeholder() {
 }
 
 #[tokio::test]
-async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compact_and_rewind() {
+async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compact() {
     use wisp_protocol::settings::{SettingChange, SettingValue};
 
     use crate::agent::tool_tests::settings_queue::Host;
@@ -1223,53 +1236,29 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
             save: true,
         })
         .await;
-    for (req, cmd, expected_kind, expected) in [
-        (
-            1,
-            ClientCommand::Compact {
-                focus: None,
-                request: RequestId(1),
-            },
-            None,
-            EXTERNAL_COMPACT,
-        ),
-        (
-            2,
-            ClientCommand::RewindPoints {
-                request: RequestId(2),
-            },
-            Some(RejectKind::NotRewindable),
-            EXTERNAL_REWIND,
-        ),
-        (
-            3,
-            ClientCommand::Rewind {
-                to: wisp_protocol::RewindPoint::Turn { turn: 1 },
-                request: RequestId(3),
-            },
-            Some(RejectKind::NotRewindable),
-            EXTERNAL_REWIND,
-        ),
-    ] {
-        session.send(cmd).await;
-        let events = session
-            .until(|event| {
-                matches!(
-                    event,
-                    AgentEvent::Rejected {
-                        request: Some(RequestId(r)),
-                        ..
-                    } if *r == req
-                )
-            })
-            .await;
-        let Some(AgentEvent::Rejected { kind, reason, .. }) = events.last() else {
-            unreachable!()
-        };
-        assert_eq!(kind, &expected_kind);
-        assert_eq!(reason, expected);
-        seen.extend(events);
-    }
+    session
+        .send(ClientCommand::Compact {
+            focus: None,
+            request: RequestId(1),
+        })
+        .await;
+    let events = session
+        .until(|event| {
+            matches!(
+                event,
+                AgentEvent::Rejected {
+                    request: Some(RequestId(1)),
+                    ..
+                }
+            )
+        })
+        .await;
+    let Some(AgentEvent::Rejected { kind, reason, .. }) = events.last() else {
+        unreachable!()
+    };
+    assert!(kind.is_none());
+    assert_eq!(reason, EXTERNAL_COMPACT);
+    seen.extend(events);
     let saved = |e: &AgentEvent| matches!(e, AgentEvent::SettingsChanged { turn: None, .. });
     assert!(!seen.iter().any(saved));
     host.open();
