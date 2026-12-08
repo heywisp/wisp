@@ -576,7 +576,9 @@ impl Agent {
             names::PRICING => {
                 if let Place::Endpoint(endpoint) = &path.place {
                     let priced = text(self.resolved_at(path.spec(), &path.place).as_ref())
-                        .is_none_or(|t| t == PricingMode::List.as_str());
+                        .and_then(PricingMode::parse)
+                        .unwrap_or_default()
+                        .charges();
                     if let Some(connection) =
                         self.connections.iter_mut().find(|c| c.name == *endpoint)
                     {

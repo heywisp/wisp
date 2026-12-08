@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use wisp_core::agent::{Agent, Connection, account_listing};
+use wisp_core::agent::{Connection, account_listing};
 use wisp_core::endpoints::goes::{
     Account, Goes, Leaving, ModelGoes, billing_provider, chat_goes, model_goes, model_provider,
     shown as shown_name, start_asks, start_goes, start_order, starts_charging,
@@ -511,17 +511,6 @@ pub fn instructions_settings(
             ..current
         },
         None => current,
-    }
-}
-
-pub fn refresh_priced<'a>(
-    endpoints: impl IntoIterator<Item = (&'a str, &'a mut bool)>,
-    agent: &Agent,
-) {
-    for (name, value) in endpoints {
-        if let Some(priced) = agent.priced_on(name) {
-            *value = priced;
-        }
     }
 }
 

@@ -10,7 +10,7 @@ use wisp_protocol::subscription_auth::{
     SubscriptionEndpoint, SubscriptionProvider, Way,
 };
 use wisp_protocol::{AgentEvent, ClientCommand, RejectKind, RequestId, Secret, VariableName};
-use wisp_render::chrome::{account, endpoint_card as words};
+use wisp_render::chrome::{AccountFacts, account, endpoint_card as words};
 use wisp_render::theme::glyphs::GlyphSet;
 use wisp_render::transcript::copy;
 use wisp_tui::app::endpoint_card::{AuthEntry, CardSetup, ProviderEntry, endpoint_facts_of};
@@ -1192,6 +1192,12 @@ async fn account_add_opens_the_card_and_a_save_updates_the_picker() {
                     summary("work", false),
                     summary("anthropic", false),
                 ],
+                on_accounts: Some(vec![AccountFacts {
+                    account: "anthropic".to_owned(),
+                    model: "claude-opus-5-5".to_owned(),
+                    rates: None,
+                    max_output: None,
+                }]),
             })
             .await;
             s.emit(saved(save.request, "anthropic", StoreKind::Keyring))
@@ -1215,6 +1221,28 @@ async fn account_add_opens_the_card_and_a_save_updates_the_picker() {
                 s.screen.visible().iter().any(|l| l.contains("anthropic")
                     && !l.contains("Saved")
                     && !l.contains("/endpoint")),
+                "{}",
+                s.visible()
+            );
+            s.key(KeyCode::Esc);
+            settle().await;
+            s.emit(AgentEvent::EndpointsChanged {
+                endpoints: vec![
+                    summary("direct", true),
+                    summary("work", false),
+                    summary("anthropic", false),
+                ],
+                on_accounts: None,
+            })
+            .await;
+            s.say("/model");
+            s.describe().await;
+            s.typed("anth");
+            settle().await;
+            let lines = s.screen.visible();
+            let row = lines.iter().find(|l| l.contains("opus-5-5"));
+            assert!(
+                row.is_some_and(|l| l.contains(copy::COST_UNKNOWN)),
                 "{}",
                 s.visible()
             );

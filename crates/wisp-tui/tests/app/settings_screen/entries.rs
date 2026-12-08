@@ -775,6 +775,7 @@ async fn a_refresh_during_the_question_is_checked_before_remove_sends() {
         stage
             .emit(AgentEvent::EndpointsChanged {
                 endpoints: Vec::new(),
+                on_accounts: None,
             })
             .await;
         let again = stage.asked().await;

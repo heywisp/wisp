@@ -1162,7 +1162,9 @@ impl Agent {
             self.commit_pending_binding(target.clone(), binding, selected);
             self.pause_keep_warm(events).await;
         }
-        if self.endpoint_defaults() != defaults_before {
+        if self.endpoint_defaults() != defaults_before
+            || choices.iter().any(|c| c.spec.name == names::PRICING)
+        {
             self.endpoints_changed(events).await;
         }
         if choices.iter().any(|c| {
@@ -1245,9 +1247,8 @@ impl Agent {
     }
 
     async fn endpoints_changed(&mut self, events: &mpsc::Sender<AgentEvent>) {
-        let endpoints = self.settings.layers.endpoints.clone();
-        self.emit(events, AgentEvent::EndpointsChanged { endpoints })
-            .await;
+        let event = self.endpoints_now();
+        self.emit(events, event).await;
     }
 
     pub(in crate::agent) fn pending_cache(&self, target: &Pending) -> CacheEffect {
@@ -1553,7 +1554,7 @@ impl Agent {
         };
         let mut saved = saved;
         crate::config::shown_for_keys_file(&mut saved, keys_file);
-        let mut endpoints = self.settings.layers.endpoints.clone();
+        let mut endpoints = self.priced_endpoints();
         endpoints.retain(|e| self.may_move_to(&e.name));
         scrubbed(&SettingsSnapshot {
             often,

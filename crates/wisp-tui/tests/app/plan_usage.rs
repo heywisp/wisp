@@ -879,7 +879,7 @@ async fn removed_and_replaced_accounts_forget_tier_and_reject_old_refreshes() {
         let old = refreshed[1].1;
         let mut replacement = catalogue("second");
         replacement.provider = "changed-provider".into();
-        a.emit(AgentEvent::EndpointsChanged { endpoints: vec![catalogue("chatgpt"), replacement, catalogue("third")] }).await;
+        a.emit(AgentEvent::EndpointsChanged { endpoints: vec![catalogue("chatgpt"), replacement, catalogue("third")], on_accounts: None }).await;
         for name in ["second", "third"] {
             assert!(matches!(a.next().await, ClientCommand::PlanUsage { action: UsageAction::Subscribe, endpoint, .. } if endpoint == name));
         }
@@ -890,7 +890,7 @@ async fn removed_and_replaced_accounts_forget_tier_and_reject_old_refreshes() {
         assert!(text.contains("checking") && !text.contains("tries again"), "{text}");
         let mut third = catalogue("third");
         third.expired = true;
-        a.emit(AgentEvent::EndpointsChanged { endpoints: vec![catalogue("chatgpt"), third] }).await;
+        a.emit(AgentEvent::EndpointsChanged { endpoints: vec![catalogue("chatgpt"), third], on_accounts: None }).await;
         for name in ["second", "third"] {
             assert!(matches!(a.next().await, ClientCommand::PlanUsage { action: UsageAction::Release, endpoint, .. } if endpoint == name));
         }
@@ -1044,7 +1044,11 @@ async fn scrolling_past_the_bottom_never_accumulates_invisible_distance() {
                     endpoint
                 })
                 .collect();
-            a.emit(AgentEvent::EndpointsChanged { endpoints }).await;
+            a.emit(AgentEvent::EndpointsChanged {
+                endpoints,
+                on_accounts: None,
+            })
+            .await;
             let shrunk = a.settle().await.join("\n");
             assert!(
                 shrunk.contains("account00") && shrunk.contains("account02"),
@@ -1099,6 +1103,7 @@ async fn a_removed_account_leaves_the_page_and_shows_its_spend_again_when_listed
             for _ in 0..2 {
                 a.emit(AgentEvent::EndpointsChanged {
                     endpoints: vec![env.clone()],
+                    on_accounts: None,
                 })
                 .await;
             }
@@ -1117,6 +1122,7 @@ async fn a_removed_account_leaves_the_page_and_shows_its_spend_again_when_listed
             a.key(KeyCode::Esc);
             a.emit(AgentEvent::EndpointsChanged {
                 endpoints: vec![env.clone(), catalogue("plan")],
+                on_accounts: None,
             })
             .await;
             a.nothing_sent().await;
@@ -1151,6 +1157,7 @@ async fn a_removed_account_leaves_the_page_and_shows_its_spend_again_when_listed
             api.credential = Some(wisp_protocol::settings::CredentialKind::ApiKey);
             a.emit(AgentEvent::EndpointsChanged {
                 endpoints: vec![env, api],
+                on_accounts: None,
             })
             .await;
             let page = a.settle().await.join("\n");
@@ -1442,6 +1449,7 @@ async fn expired_usage_status_and_page_use_the_shared_sign_in_hint() {
                 locked.unavailable = Some("the keychain is locked".into());
                 a.emit(AgentEvent::EndpointsChanged {
                     endpoints: vec![locked],
+                    on_accounts: None,
                 })
                 .await;
                 let page = a.settle().await.join("\n");
@@ -1476,6 +1484,7 @@ async fn expired_usage_status_and_page_use_the_shared_sign_in_hint() {
                 off.expired = false;
                 a.emit(AgentEvent::EndpointsChanged {
                     endpoints: vec![off],
+                    on_accounts: None,
                 })
                 .await;
                 let mut plugin = super::settings_screen::catalog_plugin(
@@ -1543,7 +1552,11 @@ async fn sign_work_in_again(
     else {
         panic!("login finish")
     };
-    a.emit(AgentEvent::EndpointsChanged { endpoints }).await;
+    a.emit(AgentEvent::EndpointsChanged {
+        endpoints,
+        on_accounts: None,
+    })
+    .await;
     a.emit(AgentEvent::SubscriptionAuth {
         event: AuthEvent {
             request,

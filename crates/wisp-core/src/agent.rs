@@ -1791,6 +1791,14 @@ impl Agent {
             .map(|c| c.priced)
     }
 
+    pub fn refresh_priced<'a>(&self, endpoints: impl IntoIterator<Item = (&'a str, &'a mut bool)>) {
+        for (name, value) in endpoints {
+            if let Some(priced) = self.priced_on(name) {
+                *value = priced;
+            }
+        }
+    }
+
     #[must_use]
     pub fn with_tools(mut self, toolbox: Toolbox, workspace: Workspace) -> Self {
         self.prompt.tool_lines = toolbox.system_lines();
@@ -7592,7 +7600,10 @@ fn visit_sensitive_event<'a>(
             shown([name], visit)?;
             visit(SensitiveEvent::ShownLong(notes))
         }
-        AgentEvent::EndpointsChanged { endpoints } => shown([endpoints], visit),
+        AgentEvent::EndpointsChanged {
+            endpoints,
+            on_accounts,
+        } => shown([endpoints, on_accounts], visit),
         AgentEvent::HistoryAdapted {
             endpoint_name,
             change,

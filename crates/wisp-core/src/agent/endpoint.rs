@@ -3,10 +3,10 @@ use wisp_protocol::settings::names;
 use wisp_protocol::{AgentEvent, RequestId};
 
 use super::Agent;
-use crate::endpoints::PricingMode;
 use crate::endpoints::host::{
     EditOutcome, HostError, NotSaved, Reconnected, RemoveOutcome, SaveOutcome,
 };
+use crate::endpoints::{PricingMode, ProviderKind};
 
 pub(super) const NOT_LOADED: &str = "it was saved, but this session couldn't load it";
 pub(super) const REMOVED: &str = "it was removed";
@@ -82,11 +82,35 @@ impl Agent {
         endpoints: Option<Vec<wisp_protocol::settings::EndpointSummary>>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let Some(endpoints) = endpoints else {
-            return;
-        };
-        self.emit(events, AgentEvent::EndpointsChanged { endpoints })
-            .await;
+        if endpoints.is_some() {
+            let event = self.endpoints_now();
+            self.emit(events, event).await;
+        }
+    }
+
+    pub(super) fn priced_endpoints(&self) -> Vec<wisp_protocol::settings::EndpointSummary> {
+        let mut endpoints = self.settings.layers.endpoints.clone();
+        let rows = endpoints.iter_mut();
+        self.refresh_priced(rows.map(|e| (e.name.as_str(), &mut e.priced)));
+        endpoints
+    }
+
+    pub(super) fn endpoints_now(&self) -> AgentEvent {
+        let endpoints = self.priced_endpoints();
+        let kinds: Vec<(String, ProviderKind)> = endpoints
+            .iter()
+            .filter_map(|summary| {
+                let loaded = self.connections.iter().find(|c| c.name == summary.name);
+                let kind = loaded.map(|c| c.provider.kind());
+                let kind = kind.or_else(|| ProviderKind::parse(&summary.provider))?;
+                Some((summary.name.clone(), kind))
+            })
+            .collect();
+        let facts = self.next_model_settings().account_facts(&kinds);
+        AgentEvent::EndpointsChanged {
+            endpoints,
+            on_accounts: Some(facts),
+        }
     }
 
     fn refreshed(
@@ -229,7 +253,7 @@ impl Agent {
             });
         match session {
             Some(wisp_protocol::settings::SettingValue::Text(mode)) => {
-                mode != PricingMode::None.as_str()
+                PricingMode::parse(mode).unwrap_or_default().charges()
             }
             _ => fallback,
         }

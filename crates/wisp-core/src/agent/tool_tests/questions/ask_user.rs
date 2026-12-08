@@ -1205,6 +1205,30 @@ async fn the_snapshots_state_carries_the_open_posted_question() {
     let _ = live.finish().await;
 }
 
+#[tokio::test]
+async fn a_later_window_gets_the_current_accounts_and_their_facts() {
+    let env = Env::new("ask-user-accounts");
+    let mut agent = asker(scripted(Vec::new()), &env, true);
+    agent.settings.layers.endpoints = vec![summary("direct", true), summary("work", false)];
+    let mut live = Live::start(agent);
+    let state = state_of(&mut live, 6).await;
+    let changed = pick!(
+        &state,
+        AgentEvent::EndpointsChanged { endpoints, on_accounts: Some(rows) } => (endpoints, rows)
+    );
+    let [(endpoints, rows)] = changed.as_slice() else {
+        panic!("{state:#?}");
+    };
+    assert_eq!(
+        *endpoints,
+        &[summary("direct", true), summary("work", false)]
+    );
+    for account in ["direct", "work"] {
+        assert!(rows.iter().any(|row| row.account == account), "{rows:?}");
+    }
+    let _ = live.finish().await;
+}
+
 async fn state_of(live: &mut Live, request: u64) -> Vec<AgentEvent> {
     live.send(ClientCommand::DescribeSession {
         request: RequestId(request),

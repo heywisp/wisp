@@ -94,7 +94,6 @@ mirror! {
         UnknownProviderEvent { provider, event }
         InputTransformations { provider, transformations }
         SearchEnded { step, attempt, call_id, outcome }
-        EndpointsChanged { endpoints }
     }
     as_is {
         InstructionsLoaded { turn, chosen, imports, candidates, diagnostics }
@@ -122,6 +121,7 @@ mirror! {
         EndpointNotSaved { name, why }
         EndpointEdited { name, changed, store, check }
         EndpointRemoved { name, kept_item, default_cleared }
+        EndpointsChanged { endpoints }
         Rejected { reason, id, kind }
     }
     by_hand {

@@ -2218,6 +2218,7 @@ async fn a_change_to_the_endpoints_reads_a_new_snapshot_keeping_the_filter_and_s
         stage
             .emit(AgentEvent::EndpointsChanged {
                 endpoints: Vec::new(),
+                on_accounts: None,
             })
             .await;
         assert!(!shows(&before, "5m"), "{before:#?}");

@@ -6,7 +6,6 @@ use wisp_core::context::{
     CompactAt, ModelSettings, NextPoint, compact_at, group, listed_only_warning, reserve_reason,
 };
 
-use crate::models::rates_of;
 use wisp_core::config::SavedSettings;
 use wisp_core::endpoints::{ConfigFile, PathShown, ProviderKind};
 use wisp_core::models::{ConfigModels, ModelTable};
@@ -375,25 +374,6 @@ pub fn search_forms(
         refused: Vec::new(),
         kept: kept.map(|(endpoint, model, had)| (endpoint.to_owned(), model.to_owned(), had)),
     }
-}
-
-pub fn account_facts(
-    settings: &ModelSettings,
-    accounts: &[(String, ProviderKind)],
-) -> Vec<chrome::AccountFacts> {
-    let models = settings.named_models();
-    let pairs = accounts
-        .iter()
-        .flat_map(|account| models.iter().map(move |m| (account, m)));
-    pairs
-        .filter(|(_, model)| !wisp_protocol::model_withheld(model))
-        .map(|((account, kind), model)| chrome::AccountFacts {
-            account: account.clone(),
-            model: model.clone(),
-            rates: settings.price(account, model, *kind).as_ref().map(rates_of),
-            max_output: settings.max_output(account, model, None),
-        })
-        .collect()
 }
 
 pub fn search_text(rows: &[(String, String)]) -> String {

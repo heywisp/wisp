@@ -1,0 +1,23 @@
+{
+  "type": "endpoints_changed",
+  "endpoints": [],
+  "on_accounts": [
+    {
+      "account": "manifest",
+      "model": "claude-opus-5-5",
+      "rates": {
+        "writes": {
+          "prefix": 2.0,
+          "tail": 2.0,
+          "five_minutes": 1.25,
+          "one_hour": 2.0
+        },
+        "input_per_mtok": 4.0,
+        "output_per_mtok": 20.0,
+        "cache_read_per_mtok": 0.2,
+        "long_prompt": null
+      },
+      "max_output": 128000
+    }
+  ]
+}

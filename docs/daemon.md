@@ -428,7 +428,7 @@ window that already holds it skips it. A client must not reuse the id of a
 returned message that no window has taken. Later windows get `DescribeSession`'s
 view, including returned messages no window took, current `Now`, then the state
 as ordinary events, then each agent's events since its cut, then live events. The state includes current spend, context,
-agents, plugins, keep-warm and live programs from every turn. An agent listed by
+agents, accounts, plugins, keep-warm and live programs from every turn. An agent listed by
 the state is not spawned again by replay. `Opening.start` is absent for these
 later windows; `Now`, not the start's settings, is authoritative. In `Now` and
 `Opening`, `next.cache_ttl` is the lifetime the next turn's requests move to,

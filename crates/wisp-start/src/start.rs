@@ -540,8 +540,8 @@ async fn open_loaded(
             resume::Settled::Go { name, left } => (name, left),
             resume::Settled::Ask(question) => {
                 let step = logged.last_step.as_ref();
-                let on_accounts =
-                    context::account_facts(&models.settings, &search_endpoints(&book.entries));
+                let kinds = search_endpoints(&book.entries);
+                let on_accounts = models.settings.account_facts(&kinds);
                 return Err(Stop::Ask(Box::new(Asking {
                     question,
                     book,
@@ -980,7 +980,7 @@ async fn build_loaded(
         ids.push(session.model.clone());
     }
     let kinds = search_endpoints(&book.entries);
-    facts.on_accounts = context::account_facts(&models.settings, &kinds);
+    facts.on_accounts = models.settings.account_facts(&kinds);
     let search_plugin = wisp_core::resume::search_plugin_id(&started.catalog);
     let logged = spec.logged();
     let web_search = toolbox.web_search()
@@ -1244,12 +1244,11 @@ async fn build_loaded(
             warnings.extend(changed.iter().map(|c| format!("wisp: {}", c.warning())));
             warnings.extend(notice);
         }
-        resume::refresh_priced(
+        agent.refresh_priced(
             facts
                 .endpoints
                 .iter_mut()
                 .map(|endpoint| (endpoint.name.as_str(), &mut endpoint.priced)),
-            &agent,
         );
         facts.next = agent.next_turn();
     } else {

@@ -1752,6 +1752,8 @@ pub enum AgentEvent {
     },
     EndpointsChanged {
         endpoints: Vec<settings::EndpointSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_accounts: Option<Vec<opening::AccountFacts>>,
     },
     CatalogChanged {
         catalog: plugin::Catalog,

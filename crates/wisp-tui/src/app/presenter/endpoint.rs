@@ -159,9 +159,16 @@ impl Presenter {
     }
 
     pub(super) fn endpoint_event(&mut self, event: &AgentEvent, at: Duration) -> bool {
-        if let AgentEvent::EndpointsChanged { endpoints } = event {
+        if let AgentEvent::EndpointsChanged {
+            endpoints,
+            on_accounts,
+        } = event
+        {
             let previous = self.usage_endpoints();
             self.facts.endpoints = endpoints.iter().map(endpoint_facts_of).collect();
+            if let Some(rows) = on_accounts {
+                self.facts.on_accounts.clone_from(rows);
+            }
             self.usage_catalog_event(previous, at);
             self.view.refresh_banner();
             return false;

@@ -697,6 +697,10 @@ impl PricingMode {
             Self::None => PRICING_NONE,
         }
     }
+
+    pub fn charges(self) -> bool {
+        self == Self::List
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2222,7 +2226,7 @@ impl ResolvedEndpoint {
     }
 
     pub fn priced(&self) -> bool {
-        self.pricing == PricingMode::List
+        self.pricing.charges()
     }
 
     pub fn plain_http(&self) -> bool {
