@@ -193,7 +193,10 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
         ],
         ("load", _) => vec![chunk(sid, true, "live")],
         ("no-images", _) => vec![chunk(sid, false, "got note")],
-        ("set-option-refused" | "set-option-then-update" | "gemini-offer", _) => {
+        (
+            "set-option-refused" | "set-option-then-update" | "gemini-offer" | "levels-by-model",
+            _,
+        ) => {
             vec![chunk(sid, false, "ok")]
         }
         ("perm-ask", _) => {
@@ -646,6 +649,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "session/set_config_option" => {
                 let body = if scenario == "unknown-and-method" {
                     json!({"configOptions": [], "optExtra": "x"})
+                } else if scenario == "levels-by-model"
+                    && params["configId"] == "model"
+                    && params["value"] == "model-2"
+                {
+                    let mut opened = fixture!("session_new_response_config_options")?;
+                    let mut options = opened["result"]["configOptions"].take();
+                    options[1]["currentValue"] = json!("model-2");
+                    options[2]["options"] = json!([
+                        {"value": "low", "name": "Low"},
+                        {"value": "high", "name": "High"},
+                    ]);
+                    json!({"configOptions": options})
                 } else {
                     json!({"configOptions": []})
                 };

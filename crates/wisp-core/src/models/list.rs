@@ -297,6 +297,17 @@ impl ModelList {
         Self::new(Self::listed_models(items, levels))
     }
 
+    pub(crate) fn keep_levels(mut self, previous: &Self, current: Option<&str>) -> Self {
+        for model in &mut self.0 {
+            if current != Some(model.id.as_str())
+                && let Some(seen) = previous.find(&model.id)
+            {
+                model.levels.clone_from(&seen.levels);
+            }
+        }
+        self
+    }
+
     pub(crate) fn sorted_gemini(&self, default_model: Option<&str>) -> Self {
         let mut models = self.0.clone();
         sort_gemini(&mut models, default_model);

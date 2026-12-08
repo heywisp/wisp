@@ -336,6 +336,14 @@ fn a_gap_keeps_both_sides_and_a_default_outside_the_levels_is_dropped() {
     assert_eq!(neon.levels(), [Low, Xhigh]);
     assert_eq!(neon.default_level(), None);
     assert_eq!(ModelList::from_offer([], &[Low]), Err(Unusable::Empty));
+    let seen = "gemini-pro-orchestrator";
+    let previous = ModelList::from_offer([seen.to_owned()], &[High]).unwrap();
+    let kept = offered.clone().keep_levels(&previous, None);
+    assert_eq!(kept.ids(), offered.ids());
+    assert_eq!(kept.find("gemini-4-neon").unwrap().levels(), [Low, Xhigh]);
+    assert_eq!(kept.find(seen).unwrap().levels(), [High]);
+    let current = offered.clone().keep_levels(&previous, Some(seen));
+    assert_eq!(current, offered);
 }
 
 #[test]
