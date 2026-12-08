@@ -18,7 +18,10 @@ use wisp_protocol::settings::{
     PROVIDER_GEMINI, PROVIDER_OPENAI, Place, SLOTS_TABLE, SettingSpec, SettingValue, Site,
     SitePath, account_serves, names, quoted_or,
 };
-use wisp_protocol::subscription_auth::SubscriptionProvider;
+use wisp_protocol::subscription_auth::{
+    ANTIGRAVITY_NOT_UNIX, ANTIGRAVITY_UNIX, SubscriptionProvider, antigravity_second_account,
+    one_antigravity,
+};
 use wisp_protocol::{
     ACCOUNT_FLAG, CONFIG_FILE, CREDENTIALS, InstructionsSource, SECRET_FIELDS, VAR_NAME_CHARS,
     VariableName, account_name_error, check_key, valid_endpoint_name,
@@ -1925,16 +1928,10 @@ impl Walk<'_> {
     }
 }
 
-pub const ANTIGRAVITY_NOT_UNIX: &str = "Antigravity accounts need Linux or macOS.";
-
 pub fn antigravity_extra_field(endpoint: &EndpointName, field: &str) -> String {
     format!(
         "{endpoint}: an Antigravity account takes only provider, auth and mark; remove {field}."
     )
-}
-
-pub fn antigravity_second_account(first: &EndpointName, second: &EndpointName) -> String {
-    format!("Only one Antigravity account is allowed: {first} and {second} are both Antigravity.")
 }
 
 pub fn check_antigravity_unix() -> Result<(), String> {
@@ -1942,12 +1939,9 @@ pub fn check_antigravity_unix() -> Result<(), String> {
 }
 
 fn check_antigravity_platform() -> Result<(), Problem> {
-    #[cfg(unix)]
-    {
+    if ANTIGRAVITY_UNIX {
         Ok(())
-    }
-    #[cfg(not(unix))]
-    {
+    } else {
         Err(Problem::AntigravityNotUnix)
     }
 }
@@ -1973,15 +1967,12 @@ pub fn check_antigravity_fields<'a>(
 }
 
 pub fn check_one_antigravity(config: &ConfigFile, adding: &EndpointName) -> Result<(), String> {
-    if let Some(first) = config
+    let names = config
         .endpoints
         .iter()
-        .find(|(name, endpoint)| *name != adding && endpoint.provider.external())
-        .map(|(name, _)| name)
-    {
-        return Err(antigravity_second_account(first, adding));
-    }
-    Ok(())
+        .filter(|(_, endpoint)| endpoint.provider.external())
+        .map(|(name, _)| name.as_str());
+    one_antigravity(names, adding.as_str())
 }
 
 pub fn auth_for_provider(provider: ProviderKind, text: &str) -> Result<AuthKind, String> {

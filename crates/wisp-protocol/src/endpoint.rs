@@ -54,6 +54,8 @@ impl StoreChoice {
 pub enum StoreKind {
     Keyring,
     File,
+    #[serde(rename = "none")]
+    NoKey,
     #[serde(untagged)]
     Other(String),
 }

@@ -386,6 +386,55 @@ async fn a_cancel_before_the_locks_writes_nothing() {
     assert!(!place.dir.root.join(".wisp.lock").exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_antigravity_save_writes_only_its_table_and_refuses_a_second_or_reserved_name() {
+    let app = |name: &str| EndpointSpec {
+        provider: "antigravity".into(),
+        auth: "antigravity_app".into(),
+        default: false,
+        ..spec(name, None, StoreChoice::Auto)
+    };
+    let place = Place::new();
+    let host = place.host(Keychain::off());
+    let outcome = host
+        .save(app("ag"), Secret::default(), true, idle())
+        .await
+        .unwrap();
+    let SaveOutcome::Saved(saved) = &outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(saved.store, Kept::NoKey);
+    assert_eq!(serde_json::to_value(&saved.store).unwrap(), "none");
+    assert_eq!(saved.check, CheckResult::skipped());
+    let config = "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n";
+    assert_eq!(place.read("config.toml"), config);
+    assert!(!place.dir.root.join("credentials.json").exists());
+    let second = host
+        .save(app("second"), Secret::default(), true, idle())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        second.0,
+        "Only one Antigravity account is allowed: ag and second are both Antigravity."
+    );
+    assert_eq!(place.read("config.toml"), config);
+    let old = Place::new();
+    let direct =
+        "[endpoints.old-demo]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\n";
+    std::fs::write(old.config(), direct).unwrap();
+    let reserved = old
+        .host(Keychain::off())
+        .save(app("old-demo"), Secret::default(), true, idle())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        reserved.0,
+        "old-demo is reserved by an account Wisp no longer loads; choose another name."
+    );
+    assert_eq!(old.read("config.toml"), direct);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_save_waits_for_a_held_lock_and_then_writes() {
     let place = Place::new();

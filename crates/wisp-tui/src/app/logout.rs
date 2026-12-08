@@ -665,7 +665,7 @@ impl SignOut {
             field: None,
             footer: &footer,
             account: None,
-            done: false,
+            done: None,
             link: None,
             refused: None,
         };

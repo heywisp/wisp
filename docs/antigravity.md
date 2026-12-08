@@ -6,7 +6,7 @@ An Antigravity account (`provider = "antigravity"`, `auth = "antigravity_app"`) 
 
 Install the Antigravity CLI and sign in with the Antigravity app ([CLI installation](https://antigravity.google/docs/install/?tab=cli), [ACP guide](https://antigravity.google/docs/cli/acp/)).
 
-Add the account in Wisp:
+Add the account in Wisp with `/login`: pick Antigravity, then press Enter to add it under the name shown. Adding doesn't run `agy`, so install it first: without it, the chat's first message says `Wisp couldn't find agy on PATH. Install Antigravity, then send again.` Or from a terminal:
 
 ```sh
 wisp account add antigravity --provider antigravity
@@ -41,7 +41,6 @@ Not supported on Antigravity accounts yet:
 - Sub-agents and helpers.
 - `/compact`.
 - Token counts and price figures (Antigravity reports context fill only).
-- Adding Antigravity through `/login`.
 
 ## Limits
 

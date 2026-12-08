@@ -1615,7 +1615,7 @@ fn antigravity_loopback_waits_for_the_browser_and_lists_option_in_first_question
             Picked::Subscription(SubscriptionProvider::Antigravity)
         ));
         assert!(
-            picker.asked[0].contains("3  Antigravity   Gemini subscription")
+            picker.asked[0].contains("3  Antigravity   Google AI Pro, Ultra or free")
                 && picker.asked[0].contains("4  API key       Claude, OpenAI, Gemini or a gateway"),
             "{:?}",
             picker.asked

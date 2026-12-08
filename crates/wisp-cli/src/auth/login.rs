@@ -9,7 +9,7 @@ use wisp_core::secrets::StoreKind;
 use wisp_protocol::endpoint::StoreChoice;
 use wisp_protocol::subscription_auth::{
     AuthCommand, AuthEvent, AuthFailureKind, AuthOutcome, ChallengeKind, PrivateChallenge,
-    SubscriptionProvider,
+    SubscriptionProvider, app_sign_in_line,
 };
 use wisp_protocol::{
     ACCOUNT_NAME_LABEL, CodeProblem, RequestId, Secret, account_name, account_name_problem,
@@ -873,7 +873,7 @@ pub(crate) fn result_lines(
     } else if !again {
         lines.push(SWITCH.to_owned());
     }
-    signed_in_lines(again, kind, &name, done.mark, glyphs, width)
+    signed_in_lines(again, false, kind, &name, done.mark, glyphs, width)
         .iter()
         .map(|line| mark_line(line, Token::Text, done.mark, glyphs))
         .chain(
@@ -1055,10 +1055,6 @@ pub(crate) fn setup_token_line(name: &str) -> String {
         "{name} uses a setup token; give it a new one with wisp account edit {} --replace-key",
         typed(name)
     )
-}
-
-pub(crate) fn app_sign_in_line(name: &str) -> String {
-    format!("{name} signs in with the Antigravity app itself, not with Wisp.")
 }
 
 pub(crate) struct Args<'a> {

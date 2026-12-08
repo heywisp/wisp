@@ -1136,9 +1136,10 @@ fn the_module_says_none_of_the_banned_words() {
         texts.push(switch_first(provider));
     }
     for kind in kinds() {
-        for again in [false, true] {
+        for (again, added) in [(false, false), (true, false), (false, true)] {
             texts.push(signed_in(
                 again,
+                added,
                 kind,
                 "work",
                 Some(2),

@@ -114,7 +114,7 @@ the official app for `antigravity`:
 | `gemini` | `api_key` | Native Gemini API, `x-goog-api-key`; `wisp account add --provider gemini` |
 | `gemini` | `bearer` | Native Gemini API, `Authorization: Bearer`, including gateways |
 | `gemini` | `antigravity_subscription` | Direct mode (Cloud Code PA, `daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed): locked off (`ANTIGRAVITY_DIRECT = false`) until Google's terms allow it (an Antigravity subscription works through the `antigravity_app` row below); existing tables stay untouched in `config.toml`, are not loaded and keep their names reserved; their stored records stay in Wisp's store and move with the others through the ordinary write path, and nothing signs in, refreshes, sends or shows them |
-| `antigravity` | `antigravity_app` | Official Antigravity app (`agy acp`) on Linux and macOS; keeps its own Google sign-in; `wisp account add NAME --provider antigravity` (see [Antigravity](antigravity.md)) |
+| `antigravity` | `antigravity_app` | Official Antigravity app (`agy acp`) on Linux and macOS; keeps its own Google sign-in; `/login`, or `wisp account add NAME --provider antigravity` (see [Antigravity](antigravity.md)) |
 
 Apart from `antigravity_app`, which runs the official app, these subscription profiles deliberately send the reference client's identity.
 They use no official CLI subprocess. Live login acceptance, account entitlement,
@@ -890,9 +890,10 @@ Then the full screen opens on the sign-in card instead of the composer:
 
  ? Sign in to start
 
- › 1 Claude    Pro or Max subscription
-   2 ChatGPT   Plus or Pro subscription
-   3 API key   Claude, OpenAI, Gemini or a gateway
+ › 1 Claude        Pro or Max subscription
+   2 ChatGPT       Plus or Pro subscription
+   3 Antigravity   Google AI Pro, Ultra or free
+   4 API key       Claude, OpenAI, Gemini or a gateway
 
    enter choose · esc quit
 ```
@@ -904,8 +905,12 @@ the session starts on it, and the chat opens with `✓ Signed in · Claude
 subscription · claude`. Before a session the link is copied only through the
 terminal (OSC 52). Any sign-in made while no account and no `default` is
 configured becomes the `default` the same way, also after the last sign-out.
+The Antigravity row adds its account the same way, on the name `antigravity`
+and without signing in, and the chat opens with
+`✓ Added · Antigravity subscription · antigravity`; a refused add shows the
+name step with the reason.
 
-`3 API key` opens the setup card; Esc there, with nothing saved or saving,
+`4 API key` opens the setup card; Esc there, with nothing saved or saving,
 comes back to the rows:
 
 ```
@@ -2154,7 +2159,7 @@ The provider implementation list is composed once by the CLI, with sign-in avail
 ChatGPT and Claude are active for in-chat sign-in and config-first endpoint deletion; Antigravity's direct mode stays compiled behind `ANTIGRAVITY_DIRECT = false` until Google's terms allow it (an Antigravity subscription works through the official app: see [Antigravity](antigravity.md)).
 
 The terminal exposes this contract through `/login [claude|chatgpt] [NAME]`,
-`/login status [NAME]` and `/logout [NAME|all]` (see [commands](commands.md#subscription-sign-in)); `/login antigravity` is refused while direct mode is locked off.
+`/login status [NAME]` and `/logout [NAME|all]` (see [commands](commands.md#subscription-sign-in)); `/login antigravity` adds an Antigravity app account through `SaveEndpoint` instead, since nothing signs in, and direct mode stays locked off.
 The private card alone
 holds the authorization URL and manual code#state; it never opens an editor,
 exports a transcript or writes these values to the clipboard. The full URL uses

@@ -816,6 +816,17 @@ impl Presenter {
     }
 
     pub(super) fn auth_event(&mut self, event: &AgentEvent, at: Duration) -> bool {
+        if self
+            .authentication
+            .sign_in
+            .as_ref()
+            .is_some_and(|sign_in| sign_in.adds(event))
+        {
+            self.signing(at, |sign_in, _| sign_in.saved(event));
+            self.view.sync(self.transcript.cells().len());
+            self.frames.mark();
+            return true;
+        }
         let AgentEvent::SubscriptionAuth {
             event: AuthEvent { request, outcome },
         } = event

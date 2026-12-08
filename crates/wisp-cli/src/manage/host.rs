@@ -5,7 +5,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use tokio::sync::watch;
 use wisp_core::agents::endpoints::kind_of;
-use wisp_core::config_file::{ConfigText, NewEndpoint, canonical_config};
+use wisp_core::config_file::{ConfigText, NewEndpoint, NewTable, canonical_config};
 use wisp_core::endpoints::host::{
     EditOutcome, EndpointHost, HostError, NotSaved, Reconnected, RemoveOutcome, SaveOutcome, Saved,
     check_spec,
@@ -26,7 +26,7 @@ use wisp_protocol::endpoint::{
 
 use super::{
     Context, Picked, change_error, credentials_words, early_store_check, pick_store_and_note,
-    try_change,
+    reserved_words, try_change,
 };
 use crate::endpoints::{self, Owners, Sources, note_words};
 use crate::keychain::Keychain;
@@ -284,10 +284,24 @@ impl CliEndpointHost {
         let config = ConfigText::read(&path, shown)
             .and_then(|t| t.current())
             .map_err(|e| e.to_string())?;
+        if config.is_refused(name) {
+            return Err(reserved_words(name));
+        }
         if config.occupied(name) {
             return Err(format!(
                 "an account named \"{name}\" already exists; choose another name"
             ));
+        }
+        let provider = ProviderKind::parse(&spec.provider);
+        if provider.is_some_and(ProviderKind::external) {
+            wisp_core::endpoints::check_one_antigravity(&config, name)?;
+            return Ok(Prepared {
+                path,
+                shown,
+                picked: Picked::Auto,
+                notes: Vec::new(),
+                refused_default: config.refused_default,
+            });
         }
         let store = FileStore::beside(&path, shown);
         let file = credentials_words(&store, home.as_deref());
@@ -360,15 +374,33 @@ impl CliEndpointHost {
             Picked::Kind(kind) => kind,
             Picked::Auto => StoreKind::Keyring,
         };
+        let (change, store) = if provider.external() {
+            let table = NewTable {
+                provider,
+                auth,
+                key_env: None,
+                url: None,
+                url_env: None,
+                pricing: PricingMode::default(),
+            };
+            let change = Change::AddTable {
+                name: name.clone(),
+                table,
+                make_default: spec.default && !prepared.refused_default,
+            };
+            (change, wisp_protocol::endpoint::StoreKind::NoKey)
+        } else {
+            (make(kind), kind.into())
+        };
         let keys = self.keychain.budgeted(self.budget);
         let home = self.context().home_text();
-        match try_change(&prepared.path, prepared.shown, make(kind), &keys) {
+        match try_change(&prepared.path, prepared.shown, change, &keys) {
             Ok(applied) => {
                 let mut notes = prepared.notes;
                 notes.extend(self.written_notes(&applied, &prepared.path, prepared.shown));
                 Ok(SaveOutcome::Saved(Saved {
                     name: name.to_string(),
-                    store: kind.into(),
+                    store,
                     check,
                     notes,
                 }))
@@ -485,7 +517,7 @@ impl CliEndpointHost {
             spec,
             key,
         };
-        let result = if check {
+        let result = if check && !provider.external() {
             if cancelled(&cancel) {
                 return Ok(SaveOutcome::Cancelled);
             }

@@ -14,24 +14,28 @@ fn endpoints() -> Vec<Endpoint> {
             provider: Some(SubscriptionProvider::ChatGpt),
             working: true,
             mark: Some(3),
+            app: false,
         },
         Endpoint {
             alias: "chatgpt-2".into(),
             provider: Some(SubscriptionProvider::ChatGpt),
             working: true,
             mark: Some(6),
+            app: false,
         },
         Endpoint {
             alias: "work".into(),
             provider: Some(SubscriptionProvider::Claude),
             working: true,
             mark: Some(2),
+            app: false,
         },
         Endpoint {
             alias: "api".into(),
             provider: None,
             working: true,
             mark: Some(4),
+            app: false,
         },
     ]
 }
@@ -55,6 +59,27 @@ fn typed(wizard: &mut Wizard, text: &str) {
     for c in text.chars() {
         wizard.key(Key::plain(KeyCode::Char(c)), Duration::ZERO);
     }
+}
+
+fn with_agy() -> Vec<Endpoint> {
+    let mut known = endpoints();
+    known.push(Endpoint {
+        alias: "agy".into(),
+        provider: Some(SubscriptionProvider::Antigravity),
+        working: true,
+        mark: Some(1),
+        app: true,
+    });
+    known
+}
+
+fn direct(alias: &str) -> (Wizard, Option<Intent>) {
+    let route = Route::Login {
+        provider: Some(SubscriptionProvider::Antigravity),
+        alias: Some(alias.to_owned()),
+        existing_alias: false,
+    };
+    Wizard::new(route, endpoints(), RequestId(1)).unwrap()
 }
 
 #[test]
@@ -117,6 +142,21 @@ fn shortcut_grammar_defaults_and_explicit_names_ask_only_missing_questions() {
     assert_eq!(login_hint("status"), "/login --name status");
     assert_eq!(login_hint("work"), "/login work");
     assert_eq!(login_hint("key"), "/login key");
+    let held = with_agy();
+    let app_line = "agy signs in with the Antigravity app itself, not with Wisp.";
+    for words in ["antigravity", "antigravity agy", "agy", "--name agy"] {
+        assert_eq!(route(words, &held), Err(app_line.to_owned()), "{words}");
+    }
+    let second = "Only one Antigravity account is allowed: agy and agy2 are both Antigravity.";
+    assert_eq!(route("antigravity agy2", &held), Err(second.to_owned()));
+    assert_eq!(
+        route("antigravity", &endpoints()),
+        Ok(Route::App { alias: None })
+    );
+    let (_, action) = wizard("antigravity home");
+    assert!(
+        matches!(action, Some(Intent::Add(save)) if save.endpoint.name == "home" && !save.endpoint.default)
+    );
 }
 
 #[test]
@@ -301,6 +341,7 @@ fn cards_reuse_question_layout_across_widths_and_glyphs() {
                 provider: Some(SubscriptionProvider::Claude),
                 working: true,
                 mark: crate::app::fixture::mockup_mark("claude-work"),
+                app: false,
             }];
             assert!(provider.failure(
                 RequestId(1),
@@ -318,6 +359,7 @@ fn cards_reuse_question_layout_across_widths_and_glyphs() {
                 provider: Some(SubscriptionProvider::Claude),
                 working: alias == "claude",
                 mark: crate::app::fixture::mockup_mark(alias),
+                app: false,
             });
             let (mut again, _) =
                 Wizard::new(route("", &known).unwrap(), known.to_vec(), RequestId(1)).unwrap();
@@ -419,8 +461,9 @@ fn mouse_selection_and_a_restarted_login_keep_identity_and_cancel_visible() {
     for (key, row) in [
         (KeyCode::Down, 1),
         (KeyCode::Down, 2),
-        (KeyCode::Down, 2),
-        (KeyCode::Up, 1),
+        (KeyCode::Down, 3),
+        (KeyCode::Down, 3),
+        (KeyCode::Up, 2),
     ] {
         selected.key(Key::plain(key), Duration::ZERO);
         assert_eq!(selected.pick.focus, Some(row));
@@ -432,7 +475,7 @@ fn mouse_selection_and_a_restarted_login_keep_identity_and_cancel_visible() {
     assert!(screen(&selected, 40, GlyphSet::Ascii).contains("esc cancel"));
     let (mut key, _) = wizard("");
     assert!(matches!(
-        key.click(CardHit::Option(2), Duration::ZERO),
+        key.click(CardHit::Option(3), Duration::ZERO),
         Some(Intent::AddKey)
     ));
     let (mut raced, started) = wizard("claude new");
@@ -463,6 +506,87 @@ fn mouse_selection_and_a_restarted_login_keep_identity_and_cancel_visible() {
 }
 
 #[test]
+fn the_antigravity_row_adds_its_account_and_a_refusal_comes_back_to_the_name_step() {
+    let name = "Name for this account: antigravity";
+    let footers = [
+        (GlyphSet::Unicode, "enter add · ctrl-u clear · esc cancel"),
+        (GlyphSet::Ascii, "enter add - ctrl-u clear - esc cancel"),
+    ];
+    for (glyphs, footer) in footers {
+        for width in [40, 80, 120] {
+            let (open, _) = wizard("");
+            let shown = screen(&open, width, glyphs);
+            assert!(shown.contains("3 Antigravity"), "{shown}");
+            assert!(shown.contains("4 API key"), "{shown}");
+            assert_eq!(
+                shown.contains("Google AI Pro, Ultra or free"),
+                width > 40,
+                "{shown}"
+            );
+            let held = with_agy();
+            let (full, _) = Wizard::new(route("", &held).unwrap(), held, RequestId(1)).unwrap();
+            let shown = screen(&full, width, glyphs);
+            assert!(!shown.contains("Antigravity"), "{shown}");
+            assert!(shown.contains("3 API key"), "{shown}");
+            let (named, _) = wizard("antigravity");
+            let shown = screen(&named, width, glyphs);
+            assert!(shown.contains(name), "{shown}");
+            assert!(shown.contains(footer), "{shown}");
+        }
+    }
+    let (mut adding, _) = wizard("antigravity");
+    let Some(Intent::Add(save)) = enter(&mut adding) else {
+        panic!("an add");
+    };
+    assert_eq!(
+        save,
+        SaveRequest {
+            endpoint: EndpointSpec {
+                name: "antigravity".to_owned(),
+                provider: "antigravity".to_owned(),
+                auth: "antigravity_app".to_owned(),
+                url: None,
+                store: StoreChoice::Auto,
+                default: false,
+            },
+            key: Secret::default(),
+            check: false,
+        }
+    );
+    assert!(adding.finishing());
+    assert!(screen(&adding, 80, GlyphSet::Unicode).contains(name));
+    assert!(matches!(adding.cancel(), Intent::Close));
+    let reserved =
+        "antigravity is reserved by an account Wisp no longer loads; choose another name.";
+    adding.add_refused(reserved);
+    assert_eq!(adding.phase, Phase::Name);
+    let shown = screen(&adding, 120, GlyphSet::Unicode);
+    assert!(shown.contains(reserved), "{shown}");
+    assert!(matches!(enter(&mut adding), Some(Intent::Add(_))));
+    adding.waits_on(RequestId(2));
+    assert!(adding.ready(RequestId(2), "antigravity", false));
+    adding.offer_use("claude");
+    let done = "✓ Added · Antigravity subscription · ● antigravity";
+    let offer = "1 Use ● antigravity for this chat";
+    let shown = screen(&adding, 80, GlyphSet::Unicode);
+    assert!(shown.contains(done) && shown.contains(offer), "{shown}");
+    let wrapped = "✓ Added · Antigravity subscription ·\n   ● antigravity";
+    let shown = screen(&adding, 40, GlyphSet::Unicode);
+    assert!(shown.contains(wrapped), "{shown}");
+    let note = "note: this folder is inside a git work tree";
+    adding.save_notes = vec![note.to_owned()];
+    let lines = adding.signed_in_lines(Some(5), &Glyphs::of(GlyphSet::Unicode));
+    assert_eq!(texts(&lines), [done, note]);
+    let (mut first, _) = Wizard::new(route("", &[]).unwrap(), vec![], RequestId(1)).unwrap();
+    first.first_run("");
+    let Some(Intent::Add(save)) = first.key(Key::plain(KeyCode::Char('3')), Duration::ZERO) else {
+        panic!("a first-run add");
+    };
+    assert_eq!(save.endpoint.name, "antigravity");
+    assert!(save.endpoint.default);
+}
+
+#[test]
 fn reserved_alias_hints_round_trip_to_the_named_provider_and_account() {
     for provider in SubscriptionProvider::ALL {
         for alias in [
@@ -478,6 +602,7 @@ fn reserved_alias_hints_round_trip_to_the_named_provider_and_account() {
                 provider: Some(provider),
                 working: true,
                 mark: crate::app::fixture::mockup_mark(alias),
+                app: false,
             }];
             let hint = login_again(Surface::App, alias, reaches(alias));
             let parsed = route(hint.strip_prefix("/login ").unwrap(), &known).unwrap();
@@ -671,6 +796,7 @@ fn the_name_step_at_every_width() {
         provider: Some(SubscriptionProvider::Claude),
         working: true,
         mark: crate::app::fixture::mockup_mark("claude"),
+        app: false,
     }];
     for (known, label) in [(vec![], "free"), (taken, "taken")] {
         let (mut wizard, _) =
@@ -1115,6 +1241,7 @@ fn the_sign_in_card_with_its_words_and_masked_code_at_every_width() {
         provider: Some(SubscriptionProvider::Claude),
         working: true,
         mark: crate::app::fixture::mockup_mark("claude"),
+        app: false,
     }];
     for (glyphs, set) in [(GlyphSet::Unicode, "unicode"), (GlyphSet::Ascii, "ascii")] {
         for width in [40, 80, 120] {
@@ -1652,7 +1779,7 @@ fn sign_out_cards(width: usize, glyphs: GlyphSet) -> Vec<String> {
 
 #[test]
 fn antigravity_browser_loopback_handles_copy_reopen_and_completion() {
-    let (mut wizard, intent) = wizard("antigravity new");
+    let (mut wizard, intent) = direct("new");
     assert!(matches!(
         intent,
         Some(Intent::Start { ref selection, .. })
@@ -1698,7 +1825,7 @@ fn antigravity_browser_loopback_handles_copy_reopen_and_completion() {
 
 #[test]
 fn antigravity_headless_manual_code_labels_callback_url_and_retries_paste() {
-    let (mut wizard, _) = wizard("antigravity headless");
+    let (mut wizard, _) = direct("headless");
     assert!(
         wizard
             .challenged(

@@ -354,6 +354,7 @@ old lifetime until it reopens. Requests are the same in either direction.
 An older window on a newer host ignores `turn` in `SettingsChanged`, so it draws the model or level an external agent's turn takes as any change made during a turn.
 An older host sends no `cache_ttl` in a child's agent entry, so the window uses the main chat's lifetime for that child's quotes.
 An older host also omits `SettingsSnapshot.context.cache_ttl`, so `/config` keeps its previous Cache lifetime wording.
+A newer window on an older host can't add Antigravity through `/login`: the older host refuses the keyless save with `NAME: an Antigravity account takes only provider, auth and mark; remove key_store.`, shown on the name step. An older window has no Antigravity row.
 A new host leaves hidden model and account paths out of settings snapshots and replies
 so the window can still decode them. The wire format is unchanged.
 

@@ -2,10 +2,12 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use wisp_protocol::subscription_auth::{AuthCommand, AuthFailureKind, AuthOutcome};
-use wisp_protocol::{ClientCommand, RequestId};
+use wisp_protocol::{AgentEvent, ClientCommand, RequestId};
 use wisp_render::chrome::{CardHit, CardRows};
 
 use super::{Intent, Wizard};
+use crate::app::config_screen::not_saved_words;
+use crate::app::endpoint_card::answer_of;
 use crate::app::presenter::AGENT_STOPPED;
 use crate::term::screen::Link;
 
@@ -23,8 +25,7 @@ impl Wire<'_> {
         RequestId(*self.requests)
     }
 
-    fn send(&mut self, command: AuthCommand) -> bool {
-        let command = ClientCommand::SubscriptionAuth { command };
+    fn send(&mut self, command: ClientCommand) -> bool {
         let sent = self.commands.is_some_and(|c| c.try_send(command).is_ok());
         self.unsent |= !sent;
         sent
@@ -67,10 +68,18 @@ impl SignIn {
         let command = match intent {
             Intent::Close | Intent::AddKey | Intent::Use { .. } => return None,
             Intent::Open { login } => {
-                if wire.send(AuthCommand::Open { request, login }) {
+                let command = AuthCommand::Open { request, login };
+                if wire.send(ClientCommand::SubscriptionAuth { command }) {
                     self.opens.push((request, login));
                 } else {
                     self.wizard.open_failed(login);
+                }
+                return None;
+            }
+            Intent::Add(save) => {
+                self.wizard.waits_on(request);
+                if !wire.send(save.command(request)) {
+                    self.wizard.add_refused(AGENT_STOPPED);
                 }
                 return None;
             }
@@ -93,7 +102,7 @@ impl SignIn {
             Intent::Reload { alias } => AuthCommand::Reload { request, alias },
         };
         self.wizard.waits_on(request);
-        if !wire.send(command) {
+        if !wire.send(ClientCommand::SubscriptionAuth { command }) {
             self.wizard.failure(
                 request,
                 AuthFailureKind::Unavailable,
@@ -102,6 +111,30 @@ impl SignIn {
                 None,
             );
         }
+        None
+    }
+
+    pub fn adds(&self, event: &AgentEvent) -> bool {
+        self.wizard.adding() && answer_of(event) == Some(self.wizard.pending)
+    }
+
+    pub fn saved(&mut self, event: &AgentEvent) -> Option<Reaction> {
+        let wizard = &mut self.wizard;
+        let refused = match event {
+            AgentEvent::EndpointSaved { name, notes, .. } => {
+                wizard.save_notes.clone_from(notes);
+                return wizard
+                    .ready(wizard.pending, name, false)
+                    .then(|| Reaction::Ready {
+                        alias: wizard.alias().to_owned(),
+                        reauthorizing: false,
+                    });
+            }
+            AgentEvent::EndpointNotSaved { why, .. } => not_saved_words(why),
+            AgentEvent::Rejected { reason, .. } => reason.clone(),
+            _ => return None,
+        };
+        wizard.add_refused(&refused);
         None
     }
 

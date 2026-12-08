@@ -7,8 +7,8 @@ use clap::builder::TypedValueParser;
 use clap::{Args, Subcommand};
 use wisp_core::config_file::{ConfigText, NewEndpoint, NewTable, WriteProblem, canonical_config};
 use wisp_core::endpoints::{
-    ANTIGRAVITY_DIRECT_OFF, AuthKind, CHECK_TIMEOUT, CheckOutcome, ConfigFile, EndpointName,
-    GIVEN_CONFIG, PathShown, PricingMode, ProviderKind, ResolvedEndpoint, UrlSource, http_url,
+    AuthKind, CHECK_TIMEOUT, CheckOutcome, ConfigFile, EndpointName, GIVEN_CONFIG, PathShown,
+    PricingMode, ProviderKind, ResolvedEndpoint, UrlSource, http_url,
 };
 use wisp_core::provider::credential::{EnvFile, GIVEN_CREDENTIALS, Source};
 use wisp_core::secrets::import::{Place, read_var};
@@ -1210,11 +1210,13 @@ pub(crate) fn read_stored_record(
     }
 }
 
+fn reserved_words(name: &EndpointName) -> String {
+    format!("{name} is reserved by an account Wisp no longer loads; choose another name.")
+}
+
 fn name_occupied_words(config: &ConfigFile, name: &EndpointName) -> String {
     if config.is_refused(name) {
-        format!(
-            "an account named \"{name}\" is reserved ({ANTIGRAVITY_DIRECT_OFF}); choose another name"
-        )
+        reserved_words(name)
     } else {
         format!(
             "an account named \"{name}\" already exists; remove it first with wisp account remove {}",

@@ -40,6 +40,8 @@ fn unknown_store_and_check_values_keep_their_text() {
     let store: StoreKind = serde_json::from_value(json!("vault")).unwrap();
     assert_eq!(store, StoreKind::Other("vault".to_owned()));
     assert_eq!(serde_json::to_value(&store).unwrap(), json!("vault"));
+    let none: StoreKind = serde_json::from_value(json!("none")).unwrap();
+    assert_eq!(none, StoreKind::NoKey);
     let check: CheckResult =
         serde_json::from_value(json!({"outcome": "rate_limited", "reason": "slow down"})).unwrap();
     assert_eq!(check.outcome, CheckKind::Other("rate_limited".to_owned()));

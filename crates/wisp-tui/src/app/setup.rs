@@ -343,6 +343,10 @@ impl Host {
     }
 
     fn event(&mut self, event: &AgentEvent) -> Option<Reaction> {
+        let sign_in = self.sign_in.as_mut()?;
+        if sign_in.adds(event) {
+            return sign_in.saved(event);
+        }
         let AgentEvent::SubscriptionAuth {
             event: AuthEvent { request, outcome },
         } = event
@@ -605,12 +609,7 @@ impl SetupLoop {
         self.host.requests += 1;
         let request = RequestId(self.host.requests);
         let name = save.endpoint.name.clone();
-        let command = ClientCommand::SaveEndpoint {
-            request,
-            endpoint: save.endpoint,
-            key: save.key,
-            check: save.check,
-        };
+        let command = save.command(request);
         let commands = self.host.commands.as_ref();
         if commands.is_some_and(|c| c.try_send(command).is_ok()) {
             self.sent_name = Some(name);

@@ -1,11 +1,16 @@
+use crate::app::endpoint_card::SaveRequest;
 use crate::app::list::{Pick, Picked};
 use crate::term::clipboard::{Outcome, link_words};
 use crate::term::{Key, KeyCode};
 use crate::widgets::line_edit::LineEdit;
 use crate::widgets::secret::{Rule, SecretField};
 use std::time::Duration;
-use wisp_protocol::endpoint::StoreKind;
-use wisp_protocol::subscription_auth::{AuthFailureKind, ChallengeKind, SubscriptionProvider};
+use wisp_protocol::endpoint::{EndpointSpec, StoreChoice, StoreKind};
+use wisp_protocol::settings::{AUTH_ANTIGRAVITY_APP, PROVIDER_ANTIGRAVITY};
+use wisp_protocol::subscription_auth::{
+    ANTIGRAVITY_NOT_UNIX, ANTIGRAVITY_UNIX, AuthFailureKind, ChallengeKind, SubscriptionProvider,
+    app_sign_in_line, one_antigravity,
+};
 use wisp_protocol::{
     ACCOUNT_NAME_LABEL, ACCOUNT_NAME_RULE, CodeProblem, KeyProblem, QuestionOption, RequestId,
     Secret, account_name, account_name_problem, account_name_taken,
@@ -14,8 +19,8 @@ use wisp_protocol::{
 use wisp_render::chrome::account::SaidWords;
 use wisp_render::chrome::account::{
     AccountKind, CLEANUP_WARNING, LINK_NOT_COPIED, LINK_WORDS, Mistake, NO_BROWSER, SameAccount,
-    Surface, TRIED_BROWSER, browser_words, login_again, mark_line, marked, mistake_line,
-    mistake_of, switch_first,
+    Surface, TRIED_BROWSER, browser_words, done_words, login_again, mark_line, marked,
+    mistake_line, mistake_of, switch_first,
 };
 use wisp_render::chrome::{
     CardHit, CardRows, Credential, EndpointFacts, FormAccount, FormField, FormValue, FormView,
@@ -23,7 +28,7 @@ use wisp_render::chrome::{
 };
 use wisp_render::markdown::Layout;
 use wisp_render::styled::StyledLine;
-use wisp_render::text::{WidthMode, width};
+use wisp_render::text::{WidthMode, sanitize, width};
 use wisp_render::theme::Token;
 use wisp_render::theme::glyphs::Glyphs;
 use wisp_render::transcript::copy;
@@ -34,6 +39,7 @@ pub struct Endpoint {
     pub provider: Option<SubscriptionProvider>,
     pub working: bool,
     pub mark: Option<u8>,
+    pub app: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +48,9 @@ pub enum Route {
         provider: Option<SubscriptionProvider>,
         alias: Option<String>,
         existing_alias: bool,
+    },
+    App {
+        alias: Option<String>,
     },
     Status,
 }
@@ -58,6 +67,10 @@ pub fn route(words: &str, endpoints: &[Endpoint]) -> Result<Route, String> {
         }),
         [STATUS] => Ok(Route::Status),
         [STATUS, alias] if account_name(alias).is_some() => Ok(Route::Status),
+        [PROVIDER_ANTIGRAVITY] => app(None, endpoints),
+        [PROVIDER_ANTIGRAVITY, alias] if account_name(alias).is_some() => {
+            app(account_name(alias), endpoints)
+        }
         [word] => match SubscriptionProvider::from_name(word) {
             Some(provider) => Ok(Route::Login {
                 provider: Some(provider),
@@ -83,11 +96,28 @@ pub fn route(words: &str, endpoints: &[Endpoint]) -> Result<Route, String> {
     }
 }
 
+fn app(alias: Option<String>, endpoints: &[Endpoint]) -> Result<Route, String> {
+    if !ANTIGRAVITY_UNIX {
+        return Err(ANTIGRAVITY_NOT_UNIX.to_owned());
+    }
+    match (endpoints.iter().find(|endpoint| endpoint.app), alias) {
+        (Some(held), None) => Err(app_sign_in_line(&held.alias)),
+        (Some(held), Some(alias)) => {
+            one_antigravity([held.alias.as_str()], &alias)?;
+            Err(app_sign_in_line(&alias))
+        }
+        (None, alias) => Ok(Route::App { alias }),
+    }
+}
+
 pub fn by_name(word: &str, endpoints: &[Endpoint]) -> Result<Route, String> {
     let Some(word) = account_name(word) else {
         return Err(account_name_problem(word));
     };
     let existing = endpoints.iter().find(|endpoint| endpoint.alias == word);
+    if existing.is_some_and(|endpoint| endpoint.app) {
+        return Err(app_sign_in_line(&word));
+    }
     if existing.is_some_and(|endpoint| endpoint.provider.is_none()) {
         return Err("That account is not a subscription; choose a different account name.".into());
     }
@@ -106,6 +136,7 @@ pub fn endpoints(facts: &[EndpointFacts]) -> Vec<Endpoint> {
             provider: endpoint.credential.and_then(Credential::plan),
             working: !endpoint.expired && endpoint.available(),
             mark: endpoint.mark,
+            app: endpoint.credential == Some(Credential::AntigravityApp),
         })
         .collect()
 }
@@ -145,6 +176,7 @@ pub enum Intent {
         login: RequestId,
     },
     AddKey,
+    Add(SaveRequest),
     Use {
         alias: String,
     },
@@ -170,6 +202,7 @@ enum Phase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Provider(SubscriptionProvider),
+    App,
     Key,
     Again(usize),
     Another,
@@ -218,6 +251,8 @@ pub struct Wizard {
     previous_cleanup_pending: bool,
     refused: Option<SameAccount>,
     first: bool,
+    app: bool,
+    save_notes: Vec<String>,
 }
 
 fn way_left(provider: SubscriptionProvider) -> String {
@@ -261,13 +296,15 @@ impl Wizard {
         endpoints: Vec<Endpoint>,
         login: RequestId,
     ) -> Result<(Self, Option<Intent>), &'static str> {
-        let Route::Login {
-            provider,
-            alias,
-            existing_alias,
-        } = route
-        else {
-            return Err("Status is not a sign-in wizard.");
+        let app = matches!(route, Route::App { .. });
+        let (provider, alias, existing_alias) = match route {
+            Route::Login {
+                provider,
+                alias,
+                existing_alias,
+            } => (provider, alias, existing_alias),
+            Route::App { alias } => (Some(SubscriptionProvider::Antigravity), alias, false),
+            Route::Status => return Err("Status is not a sign-in wizard."),
         };
         let explicit_alias = alias.is_some();
         let mut wizard = Self {
@@ -300,6 +337,8 @@ impl Wizard {
             previous_cleanup_pending: false,
             refused: None,
             first: false,
+            app,
+            save_notes: Vec::new(),
         };
         let intent = match provider {
             Some(_) if explicit_alias => wizard.selected()?,
@@ -319,7 +358,13 @@ impl Wizard {
         self.phase == Phase::Provider
     }
     pub fn finishing(&self) -> bool {
-        self.phase == Phase::Finishing
+        self.phase == Phase::Finishing || self.adding()
+    }
+    fn adding(&self) -> bool {
+        self.app && self.phase == Phase::Starting
+    }
+    fn app_row(&self) -> bool {
+        ANTIGRAVITY_UNIX && !self.endpoints.iter().any(|endpoint| endpoint.app)
     }
     pub fn reauthorizing(&self) -> bool {
         self.reauthorize
@@ -400,6 +445,7 @@ impl Wizard {
             Phase::Provider => SubscriptionProvider::sign_in_providers()
                 .into_iter()
                 .map(Choice::Provider)
+                .chain(self.app_row().then_some(Choice::App))
                 .chain([Choice::Key])
                 .collect(),
             Phase::Account => {
@@ -426,10 +472,11 @@ impl Wizard {
         self.provider = Some(provider);
         self.kind = None;
         self.pick.focus = Some(0);
-        if self
-            .endpoints
-            .iter()
-            .any(|endpoint| endpoint.provider == Some(provider))
+        if !self.app
+            && self
+                .endpoints
+                .iter()
+                .any(|endpoint| endpoint.provider == Some(provider))
         {
             self.phase = Phase::Account;
         } else {
@@ -505,6 +552,22 @@ impl Wizard {
             self.reauthorize = true;
         }
         self.phase = Phase::Starting;
+        if self.app {
+            self.message.clear();
+            let endpoint = EndpointSpec {
+                name: self.alias.clone(),
+                provider: PROVIDER_ANTIGRAVITY.to_owned(),
+                auth: AUTH_ANTIGRAVITY_APP.to_owned(),
+                url: None,
+                store: StoreChoice::Auto,
+                default: self.first,
+            };
+            return Ok(Some(Intent::Add(SaveRequest {
+                endpoint,
+                key: Secret::default(),
+                check: false,
+            })));
+        }
         Ok(self.selection().map(|selection| Intent::Start {
             login: self.login,
             selection,
@@ -516,16 +579,10 @@ impl Wizard {
             return Ok(None);
         };
         match choice {
-            Choice::Provider(provider) if self.explicit_alias || self.first => {
-                if self.first {
-                    provider.default_name().clone_into(&mut self.alias);
-                }
-                self.provider = Some(provider);
-                self.selected()
-            }
-            Choice::Provider(provider) => {
-                self.picked(provider);
-                Ok(None)
+            Choice::Provider(provider) => self.provider_chosen(provider),
+            Choice::App => {
+                self.app = true;
+                self.provider_chosen(SubscriptionProvider::Antigravity)
             }
             Choice::Key => Ok(Some(Intent::AddKey)),
             Choice::Again(index) => {
@@ -545,6 +602,20 @@ impl Wizard {
             })),
             Choice::NotNow => Ok(Some(Intent::Close)),
         }
+    }
+    fn provider_chosen(
+        &mut self,
+        provider: SubscriptionProvider,
+    ) -> Result<Option<Intent>, &'static str> {
+        if !self.explicit_alias && !self.first {
+            self.picked(provider);
+            return Ok(None);
+        }
+        if self.first {
+            provider.default_name().clone_into(&mut self.alias);
+        }
+        self.provider = Some(provider);
+        self.selected()
     }
     fn submit(&mut self) -> Option<Intent> {
         let result = match self.phase {
@@ -730,7 +801,7 @@ impl Wizard {
             .then(|| self.time_out())
     }
     pub fn cancel(&mut self) -> Intent {
-        if self.phase == Phase::Done {
+        if self.phase == Phase::Done || self.adding() {
             return Intent::Close;
         }
         let pending = matches!(
@@ -746,7 +817,8 @@ impl Wizard {
         }
     }
     pub fn ready(&mut self, request: RequestId, alias: &str, cleanup_pending: bool) -> bool {
-        if request != self.pending || !matches!(self.phase, Phase::Finishing | Phase::Reloading) {
+        let waiting = self.adding() || matches!(self.phase, Phase::Finishing | Phase::Reloading);
+        if request != self.pending || !waiting {
             return false;
         }
         self.wipe();
@@ -756,6 +828,10 @@ impl Wizard {
         self.pick.focus = Some(0);
         self.previous_cleanup_pending |= cleanup_pending;
         true
+    }
+    fn add_refused(&mut self, line: &str) {
+        self.phase = Phase::Name;
+        self.message = sanitize(line);
     }
     pub fn offer_use(&mut self, chat: &str) {
         if self.phase == Phase::Done {
@@ -785,6 +861,7 @@ impl Wizard {
         };
         let signed_in = wisp_render::chrome::account::signed_in(
             self.reauthorize,
+            self.app,
             AccountKind::from(provider),
             &self.shown_alias,
             mark,
@@ -794,6 +871,7 @@ impl Wizard {
         if self.previous_cleanup_pending {
             lines.push(CLEANUP_WARNING.to_owned());
         }
+        lines.extend(self.save_notes.iter().map(|note| sanitize(note)));
         let line = |line: String| mark_line(&line, Token::TextMuted, mark, glyphs);
         lines.into_iter().map(line).collect()
     }
@@ -931,6 +1009,10 @@ impl Wizard {
     ) -> (String, &'static str) {
         match choice {
             Choice::Provider(provider) => (provider.title().into(), provider.subscription_words()),
+            Choice::App => (
+                SubscriptionProvider::Antigravity.title().into(),
+                SubscriptionProvider::Antigravity.subscription_words(),
+            ),
             Choice::Key => (
                 wisp_render::chrome::account::API_KEY.into(),
                 SubscriptionProvider::API_KEY_WORDS,
@@ -1016,12 +1098,18 @@ impl Wizard {
             field: None,
             footer: &[],
             account: None,
-            done: false,
+            done: None,
             link: None,
             refused: None,
         };
         let name_field;
-        let (form, footer): (FormView<'_>, Vec<KeyHint>) = match self.phase {
+        let enter = if self.app { copy::ADD_WORD } else { "sign in" };
+        let phase = if self.adding() {
+            Phase::Name
+        } else {
+            self.phase
+        };
+        let (form, footer): (FormView<'_>, Vec<KeyHint>) = match phase {
             Phase::Provider if self.first => (
                 FormView {
                     title: SIGN_IN_TO_START,
@@ -1052,7 +1140,7 @@ impl Wizard {
                         ..blank
                     },
                     vec![
-                        KeyHint::new(copy::ENTER_KEY, "sign in"),
+                        KeyHint::new(copy::ENTER_KEY, enter),
                         KeyHint::new("ctrl-u", copy::CLEAR_WORD),
                         cancel(),
                     ],
@@ -1077,7 +1165,7 @@ impl Wizard {
             Phase::Done => (
                 FormView {
                     account,
-                    done: true,
+                    done: Some(done_words(false, self.app)),
                     ..blank
                 },
                 if self.offer {
@@ -1184,7 +1272,7 @@ impl Wizard {
                 field,
                 footer: &footer,
                 account,
-                done: false,
+                done: None,
                 link: Some(LinkRow {
                     text: self.link_text.as_deref(),
                     browser: browser_words(self.opened),
@@ -1257,7 +1345,7 @@ fn storage(store: Option<StoreKind>) -> &'static str {
         Some(StoreKind::File) => "protected file storage",
         Some(StoreKind::Keyring) => "keychain storage",
         Some(StoreKind::Other(_)) => "unrecognized storage kind",
-        None => "storage not reported",
+        Some(StoreKind::NoKey) | None => "storage not reported",
     }
 }
 
