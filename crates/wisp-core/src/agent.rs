@@ -1146,6 +1146,7 @@ pub struct Agent {
     wisp_dirs: Vec<PathBuf>,
     run_dir: Option<PathBuf>,
     spawned_secretless: bool,
+    call_stop: Option<CancellationToken>,
 }
 
 impl Agent {
@@ -1317,6 +1318,7 @@ impl Agent {
             wisp_dirs: Vec::new(),
             run_dir: None,
             spawned_secretless: false,
+            call_stop: None,
         }
         .with_start_flags()
         .with_test_turn_lines()
@@ -6615,6 +6617,7 @@ impl Agent {
         let live_tail = !self.open_calls().is_empty();
         let processes = self.processes.clone();
         let mailbox = self.mailbox.clone();
+        let stop = self.call_stop.clone().unwrap_or_default();
         if !self.inbox.steer_ids().is_empty() || self.inbox.has_waking_above() {
             steered.cancel();
         }
@@ -6659,14 +6662,15 @@ impl Agent {
                     command = commands.recv(), if !closed => {
                         closed |= command.is_none();
                         if self.on_command(command, events).await && stopping.is_none() {
-                            token.cancel();
-                            stopping = Some(tokio::time::Instant::now());
-                            self.stop_requests(events).await;
+                            stopping = Some(self.stop_run(&token, events).await);
                         }
                         if !self.inbox.steer_ids().is_empty() || self.inbox.has_waking_above() {
                             steered.cancel();
                         }
                     },
+                    () = stop.cancelled(), if stopping.is_none() => {
+                        stopping = Some(self.stop_run(&token, events).await);
+                    }
                     done = self.queue.done() => self.finish(done, events).await,
                     () = processes.changed() => self.drain_processes(events).await,
                     () = mailbox.arrived() => {
@@ -6698,10 +6702,8 @@ impl Agent {
                         if stopping.is_some() {
                             break None;
                         }
-                        token.cancel();
                         timed_out = true;
-                        stopping = Some(tokio::time::Instant::now());
-                        self.stop_requests(events).await;
+                        stopping = Some(self.stop_run(&token, events).await);
                     }
                 }
             }
@@ -6817,6 +6819,17 @@ impl Agent {
             attach::stopped(&mut finished, timed_out.then_some(max_ms));
         }
         finished
+    }
+
+    async fn stop_run(
+        &mut self,
+        token: &CancellationToken,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> tokio::time::Instant {
+        let at = tokio::time::Instant::now();
+        token.cancel();
+        self.stop_requests(events).await;
+        at
     }
 
     fn estimate(&self, served_model: &str, usage: &Usage, iterations: &[Iteration]) -> Option<f64> {
