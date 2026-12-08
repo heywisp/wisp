@@ -22,6 +22,7 @@ const RPC_ERR: &str = "Antigravity reported an error (code -32005).";
 const EXIT_7: &str = "Antigravity stopped (exit code 7). Your next message starts it again.";
 const SHORT_CANCEL: Duration = Duration::from_millis(250);
 const AGY_REPLY: &str = "I'll analyze your code for potential issues. Let me examine it...";
+const LONG_CALL: &str = "touch acp-started && sleep 20";
 
 async fn start_external_choices(
     case: &str,
@@ -2454,16 +2455,34 @@ async fn external_auth_error_restores_retry_offer_after_resume_and_completes() {
     assert_eq!(method_frames(&env, "session/new").len(), 2);
 }
 
+fn bash(command: &str) -> Value {
+    json!({"name": "bash", "arguments": {"command": command}})
+}
+
+fn write_steps(env: &Env, steps: &[Value]) {
+    let lines: Vec<String> = steps.iter().map(Value::to_string).collect();
+    fs::write(env.work().join("acp-tool-calls.jsonl"), lines.join("\n")).unwrap();
+}
+
+fn wisp_runs(seen: &[AgentEvent]) -> Vec<(&str, &ToolOutcome)> {
+    let commands = pick!(
+        seen,
+        AgentEvent::ToolCallRequested { input, .. } => input["command"].as_str().unwrap_or_default()
+    );
+    let outcomes = pick!(seen, AgentEvent::ToolCallFinished { outcome, .. } => outcome);
+    assert_eq!(commands.len(), outcomes.len(), "{seen:?}");
+    commands.into_iter().zip(outcomes).collect()
+}
+
 #[tokio::test]
 async fn external_agy_calls_wisp_tools_with_wisps_card_and_without_secrets() {
     let command = crate::test_guard::secret_probe();
     let (env, store, _, session) = start_external("ext-wisp-tools", "wisp-tools", None).await;
     let calls = [
-        json!({"name": "bash", "arguments": {"command": command}}),
+        bash(command),
         json!({"name": "keep_secret", "arguments": {"name": "Y_TOKEN", "command": "printf y"}}),
     ];
-    let lines = calls.map(|call| call.to_string()).join("\n");
-    fs::write(env.work().join("acp-tool-calls.jsonl"), lines).unwrap();
+    write_steps(&env, &calls);
     session.send(ClientCommand::send("u1", "run")).await;
     let (agent, seen) = finish_turn(session).await;
 
@@ -2544,4 +2563,107 @@ async fn external_unreached_tools_show_the_line_once_and_the_chat_goes_on() {
         assert_eq!(notes, [&line], "{relay:?}");
         assert_eq!(turn_ends(&seen).len(), 2);
     }
+}
+
+#[tokio::test]
+async fn external_agy_cancelling_wisp_calls_skips_a_queued_one_and_stops_the_running_one() {
+    let (env, _, _, session) = start_external("ext-tools-cancel", "wisp-tools", None).await;
+    let steps = [
+        json!({"send": bash(LONG_CALL)}),
+        json!({"wait": "acp-started"}),
+        json!({"send": bash("printf queued")}),
+        json!({"cancel": true}),
+        json!({"cancel": true}),
+        bash("printf after"),
+    ];
+    write_steps(&env, &steps);
+    let began = std::time::Instant::now();
+    session.send(ClientCommand::send("u1", "run")).await;
+    let (_, seen) = finish_turn(session).await;
+    let took = began.elapsed();
+
+    let runs = wisp_runs(&seen);
+    let commands: Vec<&str> = runs.iter().map(|run| run.0).collect();
+    assert_eq!(commands, [LONG_CALL, "printf after"]);
+    assert!(took < CANCEL_LIMIT, "{took:?}");
+    assert_eq!(runs[0].1, &ToolOutcome::Cancelled);
+    assert!(!runs[1].1.is_error(), "{runs:?}");
+    let results = fs::read_to_string(env.work().join("acp-tool-results.jsonl")).unwrap();
+    assert_eq!(results.lines().count(), 1, "{results}");
+    assert!(results.contains("after"), "{results}");
+    assert!(
+        matches!(
+            turn_ends(&seen)[..],
+            [TurnOutcome::Completed { tool_calls: 2, .. }]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn external_a_running_wisp_call_stops_when_the_prompt_or_its_connection_ends() {
+    for close in [false, true] {
+        let case = format!("ext-tools-end-{close}");
+        let (env, _, _, mut session) = start_external(&case, "wisp-tools", None).await;
+        let mut steps = vec![
+            json!({"send": bash(LONG_CALL)}),
+            json!({"wait": "acp-started"}),
+        ];
+        if close {
+            steps.extend([json!({"close": true}), json!({"wait": "acp-release"})]);
+        }
+        write_steps(&env, &steps);
+        let began = std::time::Instant::now();
+        session.send(ClientCommand::send("u1", "run")).await;
+        let is_finished = |e: &AgentEvent| matches!(e, AgentEvent::ToolCallFinished { .. });
+        let mut first = session.until(is_finished).await;
+        fs::write(env.work().join("acp-release"), "go").unwrap();
+        first.extend(session.until(is_turn_end).await);
+        let took = began.elapsed();
+        write_steps(&env, &[]);
+        let second = session.turn("u2", "again").await;
+        let (_, rest) = session.finish().await;
+
+        assert!(took < CANCEL_LIMIT, "{close}: {took:?}");
+        assert_eq!(wisp_runs(&first), [(LONG_CALL, &ToolOutcome::Cancelled)]);
+        assert!(
+            matches!(
+                turn_ends(&first)[..],
+                [TurnOutcome::Completed { tool_calls: 1, .. }]
+            ),
+            "{close}: {first:?}"
+        );
+        assert!(wisp_runs(&second).is_empty(), "{close}: {second:?}");
+        assert!(wisp_runs(&rest).is_empty(), "{close}: {rest:?}");
+    }
+}
+
+#[tokio::test]
+async fn external_esc_during_a_wisp_call_stops_it_and_cancels_the_prompt_once() {
+    let (env, store, _, mut session) = start_external("ext-tools-esc", "wisp-tools", None).await;
+    write_steps(&env, &[bash(LONG_CALL)]);
+    session.send(ClientCommand::send("u1", "run")).await;
+    let is_started = |e: &AgentEvent| matches!(e, AgentEvent::ToolCallStarted { .. });
+    let mut first = session.until(is_started).await;
+    let esc_at = std::time::Instant::now();
+    session.send(ClientCommand::Cancel).await;
+    first.extend(session.until(is_turn_end).await);
+    let took = esc_at.elapsed();
+    write_steps(&env, &[bash("printf again")]);
+    let second = session.turn("u2", "again").await;
+    let (agent, _) = session.finish().await;
+
+    assert!(took < CANCEL_LIMIT, "{took:?}");
+    assert_cancelled(&first);
+    assert_eq!(method_frames(&env, "session/cancel").len(), 1);
+    assert_eq!(wisp_runs(&first), [(LONG_CALL, &ToolOutcome::Cancelled)]);
+    let again = wisp_runs(&second);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0].0, "printf again");
+    assert!(!again[0].1.is_error(), "{again:?}");
+    let results = fs::read_to_string(env.work().join("acp-tool-results.jsonl")).unwrap();
+    assert_eq!(results.lines().count(), 2, "{results}");
+    assert_eq!(logged_ends(&store).len(), 2);
+    assert_eq!(agent.history().len(), 2);
+    assert_eq!(typed(&agent, 0), [text("run"), text("again")]);
 }

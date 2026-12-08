@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use wisp_protocol::ExitStatus;
 
 use super::peer::{self, Incoming, Peer};
@@ -111,6 +112,7 @@ enum AskAction {
 pub(super) struct AskState {
     phase: Phase,
     asks: Vec<(Value, Ask)>,
+    prompt: CancellationToken,
 }
 
 impl AskState {
@@ -119,6 +121,7 @@ impl AskState {
             return false;
         }
         self.phase = Phase::Active;
+        self.prompt = CancellationToken::new();
         true
     }
 
@@ -157,6 +160,7 @@ impl AskState {
             return Vec::new();
         }
         self.phase = next;
+        self.prompt.cancel();
         let mut out = Vec::new();
         for (id, state) in &mut self.asks {
             if matches!(std::mem::replace(state, Ask::Settled), Ask::Open(_))
@@ -205,6 +209,10 @@ impl Control {
                 .await?;
         }
         Ok(())
+    }
+
+    pub(crate) fn prompt_stop(&self) -> CancellationToken {
+        lock(&self.asks).prompt.clone()
     }
 
     pub fn queue_permission(&self, id: &Value, option_id: Option<&str>) -> Result<bool, AcpError> {

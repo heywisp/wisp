@@ -99,7 +99,7 @@ impl Mcp {
         })
     }
 
-    fn ask(&mut self, method: &str, mut params: Value) -> Option<Value> {
+    fn request(&mut self, method: &str, mut params: Value) -> Option<u64> {
         self.next += 1;
         let info = json!({"name": "antigravity-client", "version": "v1.0.0"});
         params["_meta"] = json!({
@@ -109,6 +109,11 @@ impl Mcp {
         });
         let frame = json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params});
         send(&mut self.input, &frame).ok()?;
+        Some(self.next)
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Option<Value> {
+        let id = self.request(method, params)?;
         let mut line = String::new();
         loop {
             line.clear();
@@ -116,10 +121,17 @@ impl Mcp {
                 return None;
             }
             let answer: Value = serde_json::from_str(&line).ok()?;
-            if answer["id"] == self.next {
+            if answer["id"] == id {
                 return Some(answer);
             }
         }
+    }
+
+    fn cancel(&mut self, id: u64) {
+        let params = json!({"requestId": id});
+        let method = "notifications/cancelled";
+        let frame = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        let _ = send(&mut self.input, &frame);
     }
 }
 
@@ -893,10 +905,24 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                     .create(true)
                     .append(true)
                     .open("acp-tool-results.jsonl")?;
+                let mut sent = Vec::new();
                 for line in calls.lines().filter(|line| !line.trim().is_empty()) {
-                    let params: Value = serde_json::from_str(line)?;
-                    let answer = mcp.as_mut().and_then(|m| m.ask("tools/call", params));
-                    writeln!(results, "{}", answer.unwrap_or_default())?;
+                    let step: Value = serde_json::from_str(line)?;
+                    if let Some(name) = step["wait"].as_str() {
+                        wait_file(name);
+                    } else if step["close"] == true {
+                        mcp = None;
+                    } else if step["cancel"] == true {
+                        let last = mcp.as_mut().zip(sent.pop());
+                        if let Some((relay, id)) = last {
+                            relay.cancel(id);
+                        }
+                    } else if let Some(call) = step.get("send").cloned() {
+                        sent.extend(mcp.as_mut().and_then(|m| m.request("tools/call", call)));
+                    } else {
+                        let answer = mcp.as_mut().and_then(|m| m.ask("tools/call", step));
+                        writeln!(results, "{}", answer.unwrap_or_default())?;
+                    }
                 }
                 send(&mut out, &chunk(&sid, false, "done"))?;
                 send(&mut out, &prompt_done(id, None)?)?;

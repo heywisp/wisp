@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
+#[cfg(unix)]
+use tokio_util::sync::CancellationToken;
 use wisp_protocol::log::{LogEvent, UnknownKind};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
@@ -788,8 +790,13 @@ impl Agent {
                 served = next_served(&mut io.tools), if io.tools.is_some() => match served {
                     #[cfg(unix)]
                     Served::Call(call) => {
+                        let prompt = io.control.map(Control::prompt_stop).unwrap_or_default();
                         if let Some(stream) = io.stream.as_deref_mut() {
-                            self.run_bridge_call(call, stream, commands, events).await;
+                            self.run_bridge_call(call, stream, prompt, commands, events)
+                                .await;
+                        }
+                        if self.track().stopped {
+                            return Wait::Cancelled;
                         }
                     }
                     #[cfg(unix)]
@@ -1480,6 +1487,7 @@ impl Agent {
         &mut self,
         mut call: BridgeCall,
         stream: &mut LiveStream,
+        prompt: CancellationToken,
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
@@ -1501,9 +1509,20 @@ impl Agent {
         let Some(run) = requested.into_iter().next() else {
             return;
         };
-        let (result, _) = self
-            .run_call(run, &StopReason::ToolUse, None, &[], commands, events)
-            .await;
+        let stop = prompt.child_token();
+        self.call_stop = Some(stop.clone());
+        let (result, _) = {
+            let mut ran = self.run_call(run, &StopReason::ToolUse, None, &[], commands, events);
+            tokio::select! {
+                biased;
+                done = &mut ran => done,
+                () = call.cancel.cancelled() => {
+                    stop.cancel();
+                    ran.await
+                }
+            }
+        };
+        self.call_stop = None;
         if let ContentBlock::ToolResult {
             content, is_error, ..
         } = result
