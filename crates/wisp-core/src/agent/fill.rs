@@ -33,7 +33,7 @@ const LABEL_MAX: usize = 80;
 
 type Counts = Arc<Mutex<BTreeMap<CountKey, u64>>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct MeterFigures {
     pub(super) window: Option<u64>,
     pub(super) point: Option<u64>,
@@ -532,6 +532,16 @@ impl Agent {
 
     pub(super) fn meter_figures(&self) -> MeterFigures {
         let (window, point) = self.window_and_point();
+        if self.external() {
+            let window = match self.reported() {
+                Some((_, size)) if size > 0 => Some(size),
+                _ => window,
+            };
+            return MeterFigures {
+                window,
+                ..MeterFigures::default()
+            };
+        }
         let ceiling = window.map(|window| settings::default_point(window, self.output_limit()));
         let auto_compact = self.auto_compact();
         MeterFigures {
@@ -543,27 +553,25 @@ impl Agent {
         }
     }
 
+    fn reported(&self) -> Option<(u64, u64)> {
+        self.fill.external.filter(|_| self.external())
+    }
+
     pub(super) fn context_figures(&self) -> AgentEvent {
-        if let Some((used, size)) = self.fill.external.filter(|_| self.external()) {
-            return AgentEvent::ContextChanged {
-                used,
-                used_estimated: false,
-                next: used,
-                window: (size > 0).then_some(size),
-                compact_at: None,
-                meter_limit: None,
-                auto_compact: false,
-                epoch: self.epoch_number(),
-            };
-        }
         let figures = self.meter_figures();
-        let next = match &self.last {
-            Some(_) => self.next_tokens(&[]),
-            None => self.next_tokens(&self.categories(self.history.len(), true)),
+        let reported = self.reported().map(|(used, _)| used);
+        let next = match (reported, &self.last) {
+            (Some(used), _) => used,
+            (None, Some(_)) => self.next_tokens(&[]),
+            (None, None) => self.next_tokens(&self.categories(self.history.len(), true)),
+        };
+        let used = match reported {
+            Some(used) => used,
+            None => self.last.as_ref().map_or(next, |l| l.used),
         };
         AgentEvent::ContextChanged {
-            used: self.last.as_ref().map_or(next, |l| l.used),
-            used_estimated: self.last.is_none(),
+            used,
+            used_estimated: reported.is_none() && self.last.is_none(),
             next,
             window: figures.window,
             compact_at: figures.point,
