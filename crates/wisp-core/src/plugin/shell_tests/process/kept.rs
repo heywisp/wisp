@@ -218,6 +218,7 @@ async fn spawn_kept(dir: &Path) -> (i32, Origin) {
             args: &args,
             cwd: dir,
             env: &[],
+            unset: &[],
             stdin: false,
             log: Some(&log),
         })

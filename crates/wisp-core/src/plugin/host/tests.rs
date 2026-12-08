@@ -366,6 +366,7 @@ fn open_with(
         plugin: plugin.to_owned(),
         agents: AgentsHandle::none(),
         view,
+        secretless: false,
     });
     kernel.open_call(call.clone());
     call

@@ -1,9 +1,5 @@
 #[cfg(unix)]
-#[allow(
-    dead_code,
-    reason = "wired to external agents in MR5b1; tested directly here"
-)]
-mod bridge;
+pub(crate) mod bridge;
 mod link;
 mod peer;
 mod provider;
@@ -91,10 +87,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub program: Option<PathBuf>,
+    pub relay: Option<PathBuf>,
     pub cwd: PathBuf,
+    pub mcp_servers: Vec<Value>,
     pub start_limit: Duration,
     pub close_limit: Duration,
     pub cancel_limit: Duration,
+    pub reach_limit: Duration,
 }
 
 impl Launch {
@@ -102,10 +101,13 @@ impl Launch {
     pub fn agy(cwd: impl Into<PathBuf>) -> Self {
         Self {
             program: None,
+            relay: None,
             cwd: cwd.into(),
+            mcp_servers: Vec::new(),
             start_limit: START_LIMIT,
             close_limit: CLOSE_LIMIT,
             cancel_limit: CANCEL_LIMIT,
+            reach_limit: REACH_LIMIT,
         }
     }
 }

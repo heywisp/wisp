@@ -352,6 +352,7 @@ fn child_spec(endpoint: &str) -> ChildSpec {
         endpoint: endpoint.into(),
         preset_instructions: None,
         plugins: crate::plugin::PluginSwitches::default(),
+        secretless: false,
     }
 }
 
@@ -371,6 +372,13 @@ async fn a_child_uses_its_callers_endpoint_and_refuses_one_it_cannot_reach() {
     assert_eq!(child.endpoint_name(), "manifest");
     let child = kit.build_child(child_spec("env")).await.unwrap();
     assert_eq!(child.endpoint_name(), "env");
+    assert!(!child.caller().secretless);
+    let secretless = ChildSpec {
+        secretless: true,
+        ..child_spec("env")
+    };
+    let child = kit.build_child(secretless).await.unwrap();
+    assert!(child.caller().secretless);
     let Err(e) = kit.build_child(child_spec("gone")).await else {
         panic!("built a child on an endpoint it can't reach")
     };

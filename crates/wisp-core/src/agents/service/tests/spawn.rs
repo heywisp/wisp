@@ -947,3 +947,48 @@ async fn a_child_runs_with_its_parents_kept_secrets() {
     assert!(!text.contains("CANARY"), "{text}");
     let _ = run.quit().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_secretless_chats_child_gets_no_kept_secret_also_after_a_resume() {
+    crate::secrets::kept::keep("CHILD_TOKEN", "CANARY-child-kept-0002");
+    crate::secrets::kept::keep("LOOKUP_TOKEN", "CANARY-lookup-kept-0001");
+    let setup = || Setup {
+        shell: true,
+        plugins: vec!["keep_secret"],
+        secretless: true,
+        ..Setup::default()
+    };
+    let bash = json!({"command": "printf %s \"${CHILD_TOKEN:?}\""});
+    let keep = json!({"name": "COPY_TOKEN", "command": "printf %s \"${LOOKUP_TOKEN:?}\""});
+    let both = |b: &str, k: &str| {
+        uses(&[
+            call(b, "bash", bash.clone()),
+            call(k, "keep_secret", keep.clone()),
+        ])
+    };
+    let work = vec![both("b1", "k1"), uses(&[report_call("r1", "done")])];
+    let mut run = start(
+        "spawn-secretless",
+        setup(),
+        vec![("/", vec![done("noted")]), ("/work", work)],
+    )
+    .await;
+    run.spawn(spawn_request("work", "Use it.")).await;
+    run.root_ended().await;
+    let run = run.quit().await;
+    let again = vec![("/work", vec![both("b2", "k2"), done("bye")])];
+    let mut run = super::resume::resume(run, setup(), again).await.run;
+    run.send(super::resume::child_send("/work", "you-1", "Again."))
+        .await;
+    run.child_ended("/work").await;
+    let sent = run.requests("/work");
+    for request in [&sent[1], sent.last().unwrap()] {
+        let text = request.last_user_texts().join("\n");
+        for name in ["CHILD_TOKEN", "LOOKUP_TOKEN"] {
+            let unset = format!("{name}: parameter null or not set");
+            assert!(text.contains(&unset), "{text}");
+        }
+    }
+    let _ = run.quit().await;
+}

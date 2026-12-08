@@ -620,6 +620,13 @@ impl Registry {
         capabilities.into_iter().collect()
     }
 
+    pub(crate) fn plugin_provides(&self, plugin: &str, capability: &str) -> bool {
+        self.plugins.get(plugin).is_some_and(|loaded| {
+            let mut tools = loaded.manifest.tools.iter();
+            tools.any(|tool| tool.provides.iter().any(|p| p == capability))
+        })
+    }
+
     fn providers(&self, on_tools: &BTreeSet<String>) -> Vec<(String, String)> {
         let mut providers = BTreeSet::new();
         for loaded in self.plugins.values() {

@@ -51,8 +51,25 @@ pub(crate) fn acp_agent() -> String {
 pub(crate) fn external_launch(cwd: &Path) -> crate::acp::Launch {
     crate::acp::Launch {
         program: Some(acp_agent().into()),
+        relay: Some(acp_agent().into()),
+        reach_limit: Duration::MAX,
         ..crate::acp::Launch::agy(cwd)
     }
+}
+
+pub(crate) fn secret_probe() -> &'static str {
+    crate::secrets::kept::keep("X_TOKEN", "CANARY-secret-probe-0001");
+    let held = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let plain = std::env::var("CARGO_PKG_NAME").unwrap();
+    crate::session::register_secrets([held.clone()]);
+    crate::jobs::set_inherited(vec![
+        ("CARGO_MANIFEST_DIR".to_owned(), held),
+        ("CARGO_PKG_NAME".to_owned(), plain),
+    ]);
+    concat!(
+        "printf '<%s|%s|%s>\\n' \"${X_TOKEN:+kept}\" \"${CARGO_MANIFEST_DIR:+held}\" ",
+        "\"${CARGO_PKG_NAME:+plain}\""
+    )
 }
 
 #[path = "../tests/support/acp_unknowns.rs"]

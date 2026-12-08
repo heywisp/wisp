@@ -50,10 +50,34 @@ pub const PROMPT_DEFAULTS: [(&str, &str); 3] = [
 ];
 
 pub(crate) fn apply_job_env(command: &mut tokio::process::Command) {
-    for name in STRIPPED_ENV {
+    remove_env(command, STRIPPED_ENV);
+    command.envs(PROMPT_DEFAULTS);
+}
+
+static INHERITED: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+
+pub fn set_inherited(vars: Vec<(String, String)>) {
+    let _ = INHERITED.set(vars);
+}
+
+pub(crate) fn hidden_env() -> Vec<std::ffi::OsString> {
+    let held = crate::session::held();
+    INHERITED
+        .get()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| held.mask_bytes(value.as_bytes()).is_some())
+        .map(|(name, _)| std::ffi::OsString::from(name))
+        .collect()
+}
+
+pub(crate) fn remove_env(
+    command: &mut tokio::process::Command,
+    names: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) {
+    for name in names {
         command.env_remove(name);
     }
-    command.envs(PROMPT_DEFAULTS);
 }
 
 pub(crate) fn private_command(

@@ -1144,6 +1144,8 @@ pub struct Agent {
     acp_session_id: Option<String>,
     acp_held: usize,
     wisp_dirs: Vec<PathBuf>,
+    run_dir: Option<PathBuf>,
+    spawned_secretless: bool,
 }
 
 impl Agent {
@@ -1313,6 +1315,8 @@ impl Agent {
             acp_session_id: None,
             acp_held: 0,
             wisp_dirs: Vec::new(),
+            run_dir: None,
+            spawned_secretless: false,
         }
         .with_start_flags()
         .with_test_turn_lines()
@@ -1346,6 +1350,18 @@ impl Agent {
     #[must_use]
     pub fn with_wisp_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.wisp_dirs = dirs;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_run_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.run_dir = dir;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_secretless(mut self, secretless: bool) -> Self {
+        self.spawned_secretless = secretless;
         self
     }
 
@@ -1532,6 +1548,10 @@ impl Agent {
 
     pub(super) fn external(&self) -> bool {
         self.provider().external().is_some()
+    }
+
+    pub(crate) fn secretless(&self) -> bool {
+        self.spawned_secretless || self.external()
     }
 
     fn provider_at(&self, index: usize) -> &Arc<dyn Provider> {
@@ -6619,6 +6639,7 @@ impl Agent {
             asker: Some(self.asker()),
             model_asks: std::sync::Mutex::new(Vec::new()),
             finder: Some(finder),
+            secretless: self.secretless(),
         });
         host.open_call(call.clone());
         self.hooks.busy_with = Some(hooks::Busy::Call);

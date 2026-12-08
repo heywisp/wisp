@@ -38,6 +38,7 @@ fn background_to(
             args: &args,
             cwd,
             env: &[],
+            unset: &[],
             stdin: false,
             log: None,
         })

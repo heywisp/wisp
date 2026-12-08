@@ -1552,6 +1552,44 @@ async fn a_queued_unknown_forward_diagnostic_is_rechecked_when_its_name_becomes_
     assert!(!result.1.contains(HELD));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_reaches_no_secret_tool_through_use() {
+    let env = Env::new("agy-use-secret");
+    let secret = [wisp_plugin_secret::NAME, wisp_plugin_secret::keep::NAME];
+    for loaded in [&secret[..], &secret[1..]] {
+        let held: Vec<&str> = ["echo"].iter().chain(loaded).copied().collect();
+        let sources = vec![crate::tool::testkit::secret_source()];
+        let agent = searchable(scripted(Vec::new()), &env, sources, &held).await;
+        let forward = agent.toolbox.get("use").cloned().unwrap();
+        assert_eq!(agent.refused_call(&forward, &json!({"name": "echo"})), None);
+        for name in loaded {
+            let refused = Some(format!("{name} {}", crate::acp::bridge::NOT_LISTED));
+            assert_eq!(
+                agent.refused_call(&forward, &json!({"name": name})),
+                refused
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wisp_tool_runs_only_while_the_chat_still_offers_that_same_tool() {
+    let mut agent = Agent::new(scripted(Vec::new()), default_session());
+    agent.set_toolbox(crate::tool::testkit::toolbox(&["echo"]));
+    let pinned = agent.toolbox.get("echo").cloned().unwrap();
+    let input = json!({});
+    let refused = Some(format!("echo {}", crate::acp::bridge::NOT_LISTED));
+    assert_eq!(agent.refused_call(&pinned, &input), None);
+    agent.toolbox.set_enabled("echo", false);
+    assert_eq!(agent.refused_call(&pinned, &input), refused);
+    agent.toolbox.set_enabled("echo", true);
+    assert_eq!(agent.refused_call(&pinned, &input), None);
+    agent.set_toolbox(crate::tool::testkit::toolbox(&["echo"]));
+    assert_eq!(agent.refused_call(&pinned, &input), refused);
+}
+
 #[tokio::test]
 async fn a_missing_tool_has_a_data_free_rejection_display() {
     const HELD: &str = "CANARY-held-missing-tool-input-key";

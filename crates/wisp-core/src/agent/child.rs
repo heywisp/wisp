@@ -243,6 +243,7 @@ impl Agent {
             endpoint: self.endpoint_name().to_owned(),
             can_inherit_endpoint: self.active_binding_ready(),
             plugins: self.child_switches(),
+            secretless: self.secretless(),
         }
     }
 

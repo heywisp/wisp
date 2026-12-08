@@ -68,6 +68,7 @@ async fn spawn(
             args: &args,
             cwd,
             env: &[],
+            unset: &[],
             stdin: false,
             log,
         })

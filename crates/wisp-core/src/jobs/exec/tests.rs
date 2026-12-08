@@ -146,6 +146,7 @@ async fn a_child_forked_while_a_sweep_scans_is_killed_by_the_next_sweep() {
             args: &args,
             cwd: &scratch.root,
             env: &[],
+            unset: &[],
             stdin: false,
             log: None,
         })
@@ -198,6 +199,7 @@ fn through(spawner: &HostSpawner, scratch: &ScratchDir, script: &str) -> Option<
             args: &args,
             cwd: &scratch.root,
             env: &[],
+            unset: &[],
             stdin: false,
             log: None,
         })

@@ -174,6 +174,7 @@ impl Shell {
             todos: Mutex::new(None),
             plugin: entry.tool().id().to_owned(),
             view: None,
+            secretless: false,
         });
         self.host.open_call(call.clone());
         Ok(Begun {

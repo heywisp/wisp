@@ -610,6 +610,7 @@ struct Setup {
     start: Option<&'static str>,
     unusable: Vec<wisp_protocol::subscription_auth::Unusable>,
     plan_usage: crate::plan_usage::PlanUsageCache,
+    secretless: bool,
 }
 
 fn removed_saved(removed: &[&str]) -> crate::config::SavedSettings {
@@ -697,6 +698,7 @@ impl Default for Setup {
             start: None,
             unusable: Vec::new(),
             plan_usage: Default::default(),
+            secretless: false,
         }
     }
 }
@@ -997,7 +999,7 @@ async fn rooted(name: &str, mut setup: Setup, scripts: Vec<(&str, Vec<Step>)>) -
             .unwrap();
     Rooted {
         kit,
-        agent: built.agent,
+        agent: built.agent.with_secretless(setup.secretless),
         tree,
         providers,
         store,
