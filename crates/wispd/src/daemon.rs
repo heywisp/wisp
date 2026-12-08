@@ -163,7 +163,7 @@ where
 
 pub fn lock(data: &Path) -> io::Result<File> {
     let folder = link::daemon_dir(data);
-    crate::socket::private_dir(&folder)?;
+    link::private_dir(&folder)?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)

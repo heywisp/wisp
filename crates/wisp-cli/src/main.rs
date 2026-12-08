@@ -576,7 +576,7 @@ fn pin(args: &mut Args, sessions: Option<&Path>) -> Result<(), &'static str> {
 }
 
 fn main() -> ExitCode {
-    if let Some(code) = wisp_core::jobs::exec::pty::serve_terminal_job() {
+    if let Some(code) = wisp_core::jobs::exec::pty::serve_helper() {
         return code;
     }
     host::build();

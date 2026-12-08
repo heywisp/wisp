@@ -16,7 +16,7 @@ use wisp_protocol::log::{
     BlobSource, DamageKind, ImageRef, LOG_SCHEMA_VERSION, LogEvent, LogRecord, RebuildError,
     Rebuilt,
 };
-use wisp_protocol::{BlobRef, ImageType, MediaSource, Mime, valid_id};
+use wisp_protocol::{BlobRef, ImageType, MediaSource, Mime, link, valid_id};
 
 mod redaction;
 
@@ -770,7 +770,7 @@ impl JsonlStore {
 
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = dir.into();
-        create_private_dir(&dir)?;
+        link::private_dir(&dir)?;
         Ok(Self {
             attachments: beside(&dir, ATTACHMENTS),
             images: beside(&dir, IMAGES),
@@ -897,7 +897,7 @@ impl JsonlStore {
                     self.spend_open = None;
                     let folder = crate::spend::folder(&self.dir);
                     refuse_link(&folder, self.home.as_deref())?;
-                    create_private_dir(&folder)?;
+                    link::private_dir(&folder)?;
                     self.spend_open =
                         Some((day, open_private(&crate::spend::file(&self.dir, day))?));
                 }
@@ -1222,16 +1222,6 @@ fn existing_blob_verifies(path: &Path, sha256: &str, home: Option<&Path>) -> io:
         Err(e) => return Err(e),
     };
     Ok(sha256_bytes_hex(&bytes) == sha256)
-}
-
-pub fn create_private_dir(dir: &Path) -> io::Result<()> {
-    crate::secrets::create_folder(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }
 
 fn read_records(path: &Path, before: u64) -> io::Result<Vec<LogRecord>> {

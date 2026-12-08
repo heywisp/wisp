@@ -167,7 +167,7 @@ pub fn install(manifest: &std::path::Path, wasm: &std::path::Path) -> Result<Add
         dirs().ok_or_else(|| "Wisp has no data folder (set HOME or XDG_DATA_HOME)".to_owned())?;
     let write = |path: &std::path::Path, bytes: &[u8]| {
         path.parent()
-            .map_or(Ok(()), wisp_core::session::create_private_dir)
+            .map_or(Ok(()), wisp_protocol::link::private_dir)
             .and_then(|()| wisp_core::secrets::write_atomic(path, bytes, 0o600))
             .map_err(|e| e.to_string())
     };

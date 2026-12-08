@@ -77,22 +77,26 @@ pub fn supports_ctty(setsid: &Path) -> bool {
 }
 
 pub const JOB_ARG: &str = "--wisp-terminal-job";
+pub const TOOLS_ARG: &str = "--wisp-tools";
 
 static OWN_EXE: OnceLock<PathBuf> = OnceLock::new();
 
-pub(super) fn terminal_job_helper() -> Option<&'static Path> {
+pub(crate) fn own_binary() -> Option<&'static Path> {
     OWN_EXE.get().map(PathBuf::as_path)
 }
 
-pub fn serve_terminal_job() -> Option<ExitCode> {
+pub fn serve_helper() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_none_or(|arg| arg != JOB_ARG) {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = OWN_EXE.set(exe);
+    match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some(JOB_ARG) => Some(become_terminal_job(args)),
+        Some(TOOLS_ARG) => Some(crate::acp::relay::relay(args.next())),
+        _ => {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = OWN_EXE.set(exe);
+            }
+            None
         }
-        return None;
     }
-    Some(become_terminal_job(args))
 }
 
 fn become_terminal_job(mut args: impl Iterator<Item = OsString>) -> ExitCode {

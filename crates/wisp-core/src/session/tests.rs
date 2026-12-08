@@ -1146,7 +1146,7 @@ fn session_files_never_follow_symlinks() {
     std::os::unix::fs::symlink(&dir, &folder).unwrap();
     assert!(store.append_spend(day, "{}\n").is_err());
     fs::remove_file(&folder).unwrap();
-    create_private_dir(&folder).unwrap();
+    link::private_dir(&folder).unwrap();
     for target in [&target, &missing, Path::new("/dev/null")] {
         std::os::unix::fs::symlink(target, &path).unwrap();
         assert!(store.append_spend(day, "{}\n").is_err());
@@ -2474,7 +2474,7 @@ fn a_spend_fragment_is_ended_and_short_writes_retain_only_unfinished_records() {
     let sessions = root.join("sessions");
     let mut store = JsonlStore::open(&sessions).unwrap();
     let day = "2026-11-14".parse().unwrap();
-    create_private_dir(&crate::spend::folder(&sessions)).unwrap();
+    link::private_dir(&crate::spend::folder(&sessions)).unwrap();
     let path = crate::spend::file(&sessions, day);
     let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "session::tests::a_spend_fragment_is_ended_and_short_writes_retain_only_unfinished_records", "--nocapture"])

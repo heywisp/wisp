@@ -55,7 +55,7 @@ struct Args {
 }
 
 fn main() -> ExitCode {
-    if let Some(code) = wisp_core::jobs::exec::pty::serve_terminal_job() {
+    if let Some(code) = wisp_core::jobs::exec::pty::serve_helper() {
         return code;
     }
     wisp_start::paths::use_process_env();

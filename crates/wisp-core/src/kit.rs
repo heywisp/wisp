@@ -29,8 +29,8 @@ use crate::pricing::ModelInfo;
 use crate::provider::{Provider, RequestOptions};
 use crate::resume::{LoggedSession, Recovered, ended_records};
 use crate::session::{
-    FreshLog, JsonlStore, Line, Reopened, ResumeLock, SessionLog, Stamp, beside,
-    create_private_dir, new_session_id, read_lines, short_id,
+    FreshLog, JsonlStore, Line, Reopened, ResumeLock, SessionLog, Stamp, beside, new_session_id,
+    read_lines, short_id,
 };
 use crate::settings::host::{SettingsHost, StartLayers};
 use crate::settings::{Current, Layers, resolve_one};
@@ -224,7 +224,7 @@ impl OpenLog for JsonlLogs {
     fn keep_ended(&self, session_id: &str, facts: &str) {
         if let Some(file) = self.ended_file(session_id).filter(|_| self.on)
             && let Some(folder) = file.parent()
-            && create_private_dir(folder).is_ok()
+            && wisp_protocol::link::private_dir(folder).is_ok()
         {
             let _ = crate::secrets::replace_atomic(&file, facts.as_bytes(), 0o600, || Ok(()));
         }

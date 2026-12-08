@@ -106,7 +106,7 @@ impl HostSpawner {
     pub(super) fn tty_launcher(&self) -> Option<(&Path, &'static str)> {
         match &self.setsid {
             Some(setsid) if self.has_ctty() => Some((setsid.as_path(), "--ctty")),
-            _ => pty::terminal_job_helper().map(|exe| (exe, pty::JOB_ARG)),
+            _ => pty::own_binary().map(|exe| (exe, pty::JOB_ARG)),
         }
     }
 

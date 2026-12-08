@@ -1622,7 +1622,7 @@ impl WorkspaceFacts for PluginHost {
             .private_data_root()
             .filter(|_| Import::WorkspaceFactsDataDir.spoken_in(&self.world))
             .ok_or_else(|| NO_DATA_FOLDER.to_owned())?;
-        crate::session::create_private_dir(&dir).map_err(|e| e.kind().to_string())?;
+        wisp_protocol::link::private_dir(&dir).map_err(|e| e.kind().to_string())?;
         Ok(dir.display().to_string())
     }
 }

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 #[allow(
     dead_code,
     reason = "wired to external agents in MR5b1; tested directly here"
@@ -6,6 +7,8 @@ mod bridge;
 mod link;
 mod peer;
 mod provider;
+#[cfg(unix)]
+pub(crate) mod relay;
 pub mod wire;
 
 use std::collections::BTreeSet;
@@ -60,12 +63,14 @@ pub const REFUSED_METHODS: [&str; 7] = [
 pub const START_LIMIT: Duration = Duration::from_secs(30);
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(2);
 pub const CANCEL_LIMIT: Duration = Duration::from_secs(10);
+pub const REACH_LIMIT: Duration = Duration::from_secs(10);
 
 pub const AUTH_REQUIRED: &str = "Antigravity may not be signed in, or it can't reach Google. Run agy in a terminal to check, then send again.";
 pub const AGY_NOT_FOUND: &str =
     "Wisp couldn't find agy on PATH. Install Antigravity, then send again.";
 pub const SLOW_START: &str = "Antigravity didn't start within 30 s.";
 pub const OWN_CHAT: &str = "Antigravity runs in its own chat.";
+pub const NOT_REACHED: &str = "Antigravity couldn't reach Wisp's tools, so it has only its own.";
 
 pub fn env_allow_list() -> impl Iterator<Item = &'static str> {
     ENV_READERS.iter().map(|&(name, _)| name)
