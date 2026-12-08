@@ -75,6 +75,7 @@ pub(super) struct PointMark {
     label: String,
     inputs: Vec<MarkInput>,
     lead: usize,
+    tail: usize,
     opening: Option<BlockPosition>,
     messages: usize,
     blocks: usize,
@@ -98,6 +99,18 @@ pub(super) struct PointMark {
     pub(super) todos_provenance: Vec<TodoProvenance>,
     pub(super) posted: Option<Posted>,
     arrival: Option<u64>,
+}
+
+impl PointMark {
+    pub(super) fn lead_offsets(&self) -> Vec<usize> {
+        let typed: usize = self
+            .inputs
+            .iter()
+            .map(|input| input_slots(input.images, input.noted).count())
+            .sum();
+        let tail = self.lead + typed;
+        (0..self.lead).chain(tail..tail + self.tail).collect()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -125,6 +138,7 @@ pub(super) struct PointStart<'a> {
     pub(super) turn: u64,
     pub(super) inputs: &'a [Input],
     pub(super) lead: usize,
+    pub(super) tail: usize,
     pub(super) origin: Option<TurnOrigin>,
     pub(super) retry_of: Option<u64>,
     pub(super) seq: Option<u64>,
@@ -210,6 +224,7 @@ impl Agent {
             label: label(&inputs, opening.origin, opening.retry_of),
             inputs,
             lead: opening.lead,
+            tail: opening.tail,
             opening: None,
             messages: self.history.len(),
             blocks: self.history.last().map_or(0, |m| m.content.len()),
@@ -561,6 +576,19 @@ impl Agent {
             .collect()
     }
 
+    pub(super) fn lead_blocks(&self) -> BTreeSet<(usize, usize)> {
+        let mut blocks = BTreeSet::new();
+        for mark in &self.rewind.marks {
+            let Some(at) = mark.opening else {
+                continue;
+            };
+            for offset in mark.lead_offsets() {
+                blocks.insert((at.message, at.block + offset));
+            }
+        }
+        blocks
+    }
+
     async fn withdraw_all(&mut self, events: &mpsc::Sender<AgentEvent>) -> Vec<ReturnedInput> {
         let mut ids = self.inbox.all_ids();
         let back = ids
@@ -861,6 +889,7 @@ impl Agent {
             .into_iter()
             .map(MarkInput::logged)
             .collect();
+        let tail = lead.tail().count();
         let lead = lead.leading();
         let baseline = point
             .baseline
@@ -886,6 +915,7 @@ impl Agent {
             label: label(&inputs, *origin, *retry_of),
             inputs,
             lead,
+            tail,
             opening: point.opening,
             messages: point.messages,
             blocks: point.blocks,

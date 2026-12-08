@@ -32,7 +32,8 @@ If a chat says Antigravity may not be signed in or can't reach Google, run `agy`
 - Streaming replies and thinking, Esc to stop a turn, and Antigravity's reported context fill.
 - Picking Antigravity's models and effort in `/model`, from the list Antigravity offered last. A new account shows no models until its first chat has sent a message, and that chat runs the model Antigravity picks. Effort is sent as Antigravity's thinking level (`low`, `medium`, `high` or `xhigh`). A chat set to a level Antigravity doesn't offer runs at the nearest one below it, so `max` runs at `xhigh`. Antigravity reports no prices, so its models say `cost unknown`.
 - Antigravity's own tools shown as read-only cards; Wisp allows each of Antigravity's permission requests at once, except reads of Wisp's own files (see Your files below).
-- `/rewind`. Antigravity can't cut its own copy of a chat, so after a rewind, and when Antigravity can't reopen a chat Wisp resumes, Wisp starts a new Antigravity session and sends it the kept turns as text ahead of your next message. The text holds what was typed and replied, with a placeholder for each image; Antigravity's own earlier steps and their output aren't in it.
+- `/rewind`. Antigravity can't cut its own copy of a chat, so after a rewind, and when Antigravity can't reopen a chat Wisp resumes, Wisp starts a new Antigravity session and sends it the kept turns as text ahead of your next message. The text holds what was typed and replied, with a placeholder for each image and Wisp's tool calls and their results in square brackets; Antigravity's own earlier steps and their output aren't in it.
+- Switching. `/model` and `/account` move a chat to and from Antigravity like any other account, and starting, resuming and moving on after a limit or a removed account treat Antigravity like any other account; as everywhere, Wisp never moves a chat on its own from a subscription to an API account. When a chat comes back to Antigravity, Wisp sends it the turns it missed as text ahead of your next message, as after `/rewind`, with Wisp's tool calls and their results in square brackets.
 
 Not supported on Antigravity accounts yet:
 
@@ -48,7 +49,6 @@ Not supported on Antigravity accounts yet:
 - **No extra fields.** An Antigravity account accepts only `provider`, `auth` and `mark`. Any other field (`key_env`, `key_store`, `url`, `url_env`, `pricing`, `max_in_flight`, `models`, and so on) is refused.
 - **No key.** An Antigravity account holds no key, so `wisp account remove NAME --keep-key` is refused for it.
 - **Your files.** Antigravity's own tools act as your user account. Wisp refuses Antigravity's requests to read files in Wisp's config and data folders, such as the keys file (`~/.config/wisp/.env`), but Antigravity reads files inside the chat's folder without asking and runs the commands Wisp allows, so don't start an Antigravity chat in a folder that contains Wisp's config, such as your home folder.
-- **No automatic crossing.** Wisp never moves, falls back or adopts an account automatically across the boundary between Antigravity and ordinary accounts, whether on chat start, resume, account removal, plugin switches or agent spawns.
 
 ## Google's terms
 

@@ -4,7 +4,7 @@ use wisp_protocol::ContentBlock;
 use super::REASONING_ITEM;
 use super::gemini::{CALL_SIGNATURES_ITEM, TEXT_SIGNATURE_ITEM};
 
-pub(super) fn text(block: &ContentBlock, target: &str) -> Option<String> {
+pub(crate) fn text(block: &ContentBlock, target: &str) -> Option<String> {
     let ContentBlock::Opaque {
         provider,
         raw,

@@ -1194,7 +1194,7 @@ async fn an_old_log_naming_a_key_shaped_model_resumes_with_the_placeholder() {
 }
 
 #[tokio::test]
-async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compact() {
+async fn an_external_kit_chat_builds_wisp_tools_but_skips_background_work_and_refuses_compact() {
     use wisp_protocol::settings::{SettingChange, SettingValue};
 
     use crate::agent::tool_tests::settings_queue::Host;
@@ -1215,11 +1215,7 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
     kit.naming = true;
     kit.settings_host = Some(host.clone());
     let built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
-    assert!(built.instructions.is_none());
-    assert!(built.agent.toolbox().is_empty());
     assert!(!built.agent.keeps_warm());
-    assert_eq!(built.agent.session().system, None);
-    assert_eq!(built.agent.session().instructions, None);
 
     let mut session = Session::start(built.agent.with_keep_warm(2));
     let mut seen = Vec::new();
@@ -1291,30 +1287,13 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
     let logged = log_events(&store);
     let models = pick!(&logged, LogEvent::SessionNamed { model, .. } => model.as_deref());
     assert!(models.iter().all(Option::is_none));
-    let LogEvent::SessionStarted {
-        external,
-        system_prompt,
-        tools,
-        tools_sha256,
-        instructions,
-        sections,
-        plugins,
-        cwd,
-        ..
-    } = &logged[0]
-    else {
+    let LogEvent::SessionStarted { external, cwd, .. } = &logged[0] else {
         unreachable!()
     };
     assert_eq!(
         external.as_deref(),
         Some(wisp_protocol::log::EXTERNAL_ANTIGRAVITY)
     );
-    assert!(system_prompt.is_none());
-    assert!(tools.is_empty());
-    assert!(tools_sha256.is_none());
-    assert!(instructions.is_none());
-    assert!(sections.is_empty());
-    assert!(plugins.is_empty());
     assert!(cwd.is_some());
 
     let (log, recovered, logged, rebuilt) = reopen_with(&store, fake.clone());
@@ -1325,12 +1304,8 @@ async fn an_external_kit_chat_skips_wisp_tools_background_work_and_refuses_compa
         .await
         .unwrap();
     assert_eq!(resumed.log, kit::LogOutcome::Resumed);
-    assert!(resumed.instructions.is_none());
     assert!(resumed.plugin_problems.is_empty());
-    assert!(resumed.agent.sections.start().is_empty());
-    assert!(resumed.agent.hooks.applied.is_none());
     assert!(!resumed.agent.keeps_warm());
     one_turn(resumed.agent, "u4").await;
     assert!(fake.sent().is_empty());
-    assert_eq!(start_renders(&store), 0);
 }

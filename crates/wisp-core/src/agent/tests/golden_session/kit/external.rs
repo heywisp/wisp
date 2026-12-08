@@ -12,7 +12,7 @@ use crate::acp::{AUTH_REQUIRED, CANCEL_LIMIT, SLOW_START};
 use crate::agent::external::{
     AFTER_PROMPT_GATE, AFTER_SNAPSHOT_GATE, BEFORE_PROMPT_GATE, CARRIED_CLOSE, CARRIED_OPEN, Gate,
 };
-use crate::test_guard::{acp_unknowns, external_launch, gone, is_turn_end, pid_in, text, user};
+use crate::test_guard::{acp_unknowns, external_launch, gone, is_turn_end, pid_in, text};
 
 const RPC_ERR: &str = "Antigravity reported an error (code -32005).";
 const EXIT_7: &str = "Antigravity stopped (exit code 7). Your next message starts it again.";
@@ -44,7 +44,6 @@ async fn start_external_choices(
         ..spec(kit::Start::Fresh)
     };
     let built = kit.build(start).await.unwrap();
-    assert!(built.agent.toolbox().is_empty());
     (env, store, fake, Session::start(built.agent))
 }
 
@@ -100,13 +99,16 @@ async fn resume_external(env: &Env, store: &MemoryStore, scenario: &str) -> (Arc
 async fn set_setting(session: &mut Session, req: u64, name: &str, value: &str) {
     let val = SettingValue::Text(value.into());
     let change = SettingChange::named(name, val).unwrap();
-    session
-        .send(ClientCommand::ChangeSettings {
-            request: RequestId(req),
-            changes: vec![change],
-            save: false,
-        })
-        .await;
+    let command = ClientCommand::ChangeSettings {
+        request: RequestId(req),
+        changes: vec![change],
+        save: false,
+    };
+    settle(session, req, command).await;
+}
+
+async fn settle(session: &mut Session, req: u64, command: ClientCommand) {
+    session.send(command).await;
     session
         .until(|e| {
             matches!(
@@ -196,6 +198,17 @@ fn carried(turns: &[String]) -> Value {
     prompt_text(&text)
 }
 
+fn typed(agent: &Agent, message: usize) -> Vec<ContentBlock> {
+    let lead = agent.lead_blocks();
+    agent.history()[message]
+        .content
+        .iter()
+        .enumerate()
+        .filter(|(block, _)| !lead.contains(&(message, *block)))
+        .map(|(_, block)| block.clone())
+        .collect()
+}
+
 fn turn_ends(events: &[AgentEvent]) -> Vec<&TurnOutcome> {
     pick!(events, AgentEvent::TurnEnded { outcome, .. } => outcome)
 }
@@ -281,6 +294,15 @@ fn assert_cancelled(events: &[AgentEvent]) {
 }
 
 fn assert_error(events: &[AgentEvent], want_kind: ErrorKind, want_msg: &str) {
+    assert_error_offer(events, want_kind, want_msg, false);
+}
+
+fn assert_error_offer(
+    events: &[AgentEvent],
+    want_kind: ErrorKind,
+    want_msg: &str,
+    want_switch: bool,
+) {
     let ends = turn_ends(events);
     assert_eq!(ends.len(), 1, "{ends:?}");
     assert!(
@@ -294,11 +316,11 @@ fn assert_error(events: &[AgentEvent], want_kind: ErrorKind, want_msg: &str) {
                 committed_steps: 0,
                 offer: Some(RetryOffer {
                     retry: true,
-                    switch: false,
+                    switch,
                     ..
                 }),
                 ..
-            } if *kind == want_kind && message == want_msg
+            } if *kind == want_kind && message == want_msg && *switch == want_switch
         ),
         "{:?}",
         ends[0]
@@ -371,7 +393,6 @@ async fn external_turn_with_image_commits_note_and_reply_and_logs_session() {
 
     assert!(gone(pid).await);
     assert!(fake.sent().is_empty());
-    assert!(agent.toolbox().is_empty());
 
     let reply = AGY_REPLY;
     assert_eq!(
@@ -392,17 +413,18 @@ async fn external_turn_with_image_commits_note_and_reply_and_logs_session() {
     let history = agent.history();
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].role, Role::User);
-    assert_eq!(history[0].content.len(), 2);
+    let first = typed(&agent, 0);
+    assert_eq!(first.len(), 2);
     let ContentBlock::Image {
         source: ImageSource::Base64 { media_type, data },
-    } = &history[0].content[0]
+    } = &first[0]
     else {
-        panic!("expected image block: {:?}", history[0].content);
+        panic!("expected image block: {:?}", first);
     };
     let data: &str = data;
     assert_eq!(*media_type, ImageType::Png);
     assert!(!data.is_empty());
-    assert_eq!(history[0].content[1], text("describe this"));
+    assert_eq!(first[1], text("describe this"));
     assert_eq!(history[1].role, Role::Assistant);
     assert_eq!(history[1].content, [text(reply)]);
 
@@ -608,8 +630,8 @@ async fn external_esc_stops_agy_and_next_turn_restarts_while_idle_esc_is_quiet()
     assert!(turn_ends(&rest).is_empty());
     assert_eq!(logged_ends(&store).len(), 3);
     assert_eq!(agent.history().len(), 4);
-    assert_eq!(agent.history()[2].content, [text("typed during turn")]);
-    assert_eq!(agent.history()[3].content, [text("in flight")]);
+    assert_eq!(typed(&agent, 2), [text("typed during turn")]);
+    assert_eq!(typed(&agent, 3), [text("in flight")]);
     let (_, _, _, rebuilt) = reopen_with(&store, fake);
     assert_eq!(rebuilt.unwrap().messages, *agent.history());
     assert_eq!(method_frames(&env, "initialize").len(), 2);
@@ -721,7 +743,7 @@ async fn external_followup_survives_esc_error_and_startup_to_run_next_turn() {
         session.send(ClientCommand::Release).await;
         let (agent, next) = finish_turn(session).await;
         assert_completed(&next, true);
-        assert_eq!(agent.history()[0].content, [text("follow")], "{case}");
+        assert_eq!(typed(&agent, 0), [text("follow")], "{case}");
     }
 
     let (env, _, _, mut session) = start_external("ext-b2-start", "gate-init", None).await;
@@ -733,7 +755,7 @@ async fn external_followup_survives_esc_error_and_startup_to_run_next_turn() {
     assert_completed(&session.until(is_turn_end).await, true);
     let (agent, second) = finish_turn(session).await;
     assert_completed(&second, true);
-    assert_eq!(agent.history()[2].content, [text("during")]);
+    assert_eq!(typed(&agent, 2), [text("during")]);
 }
 
 #[tokio::test]
@@ -968,7 +990,7 @@ async fn external_stop_reasons_and_empty_text_reply() {
     ] {
         let (_, store, agent, seen) = run_one(scenario, scenario, "hi").await;
         assert_eq!(agent.history().len(), want_len, "{scenario}");
-        assert_eq!(agent.history()[0].content, [text("hi")], "{scenario}");
+        assert_eq!(typed(&agent, 0), [text("hi")], "{scenario}");
         assert_eq!(logged_ends(&store).len(), 1, "{scenario}");
         match want_stop {
             Some(reason) => assert_completed_as(&seen, reason, want_committed),
@@ -1001,7 +1023,7 @@ async fn external_idle_updates_before_next_prompt_stay_tagged_never_join_reply()
         let deltas = pick!(&seen, AgentEvent::TextDelta { text, .. } => text.as_str());
         assert_eq!(deltas, ["real"], "{case}");
         assert_eq!(agent.history().len(), 4, "{case}");
-        assert_eq!(agent.history()[3].content, [text("real")], "{case}");
+        assert_eq!(typed(&agent, 3), [text("real")], "{case}");
         assert_eq!(
             pick!(
                 &seen,
@@ -1029,7 +1051,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     let (env, store, agent, seen) = run_one("ext-cards", "cards", "go").await;
     assert_completed(&seen, true);
     assert_no_canaries(&store, &seen);
-    assert_eq!(agent.history()[1].content, [text("before"), text("after")]);
+    assert_eq!(typed(&agent, 1), [text("before"), text("after")]);
     assert!(pick!(&seen, AgentEvent::ToolOutput { .. } => ()).is_empty());
     assert!(pick!(&seen, AgentEvent::SessionNamed { .. } => ()).is_empty());
 
@@ -1330,8 +1352,8 @@ async fn external_esc_cancels_gently_and_stops_before_prompt_is_sent() {
     assert_eq!(method_frames(&env, "initialize").len(), 1);
     assert_eq!(method_frames(&env, "session/cancel").len(), 1);
     assert_eq!(agent.history().len(), 2);
-    assert_eq!(agent.history()[0].content, [text("first"), text("next")]);
-    assert_eq!(agent.history()[1].content, [text("after cancel")]);
+    assert_eq!(typed(&agent, 0), [text("first"), text("next")]);
+    assert_eq!(typed(&agent, 1), [text("after cancel")]);
 
     let (env, _, _, mut session) = start_external("ext-esc-race", "cancel-race-end", None).await;
     session.send(ClientCommand::send("u1", "race")).await;
@@ -1341,7 +1363,7 @@ async fn external_esc_cancels_gently_and_stops_before_prompt_is_sent() {
     assert_cancelled(&first);
     assert_eq!(method_frames(&env, "session/cancel").len(), 1);
     assert_eq!(agent.history().len(), 1);
-    assert_eq!(agent.history()[0].content, [text("race")]);
+    assert_eq!(typed(&agent, 0), [text("race")]);
 
     let (env, store, _, mut session) = start_external("ext-esc-before", "hello", None).await;
     let gate = arm_gate(&BEFORE_PROMPT_GATE, 0);
@@ -1358,7 +1380,7 @@ async fn external_esc_cancels_gently_and_stops_before_prompt_is_sent() {
     assert_completed(&second, true);
     assert_eq!(method_frames(&env, "initialize").len(), 2);
     assert_eq!(method_frames(&env, "session/prompt").len(), 1);
-    assert_eq!(agent.history()[0].content, [text("after")]);
+    assert_eq!(typed(&agent, 0), [text("after")]);
 }
 
 #[tokio::test]
@@ -1594,9 +1616,10 @@ async fn external_rewind_across_thinking_only_turn_and_resume() {
     assert_eq!(last_prompt(&env), want);
     let (agent, _) = session.finish().await;
     let (_, _, _, rebuilt) = reopen_with(&store, fake);
-    let expected = [user(vec![text("one"), text("three")])];
     assert_eq!(rebuilt.unwrap().messages, *agent.history());
-    assert_eq!(*agent.history(), expected);
+    assert_eq!(agent.history().len(), 1);
+    assert_eq!(agent.history()[0].role, Role::User);
+    assert_eq!(typed(&agent, 0), [text("one"), text("three")]);
 }
 
 #[tokio::test]
@@ -1671,7 +1694,7 @@ async fn external_model_offer_and_images_sent_to_agy() {
     );
     assert_eq!(logged_w, [(1, 1)]);
     let want = [text(note), text("describe this")];
-    assert_eq!(agent.history()[0].content, want);
+    assert_eq!(typed(&agent, 0), want);
 }
 
 #[tokio::test]
@@ -1991,26 +2014,7 @@ async fn external_chat_starts_agy_in_the_workspace_root() {
     assert!(!method_frames(&env, "session/prompt").is_empty());
 }
 
-async fn agy_beside_ordinary(
-    case: &str,
-    scenario: &str,
-) -> (Env, MemoryStore, Arc<Fake>, Arc<Fake>, Agent) {
-    use crate::endpoints::ProviderKind;
-
-    let env = Env::new(case);
-    fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
-    fs::write(env.work().join("acp-scenario"), scenario).unwrap();
-    let agy = Fake::with(
-        Knobs {
-            kind: Some(ProviderKind::Antigravity),
-            external: Some(external_launch(&env.work())),
-            ..Knobs::default()
-        },
-        Vec::new(),
-    );
-    let ordinary = Fake::new(Vec::new());
-    let store = MemoryStore::default();
-    let mut kit = kit_with(agy.clone(), &env, &store);
+fn connect_both(kit: &mut Kit, agy: &Arc<Fake>, ordinary: &Arc<Fake>, start_on: &str) {
     let ready = vec![
         Connection {
             name: "antigravity".into(),
@@ -2025,17 +2029,64 @@ async fn agy_beside_ordinary(
             priced: true,
         },
     ];
-    let active = agy.clone();
+    let provider = if start_on == "work" {
+        ordinary.clone()
+    } else {
+        agy.clone()
+    };
+    let start_on = start_on.to_owned();
     kit.connect = Arc::new(move |path: &str| {
         assert_eq!(path, kit::ROOT);
         Ok(kit::Connected {
-            provider: active.clone(),
+            provider: provider.clone(),
             ready: ready.clone(),
             unavailable: Vec::new(),
-            active: "antigravity".into(),
+            active: start_on.clone(),
             env_account: None,
         })
     });
+}
+
+fn to_agy(req: u64) -> ClientCommand {
+    let endpoint = Some("antigravity".into());
+    ClientCommand::shortcut(RequestId(req), endpoint, None, None)
+}
+
+fn to_work(req: u64) -> ClientCommand {
+    let endpoint = Some("work".into());
+    let model = Some(MODEL.into());
+    ClientCommand::shortcut(RequestId(req), endpoint, model, None)
+}
+
+fn assert_work(events: &[AgentEvent]) {
+    let ends = turn_ends(events);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert!(completed(ends[0]), "{:?}", ends[0]);
+}
+
+async fn agy_beside_ordinary(
+    case: &str,
+    scenario: &str,
+    steps: Vec<crate::agent::testing::Step>,
+    start_on: &str,
+) -> (Env, MemoryStore, Arc<Fake>, Arc<Fake>, Agent) {
+    use crate::endpoints::ProviderKind;
+
+    let env = Env::new(case);
+    fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
+    fs::write(env.work().join("acp-scenario"), scenario).unwrap();
+    let agy = Fake::with(
+        Knobs {
+            kind: Some(ProviderKind::Antigravity),
+            external: Some(external_launch(&env.work())),
+            ..Knobs::default()
+        },
+        Vec::new(),
+    );
+    let ordinary = Fake::new(steps);
+    let store = MemoryStore::default();
+    let mut kit = kit_with(agy.clone(), &env, &store);
+    connect_both(&mut kit, &agy, &ordinary, start_on);
     let built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
     (env, store, agy, ordinary, built.agent)
 }
@@ -2045,7 +2096,8 @@ async fn open_saving(
     scenario: &str,
     offer: &Arc<crate::models::list::ModelList>,
 ) -> (Env, tempfile::TempDir, Session) {
-    let (env, _, agy, ordinary, agent) = agy_beside_ordinary(case, scenario).await;
+    let (env, _, agy, ordinary, agent) =
+        agy_beside_ordinary(case, scenario, Vec::new(), "antigravity").await;
     agy.knobs(|k| {
         k.list = Some(offer.clone());
         k.fresh = Some(offer.clone());
@@ -2172,64 +2224,147 @@ async fn external_switch_fits_the_new_models_levels_and_saves_each_models_own() 
 }
 
 #[tokio::test]
-async fn external_chat_refuses_switching_to_ordinary_and_omits_it_from_switch_targets() {
-    use crate::endpoints::ProviderKind;
-    use crate::endpoints::goes::crossing;
+async fn a_chat_switches_to_antigravity_and_back_like_any_account() {
+    use crate::agent::testing::{B, assert_prefix_kept, done};
     use wisp_protocol::settings::SwitchTarget;
 
-    let (env, _, agy, ordinary, agent) = agy_beside_ordinary("ext-no-switch", "hello").await;
+    let steps = vec![
+        done(&[B::Think("plan"), B::Text("on work")]),
+        done(&[B::Text("work again")]),
+    ];
+    let (env, _, agy, ordinary, agent) =
+        agy_beside_ordinary("ext-round-trip", "hello", steps, "work").await;
     let targets = agent.switch_targets(&agent.next_pair());
     let names = |t: &SwitchTarget, account: &str| match t {
         SwitchTarget::Endpoint(n) | SwitchTarget::Pair { endpoint: n, .. } => n == account,
         _ => false,
     };
+    assert!(targets.iter().any(|(t, ..)| names(t, "work")));
     assert!(targets.iter().any(|(t, ..)| names(t, "antigravity")));
-    let has_work = targets.iter().any(|(t, ..)| names(t, "work"));
-    assert!(!has_work, "{targets:?}");
+
     let mut session = Session::start(agent);
-    let first = session.turn("u1", "one").await;
-    assert_completed(&first, true);
-    assert_eq!(method_frames(&env, "initialize").len(), 1);
+    assert_work(&session.turn("u1", "one").await);
 
-    let cmd = ClientCommand::shortcut(RequestId(1), Some("work".into()), None, None);
-    session.send(cmd).await;
-    let is_refusal = |e: &AgentEvent| match e {
-        AgentEvent::Rejected { request, .. } => *request == Some(RequestId(1)),
-        _ => false,
-    };
-    let seen = session.until(is_refusal).await;
-    let refused = pick!(
-        &seen,
-        AgentEvent::Rejected {
-            request: Some(RequestId(1)),
-            reason,
-            ..
-        } => reason.as_str()
-    );
-    let want = crossing(true, ProviderKind::Anthropic, "work").unwrap();
-    assert_eq!(refused, [want.as_str()]);
-    assert!(
-        !seen
-            .iter()
-            .any(|e| matches!(e, AgentEvent::SettingsChanged { .. }))
-    );
+    settle(&mut session, 1, to_agy(1)).await;
+    assert_completed(&session.turn("u2", "two").await, true);
+    let first = [said("user", "one"), said("assistant", "on work")];
+    let want = json!([carried(&first), prompt_text("two")]);
+    assert_eq!(last_prompt(&env), want);
+    let pid = pid_in(&env.work().join("acp-agent.pid")).await;
 
-    let second = session.turn("u2", "two").await;
+    settle(&mut session, 2, to_work(2)).await;
+    assert_work(&session.turn("u3", "three").await);
+    assert!(gone(pid).await);
+
+    settle(&mut session, 3, to_agy(3)).await;
+    assert_completed(&session.turn("u4", "four").await, true);
+    let second = [said("user", "three"), said("assistant", "work again")];
+    let want = json!([carried(&second), prompt_text("four")]);
+    assert_eq!(last_prompt(&env), want);
+    let resumes = method_frames(&env, "session/resume").len();
+    let loads = method_frames(&env, "session/load").len();
+    assert_eq!(resumes + loads, 1);
+
     session.finish().await;
-    assert_completed(&second, true);
-    assert_eq!(method_frames(&env, "initialize").len(), 1);
-    assert!(ordinary.sent().is_empty());
+    let sent = ordinary.sent();
+    assert_eq!(sent.len(), 2);
+    assert_prefix_kept(&sent);
     assert!(agy.sent().is_empty());
 }
 
 #[tokio::test]
-async fn external_auth_error_offers_retry_without_switch_and_retry_completes() {
-    let (env, store, _, _, agent) = agy_beside_ordinary("ext-auth-retry", "auth-once").await;
+async fn a_chat_resumed_away_from_antigravity_carries_the_missed_turns_once() {
+    use crate::agent::testing::{B, done};
+
+    let steps = vec![
+        done(&[B::Think("plan"), B::Text("on work")]),
+        done(&[B::Text("work again")]),
+    ];
+    let (env, store, agy, ordinary, agent) =
+        agy_beside_ordinary("ext-resume-away", "hello", steps, "work").await;
+
+    let mut session = Session::start(agent);
+    assert_work(&session.turn("u1", "one").await);
+    settle(&mut session, 1, to_agy(1)).await;
+    assert_completed(&session.turn("u2", "two").await, true);
+    settle(&mut session, 2, to_work(2)).await;
+    assert_work(&session.turn("u3", "three").await);
+    session.finish().await;
+
+    let resume_both = || async {
+        let (log, recovered, logged, rebuilt) = reopen_with(&store, ordinary.clone());
+        let logged = logged.unwrap();
+        let mut kit = kit_with(agy.clone(), &env, &store);
+        connect_both(&mut kit, &agy, &ordinary, logged.endpoint().unwrap());
+        let built = kit
+            .build(spec_resumed(log, &recovered, &logged, rebuilt))
+            .await
+            .unwrap();
+        built.agent
+    };
+
+    let resumed = resume_both().await;
+    assert_eq!(resumed.endpoint_name(), "work");
+    let mut session = Session::start(resumed);
+    settle(&mut session, 3, to_agy(3)).await;
+    assert_completed(&session.turn("u4", "four").await, true);
+    let resumes = method_frames(&env, "session/resume").len();
+    let loads = method_frames(&env, "session/load").len();
+    assert_eq!(resumes + loads, 1);
+    let missed = [said("user", "three"), said("assistant", "work again")];
+    let want = json!([carried(&missed), prompt_text("four")]);
+    assert_eq!(last_prompt(&env), want);
+    session.finish().await;
+
+    let resumed = resume_both().await;
+    assert_eq!(resumed.endpoint_name(), "antigravity");
+    let mut session = Session::start(resumed);
+    assert_completed(&session.turn("u5", "five").await, true);
+    assert_eq!(last_prompt(&env), json!([prompt_text("five")]));
+    session.finish().await;
+}
+
+#[tokio::test]
+async fn a_chat_started_on_antigravity_sends_work_the_request_a_work_chat_sends() {
+    use crate::agent::testing::{B, done};
+
+    let mut requests = Vec::new();
+    for active in ["antigravity", "work"] {
+        let case = format!("ext-same-{active}");
+        let steps = vec![done(&[B::Text("on work")])];
+        let (_, _, _, ordinary, agent) = agy_beside_ordinary(&case, "hello", steps, active).await;
+        let mut session = Session::start(agent);
+        if active == "antigravity" {
+            let endpoint = Some("work".into());
+            let model = Some(MODEL.into());
+            let cmd = ClientCommand::shortcut(RequestId(1), endpoint, model, None);
+            settle(&mut session, 1, cmd).await;
+        }
+        let turn = session.turn("u1", "one").await;
+        assert!(completed(turn_ends(&turn)[0]));
+        session.finish().await;
+        requests.push(ordinary.sent().remove(0));
+    }
+    assert_eq!(requests[0].session.system, requests[1].session.system);
+    assert_eq!(
+        requests[0].session.instructions,
+        requests[1].session.instructions
+    );
+    assert_eq!(
+        serde_json::to_string(&requests[0].tools).unwrap(),
+        serde_json::to_string(&requests[1].tools).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn external_auth_error_offers_retry_and_switch_and_retry_completes() {
+    let (env, store, _, _, agent) =
+        agy_beside_ordinary("ext-auth-retry", "auth-once", Vec::new(), "antigravity").await;
     let mut session = Session::start(agent);
 
     session.send(ClientCommand::send("u1", "hello")).await;
     let first = session.until(is_turn_end).await;
-    assert_error(&first, ErrorKind::Auth, AUTH_REQUIRED);
+    assert_error_offer(&first, ErrorKind::Auth, AUTH_REQUIRED, true);
     assert_nothing_committed(&store);
     assert_no_canaries(&store, &first);
 
@@ -2249,7 +2384,7 @@ async fn external_auth_error_offers_retry_without_switch_and_retry_completes() {
         "retried ok"
     );
     assert_eq!(agent.history().len(), 2);
-    assert_eq!(agent.history()[0].content, [text("hello")]);
+    assert_eq!(typed(&agent, 0), [text("hello")]);
     assert_eq!(agent.history()[1].content, [text("retried ok")]);
     assert_eq!(method_frames(&env, "session/new").len(), 2);
 }
@@ -2284,7 +2419,7 @@ async fn external_auth_error_restores_retry_offer_after_resume_and_completes() {
         "retried ok"
     );
     assert_eq!(agent.history().len(), 2);
-    assert_eq!(agent.history()[0].content, [text("hello")]);
+    assert_eq!(typed(&agent, 0), [text("hello")]);
     assert_eq!(agent.history()[1].content, [text("retried ok")]);
     assert_eq!(method_frames(&env, "session/new").len(), 2);
 }

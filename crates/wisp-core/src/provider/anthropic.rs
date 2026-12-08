@@ -43,7 +43,7 @@ use crate::models::list::{self, ListCell, ModelList, SavedList, Unusable};
 use crate::tool::{Entry, ToolSpec};
 
 pub mod capabilities;
-mod forms;
+pub(crate) mod forms;
 pub mod media;
 pub mod search;
 pub(crate) mod subscription;

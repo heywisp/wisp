@@ -6,7 +6,6 @@ use wisp_protocol::{
 use super::*;
 use crate::agent::testing::{failure, without_stamps};
 use crate::endpoints::ProviderKind;
-use crate::endpoints::goes::crossing;
 use crate::provider::anthropic::capabilities;
 use crate::session::rebuild;
 use crate::test_guard::RED_PIXEL as RED;
@@ -779,16 +778,12 @@ async fn one_endpoint_offers_only_retry_and_an_account_added_later_takes_the_ret
     });
     rig.agent.completed_on.insert(B.to_owned(), 0);
     let first = rig.run(vec![ClientCommand::send("tui-1", "one")], 1).await;
-    assert_eq!(
-        offer_of(&first),
-        Some(retry_offer(true, false, RetryFocus::Retry))
-    );
-    let refused = rig.idle(vec![retry_turn(1, Some(B), 3)]).await;
-    let want = crossing(false, ProviderKind::Antigravity, B).unwrap();
-    assert_eq!(refusals(&refused), [(RequestId(3), want)]);
-    assert!(started(&refused).is_empty());
-    assert!(rig.b.sent().is_empty());
-    assert!(!rig._env.work.join("acp-received.jsonl").exists());
+    let offer = offer_of(&first).unwrap();
+    assert!(offer.switch, "{offer:?}");
+    assert_eq!(rig.agent.retry_endpoints().suggest.as_deref(), Some(B));
+    let events = rig.run(vec![retry_turn(1, Some(B), 3)], 1).await;
+    assert_eq!(started(&events), [(2, Some(1), Some(RequestId(3)))]);
+    assert!(rig._env.work.join("acp-received.jsonl").exists());
 }
 
 #[tokio::test]

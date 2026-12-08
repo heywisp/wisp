@@ -1048,6 +1048,7 @@ fn opening(turn: u64) -> crate::agent::rewind::PointStart<'static> {
         turn,
         inputs: &[],
         lead: 0,
+        tail: 0,
         origin: None,
         retry_of: None,
         seq: None,
