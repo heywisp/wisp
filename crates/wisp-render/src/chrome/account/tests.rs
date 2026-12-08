@@ -539,6 +539,26 @@ fn moves() -> Vec<Moved> {
             effort: Some("high".to_owned()),
             rebuild: Some(Rebuild::Usd(0.21)),
         },
+        Moved {
+            mark: mockup_mark("antigravity"),
+            how: Move::Switched,
+            name: "antigravity".to_owned(),
+            state: AccountState::Subscription,
+            from: None,
+            model: String::new(),
+            effort: Some("low".to_owned()),
+            rebuild: Some(Rebuild::Empty),
+        },
+        Moved {
+            mark: mockup_mark("antigravity"),
+            how: Move::Switched,
+            name: "antigravity".to_owned(),
+            state: AccountState::Subscription,
+            from: None,
+            model: String::new(),
+            effort: None,
+            rebuild: Some(Rebuild::Empty),
+        },
     ]
 }
 
@@ -1011,6 +1031,7 @@ fn the_forms_at_three_widths_in_unicode_and_ascii() {
     for columns in [40, 80, 120] {
         for set in [GlyphSet::Unicode, GlyphSet::Ascii] {
             let glyphs = Glyphs::of(set);
+            let doubled = format!("{}  ", glyphs.separator);
             let mut sections = Vec::new();
             for kind in kinds() {
                 sections.push(format!(
@@ -1028,6 +1049,7 @@ fn the_forms_at_three_widths_in_unicode_and_ascii() {
                 for line in &lines {
                     assert!(line.chars().count() <= columns, "{line}");
                     assert!(!line.trim_end().ends_with(glyphs.separator), "{line}");
+                    assert!(!line.contains(&doubled), "{line}");
                 }
                 sections.push(lines.join("\n"));
             }

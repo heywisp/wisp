@@ -674,10 +674,12 @@ fn moved_parts(
     glyphs: &Glyphs,
     room: usize,
 ) -> ([String; 2], Vec<(String, String)>) {
-    let model = match &moved.effort {
-        Some(effort) => format!("{} {effort}", moved.model),
-        None => moved.model.clone(),
-    };
+    let model = [Some(moved.model.as_str()), moved.effort.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let named = Chip::new(&moved.name, moved.state, moved.mark);
     let mode = WidthMode::from(glyphs.set);
     let rest: String = named
@@ -688,7 +690,10 @@ fn moved_parts(
         .collect();
     let shown = marked(&rest, named.shown_mark(), glyphs);
     let first = [moved.how.words().to_owned(), shown];
-    let mut parts = vec![(model.clone(), model)];
+    let mut parts = Vec::new();
+    if !model.is_empty() {
+        parts.push((model.clone(), model));
+    }
     parts.extend(moved.rebuild.as_ref().map(|r| r.parts(glyphs.set, true)));
     (first, parts)
 }

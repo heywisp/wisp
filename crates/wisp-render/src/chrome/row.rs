@@ -253,7 +253,7 @@ fn fact_look(i: usize, fact: &RowFact) -> Look {
 fn joiner(facts: &[RowFact], i: usize, glyphs: &Glyphs) -> String {
     match (i.checked_sub(1).and_then(|p| facts.get(p)), facts.get(i)) {
         (None, _) => String::new(),
-        (Some(_), Some(RowFact::Effort(_))) => " ".to_owned(),
+        (Some(RowFact::Model(_)), Some(RowFact::Effort(_))) => " ".to_owned(),
         (Some(RowFact::Pending(_)), _) => " ".repeat(GROUP_GAP),
         _ if i == 1 => " ".repeat(GROUP_GAP),
         _ => format!(" {} ", glyphs.separator),

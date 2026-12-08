@@ -298,6 +298,7 @@ pub struct Change<'a> {
 pub fn change_note(change: &Change<'_>, glyphs: &Glyphs) -> String {
     let sep = format!(" {} ", glyphs.separator);
     let model = model_line(change.model);
+    let model_changed = change.model_changed && !model.is_empty();
     let effort = change.effort.map(Effort::as_str);
     let effect = match change.cache {
         CacheEffect::Kept => CACHE_KEPT.to_owned(),
@@ -329,7 +330,7 @@ pub fn change_note(change: &Change<'_>, glyphs: &Glyphs) -> String {
     let head = match change.endpoint {
         Some(endpoint) => {
             let mut head = copy::endpoint_changed(glyphs.arrow, &one_line(endpoint));
-            if change.model_changed {
+            if model_changed {
                 head = format!("{head}, {}", copy::model_also(glyphs.arrow, &model));
             }
             if let Some(effort) = effort.filter(|_| change.effort_changed) {
@@ -337,10 +338,7 @@ pub fn change_note(change: &Change<'_>, glyphs: &Glyphs) -> String {
             }
             head
         }
-        None => match (
-            change.model_changed,
-            effort.filter(|_| change.effort_changed),
-        ) {
+        None => match (model_changed, effort.filter(|_| change.effort_changed)) {
             (true, Some(effort)) => format!(
                 "{}{sep}{}",
                 copy::model_changed(glyphs.arrow, &model),
