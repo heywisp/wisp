@@ -631,6 +631,10 @@ impl Presenter {
 
     fn close_auth(&mut self) {
         if let Some(SignIn { wizard, .. }) = self.authentication.sign_in.take() {
+            if let Some(request) = wizard.adding_request() {
+                let name = wizard.alias().to_owned();
+                self.adding.loose.push((request, name));
+            }
             let glyphs = Glyphs::of(self.glyphs);
             let mark = self.facts.mark_of(wizard.alias());
             for line in wizard.signed_in_lines(mark, &glyphs) {

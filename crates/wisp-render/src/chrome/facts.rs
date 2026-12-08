@@ -670,7 +670,10 @@ impl Tally {
             return out;
         }
         out.extend(facts.pending(glyphs).map(RowFact::Text));
-        out.push(RowFact::Model(facts.short_model()));
+        let model = facts.short_model();
+        if !model.is_empty() {
+            out.push(RowFact::Model(model));
+        }
         let effort = one_line(&facts.effort);
         if !effort.trim().is_empty() {
             out.push(RowFact::Effort(effort));

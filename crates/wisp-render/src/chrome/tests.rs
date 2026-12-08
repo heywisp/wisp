@@ -2964,6 +2964,12 @@ fn the_status_row_shows_the_effort_and_a_pending_change() {
         ..facts()
     };
     assert_eq!(none.pending(&UNICODE), None);
+    let unknown = Facts {
+        model: String::new(),
+        ..facts()
+    };
+    let row = line(&s.row(d(0), FULL, &unknown, layout(100)));
+    assert!(row.contains("Claude API   low"), "{row}");
 }
 
 #[test]
@@ -4468,6 +4474,33 @@ fn an_endpoint_change_note_names_the_endpoint_then_the_model_and_effort() {
         change(false, false, &bound[..1]).1,
         "Account -> direct - cache rebuild ~$0.04 - earlier Sonnet 5.5 reasoning may not carry over"
     );
+    let unknown = Change {
+        endpoint: Some("antigravity"),
+        account_bound: &[],
+        model: "",
+        effort: Some(wisp_protocol::Effort::Low),
+        cache: &switch,
+        model_changed: true,
+        effort_changed: true,
+        rebuild: Rebuild::Empty,
+        search_refused_on: None,
+        search_refused_gateway: false,
+        search: None,
+        work: None,
+    };
+    assert_eq!(
+        change_note(&unknown, &UNICODE),
+        "Account \u{2192} antigravity, effort \u{2192} low \u{b7} nothing cached yet, so nothing to rebuild"
+    );
+    let unchanged = Change {
+        endpoint: None,
+        model_changed: false,
+        effort_changed: false,
+        ..unknown
+    };
+    let note = change_note(&unchanged, &UNICODE);
+    assert!(note.starts_with("Settings unchanged: low"), "{note}");
+    assert!(!note.contains("  "), "{note}");
 }
 
 #[test]

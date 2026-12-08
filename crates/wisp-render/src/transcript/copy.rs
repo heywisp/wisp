@@ -677,10 +677,12 @@ pub fn effort_with(effort: &str) -> String {
 
 pub fn unchanged(model: &str, effort: Option<&str>, sep: &str) -> String {
     let model = model_line(model);
-    match effort {
-        Some(effort) => format!("Settings unchanged: {model}{sep}{effort}"),
-        None => format!("Settings unchanged: {model}"),
-    }
+    let parts: Vec<&str> = [Some(model.as_str()), effort]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect();
+    format!("Settings unchanged: {}", parts.join(sep))
 }
 
 pub const APPLIES_NOW: &str = "applies now";

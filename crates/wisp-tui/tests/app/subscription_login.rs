@@ -1490,7 +1490,7 @@ async fn the_antigravity_row_adds_the_account_and_a_refusal_shows_on_the_name_st
     let reserved =
         "antigravity is reserved by an account Wisp no longer loads; choose another name.";
     let done = "Added \u{b7} Antigravity subscription \u{b7} \u{25cf} antigravity";
-    for refused in [false, true] {
+    for (refused, closed) in [(false, false), (true, false), (false, true), (true, true)] {
         scenario(Screen::new(24, 120), |mut s| async move {
             s.say("/login");
             s.settle().await;
@@ -1518,11 +1518,20 @@ async fn the_antigravity_row_adds_the_account_and_a_refusal_shows_on_the_name_st
                 }
             );
             assert!(key.expose().is_empty() && !check);
+            if closed {
+                s.key(KeyCode::Esc);
+                s.settle().await;
+            }
             if refused {
                 let event = AgentEvent::endpoint_refused(Some(request), reserved);
                 s.events.send(event).await.unwrap();
                 s.settle().await;
                 let shown = s.shown();
+                if closed {
+                    let head = "\"antigravity\" wasn't saved: antigravity is reserved";
+                    assert_eq!(shown.matches(head).count(), 1, "{shown}");
+                    return;
+                }
                 assert_eq!(shown.matches(reserved).count(), 1, "{shown}");
                 assert!(shown.contains("enter add"), "{shown}");
                 return;
@@ -1545,6 +1554,16 @@ async fn the_antigravity_row_adds_the_account_and_a_refusal_shows_on_the_name_st
             s.events.send(saved).await.unwrap();
             s.settle().await;
             let offer = "1 Use \u{25cf} antigravity for this chat";
+            if closed {
+                assert_eq!(s.shown().matches(done).count(), 1, "{}", s.shown());
+                assert!(!s.shown().contains(offer), "{}", s.shown());
+                assert!(
+                    !s.shown().contains("Saved \"antigravity\" in"),
+                    "{}",
+                    s.shown()
+                );
+                return;
+            }
             assert!(s.shown().contains(done), "{}", s.shown());
             assert!(s.shown().contains(offer), "{}", s.shown());
             s.key(KeyCode::Down);

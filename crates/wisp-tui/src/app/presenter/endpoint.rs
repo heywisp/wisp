@@ -3,14 +3,17 @@ use std::time::Duration;
 use ratatui_core::buffer::Buffer;
 use wisp_protocol::endpoint::StoreKind;
 use wisp_protocol::{AgentEvent, ClientCommand, RequestId};
+use wisp_render::chrome::account::signed_in;
 use wisp_render::chrome::endpoint_card::{self as words, endpoint_card_rows};
 use wisp_render::markdown::Layout;
 use wisp_render::text::sanitize;
+use wisp_render::theme::glyphs::Glyphs;
 
 use super::{AppError, Presenter, paint_lines};
 use crate::app::endpoint_card::{
     Answered, CardMode, CardSetup, EndpointCard, Step, answer_of, endpoint_facts_of, store_words,
 };
+use crate::app::subscription_login::done_lines;
 use crate::term::{Console, Key, KeyCode};
 
 #[derive(Debug, Default)]
@@ -18,7 +21,7 @@ pub(super) struct Adding {
     setup: Option<CardSetup>,
     card: Option<EndpointCard>,
     file_asked: bool,
-    loose: Vec<(RequestId, String)>,
+    pub(super) loose: Vec<(RequestId, String)>,
 }
 
 impl Adding {
@@ -208,6 +211,16 @@ impl Presenter {
     }
 
     fn saved_notes(&mut self, name: &str, store: &StoreKind, notes: &[String]) {
+        if let (StoreKind::NoKey, Some(kind)) = (store, self.kind_of(name)) {
+            let glyphs = Glyphs::of(self.glyphs);
+            let mark = self.facts.mark_of(name);
+            let added = signed_in(false, true, kind, &sanitize(name), mark, &glyphs);
+            let notes = notes.iter().map(|note| sanitize(note));
+            for line in done_lines(&added, notes, mark, &glyphs) {
+                self.transcript.note_line(line);
+            }
+            return;
+        }
         let setup = self.adding.setup.as_ref();
         let file = setup.map_or("", |setup| setup.credentials_shown.as_str());
         let place = store_words(store, file);

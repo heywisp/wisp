@@ -845,6 +845,9 @@ impl Wizard {
     pub fn alias(&self) -> &str {
         &self.alias
     }
+    pub fn adding_request(&self) -> Option<RequestId> {
+        self.adding().then_some(self.pending)
+    }
 
     pub(super) fn shown_alias(&self) -> &str {
         &self.shown_alias
@@ -867,13 +870,11 @@ impl Wizard {
             mark,
             glyphs,
         );
-        let mut lines = vec![format!("{} {signed_in}", glyphs.done)];
-        if self.previous_cleanup_pending {
-            lines.push(CLEANUP_WARNING.to_owned());
-        }
-        lines.extend(self.save_notes.iter().map(|note| sanitize(note)));
-        let line = |line: String| mark_line(&line, Token::TextMuted, mark, glyphs);
-        lines.into_iter().map(line).collect()
+        let cleanup = self
+            .previous_cleanup_pending
+            .then(|| CLEANUP_WARNING.to_owned());
+        let notes = self.save_notes.iter().map(|note| sanitize(note));
+        done_lines(&signed_in, cleanup.into_iter().chain(notes), mark, glyphs)
     }
     pub fn saved_not_ready(
         &mut self,
@@ -1337,6 +1338,18 @@ pub(crate) fn columns(rows: Vec<(String, Vec<String>)>, layout: Layout) -> Vec<Q
                 description: String::new(),
             }
         })
+        .collect()
+}
+
+pub fn done_lines(
+    signed_in: &str,
+    rest: impl IntoIterator<Item = String>,
+    mark: Option<u8>,
+    glyphs: &Glyphs,
+) -> Vec<StyledLine> {
+    std::iter::once(format!("{} {signed_in}", glyphs.done))
+        .chain(rest)
+        .map(|line| mark_line(&line, Token::TextMuted, mark, glyphs))
         .collect()
 }
 
