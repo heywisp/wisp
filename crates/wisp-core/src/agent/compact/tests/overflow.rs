@@ -816,6 +816,35 @@ fn the_point_before_a_first_turn_reads_the_models_own_output_limit() {
     assert_eq!(agent.meter_figures().ceiling, Some(170_000));
 }
 
+#[test]
+fn an_external_agents_meter_has_the_models_window_until_it_reports_its_own() {
+    use crate::agent::fill::MeterFigures;
+
+    let row = format!("[models.\"{DEFAULT_MODEL}\"]\nmax_output = 12000\n");
+    let launch = crate::acp::Launch::agy(".");
+    let external = scripted(Vec::new()).view(|k| k.external = Some(launch));
+    let mut agent = Agent::new(external, default_session()).with_model_settings(models(&row));
+    agent
+        .models
+        .restore_overflow(crate::agent::IMPLICIT_ENDPOINT, DEFAULT_MODEL, 200_000);
+    assert!(matches!(agent.window_and_point(), (Some(200_000), Some(_))));
+    let known = MeterFigures {
+        window: Some(200_000),
+        ..MeterFigures::default()
+    };
+    assert_eq!(agent.meter_figures(), known);
+    agent.fill.external = Some((9_000, 0));
+    assert_eq!(agent.meter_figures(), known);
+    agent.fill.external = Some((9_000, 1_000_000));
+    assert_eq!(
+        agent.meter_figures(),
+        MeterFigures {
+            window: Some(1_000_000),
+            ..known
+        }
+    );
+}
+
 #[tokio::test]
 async fn a_rejected_compaction_after_a_cut_off_reply_falls_back_and_keeps_the_replys_end() {
     let store = MemoryStore::default();

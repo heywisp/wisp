@@ -1393,7 +1393,19 @@ async fn external_reopen_uses_resume_load_and_fresh_fallback_safely() {
     session.turn("u1", "one").await;
     session.finish().await;
 
-    let (_, mut session) = resume_external(&env, &store, "resume").await;
+    let (_, agent) = resume_external_agent(&env, &store, "resume").await;
+    let AgentEvent::ContextChanged {
+        compact_at,
+        meter_limit,
+        auto_compact,
+        ..
+    } = agent.context_figures()
+    else {
+        unreachable!()
+    };
+    let figures = (compact_at, meter_limit, auto_compact);
+    assert_eq!(figures, (None, None, false));
+    let mut session = Session::start(agent);
     let mut seen = session.turn("u2", "two").await;
     seen.extend(session.finish().await.1);
     let resumes = method_frames(&env, "session/resume");
@@ -1548,6 +1560,16 @@ async fn external_rewind_opens_a_fresh_session_with_the_kept_turns_as_text() {
         pick!(&meter, AgentEvent::ContextChanged { used_estimated, .. } => *used_estimated),
         [true]
     );
+    let limits = pick!(
+        &meter,
+        AgentEvent::ContextChanged {
+            compact_at,
+            meter_limit,
+            auto_compact,
+            ..
+        } => (*compact_at, *meter_limit, *auto_compact)
+    );
+    assert_eq!(limits, [(None, None, false)]);
     let after_rewind = "sess_after_rewind";
     fs::write(env.work().join("acp-session-id"), after_rewind).unwrap();
     session.turn("u4", "fourth").await;
