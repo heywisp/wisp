@@ -63,9 +63,12 @@ impl Offers {
             .collect()
     }
 
-    fn listed(&self) -> Option<(ModelList, ListMeta)> {
+    fn listed(&self, previous: Option<&ModelList>) -> Option<(ModelList, ListMeta)> {
         let model = self.model.as_ref()?;
-        let list = ModelList::from_offer(model.values.iter().cloned(), &self.levels()).ok()?;
+        let mut list = ModelList::from_offer(model.values.iter().cloned(), &self.levels()).ok()?;
+        if let Some(previous) = previous {
+            list = list.keep_levels(previous, model.current.as_deref());
+        }
         let default_model = model
             .current
             .as_deref()
@@ -565,16 +568,15 @@ impl Agent {
             .filter(|offer| !offer.values.contains(&self.session.model))
             .and_then(|offer| offer.current.clone())
             .unwrap_or_else(|| self.session.model.clone());
+        if let Some(id) = acp.offer.model.as_ref().and_then(|o| o.needed(&model)) {
+            self.set_acp_option(acp, (id.as_str(), model.as_str()), true, commands, events)
+                .await?;
+        }
         let levels = acp.offer.levels();
         let effort = wisp_protocol::settings::effort_on(&levels, Some(self.session.effort))
             .unwrap_or(self.session.effort);
         if model != self.session.model || effort != self.session.effort {
             self.apply_external_pair(model, effort, events).await;
-        }
-        let model = self.session.model.clone();
-        if let Some(id) = acp.offer.model.as_ref().and_then(|o| o.needed(&model)) {
-            self.set_acp_option(acp, (id.as_str(), model.as_str()), true, commands, events)
-                .await?;
         }
         let effort = self.session.effort.as_str();
         if let Some(id) = acp.offer.level.as_ref().and_then(|o| o.needed(effort)) {
@@ -731,7 +733,7 @@ impl Agent {
         let before = offer
             .as_deref()
             .filter(|_| watched)
-            .and_then(Offers::listed);
+            .and_then(|o| o.listed(self.provider().model_list().as_deref()));
         match event {
             acp::Event::Update {
                 update,
@@ -780,7 +782,7 @@ impl Agent {
         let after = offer
             .as_deref()
             .filter(|_| watched)
-            .and_then(Offers::listed);
+            .and_then(|o| o.listed(self.provider().model_list().as_deref()));
         if after != before
             && let Some((list, meta)) = after
             && let Some(catalog) = self.endpoint_catalog.clone()
@@ -1459,7 +1461,7 @@ mod tests {
         let options = [opt, level_opt];
         let offers = agent.model_offer(&options);
         assert_eq!(offers.levels(), [Effort::Low, Effort::High]);
-        let (list, meta) = offers.listed().unwrap();
+        let (list, meta) = offers.listed(None).unwrap();
         assert_eq!(list.ids(), ["model-a", "model-b"]);
         assert_eq!(meta.default_model.as_deref(), Some("model-a"));
         let model = offers.model.unwrap();
@@ -1473,8 +1475,12 @@ mod tests {
         assert_eq!(level.values, ["low", "high"]);
         let mut second = agent.model_offer(&options);
         second.set_current("model", "model-b".into());
-        let (_, meta) = second.listed().unwrap();
+        let (_, meta) = second.listed(None).unwrap();
         assert_eq!(meta.default_model.as_deref(), Some("model-b"));
+        let previous = ModelList::from_offer(["model-a".to_owned()], &[Effort::Xhigh]).unwrap();
+        let (list, _) = second.listed(Some(&previous)).unwrap();
+        assert_eq!(list.find("model-a").unwrap().levels(), [Effort::Xhigh]);
+        assert_eq!(list.find("model-b").unwrap().levels(), second.levels());
     }
 
     #[tokio::test]
