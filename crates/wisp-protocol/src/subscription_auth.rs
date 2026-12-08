@@ -8,6 +8,29 @@ use crate::{Billing, CodeProblem, Effort, RequestId, Secret};
 pub const ANTIGRAVITY_DIRECT: bool = false;
 pub const ANTIGRAVITY_DIRECT_OFF: &str =
     "Antigravity's direct mode is off: Google's terms don't allow it yet.";
+pub const ANTIGRAVITY_UNIX: bool = cfg!(unix);
+pub const ANTIGRAVITY_NOT_UNIX: &str = "Antigravity accounts need Linux or macOS.";
+
+pub fn app_sign_in_line(name: &str) -> String {
+    format!("{name} signs in with the Antigravity app itself, not with Wisp.")
+}
+
+pub fn antigravity_second_account(
+    first: impl std::fmt::Display,
+    second: impl std::fmt::Display,
+) -> String {
+    format!("Only one Antigravity account is allowed: {first} and {second} are both Antigravity.")
+}
+
+pub fn one_antigravity<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    adding: &str,
+) -> Result<(), String> {
+    match names.into_iter().find(|name| *name != adding) {
+        Some(first) => Err(antigravity_second_account(first, adding)),
+        None => Ok(()),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,7 +73,7 @@ impl SubscriptionProvider {
         match self {
             Self::Claude => "Pro or Max subscription",
             Self::ChatGpt => "Plus or Pro subscription",
-            Self::Antigravity => "Gemini subscription",
+            Self::Antigravity => "Google AI Pro, Ultra or free",
         }
     }
 
@@ -584,7 +607,7 @@ mod tests {
         );
         assert_eq!(
             SubscriptionProvider::Antigravity.subscription_words(),
-            "Gemini subscription"
+            "Google AI Pro, Ultra or free"
         );
         assert_eq!(
             SubscriptionProvider::Antigravity.billing(),

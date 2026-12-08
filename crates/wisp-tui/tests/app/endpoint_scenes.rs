@@ -174,7 +174,7 @@ async fn first_run(look: Look, lead: Option<&str>) -> Vec<(String, String)> {
     let driver = async move {
         sleep(Duration::from_millis(400)).await;
         s.shot("opened").await;
-        s.key(KeyCode::Char('3'));
+        s.key(KeyCode::Char('4'));
         s.shot("key card").await;
         s.key(KeyCode::Enter).paste(KEY).key(KeyCode::Enter);
         s.shot("name").await;

@@ -5,8 +5,8 @@ use wisp_protocol::endpoint::{
     StoreChoice, StoreKind, UrlEdit, loopback_host,
 };
 use wisp_protocol::{
-    AgentEvent, IN_KEYCHAIN, MAX_ENDPOINT_NAME, RequestId, Secret, check_key, endpoint_char,
-    valid_endpoint_name,
+    AgentEvent, ClientCommand, IN_KEYCHAIN, MAX_ENDPOINT_NAME, RequestId, Secret, check_key,
+    endpoint_char, valid_endpoint_name,
 };
 use wisp_render::chrome::KeyHint;
 use wisp_render::chrome::endpoint_card::{
@@ -53,6 +53,17 @@ pub struct SaveRequest {
     pub endpoint: EndpointSpec,
     pub key: Secret,
     pub check: bool,
+}
+
+impl SaveRequest {
+    pub fn command(self, request: RequestId) -> ClientCommand {
+        ClientCommand::SaveEndpoint {
+            request,
+            endpoint: self.endpoint,
+            key: self.key,
+            check: self.check,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,11 +258,25 @@ pub fn suggested_name(provider: &str, url: Option<&str>, taken: &[String]) -> St
         .unwrap_or(base)
 }
 
-fn store_words(store: &StoreKind, file: &str) -> String {
+pub(crate) fn store_words(store: &StoreKind, file: &str) -> String {
     match store {
         StoreKind::Keyring => IN_KEYCHAIN.to_owned(),
         StoreKind::File => file.to_owned(),
+        StoreKind::NoKey => "none".to_owned(),
         StoreKind::Other(text) => sanitize(text),
+    }
+}
+
+pub(crate) fn answer_of(event: &AgentEvent) -> Option<RequestId> {
+    match event {
+        AgentEvent::EndpointSaved { answers, .. }
+        | AgentEvent::EndpointEdited { answers, .. }
+        | AgentEvent::EndpointNotSaved { answers, .. } => Some(*answers),
+        AgentEvent::Rejected {
+            request: Some(request),
+            ..
+        } => Some(*request),
+        _ => None,
     }
 }
 
@@ -761,17 +786,17 @@ impl EndpointCard {
     }
 
     pub fn answer(&mut self, event: &AgentEvent, file_asked: &mut bool, set: GlyphSet) -> Answered {
-        let Some(pending) = self.pending() else {
+        if self.pending().is_none() || answer_of(event) != self.pending() {
             return Answered::Not;
-        };
+        }
         match event {
             AgentEvent::EndpointSaved {
-                answers,
                 name,
                 store,
                 check,
                 notes,
-            } if *answers == pending => {
+                ..
+            } => {
                 let check_words = match check.outcome {
                     CheckKind::Ok => Some(words::checked_ok(set)),
                     CheckKind::Skipped => Some(words::NOT_CHECKED.to_owned()),
@@ -792,13 +817,12 @@ impl EndpointCard {
                 }
             }
             AgentEvent::EndpointEdited {
-                answers,
                 name,
                 changed,
                 check,
                 notes,
                 ..
-            } if *answers == pending => {
+            } => {
                 let check_words = match check.outcome {
                     CheckKind::Ok => Some(words::checked_ok(set)),
                     CheckKind::Skipped => Some(words::NOT_CHECKED.to_owned()),
@@ -826,7 +850,7 @@ impl EndpointCard {
                     notes: notes.clone(),
                 }
             }
-            AgentEvent::EndpointNotSaved { answers, why, .. } if *answers == pending => {
+            AgentEvent::EndpointNotSaved { why, .. } => {
                 self.quitting = false;
                 match why {
                     NotSavedReason::Check(result) => self.checked(result),
@@ -851,11 +875,7 @@ impl EndpointCard {
                 }
                 Answered::Shown
             }
-            AgentEvent::Rejected {
-                request: Some(request),
-                reason,
-                ..
-            } if *request == pending => {
+            AgentEvent::Rejected { reason, .. } => {
                 self.quitting = false;
                 self.status = vec![(sanitize(reason), StatusTone::Error)];
                 self.phase = Phase::Editing;

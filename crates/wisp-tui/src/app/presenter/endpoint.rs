@@ -2,14 +2,14 @@ use std::time::Duration;
 
 use ratatui_core::buffer::Buffer;
 use wisp_protocol::endpoint::StoreKind;
-use wisp_protocol::{AgentEvent, ClientCommand, IN_KEYCHAIN, RequestId};
+use wisp_protocol::{AgentEvent, ClientCommand, RequestId};
 use wisp_render::chrome::endpoint_card::{self as words, endpoint_card_rows};
 use wisp_render::markdown::Layout;
 use wisp_render::text::sanitize;
 
 use super::{AppError, Presenter, paint_lines};
 use crate::app::endpoint_card::{
-    Answered, CardMode, CardSetup, EndpointCard, Step, endpoint_facts_of,
+    Answered, CardMode, CardSetup, EndpointCard, Step, answer_of, endpoint_facts_of, store_words,
 };
 use crate::term::{Console, Key, KeyCode};
 
@@ -129,12 +129,7 @@ impl Presenter {
             Step::Send(_) | Step::Edit(_) => {
                 let request = self.next_request();
                 let command = match step {
-                    Step::Send(save) => ClientCommand::SaveEndpoint {
-                        request,
-                        endpoint: save.endpoint,
-                        key: save.key,
-                        check: save.check,
-                    },
+                    Step::Send(save) => save.command(request),
                     Step::Edit(edit) => ClientCommand::EditEndpoint {
                         request,
                         name: edit.name,
@@ -206,15 +201,9 @@ impl Presenter {
     }
 
     fn saved_notes(&mut self, name: &str, store: &StoreKind, notes: &[String]) {
-        let place = match store {
-            StoreKind::Keyring => IN_KEYCHAIN.to_owned(),
-            StoreKind::File => self
-                .adding
-                .setup
-                .as_ref()
-                .map_or_else(String::new, |s| s.credentials_shown.clone()),
-            StoreKind::Other(text) => sanitize(text),
-        };
+        let setup = self.adding.setup.as_ref();
+        let file = setup.map_or("", |setup| setup.credentials_shown.as_str());
+        let place = store_words(store, file);
         self.transcript
             .note(&words::saved_note(&sanitize(name), &place));
         for note in notes {
@@ -223,16 +212,7 @@ impl Presenter {
     }
 
     fn loose_answer(&mut self, event: &AgentEvent) -> bool {
-        let answered = match event {
-            AgentEvent::EndpointSaved { answers, .. }
-            | AgentEvent::EndpointEdited { answers, .. }
-            | AgentEvent::EndpointNotSaved { answers, .. } => Some(*answers),
-            AgentEvent::Rejected {
-                request: Some(request),
-                ..
-            } => Some(*request),
-            _ => None,
-        };
+        let answered = answer_of(event);
         let Some(at) = answered.and_then(|r| self.adding.loose.iter().position(|(l, _)| *l == r))
         else {
             return false;

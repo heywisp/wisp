@@ -1,9 +1,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 use wisp_protocol::{Answer, Question, QuestionOption};
 
-use super::account::{
-    AccountKind, SIGNED_IN, SameAccount, billing_token, mark, mark_line, same_account_rows,
-};
+use super::account::{AccountKind, SameAccount, billing_token, mark, mark_line, same_account_rows};
 use super::band::{CHROME_EDGE, in_band, row_of, selection_lead, widened_all};
 use super::caret::field;
 use super::menu::{key_row, menu_lead};
@@ -872,7 +870,7 @@ pub struct FormView<'a> {
     pub field: Option<FormField<'a>>,
     pub footer: &'a [KeyHint],
     pub account: Option<FormAccount<'a>>,
-    pub done: bool,
+    pub done: Option<&'a str>,
     pub link: Option<LinkRow<'a>>,
     pub refused: Option<&'a SameAccount>,
 }
@@ -942,10 +940,10 @@ fn account_spans(account: FormAccount<'_>, layout: Layout) -> Vec<Vec<StyledSpan
     ]
 }
 
-fn done_rows(account: FormAccount<'_>, layout: Layout) -> Vec<StyledLine> {
+fn done_rows(account: FormAccount<'_>, words: &str, layout: Layout) -> Vec<StyledLine> {
     let glyphs = Glyphs::of(layout.glyphs);
     let mut spans = vec![
-        StyledSpan::new(SIGNED_IN, Look::fg(Token::Text).bold()),
+        StyledSpan::new(words, Look::fg(Token::Text).bold()),
         StyledSpan::new(format!(" {} ", glyphs.separator), Token::TextFaint),
     ];
     let mut named = account_spans(account, layout).swap_remove(0);
@@ -1290,13 +1288,13 @@ fn form_card_rows(form: &FormView<'_>, room: usize, layout: Layout) -> CardRows 
         top.push(hint_row(form.footer, layout), None);
         return top;
     }
-    match form.account {
-        Some(account) if form.done => {
-            for line in done_rows(account, layout) {
+    match (form.account, form.done) {
+        (Some(account), Some(words)) => {
+            for line in done_rows(account, words, layout) {
                 top.push(line, None);
             }
         }
-        Some(account) => top.push(
+        (Some(account), None) => top.push(
             header_line(
                 vec![bold(one_line(form.title))],
                 account_spans(account, layout),
@@ -1304,7 +1302,7 @@ fn form_card_rows(form: &FormView<'_>, room: usize, layout: Layout) -> CardRows 
             ),
             None,
         ),
-        None => {
+        (None, _) => {
             let plain = [bold(one_line(form.title))];
             let title = form.title_line.unwrap_or(&plain);
             let rows = wrap(title, lead_room(layout), layout.width_mode);

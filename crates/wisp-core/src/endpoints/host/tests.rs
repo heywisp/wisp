@@ -226,6 +226,25 @@ fn antigravity_spec_and_edit_refuse_extra_fields_and_wrong_auth_before_key_check
     ] {
         assert_eq!(check_edit("ag", &edit, store), Err(expected));
     }
+    let app = |url: Option<&str>, store| {
+        let entry = EndpointSpec {
+            provider: "antigravity".to_owned(),
+            auth: "antigravity_app".to_owned(),
+            store,
+            ..spec("ag", url)
+        };
+        check_spec(&entry, &Secret::default())
+    };
+    assert_eq!(app(None, StoreChoice::Auto), Ok(ProviderKind::Antigravity));
+    assert_eq!(
+        app(Some("https://example.invalid"), StoreChoice::Auto),
+        Err(field_err("url"))
+    );
+    assert_eq!(app(None, StoreChoice::File), Err(field_err("key_store")));
+    assert_eq!(
+        check_spec(&spec("work", None), &Secret::default()),
+        Err("That key is empty.".to_owned())
+    );
     let wrong = EndpointEdit {
         provider: Some("openai".to_owned()),
         auth: Some("antigravity_app".to_owned()),

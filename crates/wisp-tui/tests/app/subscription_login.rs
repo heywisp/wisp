@@ -1,5 +1,5 @@
 use super::*;
-use wisp_protocol::endpoint::StoreKind;
+use wisp_protocol::endpoint::{CheckResult, EndpointSpec, StoreChoice, StoreKind};
 use wisp_protocol::settings::{
     CredentialKind, EndpointSummary, Place, SavedValue, SettingValue, SitePath,
 };
@@ -31,13 +31,18 @@ impl AuthRun {
     async fn settle(&self) {
         sleep(Duration::from_millis(60)).await;
     }
-    async fn next(&mut self) -> AuthCommand {
+    async fn command(&mut self) -> ClientCommand {
         loop {
             match self.commands.recv().await.unwrap() {
-                ClientCommand::SubscriptionAuth { command } => return command,
                 ClientCommand::PlanUsage { .. } | ClientCommand::DescribeSettings { .. } => {}
-                other => panic!("unexpected command {other:?}"),
+                other => return other,
             }
+        }
+    }
+    async fn next(&mut self) -> AuthCommand {
+        match self.command().await {
+            ClientCommand::SubscriptionAuth { command } => command,
+            other => panic!("unexpected command {other:?}"),
         }
     }
     async fn emit(&self, request: RequestId, outcome: AuthOutcome) {
@@ -1398,9 +1403,9 @@ async fn the_api_key_row_opens_the_key_form_with_its_name_filled_in() {
     scenario_with(Screen::new(24, 80), opts, |s| async move {
         s.say("/login");
         s.settle().await;
-        assert!(s.shown().contains("3 API key"), "{}", s.shown());
-        assert!(!s.shown().contains("Antigravity"));
-        s.key(KeyCode::Char('3'));
+        assert!(s.shown().contains("3 Antigravity"), "{}", s.shown());
+        assert!(s.shown().contains("4 API key"), "{}", s.shown());
+        s.key(KeyCode::Char('4'));
         s.settle().await;
         let shown = s.shown();
         assert!(shown.contains("Add an API key"), "{shown}");
@@ -1474,6 +1479,75 @@ async fn using_the_new_account_switches_the_chat_and_not_now_keeps_it() {
         assert!(!s.shown().contains("Use \u{25cf} work"), "{}", s.shown());
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_antigravity_row_adds_the_account_and_a_refusal_shows_on_the_name_step() {
+    let reserved =
+        "antigravity is reserved by an account Wisp no longer loads; choose another name.";
+    let done = "Added \u{b7} Antigravity subscription \u{b7} \u{25cf} antigravity";
+    for refused in [false, true] {
+        scenario(Screen::new(24, 120), |mut s| async move {
+            s.say("/login");
+            s.settle().await;
+            s.key(KeyCode::Char('3'));
+            s.settle().await;
+            s.key(KeyCode::Enter);
+            let ClientCommand::SaveEndpoint {
+                request,
+                endpoint,
+                key,
+                check,
+            } = s.command().await
+            else {
+                panic!("the Antigravity row saves the account");
+            };
+            assert_eq!(
+                endpoint,
+                EndpointSpec {
+                    name: "antigravity".to_owned(),
+                    provider: "antigravity".to_owned(),
+                    auth: "antigravity_app".to_owned(),
+                    url: None,
+                    store: StoreChoice::Auto,
+                    default: false,
+                }
+            );
+            assert!(key.expose().is_empty() && !check);
+            if refused {
+                let event = AgentEvent::endpoint_refused(Some(request), reserved);
+                s.events.send(event).await.unwrap();
+                s.settle().await;
+                let shown = s.shown();
+                assert_eq!(shown.matches(reserved).count(), 1, "{shown}");
+                assert!(shown.contains("enter add"), "{shown}");
+                return;
+            }
+            let endpoints = vec![account("antigravity", "antigravity_app", false, false)];
+            s.events
+                .send(AgentEvent::EndpointsChanged { endpoints })
+                .await
+                .unwrap();
+            let saved = AgentEvent::EndpointSaved {
+                answers: request,
+                name: "antigravity".to_owned(),
+                store: StoreKind::NoKey,
+                check: CheckResult::skipped(),
+                notes: Vec::new(),
+            };
+            s.events.send(saved).await.unwrap();
+            s.settle().await;
+            let offer = "1 Use \u{25cf} antigravity for this chat";
+            assert!(s.shown().contains(done), "{}", s.shown());
+            assert!(s.shown().contains(offer), "{}", s.shown());
+            s.key(KeyCode::Down);
+            s.key(KeyCode::Enter);
+            s.settle().await;
+            assert!(s.shown().contains(done), "{}", s.shown());
+            assert!(!s.shown().contains(offer), "{}", s.shown());
+        })
+        .await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

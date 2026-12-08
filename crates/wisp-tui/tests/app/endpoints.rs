@@ -300,7 +300,7 @@ where
     F: Future<Output = ()>,
 {
     let mut options = options;
-    options.typed.insert(0, b'3');
+    options.typed.insert(0, b'4');
     opened(screen, options, drive, |setup, start| Opening::FirstRun {
         setup,
         card: card_setup(),
@@ -741,6 +741,53 @@ async fn quitting_during_a_save_waits_for_its_answer() {
         })
         .await;
         assert_eq!(opened.exit.unwrap(), exit);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_run_antigravity_row_adds_the_account_and_starts_on_it() {
+    for quit in [false, true] {
+        let screen = Screen::new(30, 100);
+        let opened = first_run(screen.clone(), first_options(), |mut s| async move {
+            s.key(KeyCode::Esc).key(KeyCode::Char('3'));
+            let save = s.next().await;
+            assert_eq!(save.name, "antigravity");
+            assert_eq!(save.auth, "antigravity_app");
+            assert_eq!(save.url, None);
+            assert_eq!(save.store, StoreChoice::Auto);
+            assert!(save.default && !save.check);
+            assert!(save.key.expose().is_empty());
+            let answer = saved(save.request, "antigravity", StoreKind::NoKey);
+            if quit {
+                s.key(KeyCode::Esc);
+                settle().await;
+                assert!(s.commands.recv().await.is_none());
+                s.emit(answer).await;
+                s.end_events();
+                drop(s.start.take());
+                return;
+            }
+            s.emit(answer).await;
+            s.starts_on("antigravity", &[]).await;
+            let Started {
+                start,
+                events,
+                commands,
+            } = started(facts(), Vec::new());
+            assert!(s.start.take().unwrap().send(Ok(start)).is_ok());
+            s.end_events();
+            settle().await;
+            let line = "Added \u{b7} Antigravity subscription \u{b7} antigravity";
+            assert!(s.shows(line), "{}", s.visible());
+            drop((events, commands));
+        })
+        .await;
+        let added = Exit::SetupSaved {
+            name: "antigravity".to_owned(),
+            forced: false,
+        };
+        assert_eq!(opened.exit.is_ok_and(|exit| exit == added), quit);
+        canary_free(&screen);
     }
 }
 

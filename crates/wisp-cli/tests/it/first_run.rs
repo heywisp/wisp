@@ -58,7 +58,7 @@ impl Home {
 
 pub(super) fn key_card(session: &mut Pty) {
     session.wait_shown("Sign in to start");
-    session.send(b"3");
+    session.send(b"4");
     session.wait_shown(CARD_TITLE);
 }
 

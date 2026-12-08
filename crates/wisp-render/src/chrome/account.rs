@@ -343,26 +343,39 @@ pub fn title(kind: AccountKind, name: &str, glyphs: &Glyphs) -> String {
 }
 
 pub const SIGNED_IN: &str = "Signed in";
+pub const ADDED: &str = "Added";
+
+pub fn done_words(again: bool, added: bool) -> &'static str {
+    if added {
+        ADDED
+    } else if again {
+        "Signed in again"
+    } else {
+        SIGNED_IN
+    }
+}
 
 pub fn signed_in(
     again: bool,
+    added: bool,
     kind: AccountKind,
     name: &str,
     account: Option<u8>,
     glyphs: &Glyphs,
 ) -> String {
-    signed_in_lines(again, kind, name, account, glyphs, usize::MAX).concat()
+    signed_in_lines(again, added, kind, name, account, glyphs, usize::MAX).concat()
 }
 
 pub fn signed_in_lines(
     again: bool,
+    added: bool,
     kind: AccountKind,
     name: &str,
     account: Option<u8>,
     glyphs: &Glyphs,
     width: usize,
 ) -> Vec<String> {
-    let words = if again { "Signed in again" } else { SIGNED_IN };
+    let words = done_words(again, added);
     let named = title(kind, &marked(name, account, glyphs), glyphs);
     fit_parts(
         &[words.to_owned()],

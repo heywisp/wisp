@@ -669,7 +669,7 @@ fn form_debug_never_exposes_private_prompts_or_field_text() {
             name: "NAME_CANARY",
             mark: Some(1),
         }),
-        done: false,
+        done: None,
         link: Some(super::LinkRow {
             text: Some("LINK_CANARY.invalid/path"),
             browser: "BROWSER_CANARY",
@@ -715,7 +715,7 @@ fn the_link_row_shortens_by_segment_keeps_the_host_and_stays_inside_the_band() {
                         KeyHint::new("esc", "cancel").as_exit(),
                     ],
                     account: None,
-                    done: false,
+                    done: None,
                     link: Some(LinkRow {
                         text: Some(given),
                         browser,
@@ -798,7 +798,7 @@ fn a_secret_field_is_masked_in_the_room_left_after_its_label() {
             }),
             footer: &[KeyHint::new("esc", "cancel").as_exit()],
             account: None,
-            done: false,
+            done: None,
             link: None,
             refused: None,
         };

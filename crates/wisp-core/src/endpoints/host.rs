@@ -306,7 +306,11 @@ fn checked_spec<'a>(
     }
     if provider.external() {
         super::check_antigravity_unix()?;
-        super::check_antigravity_fields(&name, [names::KEY_STORE])?;
+        let stored = (!key.expose().is_empty() || spec.store != StoreChoice::Auto)
+            .then_some(names::KEY_STORE);
+        let url = spec.url.is_some().then_some(names::URL);
+        super::check_antigravity_fields(&name, stored.into_iter().chain(url))?;
+        return Ok((provider, ""));
     }
     if auth.subscription().is_some() && spec.url.is_some() {
         return Err("subscription accounts do not accept a URL override".to_owned());

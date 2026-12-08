@@ -476,16 +476,19 @@ A value that looks like a key is refused at once, for every command: `wisp: --mo
 
 ## Subscription sign-in
 
-`/login [claude|chatgpt|NAME]` or `/login --name NAME` signs in between turns, in
+`/login [claude|chatgpt|antigravity|NAME]` or `/login --name NAME` signs in between turns, in
 one card that changes in place. This card and the `/logout` card stay open while
 a turn runs (after a child's report, say), and the sign-in waits for you.
-`/login` asks Claude, ChatGPT or API key; `/login claude` and `/login chatgpt`
-start one step in. Antigravity's direct subscription mode is locked off until
-Google's terms allow it (an Antigravity app route is coming later), so
-`/login antigravity` is refused and Antigravity is omitted from the picker.
+`/login` asks Claude, ChatGPT, Antigravity or API key; `/login claude`,
+`/login chatgpt` and `/login antigravity` start one step in. Antigravity adds
+an account that runs the official app, which keeps its own sign-in
+([Antigravity](antigravity.md)): its name step says `enter add`, a refused add
+comes back to that step with the reason, the card ends `Added`, and its row is
+left out while an Antigravity account exists and off Linux and macOS.
+`/login NAME` for that account says it signs in with the Antigravity app itself.
 When an active provider already has accounts, the card offers
 `Sign in again to NAME` for each, then `Add another … account`. The name step
-suggests `claude` or `chatgpt`; when it is taken, it asks for one. `/login NAME` signs
+suggests `claude`, `chatgpt` or `antigravity`; when it is taken, it asks for one. `/login NAME` signs
 in again to that account, and provider keywords win: `/login --name claude`
 signs in again to an account named `claude`. API key opens the key form, titled
 `Add an API key`, with its name filled in.

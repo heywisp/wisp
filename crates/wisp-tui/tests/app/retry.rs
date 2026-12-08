@@ -578,15 +578,19 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
                 || l.contains("interrupted")));
             a.key(KeyCode::Enter);
             a.settle().await;
-            a.key(KeyCode::Char('3'));
+            a.key(KeyCode::Char('4'));
             a.settle().await;
             a.key(KeyCode::Enter)
                 .paste(super::endpoints::KEY)
                 .key(KeyCode::Enter)
                 .key(KeyCode::Enter);
-            let ClientCommand::SaveEndpoint { request, .. } = a.next().await else {
+            let ClientCommand::SaveEndpoint {
+                request, endpoint, ..
+            } = a.next().await
+            else {
                 panic!("the key form saves the new account");
             };
+            assert_eq!(endpoint.provider, "anthropic");
             let mut claude = super::endpoints::summary("claude", true);
             claude.credential = Some(CredentialKind::Other("anthropic_subscription".into()));
             let endpoints = vec![claude, super::endpoints::summary("anthropic", false)];
@@ -1013,15 +1017,19 @@ async fn with_held_messages_enter_acts_on_the_choice_and_after_esc_releases_them
         a.emit(gone(&["claude-subscription"], &[], &[], &[])).await;
         a.emit(gone_refused(None)).await;
         a.settle().await;
-        a.key(KeyCode::Char('3'));
+        a.key(KeyCode::Char('4'));
         a.settle().await;
         a.key(KeyCode::Enter)
             .paste(super::endpoints::KEY)
             .key(KeyCode::Enter)
             .key(KeyCode::Enter);
-        let ClientCommand::SaveEndpoint { request, .. } = a.next().await else {
+        let ClientCommand::SaveEndpoint {
+            request, endpoint, ..
+        } = a.next().await
+        else {
             panic!("the key form saves the new account");
         };
+        assert_eq!(endpoint.provider, "anthropic");
         let endpoints = vec![super::endpoints::summary("anthropic", false)];
         a.emit(AgentEvent::EndpointsChanged { endpoints }).await;
         a.emit(super::endpoints::saved(
