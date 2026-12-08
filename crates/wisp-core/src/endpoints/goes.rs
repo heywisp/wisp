@@ -1,9 +1,7 @@
-use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 pub use wisp_protocol::starts_charging;
-use wisp_protocol::{ACCOUNT_FLAG, Billing, CLAUDE_API, KEYS_FILE_ACCOUNT};
+use wisp_protocol::{Billing, KEYS_FILE_ACCOUNT};
 
 use super::{ConfigFile, ENV, EndpointName, ProviderKind};
-use crate::acp::OWN_CHAT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Account<'a> {
@@ -25,25 +23,13 @@ pub enum Goes<'a> {
     Ask(Vec<&'a str>),
 }
 
-pub fn leaving_side(external: bool, provider: Option<ProviderKind>) -> Option<ProviderKind> {
-    if external {
-        Some(ProviderKind::Antigravity)
-    } else {
-        provider.filter(|kind| !kind.external())
-    }
-}
-
 pub fn chat_goes<'a>(
     accounts: &[Account<'a>],
     from: &Leaving<'_>,
     start: Option<&str>,
 ) -> Goes<'a> {
     let start = start.filter(|name| *name != from.name);
-    let external = from.provider.is_some_and(ProviderKind::external);
-    let mut others: Vec<&Account<'a>> = accounts
-        .iter()
-        .filter(|a| a.name != from.name && a.provider.external() == external)
-        .collect();
+    let mut others: Vec<&Account<'a>> = accounts.iter().filter(|a| a.name != from.name).collect();
     let fits: Vec<&str> = others
         .iter()
         .filter(|a| from.provider == Some(a.provider))
@@ -81,10 +67,7 @@ pub fn model_goes<'a>(
     if from.is_some_and(&offers) {
         return ModelGoes::Here;
     }
-    let mut others: Vec<&Account<'a>> = accounts
-        .iter()
-        .filter(|a| !a.provider.external() && offers(a))
-        .collect();
+    let mut others: Vec<&Account<'a>> = accounts.iter().filter(|a| offers(a)).collect();
     match others.as_slice() {
         [] => ModelGoes::NoneOffers,
         [only] if !starts_charging(from.map(|a| a.billing), only.billing) => {
@@ -102,18 +85,10 @@ fn start_after<'a>(
     from: &Leaving<'_>,
     chat: Option<&'a str>,
 ) -> Option<&'a str> {
-    let mut left: Vec<&Account<'a>> = accounts
-        .iter()
-        .filter(|a| a.name != from.name && !a.provider.external())
-        .collect();
+    let mut left: Vec<&Account<'a>> = accounts.iter().filter(|a| a.name != from.name).collect();
     left.sort_by_key(|a| a.name);
     let subscription = |a: &&&Account<'a>| !a.billing.is_metered();
-    let external = |name: &str| {
-        accounts
-            .iter()
-            .any(|a| a.name == name && a.provider.external())
-    };
-    chat.filter(|name| *name != from.name && !external(name))
+    chat.filter(|name| *name != from.name)
         .or_else(|| {
             left.iter()
                 .filter(subscription)
@@ -137,10 +112,7 @@ pub fn start_goes<'a>(accounts: &[Account<'a>], from: &Leaving<'_>) -> Goes<'a> 
 }
 
 pub fn start_asks<'a>(accounts: &[Account<'a>], from: &Leaving<'_>) -> Vec<&'a str> {
-    let mut left: Vec<&Account<'a>> = accounts
-        .iter()
-        .filter(|a| a.name != from.name && !a.provider.external())
-        .collect();
+    let mut left: Vec<&Account<'a>> = accounts.iter().filter(|a| a.name != from.name).collect();
     left.sort_by_key(|a| {
         (
             a.billing.is_metered(),
@@ -209,63 +181,6 @@ pub fn provider_in_use(name: &str) -> String {
     format!("This chat is on {name}. Switch account first (/account).")
 }
 
-fn stays_on() -> String {
-    let title = ProviderKind::Antigravity.title();
-    format!("This chat stays on {title}")
-}
-
-pub fn crossing(chat_external: bool, to: ProviderKind, to_name: &str) -> Option<String> {
-    if chat_external == to.external() {
-        return None;
-    }
-    let name = match to_name {
-        ENV => CLAUDE_API,
-        _ => to_name,
-    };
-    Some(if to.external() {
-        format!("{OWN_CHAT} Start one with: wisp {ACCOUNT_FLAG} {name}")
-    } else {
-        let lead = stays_on();
-        format!("{lead}. Start another with: wisp {ACCOUNT_FLAG} {name}")
-    })
-}
-
-pub fn stays(name: &str, reason: Option<&str>) -> String {
-    let lead = stays_on();
-    match reason {
-        Some(reason) => format!("{lead}, and {name} isn't ready: {reason}"),
-        None => {
-            let add = format!("wisp account add {name} --provider {PROVIDER_ANTIGRAVITY}");
-            format!("{lead}, and {name} is gone. Add it back with: {add}")
-        }
-    }
-}
-
-pub fn stays_for<'a>(
-    name: &str,
-    own_reason: Option<&str>,
-    unready_external: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> String {
-    if own_reason.is_some() {
-        return stays(name, own_reason);
-    }
-    let mut first = None;
-    for (other, reason) in unready_external {
-        if other == name {
-            return stays(other, Some(reason));
-        }
-        first.get_or_insert((other, reason));
-    }
-    let (who, reason) = first.map_or((name, None), |(other, reason)| (other, Some(reason)));
-    stays(who, reason)
-}
-
-pub fn stays_while_off() -> String {
-    let lead = stays_on();
-    let title = ProviderKind::Antigravity.title();
-    format!("{lead}. Turn {title} off from another chat.")
-}
-
 pub fn no_other_account() -> String {
     "No other account for this chat to go to. Add one first (/login).".to_owned()
 }
@@ -295,7 +210,7 @@ pub fn billing_provider(billing: Billing) -> Option<ProviderKind> {
     match billing {
         Billing::AnthropicPlan => Some(ProviderKind::Anthropic),
         Billing::ChatGptPlan => Some(ProviderKind::OpenAi),
-        Billing::AntigravityPlan => Some(ProviderKind::Gemini),
+        Billing::AntigravityPlan => Some(ProviderKind::Antigravity),
         Billing::Metered | Billing::Mixed => None,
     }
 }

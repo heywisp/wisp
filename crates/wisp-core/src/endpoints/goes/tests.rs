@@ -184,25 +184,25 @@ pub(crate) fn table() -> Vec<Row> {
             goes: Goes::Ask(vec!["claude-api"]),
         },
         Row {
-            case: "an ordinary chat whose only other account is Antigravity has no candidate",
+            case: "an ordinary chat whose only other account is Antigravity asks for it",
             accounts: vec![ANTIGRAVITY],
             from: left(CLAUDE_SUBSCRIPTION),
             start: Some("antigravity"),
-            goes: Goes::Ask(vec![]),
+            goes: Goes::Ask(vec!["antigravity"]),
         },
         Row {
-            case: "an ordinary chat with Antigravity and another never gets Antigravity",
+            case: "an ordinary chat asks between Antigravity and another",
             accounts: vec![ANTIGRAVITY, CHATGPT],
             from: left(CLAUDE_SUBSCRIPTION),
             start: Some("antigravity"),
-            goes: Goes::Ask(vec!["chatgpt"]),
+            goes: Goes::Ask(vec!["antigravity", "chatgpt"]),
         },
         Row {
-            case: "an Antigravity chat with only ordinary accounts has no candidate",
+            case: "an Antigravity chat asks between ordinary accounts",
             accounts: vec![CLAUDE_SUBSCRIPTION, CHATGPT],
             from: left(ANTIGRAVITY),
             start: Some("claude-subscription"),
-            goes: Goes::Ask(vec![]),
+            goes: Goes::Ask(vec!["claude-subscription", "chatgpt"]),
         },
         Row {
             case: "an Antigravity chat continues on a renamed Antigravity account",
@@ -260,20 +260,20 @@ fn chat_goes_follows_the_one_rule() {
         assert_eq!(model_goes(&accounts, start, claude), goes, "{case}");
     }
     let agy_only = |a: &Account<'_>| a.provider == Antigravity;
-    let none = model_goes(&[CHATGPT, ANTIGRAVITY], "chatgpt", agy_only);
-    assert_eq!(none, ModelGoes::NoneOffers);
+    let only = model_goes(&[CHATGPT, ANTIGRAVITY], "chatgpt", agy_only);
+    assert_eq!(only, ModelGoes::Continue("antigravity"));
     let from_claude = left(CLAUDE_SUBSCRIPTION);
     let goes = start_goes(&[ANTIGRAVITY], &from_claude);
-    assert_eq!(goes, Goes::Ask(vec![]));
+    assert_eq!(goes, Goes::Continue("antigravity"));
     let goes = start_goes(&[ANTIGRAVITY, CHATGPT], &from_claude);
-    assert_eq!(goes, Goes::Continue("chatgpt"));
+    assert_eq!(goes, Goes::Continue("antigravity"));
     let asks = start_asks(&[ANTIGRAVITY, CLAUDE_API], &from_claude);
-    assert_eq!(asks, vec!["claude-api"]);
+    assert_eq!(asks, vec!["antigravity", "claude-api"]);
     let picked = start_after(&[ANTIGRAVITY], &from_claude, Some("antigravity"));
-    assert_eq!(picked, None);
+    assert_eq!(picked, Some("antigravity"));
     let accounts = [ANTIGRAVITY, CLAUDE_API];
     let picked = start_after(&accounts, &from_claude, Some("antigravity"));
-    assert_eq!(picked, Some("claude-api"));
+    assert_eq!(picked, Some("antigravity"));
     let mut config = ConfigFile::parse(
         std::path::Path::new("config.toml"),
         crate::endpoints::PathShown::Default,
@@ -285,7 +285,7 @@ fn chat_goes_follows_the_one_rule() {
         .endpoints
         .insert(agy.clone(), crate::test_support::antigravity_entry());
     let going = [EndpointName::parse("claude-work").unwrap()];
-    assert_eq!(start_in(&config, &going, Some(&agy)), None);
+    assert_eq!(start_in(&config, &going, Some(&agy)), Some(agy.clone()));
 }
 
 #[test]
@@ -331,7 +331,7 @@ fn a_logged_model_or_subscription_names_its_provider() {
     assert_eq!(billing_provider(ChatGptPlan), Some(OpenAi));
     assert_eq!(
         billing_provider(wisp_protocol::Billing::AntigravityPlan),
-        Some(ProviderKind::Gemini)
+        Some(ProviderKind::Antigravity)
     );
     assert_eq!(billing_provider(Metered), None);
 }
@@ -356,6 +356,19 @@ fn antigravity_subscription_to_gemini_api_always_asks_before_charging() {
         chat_goes(&[antigravity], &left(gemini_api), Some("antigravity")),
         Goes::Continue("antigravity")
     );
+    let agy = Account {
+        name: "agy",
+        provider: ProviderKind::Antigravity,
+        billing: wisp_protocol::Billing::AntigravityPlan,
+    };
+    assert_eq!(
+        chat_goes(&[gemini_api], &left(agy), Some("gemini-api")),
+        Goes::Ask(vec!["gemini-api"])
+    );
+    assert_eq!(
+        chat_goes(&[agy], &left(gemini_api), Some("agy")),
+        Goes::Ask(vec!["agy"])
+    );
 }
 
 #[test]
@@ -379,33 +392,5 @@ fn provider_switch_refusals_name_everyone_and_the_next_action() {
     assert_eq!(
         no_other_account(),
         "No other account for this chat to go to. Add one first (/login)."
-    );
-    assert_eq!(crossing(false, Anthropic, "claude-work"), None);
-    assert_eq!(crossing(true, Antigravity, "antigravity"), None);
-    assert_eq!(
-        crossing(false, Antigravity, "antigravity").as_deref(),
-        Some("Antigravity runs in its own chat. Start one with: wisp --account antigravity")
-    );
-    assert_eq!(
-        crossing(true, Anthropic, "claude-subscription").as_deref(),
-        Some(
-            "This chat stays on Antigravity. Start another with: wisp --account claude-subscription"
-        )
-    );
-    assert_eq!(
-        crossing(true, Anthropic, "env").as_deref(),
-        Some("This chat stays on Antigravity. Start another with: wisp --account claude-api")
-    );
-    assert_eq!(
-        stays("antigravity", None),
-        "This chat stays on Antigravity, and antigravity is gone. Add it back with: wisp account add antigravity --provider antigravity"
-    );
-    assert_eq!(
-        stays("antigravity", Some("agy not found on PATH")),
-        "This chat stays on Antigravity, and antigravity isn't ready: agy not found on PATH"
-    );
-    assert_eq!(
-        stays_while_off(),
-        "This chat stays on Antigravity. Turn Antigravity off from another chat."
     );
 }

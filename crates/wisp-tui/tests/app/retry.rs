@@ -665,10 +665,33 @@ async fn switch_endpoint_opens_the_retry_picker_and_enter_retries_there() {
         a.key(KeyCode::Enter);
         a.describe().await;
         a.key(KeyCode::Enter);
-        let (turn, endpoint, _) = retry_of(&a.next().await);
+        let (turn, endpoint, request) = retry_of(&a.next().await);
         assert_eq!((turn, endpoint.as_deref()), (1, Some("gw")));
         let lines = a.settle().await;
         assert!(row_with(&lines, "Retried on gw").is_some(), "{lines:#?}");
+        a.emit(settings_changed(Changed {
+            endpoint: "gw".to_owned(),
+            model: "gpt-6.1-sol".to_owned(),
+            account_bound: vec!["test-model".to_owned()],
+            ..Changed::default()
+        }))
+        .await;
+        a.emit(settings_changed(Changed {
+            endpoint: "gw".to_owned(),
+            model: "gpt-6.1-sol".to_owned(),
+            turn: Some(2),
+            ..Changed::default()
+        }))
+        .await;
+        let carries = |lines: &[String]| lines.iter().filter(|l| l.contains("carry")).count();
+        let before = carries(&a.settle().await);
+        a.emit(AgentEvent::retry_started(2, turn, Some(request)))
+            .await;
+        let after = carries(&a.settle().await);
+        assert!(
+            after > before,
+            "the retry line keeps the account-bound model"
+        );
     })
     .await;
 }
@@ -1072,85 +1095,6 @@ async fn with_held_messages_enter_acts_on_the_choice_and_after_esc_releases_them
             .filter(|l| l.contains("claude-subscription was signed out"))
             .count();
         assert_eq!(reasons, 1, "{lines:#?}");
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn antigravity_gone_refusal_shows_plain_notice_without_card_or_sign_in() {
-    const AGY_LINE: &str = "This chat stays on Antigravity, and antigravity is gone. Add it back with: wisp account add antigravity --provider antigravity";
-    let agy_facts = SessionFacts {
-        provider: "Antigravity".to_owned(),
-        credential: Some(Credential::AntigravityApp),
-        endpoint_name: Some("antigravity".to_owned()),
-        endpoints: vec![
-            EndpointFacts {
-                provider: "antigravity".to_owned(),
-                credential: Some(Credential::AntigravityApp),
-                priced: false,
-                ..endpoint("antigravity", Endpoint::Official)
-            },
-            endpoint("claude-api", Endpoint::Official),
-        ],
-        ..facts()
-    };
-    retrying_on(agy_facts, options(Start::Stalled), |mut a| async move {
-        let lines = a.settle().await;
-        assert!(row_with(&lines, "/usage").is_none(), "{lines:#?}");
-        a.nothing_sent().await;
-        a.paste("run the whole suite").key(KeyCode::Enter);
-        let id = sent_id(&a.next().await);
-        a.emit(listed(&["claude-api"])).await;
-        a.emit(gone(&["antigravity"], &[], &[], &[])).await;
-        let refused = |id| AgentEvent::Rejected {
-            reason: AGY_LINE.to_owned(),
-            id,
-            kind: Some(RejectKind::AccountGone),
-            request: None,
-        };
-        a.emit(refused(Some(id))).await;
-        let lines = a.settle().await;
-        shows_scrubbed(&lines, AGY_LINE);
-        for s in [
-            "This message wasn't sent",
-            "was signed out in another window",
-            "Sign in",
-        ] {
-            assert!(row_with(&lines, s).is_none(), "{s}: {lines:#?}");
-        }
-        assert!(
-            !lines.join(" ").contains("--provider antigravity."),
-            "{lines:#?}"
-        );
-        assert!(
-            a.screen.caret_line().contains("run the whole suite"),
-            "{lines:#?}"
-        );
-        assert!(row_with(&lines, "antigravity").is_some(), "{lines:#?}");
-        a.key(KeyCode::Enter);
-        let again = sent_id(&next_command(&mut a).await);
-        a.emit(refused(Some(again))).await;
-        let lines = a.settle().await;
-        let count = |ls: &[String]| ls.iter().filter(|l| l.contains("This chat")).count();
-        assert_eq!(count(&lines), 2, "{lines:#?}");
-        a.emit(AgentEvent::InputAccepted {
-            opening: false,
-            front: false,
-            id: InputId("held-agy".to_owned()),
-            mode: DeliveryMode::Queue,
-            text: "queued work".to_owned(),
-            images: Vec::new(),
-            replaces: None,
-            held: true,
-            from: None,
-            checklist_spans: Vec::new(),
-        })
-        .await;
-        a.emit(refused(None)).await;
-        let lines = a.settle().await;
-        assert_eq!(count(&lines), 3, "{lines:#?}");
-        assert!(row_with(&lines, "queued work").is_some(), "{lines:#?}");
-        assert!(row_with(&lines, "Sign in").is_none(), "{lines:#?}");
     })
     .await;
 }

@@ -3,7 +3,7 @@ mod body;
 pub mod classify;
 pub mod client_version;
 pub mod credential;
-mod foreign;
+pub(crate) mod foreign;
 pub mod forms;
 pub mod gemini;
 pub(crate) mod limit;

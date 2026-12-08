@@ -914,3 +914,88 @@ async fn resetting_an_on_session_override_to_saved_off_is_refused_without_a_chan
     );
     run.quit().await;
 }
+
+#[tokio::test]
+async fn a_helper_is_refused_a_move_onto_antigravity() {
+    let mut setup = provider_setup(true);
+    setup.endpoints.push(antigravity("agy"));
+    let mut run = start(
+        "helper-onto-agy",
+        setup,
+        vec![("other:/onto", vec![uses(&[report_call("r1", "Done")])])],
+    )
+    .await;
+    run.spawn(SpawnRequest {
+        endpoint: Some("other".into()),
+        keep_warm: true,
+        model: Some(MODEL.into()),
+        ..spawn_request("onto", "Work")
+    })
+    .await;
+    run.child_ended("/onto").await;
+    super::resume::idle(&mut run, "/onto").await;
+    let request = RequestId(90);
+    run.send(child(
+        "/onto",
+        ClientCommand::shortcut(request, Some("agy".into()), None, None),
+    ))
+    .await;
+    let answer = run
+        .until("the helper's answer", |e| {
+            matches!(inner(e, "/onto"),
+                Some(AgentEvent::Rejected { request: Some(r), .. })
+                    | Some(AgentEvent::SettingsChanged { answers: Some(r), .. }) if *r == request)
+        })
+        .await;
+    assert!(
+        matches!(inner(&answer, "/onto"), Some(AgentEvent::Rejected { reason, .. }) if reason == crate::acp::OWN_CHAT),
+        "{answer:?}"
+    );
+    run.quit().await;
+}
+
+#[tokio::test]
+async fn a_provider_switch_way_to_antigravity_leaves_helpers_behind() {
+    let mut setup = provider_setup(true);
+    setup.endpoints.push(antigravity("agy"));
+    let mut run = start(
+        "way-onto-agy",
+        setup,
+        vec![("g1:/worker", vec![uses(&[report_call("r1", "Done")])])],
+    )
+    .await;
+    run.spawn(SpawnRequest {
+        endpoint: Some("g1".into()),
+        keep_warm: true,
+        model: Some(crate::provider::gemini::default_model().into()),
+        ..spawn_request("worker", "Work")
+    })
+    .await;
+    run.child_ended("/worker").await;
+    super::resume::idle(&mut run, "/worker").await;
+    run.send(plugin_switch(100, "gemini", ENABLED_KEY, false))
+        .await;
+    let offered = |event: &AgentEvent| match event {
+        AgentEvent::LeaveNeeds { request, .. } => request.0 == 100,
+        _ => false,
+    };
+    let event = run.until("ways for the provider switch", offered).await;
+    let AgentEvent::LeaveNeeds { with_followers, .. } = event else {
+        panic!("{event:?}");
+    };
+    let way = |name| {
+        with_followers
+            .iter()
+            .find(|w| w.chat.as_deref() == Some(name))
+            .unwrap()
+    };
+    let agy = way("agy");
+    assert_eq!(agy.stay, ["worker"]);
+    assert!(agy.follow.is_empty());
+    assert!(!agy.origins.contains_key("worker"));
+    let other = way("other");
+    assert_eq!(other.follow, ["worker"]);
+    assert!(other.stay.is_empty());
+    assert_eq!(other.origins["worker"].account, "g1");
+    run.quit().await;
+}

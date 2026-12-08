@@ -2756,13 +2756,6 @@ fn available(entries: &BTreeMap<EndpointName, Availability>) -> Vec<EndpointName
         .collect()
 }
 
-fn external_ready(entries: &BTreeMap<EndpointName, Availability>, name: &EndpointName) -> bool {
-    matches!(
-        entries.get(name),
-        Some(Availability::Ready(endpoint)) if endpoint.provider.external()
-    )
-}
-
 pub fn without_providers(
     entries: &mut BTreeMap<EndpointName, Availability>,
     off: &crate::plugin::registry::ProvidersOff,
@@ -3137,7 +3130,6 @@ impl EndpointBook {
         let named = available(entries);
         if !config.refused_default
             && let [only] = named.as_slice()
-            && !external_ready(entries, only)
         {
             return Self::pick(entries, only, StartReason::OnlyOne);
         }
@@ -3260,7 +3252,6 @@ impl EndpointBook {
             .collect();
         if !config.refused_default
             && let [only] = named.as_slice()
-            && !external_ready(&entries, only)
         {
             return Self::pick(&entries, only, StartReason::OnlyOne);
         }

@@ -155,6 +155,7 @@ impl Presenter {
             AgentEvent::SettingsChanged {
                 answers: None,
                 withdrawn: None,
+                turn: None,
                 endpoint,
                 account_bound,
                 ..

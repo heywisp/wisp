@@ -669,21 +669,44 @@ impl Agent {
         let ledgers = self.replay_notes(&kept);
         records.iter().for_each(|r| self.naming.see(&r.event));
         let mut reopen = None;
+        let (mut turn, mut account, mut agy) = (0, None, None);
         for record in records {
             match &record.event {
-                LogEvent::AcpSession { session_id } => reopen = Some((session_id.as_str(), false)),
+                LogEvent::TurnStarted {
+                    turn: n,
+                    endpoint_name,
+                    ..
+                } => {
+                    turn = *n;
+                    account = endpoint_name.as_deref();
+                }
+                LogEvent::AcpSession { session_id } => {
+                    reopen = Some((session_id.as_str(), false, None));
+                    agy = account;
+                }
                 LogEvent::Rewound { .. } => reopen = None,
                 LogEvent::InputCommitted { .. } | LogEvent::MessageCommitted { .. } => {
-                    if let Some((_, ran)) = &mut reopen {
-                        *ran = true;
+                    if let Some((_, ran, cut)) = &mut reopen {
+                        if account == agy {
+                            *ran = true;
+                            *cut = None;
+                        } else if *ran && cut.is_none() {
+                            *cut = Some(turn);
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        self.acp_session_id = reopen.map(|(id, _)| id.to_owned());
+        self.acp_session_id = reopen.map(|(id, ..)| id.to_owned());
         self.acp_held = match reopen {
-            Some((_, true)) => super::external::held_blocks(&self.history),
+            Some((_, true, None)) => super::external::held_blocks(&self.history),
+            Some((_, true, Some(cut))) => match points.iter().find(|point| point.turn == cut) {
+                Some(point) => {
+                    super::external::held_before(&self.history, point.messages, point.blocks)
+                }
+                None => 0,
+            },
             _ => 0,
         };
 
@@ -766,7 +789,7 @@ impl Agent {
             &recovered.dropped_processes,
             logged.processes_seen,
         );
-        self.repair = Some(self.plan_repair(&logged, records, &turns, &recovered.dropped_inputs));
+        *self.repair = Some(self.plan_repair(&logged, records, &turns, &recovered.dropped_inputs));
         self.restore_mail(&logged);
         if let Some((log, _)) = &self.log {
             log.lock()

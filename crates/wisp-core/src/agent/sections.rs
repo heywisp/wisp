@@ -696,9 +696,6 @@ impl Agent {
 
     pub fn with_start_sections(mut self) -> Pin<Box<impl Future<Output = (Self, Vec<Problem>)>>> {
         Box::pin(async move {
-            if self.external() {
-                return (self, Vec::new());
-            }
             let rendered = Box::pin(self.render_start()).await;
             self.apply_start(&rendered);
             (self, rendered.warnings)

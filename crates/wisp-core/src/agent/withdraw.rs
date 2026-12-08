@@ -438,7 +438,7 @@ impl Agent {
         if saved.items.is_empty() {
             return false;
         }
-        self.withdrawal = Some(saved);
+        *self.withdrawal = Some(saved);
         self.sync_history();
         true
     }

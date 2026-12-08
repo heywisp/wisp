@@ -151,7 +151,7 @@ impl Agent {
         let started = leave.start.send(confirm).is_ok();
         if !started || self.busy() {
             if leave.elsewhere {
-                self.kept_leave = Some(Kept {
+                *self.kept_leave = Some(Kept {
                     action: leave.action,
                     source: leave.source,
                     gone: leave.gone,
@@ -417,8 +417,7 @@ impl Agent {
 
     fn note_account_loss(&mut self, gone: &str) {
         self.binding_fault = Some(if self.path().is_root() {
-            let stays = self.stays_words(gone);
-            stays.unwrap_or_else(|| super::NO_ACCOUNT_LEFT.to_owned())
+            super::NO_ACCOUNT_LEFT.to_owned()
         } else {
             crate::agents::endpoints::gone_text(gone)
         });

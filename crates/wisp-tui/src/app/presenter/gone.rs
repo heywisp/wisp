@@ -314,7 +314,6 @@ impl Presenter {
 
     pub(super) fn gone_refused(&mut self, event: &AgentEvent, at: Duration) {
         let AgentEvent::Rejected {
-            reason,
             id,
             kind: Some(RejectKind::AccountGone),
             ..
@@ -328,13 +327,6 @@ impl Presenter {
         };
         let then = if sent { Then::Send } else { Then::Release };
         if ways.is_empty() {
-            if names
-                .first()
-                .is_some_and(|name| self.kind_of(name) == Some(AccountKind::Antigravity))
-            {
-                self.transcript.ephemeral_notice(reason);
-                return;
-            }
             self.login_command("", at);
             if let Some(sign_in) = &mut self.authentication.sign_in {
                 sign_in.wizard.note =

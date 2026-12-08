@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -20,7 +20,10 @@ use super::{
 };
 use crate::acp::{self, AcpError, Control, Link, OpenSource, wire};
 use crate::models::list::{ListMeta, ModelList};
-use crate::provider::{Assembler, Delta, IMAGE_PLACEHOLDER, MODEL_CANT_TAKE, ProviderEvent};
+use crate::provider::anthropic::forms::{call_names, flat_line, result_line};
+use crate::provider::{
+    Assembler, Delta, IMAGE_PLACEHOLDER, MODEL_CANT_TAKE, ProviderEvent, anthropic, foreign,
+};
 
 const ACP_STEP_TOOL: &str = "acp_step";
 
@@ -279,26 +282,44 @@ fn unknown_log(
 }
 
 pub(super) const CARRIED_OPEN: &str = "<earlier_turns>\nThe user didn't write this; Wisp added it \
-    because this session doesn't have the chat's earlier turns. Thinking and your own earlier \
-    steps are left out.";
+    because this session doesn't have the chat's earlier turns. Thinking and the steps you took \
+    with your own tools are left out; calls to Wisp's tools and their results are shown in square \
+    brackets.";
 pub(super) const CARRIED_CLOSE: &str = "</earlier_turns>";
 
 pub(super) fn held_blocks(history: &[Message]) -> usize {
     history.iter().map(|m| m.content.len()).sum()
 }
 
-fn carried_line(block: &ContentBlock) -> Option<String> {
+pub(super) fn held_before(history: &[Message], messages: usize, blocks: usize) -> usize {
+    let earlier = messages.saturating_sub(1);
+    held_blocks(history.get(..earlier).unwrap_or_default()) + blocks
+}
+
+fn carried_line(block: &ContentBlock, names: &BTreeMap<&str, &str>) -> Option<String> {
     match block {
-        ContentBlock::Text { text } => (!text.trim().is_empty()).then(|| text.clone()),
         ContentBlock::Image { .. } => Some(IMAGE_PLACEHOLDER.to_owned()),
-        _ => None,
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => Some(result_line(names, tool_use_id, content, *is_error)),
+        ContentBlock::Opaque { provider, .. } if provider != anthropic::PROVIDER => {
+            foreign::text(block, anthropic::PROVIDER)
+        }
+        _ => flat_line(block, names),
     }
 }
 
-fn carried_text(history: &[Message], held: usize) -> Option<String> {
+fn carried_text(
+    history: &[Message],
+    held: usize,
+    lead: &BTreeSet<(usize, usize)>,
+) -> Option<String> {
+    let names = call_names(history);
     let mut skip = held;
     let mut turns = Vec::new();
-    for message in history {
+    for (index, message) in history.iter().enumerate() {
         let start = skip.min(message.content.len());
         skip -= start;
         let role = match message.role {
@@ -308,10 +329,11 @@ fn carried_text(history: &[Message], held: usize) -> Option<String> {
         };
         let lines: Vec<String> = message
             .content
-            .get(start..)
-            .unwrap_or_default()
             .iter()
-            .filter_map(carried_line)
+            .enumerate()
+            .skip(start)
+            .filter(|(block, _)| !lead.contains(&(index, *block)))
+            .filter_map(|(_, block)| carried_line(block, &names))
             .collect();
         if !lines.is_empty() {
             turns.push(format!("<{role}>\n{}\n</{role}>", lines.join("\n")));
@@ -325,7 +347,14 @@ fn carried_text(history: &[Message], held: usize) -> Option<String> {
 }
 
 impl Agent {
-    pub(super) async fn close_acp(&mut self, events: &mpsc::Sender<AgentEvent>) {
+    pub(super) fn close_acp(
+        &mut self,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Pin<Box<impl Future<Output = ()>>> {
+        Box::pin(self.close_acp_unboxed(events))
+    }
+
+    async fn close_acp_unboxed(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let Some(mut acp) = self.acp.take() else {
             return;
         };
@@ -943,12 +972,21 @@ impl Agent {
         if !supports_images {
             self.withdraw(pending, MODEL_CANT_TAKE, step);
         }
-        let carried = carried_text(&self.history, self.acp_held);
+        let lead = self
+            .rewind
+            .marks
+            .last()
+            .filter(|mark| Some(mark.turn) == self.running_turn())
+            .map(|mark| mark.lead_offsets())
+            .unwrap_or_default();
+        let carried = carried_text(&self.history, self.acp_held, &self.lead_blocks());
         let staged = pending
             .user
             .iter()
             .flatten()
-            .filter_map(|block| match block {
+            .enumerate()
+            .filter(|(index, _)| !lead.contains(index))
+            .filter_map(|(_, block)| match block {
                 ContentBlock::Text { text } => {
                     let text = text.clone();
                     Some(wire::PromptBlock::Text { text })
@@ -1264,7 +1302,7 @@ impl Agent {
 
     async fn settle_acp(&mut self, mut acp: Acp, keep: bool, events: &mpsc::Sender<AgentEvent>) {
         if keep {
-            self.acp = Some(acp);
+            *self.acp = Some(acp);
         } else {
             acp.link.stop().await;
             let _ = self.drain_acp(AcpIo::bare(&mut acp.events), events).await;
@@ -1403,11 +1441,53 @@ mod tests {
             "<user>\nnext\n</user>",
         ];
         let frame = |body: &str| format!("{CARRIED_OPEN}\n{body}\n{CARRIED_CLOSE}");
-        assert_eq!(carried_text(&history, 0), Some(frame(&turns.join("\n"))));
+        assert_eq!(
+            carried_text(&history, 0, &BTreeSet::new()),
+            Some(frame(&turns.join("\n")))
+        );
         let held = held_blocks(&history);
         assert_eq!(held, 6);
-        assert_eq!(carried_text(&history, held - 1), Some(frame(turns[2])));
-        assert_eq!(carried_text(&history, held), None);
+        assert_eq!(
+            carried_text(&history, held - 1, &BTreeSet::new()),
+            Some(frame(turns[2]))
+        );
+        assert_eq!(carried_text(&history, held, &BTreeSet::new()), None);
+        let secret = "CANARY-carry-result-0123456789abcdef";
+        crate::session::register_secrets([secret.to_owned()]);
+        let call = ContentBlock::ToolUse {
+            id: "c1".to_owned(),
+            name: "sample_tool".to_owned(),
+            input: serde_json::json!({"command": "ls"}),
+        };
+        let result = |is_error| ContentBlock::ToolResult {
+            tool_use_id: "c1".to_owned(),
+            content: vec![text(&format!("a.txt {secret}"))],
+            is_error,
+        };
+        let thought = ContentBlock::Thinking {
+            thinking: "plan".to_owned(),
+            signature: "sig".to_owned(),
+        };
+        let worked = [
+            user(vec![text("Sent: now"), text("list")]),
+            assistant(vec![thought, call.clone()]),
+            user(vec![result(false)]),
+            assistant(vec![call]),
+            user(vec![result(true)]),
+        ];
+        let shown = crate::session::read_held().mask(&format!("a.txt {secret}"));
+        assert!(!shown.contains(secret));
+        let called = "<assistant>\n[called sample_tool: {\"command\":\"ls\"}]\n</assistant>";
+        let turns = [
+            "<user>\nlist\n</user>".to_owned(),
+            called.to_owned(),
+            format!("<user>\n[result of sample_tool: {shown}]\n</user>"),
+            called.to_owned(),
+            format!("<user>\n[error from sample_tool: {shown}]\n</user>"),
+        ];
+        let carried = carried_text(&worked, 0, &BTreeSet::from([(0, 0)]));
+        assert_eq!(carried, Some(frame(&turns.join("\n"))));
+        assert!(!carried.unwrap_or_default().contains(secret));
     }
 
     #[test]

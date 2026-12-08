@@ -114,3 +114,32 @@ fn a_rewind_keeps_a_later_cut_of_the_whole_history_clamped_to_the_kept_messages(
     search.rewound_to(4, 0, (Closed::default(), None));
     assert_eq!(search.cuts, [cut_at(1, 3, true), cut_at(0, 3, false)]);
 }
+
+#[test]
+fn lead_offsets_include_the_tail_after_the_typed_blocks() {
+    let mut agent = Agent::new(
+        crate::agent::testing::Fake::new(Vec::new()),
+        crate::agent::default_session(),
+    );
+    agent.mark_point(PointStart {
+        turn: 1,
+        inputs: &[],
+        lead: 2,
+        tail: 2,
+        origin: None,
+        retry_of: None,
+        seq: None,
+        at: String::new(),
+        failed_tail: None,
+        arrival: None,
+    });
+    let mark = &mut agent.rewind.marks[0];
+    mark.inputs = vec![
+        input("first", 1),
+        MarkInput {
+            noted: true,
+            ..input("second", 0)
+        },
+    ];
+    assert_eq!(mark.lead_offsets(), [0, 1, 6, 7]);
+}

@@ -1270,10 +1270,7 @@ fn a_gone_account_whose_provider_cant_be_told_asks_before_another_provider() {
 }
 
 #[test]
-fn antigravity_marker_keeps_resumes_from_crossing() {
-    use wisp_core::endpoints::goes::crossing;
-    let expect = |ext, kind, name| format!("wisp: {}", crossing(ext, kind, name).unwrap());
-
+fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
     let ordinary = billing_records("environment".into(), wisp_protocol::Billing::Metered);
     let ord_logged = LoggedSession::read(&ordinary).unwrap();
     let renamed_in = entries(&[("work", "antigravity")]);
@@ -1285,10 +1282,7 @@ fn antigravity_marker_keeps_resumes_from_crossing() {
         Some("work"),
         false,
     );
-    let Selected::Refuse(line) = selected else {
-        panic!("ordinary chat moved onto Antigravity");
-    };
-    assert_eq!(line, expect(false, ProviderKind::Antigravity, "work"));
+    assert_eq!(line_of(selected), ("work".to_owned(), None));
 
     let only_agy = entries(&[("antigravity", "antigravity")]);
     let selected = select_endpoint(
@@ -1299,7 +1293,7 @@ fn antigravity_marker_keeps_resumes_from_crossing() {
         Some("antigravity"),
         false,
     );
-    assert!(matches!(selected, Selected::Refuse(_)));
+    assert_eq!(question_of(selected).choices, ["antigravity"]);
 
     let mut unready_agy = entries(&[("direct", "claude-api")]);
     unready_agy.insert(
@@ -1330,10 +1324,7 @@ fn antigravity_marker_keeps_resumes_from_crossing() {
         Some("antigravity"),
         false,
     );
-    let Selected::Refuse(line) = selected else {
-        panic!("Antigravity chat moved onto an ordinary account");
-    };
-    assert_eq!(line, expect(true, ProviderKind::Anthropic, "antigravity"));
+    assert_eq!(line_of(selected), ("antigravity".to_owned(), None));
 
     let only_ordinary = entries(&[
         ("claude-subscription", "claude-subscription"),
@@ -1347,51 +1338,10 @@ fn antigravity_marker_keeps_resumes_from_crossing() {
         Some("claude-subscription"),
         false,
     );
-    let Selected::Refuse(line) = selected else {
-        panic!("Antigravity chat moved onto an ordinary account");
-    };
     assert_eq!(
-        line,
-        "wisp: This chat stays on Antigravity, and antigravity is gone. Add it back with: wisp account add antigravity --provider antigravity"
+        question_of(selected).choices,
+        ["claude-subscription", "direct"]
     );
-
-    for (alias, provider, why, expected) in [
-        (
-            "antigravity",
-            ProviderKind::Antigravity,
-            "agy not found on PATH",
-            "wisp: This chat stays on Antigravity, and antigravity isn't ready: agy not found on PATH",
-        ),
-        (
-            "agy-other",
-            ProviderKind::Antigravity,
-            "agy not found on PATH",
-            "wisp: This chat stays on Antigravity, and agy-other isn't ready: agy not found on PATH",
-        ),
-        (
-            "antigravity",
-            ProviderKind::Anthropic,
-            "ANTHROPIC_API_KEY is not set",
-            "wisp: This chat stays on Antigravity, and antigravity is gone. Add it back with: wisp account add antigravity --provider antigravity",
-        ),
-    ] {
-        let mut list = only_ordinary.clone();
-        list.insert(
-            EndpointName::parse(alias).unwrap(),
-            Availability::Unavailable(wisp_core::endpoints::Unready::new(why.to_owned(), provider)),
-        );
-        let Selected::Refuse(line) = select_endpoint(
-            &external,
-            &ext_logged,
-            "antigravity",
-            &list,
-            Some("claude-subscription"),
-            false,
-        ) else {
-            panic!("Antigravity chat did not refuse for {alias}");
-        };
-        assert_eq!(line, expected, "{alias}");
-    }
 
     let renamed_agy = entries(&[
         ("claude-subscription", "claude-subscription"),
@@ -1431,9 +1381,12 @@ fn antigravity_marker_keeps_resumes_from_crossing() {
     let ext_env_logged = LoggedSession::read(&ext_env).unwrap();
     let selected = select_endpoint(&ext_env, &ext_env_logged, "env", &env_keys, None, false);
     let Selected::Refuse(line) = selected else {
-        panic!("Antigravity chat moved onto the keys-file account");
+        panic!("expected billing refusal");
     };
-    assert_eq!(line, expect(true, ProviderKind::Anthropic, "claude-api"));
+    assert_eq!(
+        line,
+        "wisp: this session used your Antigravity subscription; env uses the API; rerun with --account env to continue on it"
+    );
 }
 
 fn said_of(note: Option<wisp_tui::app::resumed::StartNote>) -> Option<String> {
@@ -1632,8 +1585,14 @@ fn a_plain_start_whose_start_account_is_gone_starts_by_the_rule() {
         agy_only.entries().unwrap().get(&agy),
         Some(Availability::Ready(_))
     ));
-    assert!(start_gone(&agy_only, false).is_none());
-    assert!(start_gone(&agy_only, true).is_none());
+    assert_eq!(
+        line_of(start_gone(&agy_only, false).unwrap()).0,
+        "antigravity"
+    );
+    assert_eq!(
+        line_of(start_gone(&agy_only, true).unwrap()).0,
+        "antigravity"
+    );
 
     let models = crate::tui::models(&[]);
     for (typed, id) in [

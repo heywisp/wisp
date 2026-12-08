@@ -3,6 +3,7 @@ use wisp_protocol::settings::{AppliedChange, Place, SitePath, When, WindowRoom, 
 use wisp_protocol::{CacheEffect, CacheTtl, RebuildReason};
 
 use super::*;
+use crate::agent::testing::assert_prefix_kept;
 use crate::provider::RequestOptions;
 use crate::test_guard::log_context;
 use crate::test_guard::setting_text;
@@ -95,21 +96,6 @@ fn last_user_lines(request: &Sent) -> Vec<String> {
 
 fn json_of(request: &Sent) -> Value {
     request.body()
-}
-
-fn assert_prefix_kept(requests: &[Sent]) {
-    for pair in requests.windows(2) {
-        assert_eq!(pair[0].session.system, pair[1].session.system);
-        assert_eq!(pair[0].session.instructions, pair[1].session.instructions);
-        assert_eq!(
-            serde_json::to_string(&pair[0].tools).unwrap(),
-            serde_json::to_string(&pair[1].tools).unwrap()
-        );
-        let first = serde_json::to_value(&pair[0].messages).unwrap();
-        let second = serde_json::to_value(&pair[1].messages).unwrap();
-        let first = first.as_array().unwrap();
-        assert_eq!(first[..], second.as_array().unwrap()[..first.len()]);
-    }
 }
 
 #[tokio::test]

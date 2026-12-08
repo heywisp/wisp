@@ -12,7 +12,6 @@ use super::retry::{self, Endpoints};
 use super::sections::is_section_entry;
 use super::settings::Pending;
 use super::{Agent, emit};
-use crate::endpoints::ProviderKind;
 use crate::jobs::Carrier;
 use crate::plan_usage::Room;
 use crate::provider::ServerToolSpec;
@@ -142,51 +141,13 @@ fn renamed(inputs: Vec<Input>, turn: u64, from: usize) -> Vec<Input> {
 }
 
 impl Agent {
-    pub(super) fn chat_external(&self) -> bool {
-        let accepted = self
-            .leave_account
-            .as_ref()
-            .or_else(|| self.child_resume.destination());
-        match accepted.map(|account| account.kind) {
-            Some(crate::agents::endpoints::LoggedKind::Known(kind)) => kind.external(),
-            _ => self.provider().kind().external(),
-        }
-    }
-
-    fn live_unavailable(&self) -> Vec<crate::agents::endpoints::Unavailable> {
-        self.endpoint_catalog.as_ref().map_or_else(
-            || self.unavailable.clone(),
-            |catalog| catalog.view().unavailable,
-        )
-    }
-
-    pub(super) fn stays_words(&self, name: &str) -> Option<String> {
-        if !self.path().is_root() || !self.chat_external() {
-            return None;
-        }
-        let other = |c: &super::Connection| c.name != name && c.provider.kind().external();
-        if self.live_destinations().iter().any(other) {
-            return None;
-        }
-        let unavailable = self.live_unavailable();
-        let unready = unavailable
-            .iter()
-            .filter(|e| e.provider.is_some_and(ProviderKind::external))
-            .map(|e| (e.name.as_str(), e.reason.as_str()));
-        Some(crate::endpoints::goes::stays_for(name, None, unready))
-    }
-
     pub(super) fn move_refused(&self, index: usize) -> Option<String> {
         let target = self.connections.get(index)?;
-        if let Some(reason) = crate::endpoints::goes::crossing(
-            self.chat_external(),
-            target.provider.kind(),
-            &target.name,
-        ) {
-            return Some(reason);
-        }
         if index == self.endpoint || !self.is_child() {
             return None;
+        }
+        if target.provider.kind().external() {
+            return Some(crate::acp::OWN_CHAT.to_owned());
         }
         if self.agents.endpoint_gone(&target.name) {
             return Some(crate::agents::endpoints::gone_text(&target.name));

@@ -3,16 +3,15 @@ use std::path::PathBuf;
 
 use wisp_core::agent::{Agent, Connection, account_listing};
 use wisp_core::endpoints::goes::{
-    Account, Goes, Leaving, ModelGoes, billing_provider, chat_goes, crossing, leaving_side,
-    model_goes, model_provider, shown as shown_name, start_asks, start_goes, start_order,
-    starts_charging, stays_for,
+    Account, Goes, Leaving, ModelGoes, billing_provider, chat_goes, model_goes, model_provider,
+    shown as shown_name, start_asks, start_goes, start_order, starts_charging,
 };
 use wisp_core::endpoints::{
     AuthKind, Availability, Cause, EndpointError, EndpointName, ProviderKind, StartReason,
 };
 use wisp_core::instructions::Extra;
 use wisp_core::kit::JsonlLogs;
-use wisp_core::resume::{LoggedSession, Providers, external_marker};
+use wisp_core::resume::{LoggedSession, Providers};
 pub use wisp_core::resume::{
     Request, Resumed, authentication_required, billing_mode, check_billing_mode,
 };
@@ -108,34 +107,14 @@ fn accounts(entries: &BTreeMap<EndpointName, Availability>) -> Vec<Account<'_>> 
         .collect()
 }
 
-fn goes_to(
-    entries: &BTreeMap<EndpointName, Availability>,
-    goes: Goes<'_>,
-    left: Left,
-    external: bool,
-) -> Selected {
+fn goes_to(entries: &BTreeMap<EndpointName, Availability>, goes: Goes<'_>, left: Left) -> Selected {
     match goes {
         Goes::Continue(to) => Selected::Continue {
             name: to.to_owned(),
             left: Some(left),
         },
         Goes::Ask(names) if names.is_empty() => {
-            let line = if external {
-                let own = match &left.why {
-                    Why::Unusable(reason) => Some(reason.as_str()),
-                    Why::Gone | Why::Lacks(_) => None,
-                };
-                let unready = entries.iter().filter_map(|(name, entry)| match entry {
-                    Availability::Unavailable(u) if u.provider.external() => {
-                        Some((name.as_str(), u.reason.as_str()))
-                    }
-                    _ => None,
-                });
-                stays_for(&left.name, own, unready)
-            } else {
-                authentication_required(&left.name).to_string()
-            };
-            Selected::Refuse(format!("wisp: {line}"))
+            Selected::Refuse(format!("wisp: {}", authentication_required(&left.name)))
         }
         Goes::Ask(names) => Selected::Ask(Question::new(left, &names, entries)),
     }
@@ -144,10 +123,9 @@ fn goes_to(
 fn unusable<'a>(
     entries: &'a BTreeMap<EndpointName, Availability>,
     name: &str,
-    external: bool,
 ) -> (Why, Option<&'a wisp_core::endpoints::Unready>) {
     match EndpointName::parse(name).and_then(|n| entries.get(&n)) {
-        Some(Availability::Unavailable(unready)) if !external || unready.provider.external() => {
+        Some(Availability::Unavailable(unready)) => {
             (Why::Unusable(unready.reason.clone()), Some(unready))
         }
         _ => (Why::Gone, None),
@@ -160,15 +138,6 @@ fn implicit(name: &str) -> Option<ProviderKind> {
         .then_some(ProviderKind::IMPLICIT)
 }
 
-pub fn crossing_refusal(
-    records: &[LogRecord],
-    provider: ProviderKind,
-    name: &str,
-) -> Option<String> {
-    let line = crossing(external_marker(records), provider, name)?;
-    Some(format!("wisp: {line}"))
-}
-
 pub fn select_endpoint(
     records: &[LogRecord],
     logged: &LoggedSession,
@@ -179,9 +148,6 @@ pub fn select_endpoint(
 ) -> Selected {
     let mode = billing_mode(records, name).unwrap_or_default();
     if let Some(endpoint) = EndpointName::parse(name).and_then(|n| ask::ready(entries, &n)) {
-        if let Some(line) = crossing_refusal(records, endpoint.provider, endpoint.name.as_str()) {
-            return Selected::Refuse(line);
-        }
         let now = endpoint.credential.billing();
         if asks && crate::endpoints::expired(endpoint) {
             let leaving = Leaving {
@@ -214,17 +180,14 @@ pub fn select_endpoint(
             },
         };
     }
-    let external = external_marker(records);
-    let (why, unready) = unusable(entries, name, external);
-    let guessed = unready
-        .map(|u| u.provider)
-        .or_else(|| implicit(name))
-        .or_else(|| billing_provider(mode))
-        .or_else(|| model_provider(&logged.current.model));
-    let provider = leaving_side(external, guessed);
+    let (why, unready) = unusable(entries, name);
     let leaving = Leaving {
         name,
-        provider,
+        provider: unready
+            .map(|u| u.provider)
+            .or_else(|| implicit(name))
+            .or_else(|| billing_provider(mode))
+            .or_else(|| model_provider(&logged.current.model)),
         billing: Some(mode),
     };
     let left = Left {
@@ -239,7 +202,6 @@ pub fn select_endpoint(
         entries,
         chat_goes(&accounts(entries), &leaving, start),
         left,
-        external,
     );
     placing(goes, records, entries)
 }
@@ -277,8 +239,7 @@ fn placing(
 pub fn start_gone(sources: &crate::endpoints::Sources, asks: bool) -> Option<Selected> {
     let (left, provider, entries) = start_left(sources, asks)?;
     let accounts = accounts(&entries);
-    let other = |a: &Account<'_>| a.name != left.name && !a.provider.external();
-    if !accounts.iter().any(other) {
+    if accounts.iter().all(|a| a.name == left.name) {
         return None;
     }
     let leaving = Leaving {
@@ -290,29 +251,7 @@ pub fn start_gone(sources: &crate::endpoints::Sources, asks: bool) -> Option<Sel
         let names = start_asks(&accounts, &leaving);
         return Some(Selected::Ask(Question::new(left, &names, &entries)));
     }
-    let goes = start_goes(&accounts, &leaving);
-    Some(goes_to(&entries, goes, left, false))
-}
-
-pub(crate) fn external_opener(sources: &crate::endpoints::Sources) -> Option<String> {
-    if sources.choice.is_some() {
-        return None;
-    }
-    let Err(crate::endpoints::Failure::Resolve(error)) = sources.resolve() else {
-        return None;
-    };
-    if !matches!(
-        error,
-        EndpointError::DefaultUnavailable { .. } | EndpointError::NoEndpointChosen { .. }
-    ) {
-        return None;
-    }
-    let entries = sources.entries().ok()?;
-    let accounts = accounts(&entries);
-    let [only] = accounts.as_slice() else {
-        return None;
-    };
-    only.provider.external().then(|| only.name.to_owned())
+    Some(goes_to(&entries, start_goes(&accounts, &leaving), left))
 }
 
 pub enum StartModel {

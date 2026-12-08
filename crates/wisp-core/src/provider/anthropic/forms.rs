@@ -76,13 +76,8 @@ impl<'a> Flattener<'a> {
                 content,
                 is_error,
             } => {
-                let name = self.names.get(tool_use_id.as_str()).copied();
-                let name = name.unwrap_or(tool_use_id.as_str());
-                let label = if *is_error { "error from" } else { "result of" };
-                Some(RenderedText::block(format!(
-                    "[{label} {name}: {}]",
-                    result_text(content)
-                )))
+                let line = result_line(&self.names, tool_use_id, content, *is_error);
+                Some(RenderedText::block(line))
             }
             _ => None,
         });
@@ -161,36 +156,49 @@ impl<'a> Flattener<'a> {
     }
 
     fn line(&self, block: &ContentBlock) -> Option<String> {
-        if is_thinking(block) {
-            return None;
-        }
-        if let Some(text) = search::closed_text(block, &self.rendering.closed) {
-            return Some(text);
-        }
-        if let Some(rendered) = search::rule_r(block) {
-            return rendered;
-        }
-        let shown = |text: &str| (!text.trim().is_empty()).then(|| text.to_owned());
-        match block {
-            ContentBlock::Text { text } => shown(text),
-            ContentBlock::ToolUse { name, input, .. } => Some(called(name, input)),
-            ContentBlock::Opaque { raw, .. } => match opaque_type(block)? {
-                "text" => shown(opaque_str(block, "text")?),
-                wisp_protocol::SERVER_TOOL_USE => {
-                    let name = opaque_str(block, "name").unwrap_or_default();
-                    Some(called(name, raw.get("input").unwrap_or(&Value::Null)))
-                }
-                kind if kind.ends_with("_tool_result") => {
-                    let id = opaque_str(block, "tool_use_id").unwrap_or_default();
-                    let name = self.names.get(id).copied().unwrap_or(id);
-                    let content = raw.get("content").unwrap_or(&Value::Null);
-                    Some(format!("[result of {name}: {}]", canonical(content)))
-                }
-                _ => None,
-            },
-            _ => None,
-        }
+        let closed = search::closed_text(block, &self.rendering.closed);
+        closed.or_else(|| flat_line(block, &self.names))
     }
+}
+
+pub(crate) fn flat_line(block: &ContentBlock, names: &BTreeMap<&str, &str>) -> Option<String> {
+    if is_thinking(block) {
+        return None;
+    }
+    if let Some(rendered) = search::rule_r(block) {
+        return rendered;
+    }
+    let shown = |text: &str| (!text.trim().is_empty()).then(|| text.to_owned());
+    match block {
+        ContentBlock::Text { text } => shown(text),
+        ContentBlock::ToolUse { name, input, .. } => Some(called(name, input)),
+        ContentBlock::Opaque { raw, .. } => match opaque_type(block)? {
+            "text" => shown(opaque_str(block, "text")?),
+            wisp_protocol::SERVER_TOOL_USE => {
+                let name = opaque_str(block, "name").unwrap_or_default();
+                Some(called(name, raw.get("input").unwrap_or(&Value::Null)))
+            }
+            kind if kind.ends_with("_tool_result") => {
+                let id = opaque_str(block, "tool_use_id").unwrap_or_default();
+                let name = names.get(id).copied().unwrap_or(id);
+                let content = raw.get("content").unwrap_or(&Value::Null);
+                Some(format!("[result of {name}: {}]", canonical(content)))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn result_line(
+    names: &BTreeMap<&str, &str>,
+    tool_use_id: &str,
+    content: &[ContentBlock],
+    is_error: bool,
+) -> String {
+    let name = names.get(tool_use_id).copied().unwrap_or(tool_use_id);
+    let label = if is_error { "error from" } else { "result of" };
+    format!("[{label} {name}: {}]", result_text(content))
 }
 
 fn canonical(value: &Value) -> String {
@@ -222,7 +230,7 @@ fn result_text(content: &[ContentBlock]) -> String {
         .join("\n")
 }
 
-fn call_names(messages: &[Message]) -> BTreeMap<&str, &str> {
+pub(crate) fn call_names(messages: &[Message]) -> BTreeMap<&str, &str> {
     messages
         .iter()
         .filter(|m| m.role == Role::Assistant)
