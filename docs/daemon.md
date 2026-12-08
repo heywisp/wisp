@@ -211,6 +211,17 @@ socket there. `link::error_file(socket)` names the host's error file beside its 
 passes `wisp_protocol::valid_id`. Private bind names cannot be mistaken for
 chats. List these names and send `Hello` to find running chats without opening
 one. `Welcome` gives its session, working folder and whether a window has it.
+`link::private_dir(folder)` makes a folder private (0700), also when it already
+exists; wispd, the kernel and `wisp` all use it.
+
+An Antigravity chat serves Wisp's tools on a socket `s` in its own 0700 folder
+`wisp-tools-<pid>-<random>` in `<data>/run`, where `<pid>` is the Wisp process
+serving it, or in the system's temporary folder when that fails, such as a path
+too long for a socket. agy reaches it through the hidden relay
+`<own binary> --wisp-tools <socket>`, which carries agy's MCP lines and reads
+nothing else. The folder is removed when that chat's Antigravity process ends; a
+folder whose Wisp process is gone is removed when the next Antigravity chat
+starts.
 
 The process-start interface uses one JSON `Start` line on stdin: `asks`,
 `terminal`, `account` and `follow`. Stdout carries `Ready` lines: any number of

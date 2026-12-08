@@ -1,54 +1,36 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::StatusCode;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN};
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ServerResult,
 };
 use rmcp::service::{PeerRequestOptions, RequestHandle, RoleClient, RunningService};
-use rmcp::transport::common::http_header::HEADER_SESSION_ID;
-use rmcp::transport::streamable_http_client::{
-    StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
-};
 use serde_json::{Map, Value, json};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::UnixStream;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use wisp_protocol::{ContentBlock, ImageSource, ImageType};
 
-use super::{Bridge, NOT_LISTED, NOT_TEXT, PROMPT_ENDED, listed};
-use crate::acp::wire;
+use super::{Bridge, NOT_LISTED, NOT_TEXT, PROMPT_ENDED, SOCKET, listed};
+use crate::jobs::exec::pty::TOOLS_ARG;
 use crate::session::REDACTED;
+use crate::test_guard::{ScratchDir, acp_agent};
 use crate::tool::{ToolEntry, Toolbox, testkit};
 
 const WAIT: Duration = Duration::from_secs(5);
 const TRIP: Duration = Duration::from_secs(1);
 const QUIET: Duration = Duration::from_millis(50);
 const POLL: Duration = Duration::from_millis(5);
-const ACCEPT_MCP: &str = "application/json, text/event-stream";
 
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
-}
-
-fn bearer_token(entry: &wire::McpServerHttp) -> String {
-    entry
-        .headers
-        .first()
-        .and_then(|header| header.value.expose().strip_prefix("Bearer "))
-        .unwrap()
-        .to_owned()
-}
-
-fn auth_header(entry: &wire::McpServerHttp) -> String {
-    entry.headers.first().unwrap().value.expose().to_owned()
-}
-
-async fn connect(entry: &wire::McpServerHttp) -> RunningService<RoleClient, ()> {
-    let config = StreamableHttpClientTransportConfig::with_uri(entry.url.clone())
-        .auth_header(bearer_token(entry));
-    let transport = StreamableHttpClientTransport::with_client(http_client(), config);
-    ().serve(transport).await.unwrap()
+async fn connect(bridge: &Bridge) -> RunningService<RoleClient, ()> {
+    let socket = bridge.dir.path().join(SOCKET);
+    let stream = UnixStream::connect(socket).await.unwrap();
+    ().serve(stream).await.unwrap()
 }
 
 async fn start_call(
@@ -131,142 +113,202 @@ fn renamed_entry(name: &str) -> ToolEntry {
     )
 }
 
-async fn post_json(
-    http: &reqwest::Client,
-    url: &str,
-    auth: Option<&str>,
-    host: Option<&str>,
-    origin: Option<&str>,
-    body: &Value,
-) -> (StatusCode, Vec<u8>) {
-    let mut request = http
-        .post(url)
-        .header(ACCEPT, ACCEPT_MCP)
-        .header(CONTENT_TYPE, "application/json")
-        .body(serde_json::to_vec(body).unwrap());
-    if let Some(auth) = auth {
-        request = request.header(AUTHORIZATION, auth);
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+struct Relay {
+    process: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+impl Relay {
+    fn start(entry: &Value) -> Self {
+        let args = entry["args"].as_array().unwrap().iter();
+        let mut process = Command::new(entry["command"].as_str().unwrap())
+            .args(args.map(|arg| arg.as_str().unwrap()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = process.stdin.take().unwrap();
+        let lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        Self {
+            process,
+            stdin,
+            lines,
+        }
     }
-    if let Some(host) = host {
-        request = request.header(HOST, host);
+
+    async fn write(&mut self, frame: Value) {
+        let line = format!("{frame}\n");
+        self.stdin.write_all(line.as_bytes()).await.unwrap();
     }
-    if let Some(origin) = origin {
-        request = request.header(ORIGIN, origin);
+
+    async fn request(&mut self, id: u64, method: &str, params: Value) {
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.write(frame).await;
     }
-    let response = request.send().await.unwrap();
-    let status = response.status();
-    let bytes = response.bytes().await.unwrap().to_vec();
-    (status, bytes)
+
+    async fn answer(&mut self) -> Value {
+        let line = tokio::time::timeout(WAIT, self.lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn ended(mut self) -> bool {
+        drop(self.stdin);
+        let waited = tokio::time::timeout(WAIT, self.process.wait()).await;
+        waited.unwrap().unwrap().success()
+    }
 }
 
 #[tokio::test]
-async fn admission_refuses_a_missing_or_wrong_key_host_or_origin_and_an_earlier_starts_key() {
-    let first = Bridge::start(vec![testkit::entry("echo")]).await.unwrap();
-    let first_entry = first.entry();
-    let first_auth = auth_header(&first_entry);
-    let first_generation = first.generation();
-    let first_token = bearer_token(&first_entry);
-    assert_eq!(first_token.len(), 64);
-    assert!(
-        first_token
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    );
-    let wire_json = serde_json::to_value(&first_entry).unwrap();
-    assert_eq!(wire_json["type"], "http");
-    assert_eq!(wire_json["name"], "wisp");
-    assert_eq!(wire_json["url"], first_entry.url);
-    assert_eq!(wire_json["headers"].as_array().unwrap().len(), 1);
-    assert_eq!(wire_json["headers"][0]["name"], "Authorization");
-    assert!(
-        wire_json["headers"][0]["value"]
-            .as_str()
-            .unwrap()
-            .starts_with("Bearer ")
-    );
-    let debug = format!("{first_entry:?}");
-    assert!(!debug.contains(&first_token));
-    assert!(!debug.contains("Bearer "));
-    assert!(debug.contains("<redacted>"));
-    first.close().await;
+async fn the_socket_folder_is_private_and_goes_with_the_bridge() {
+    let scratch = ScratchDir::new("wisp-core-", "bridge-folder");
+    let run = scratch.root.join("run");
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    child.wait().unwrap();
+    let dead = run.join(format!("wisp-tools-{}-left", child.id()));
+    let full = run.join(format!("wisp-tools-{}-full", child.id()));
+    let mine = run.join(format!("wisp-tools-{}-left", std::process::id()));
+    let link = run.join(format!("wisp-tools-{}-link", child.id()));
+    fs::create_dir_all(&dead).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(dead.join(SOCKET)).unwrap());
+    fs::create_dir_all(&full).unwrap();
+    fs::write(full.join(SOCKET), "").unwrap();
+    fs::create_dir_all(&mine).unwrap();
+    std::os::unix::fs::symlink(scratch.dir("kept"), &link).unwrap();
 
-    let mut bridge = Bridge::start(vec![testkit::entry("echo")]).await.unwrap();
-    assert!(bridge.generation() > first_generation);
-    let entry = bridge.entry();
-    let valid_auth = auth_header(&entry);
-    let wrong_auth = format!("Bearer {}", "0".repeat(64));
-    let http = http_client();
+    let bridge = Bridge::start(vec![testkit::entry("echo")], Some(run.as_path()))
+        .await
+        .unwrap();
+    let dir = bridge.dir.path().to_owned();
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with(&format!("wisp-tools-{}-", std::process::id())));
+    assert_eq!(dir.parent(), Some(run.as_path()));
+    assert_eq!(mode(&run), 0o700);
+    assert_eq!(mode(&dir), 0o700);
+    assert!(dir.join(SOCKET).exists());
+    assert!(!dead.exists());
+    assert!(full.join(SOCKET).exists());
+    assert!(mine.exists());
+    assert!(fs::symlink_metadata(&link).is_ok());
+    assert!(scratch.root.join("kept").exists());
+    bridge.close().await;
+    assert!(!dir.exists());
 
-    let list_body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/list",
+    let bridge = Bridge::start(vec![testkit::entry("echo")], Some(run.as_path()))
+        .await
+        .unwrap();
+    let dir = bridge.dir.path().to_owned();
+    drop(bridge);
+    assert!(!dir.exists());
+
+    let temp = std::env::temp_dir();
+    let before = fs::metadata(&temp).unwrap().permissions().mode();
+    let long = scratch.root.join("r".repeat(100));
+    let bridge = Bridge::start(vec![testkit::entry("echo")], Some(long.as_path()))
+        .await
+        .unwrap();
+    assert_eq!(bridge.dir.path().parent(), Some(temp.as_path()));
+    assert_eq!(mode(bridge.dir.path()), 0o700);
+    assert_eq!(fs::metadata(&temp).unwrap().permissions().mode(), before);
+    bridge.close().await;
+}
+
+#[tokio::test]
+async fn the_relay_carries_both_mcp_lifecycles_and_reached_follows_it() {
+    let quiet = Bridge::start(vec![testkit::entry("echo")], None)
+        .await
+        .unwrap();
+    assert!(!quiet.reached(QUIET).await);
+    quiet.close().await;
+
+    let mut bridge = Bridge::start(vec![testkit::entry("echo")], None)
+        .await
+        .unwrap();
+    let entry = bridge.entry(Path::new(&acp_agent())).unwrap();
+    assert_eq!(entry["name"], "wisp");
+    assert_eq!(entry["args"][0], TOOLS_ARG);
+    assert_eq!(entry["env"], json!([]));
+    let info = json!({"name": "antigravity-client", "version": "v1.0.0"});
+    let capabilities = json!({
+        "elicitation": {"form": {}, "url": {}},
+        "roots": {"listChanged": true},
     });
-    let call_body = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": {
-            "name": "echo",
-            "arguments": { "text": "hello" },
+    let meta = json!({
+        "_meta": {
+            "io.modelcontextprotocol/clientCapabilities": capabilities,
+            "io.modelcontextprotocol/clientInfo": info,
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         },
     });
 
-    for body in [&list_body, &call_body] {
-        for auth in [None, Some(wrong_auth.as_str()), Some(first_auth.as_str())] {
-            let (status, bytes) = post_json(&http, &entry.url, auth, None, None, body).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
-            assert!(bytes.is_empty());
-        }
+    let mut relay = Relay::start(&entry);
+    relay.request(1, "server/discover", meta.clone()).await;
+    let discovered = relay.answer().await;
+    let versions = discovered["result"]["supportedVersions"].as_array();
+    assert!(versions.is_some_and(|all| all.contains(&json!("2026-07-28"))));
+    relay.request(2, "tools/list", meta.clone()).await;
+    let tools = relay.answer().await;
+    assert_eq!(tools["result"]["tools"][0]["name"], "echo");
+    assert!(bridge.reached(WAIT).await);
+    let mut params = meta;
+    params["name"] = json!("echo");
+    params["arguments"] = json!({"text": "ping"});
+    relay.request(3, "tools/call", params).await;
+    let call = tokio::time::timeout(WAIT, bridge.next_call())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(call.connection, 1);
+    assert_eq!(call.arguments.get("text"), Some(&json!("ping")));
+    call.answer(
+        &[ContentBlock::Text {
+            text: "pong".to_owned(),
+        }],
+        false,
+    );
+    let called = relay.answer().await;
+    assert_eq!(called["id"], 3);
+    assert_eq!(called["result"]["content"][0]["text"], "pong");
+    assert!(relay.ended().await);
 
-        let (status, bytes) = post_json(
-            &http,
-            &entry.url,
-            Some(&valid_auth),
-            Some("evil.example:80"),
-            None,
-            body,
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(!String::from_utf8_lossy(&bytes).contains("echo"));
+    let mut probed = Relay::start(&entry);
+    let params = json!({
+        "clientInfo": info,
+        "protocolVersion": "2025-11-25",
+        "capabilities": capabilities,
+    });
+    probed.request(1, "initialize", params).await;
+    let initialized = probed.answer().await;
+    assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
+    let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
+    probed.write(note).await;
+    probed.request(2, "tools/list", json!({})).await;
+    let tools = probed.answer().await;
+    assert_eq!(tools["result"]["tools"][0]["name"], "echo");
 
-        let (status, bytes) = post_json(
-            &http,
-            &entry.url,
-            Some(&valid_auth),
-            Some("127.0.0.1:1"),
-            None,
-            body,
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(!String::from_utf8_lossy(&bytes).contains("echo"));
+    let missing = bridge.dir.path().join("gone");
+    let output = Command::new(acp_agent())
+        .arg(TOOLS_ARG)
+        .arg(&missing)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
 
-        let loopback_origin = format!("http://{}", bridge.addr);
-        for origin in ["https://evil.example", loopback_origin.as_str()] {
-            let (status, bytes) = post_json(
-                &http,
-                &entry.url,
-                Some(&valid_auth),
-                None,
-                Some(origin),
-                body,
-            )
-            .await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert!(!String::from_utf8_lossy(&bytes).contains("echo"));
-        }
-
-        let other_url = entry.url.replace("/mcp", "/other");
-        let (status, bytes) =
-            post_json(&http, &other_url, Some(&valid_auth), None, None, body).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert!(bytes.is_empty());
-    }
-
-    assert_queue_empty(&mut bridge).await;
     bridge.close().await;
+    let closed = tokio::time::timeout(WAIT, probed.process.wait()).await;
+    assert!(closed.unwrap().unwrap().success());
 }
 
 #[tokio::test]
@@ -318,8 +360,8 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
     let with_ask_held = listed(&ask_held, &sent);
     assert_eq!(entry_names(&with_ask_held), ["echo", "fetch", "snap"]);
 
-    let mut bridge = Bridge::start(pinned).await.unwrap();
-    let mut client = connect(&bridge.entry()).await;
+    let mut bridge = Bridge::start(pinned, None).await.unwrap();
+    let mut client = connect(&bridge).await;
 
     let tools = client.list_all_tools().await.unwrap();
     let expected = [&echo, &fetch, &snap];
@@ -359,13 +401,10 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
 }
 
 #[tokio::test]
-async fn cancellation_and_a_deleted_session_trip_tokens_and_skip_cancelled_calls() {
-    let mut bridge = Bridge::start(vec![testkit::entry("echo"), testkit::entry("fetch")])
-        .await
-        .unwrap();
-    let entry = bridge.entry();
-    let valid_auth = auth_header(&entry);
-    let mut client = connect(&entry).await;
+async fn cancellation_and_a_closed_connection_trip_tokens_and_skip_cancelled_calls() {
+    let tools = vec![testkit::entry("echo"), testkit::entry("fetch")];
+    let mut bridge = Bridge::start(tools, None).await.unwrap();
+    let mut client = connect(&bridge).await;
 
     let queued = start_call(&client, "echo", None).await;
     wait_queued(&bridge, 1).await;
@@ -392,34 +431,22 @@ async fn cancellation_and_a_deleted_session_trip_tokens_and_skip_cancelled_calls
         .unwrap()
         .unwrap();
     assert_eq!(active.name, "echo");
-    let session_id = active.session_id.as_deref().unwrap();
+    assert_eq!(active.connection, 1);
     assert!(!active.cancel.is_cancelled());
 
-    let delete = http_client()
-        .delete(&entry.url)
-        .header(AUTHORIZATION, valid_auth)
-        .header(HEADER_SESSION_ID, session_id)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(delete.status(), StatusCode::ACCEPTED);
-
+    let _ = client.close().await;
     tokio::time::timeout(TRIP, active.cancel.cancelled())
         .await
         .unwrap();
-
-    let _ = client.close_with_timeout(Duration::from_secs(1)).await;
     bridge.close().await;
 }
 
 #[tokio::test]
-async fn close_refuses_the_old_port_and_prompt_end_answers_each_queued_call_once() {
-    let mut bridge = Bridge::start(vec![testkit::entry("echo"), testkit::entry("fetch")])
-        .await
-        .unwrap();
-    let entry = bridge.entry();
-    let addr = bridge.addr;
-    let client = connect(&entry).await;
+async fn close_removes_the_socket_and_prompt_end_answers_each_queued_call_once() {
+    let tools = vec![testkit::entry("echo"), testkit::entry("fetch")];
+    let mut bridge = Bridge::start(tools, None).await.unwrap();
+    let socket = bridge.dir.path().join(SOCKET);
+    let client = connect(&bridge).await;
 
     let first = start_call(&client, "echo", None).await;
     let second = start_call(&client, "fetch", None).await;
@@ -438,8 +465,8 @@ async fn close_refuses_the_old_port_and_prompt_end_answers_each_queued_call_once
     }
 
     bridge.close().await;
-    assert!(TcpStream::connect(addr).await.is_err());
-    assert!(http_client().post(&entry.url).send().await.is_err());
+    assert!(!socket.exists());
+    assert!(UnixStream::connect(&socket).await.is_err());
     drop(client);
 }
 
@@ -448,9 +475,10 @@ async fn results_mask_held_values_and_turn_non_text_parts_into_the_fixed_line() 
     const CANARY: &str = "bridge-secret-canary-0123456789";
     crate::session::register_secrets([CANARY.to_owned()]);
 
-    let mut bridge = Bridge::start(vec![testkit::entry("echo")]).await.unwrap();
-    let entry = bridge.entry();
-    let mut client = connect(&entry).await;
+    let mut bridge = Bridge::start(vec![testkit::entry("echo")], None)
+        .await
+        .unwrap();
+    let mut client = connect(&bridge).await;
 
     let mut arguments = Map::new();
     arguments.insert("text".to_owned(), Value::String("ping".to_owned()));
@@ -493,10 +521,9 @@ async fn results_mask_held_values_and_turn_non_text_parts_into_the_fixed_line() 
         .await
         .unwrap()
         .unwrap();
-    let key = bearer_token(&entry);
     call.answer(
         &[ContentBlock::Text {
-            text: format!("token {key} ok"),
+            text: "ok".to_owned(),
         }],
         false,
     );
@@ -504,67 +531,66 @@ async fn results_mask_held_values_and_turn_non_text_parts_into_the_fixed_line() 
     let result = await_call(ok_handle).await;
     assert_eq!(result.is_error, Some(false));
     assert_eq!(result.content.len(), 1);
-    let masked_key = &result.content[0].as_text().unwrap().text;
-    assert!(!masked_key.contains(&key));
-    assert_eq!(*masked_key, format!("token {REDACTED} ok"));
+    assert_eq!(result.content[0].as_text().unwrap().text, "ok");
 
     let _ = client.close().await;
     bridge.close().await;
 }
 
 #[tokio::test]
-async fn a_dropped_bridge_refuses_its_key_at_once() {
-    let bridge = Bridge::start(vec![testkit::entry("echo")]).await.unwrap();
-    let entry = bridge.entry();
-    let auth = auth_header(&entry);
-    let addr = bridge.addr;
-    drop(bridge);
-    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-    let sent = http_client()
-        .post(&entry.url)
-        .header(ACCEPT, ACCEPT_MCP)
-        .header(CONTENT_TYPE, "application/json")
-        .header(AUTHORIZATION, auth)
-        .body(serde_json::to_vec(&body).unwrap())
-        .send()
-        .await;
-    if let Ok(response) = sent {
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-    tokio::time::timeout(WAIT, async {
-        while TcpStream::connect(addr).await.is_ok() {
-            tokio::time::sleep(POLL).await;
-        }
-    })
-    .await
-    .unwrap();
-}
+async fn close_returns_promptly_when_a_connection_stalls() {
+    let mut bridge = Bridge::start(vec![testkit::entry("echo")], None)
+        .await
+        .unwrap();
+    let socket = bridge.dir.path().join(SOCKET);
+    let mut stalled = UnixStream::connect(&socket).await.unwrap();
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let ping = format!("{ping}\n");
+    stalled.write_all(ping.as_bytes()).await.unwrap();
+    let mut reader = BufReader::new(&mut stalled);
+    let mut pong = String::new();
+    tokio::time::timeout(WAIT, reader.read_line(&mut pong))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&pong).unwrap()["id"], 1);
+    stalled.write_all(br#"{"jsonrpc":"2.0","#).await.unwrap();
 
-#[tokio::test]
-async fn close_returns_within_the_drain_limit_when_a_request_stalls() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let bridge = Bridge::start(vec![testkit::entry("echo")]).await.unwrap();
-    let entry = bridge.entry();
-    let mut stalled = TcpStream::connect(bridge.addr).await.unwrap();
-    let head = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nAccept: {ACCEPT_MCP}\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n",
-        bridge.addr,
-        auth_header(&entry)
-    );
-    stalled.write_all(head.as_bytes()).await.unwrap();
-    let mut seen = Vec::new();
-    tokio::time::timeout(WAIT, async {
-        let mut buf = [0u8; 256];
-        while !String::from_utf8_lossy(&seen).contains("100 Continue") {
-            let n = stalled.read(&mut buf).await.unwrap();
-            assert!(n > 0);
-            seen.extend_from_slice(&buf[..n]);
-        }
-    })
-    .await
-    .unwrap();
+    let mut unread = UnixStream::connect(&socket).await.unwrap();
+    let start = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "t", "version": "1"},
+        },
+    });
+    let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
+    let echo = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "echo", "arguments": {}},
+    });
+    let frames = format!("{start}\n{note}\n{echo}\n");
+    unread.write_all(frames.as_bytes()).await.unwrap();
+    let call = tokio::time::timeout(WAIT, bridge.next_call())
+        .await
+        .unwrap()
+        .unwrap();
+    let text = "x".repeat(16 << 20);
+    call.answer(&[ContentBlock::Text { text }], false);
+    let mut seen = vec![0; 1 << 16];
+    tokio::time::timeout(WAIT, unread.read_exact(&mut seen))
+        .await
+        .unwrap()
+        .unwrap();
+
     tokio::time::timeout(Duration::from_secs(3), bridge.close())
         .await
         .unwrap();
     drop(stalled);
+    drop(unread);
 }

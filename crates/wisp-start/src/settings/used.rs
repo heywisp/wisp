@@ -39,7 +39,7 @@ impl Used {
             entry.last_day = today;
         }
         if let Some(folder) = path.parent()
-            && wisp_core::session::create_private_dir(folder).is_ok()
+            && wisp_protocol::link::private_dir(folder).is_ok()
             && let Ok(bytes) = serde_json::to_vec(&used)
         {
             let _ = write_atomic(path, &bytes, 0o600);

@@ -412,7 +412,7 @@ pub(super) async fn start_host(
     notice: impl FnMut(String),
 ) -> (Option<Ready>, Option<Child>, PathBuf) {
     let error = link::error_file(&link::socket(data, &wisp_core::session::new_session_id()));
-    if let Err(failure) = wisp_core::session::create_private_dir(&link::run_dir(data)) {
+    if let Err(failure) = link::private_dir(&link::run_dir(data)) {
         return (
             Some(Ready::Window {
                 reason: unavailable(&link::run_dir(data), &failure),
@@ -1066,7 +1066,7 @@ pub(super) fn offer(
     match manage::choose(&prompter, &lead, &["Yes", "No, don't ask again"], 1) {
         Asked::Answer(0) => Ok(add(&file).err().map(|error| error.to_string())),
         Asked::Answer(_) => {
-            wisp_core::session::create_private_dir(&data)
+            link::private_dir(&data)
                 .and_then(|()| wisp_core::secrets::write_atomic(&declined, b"", 0o600))
                 .map_err(manage::fail)?;
             Ok(None)

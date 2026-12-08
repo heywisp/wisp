@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -21,7 +21,7 @@ pub struct Socket {
 
 pub async fn bind(data: &Path) -> io::Result<Socket> {
     let dir = link::run_dir(data);
-    private_dir(&dir)?;
+    link::private_dir(&dir)?;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
         if !entry.file_name().to_string_lossy().starts_with(PRIVATE)
@@ -75,14 +75,6 @@ impl Drop for Socket {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
-}
-
-pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
 pub(crate) async fn dead(path: &Path) -> bool {

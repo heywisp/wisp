@@ -69,7 +69,7 @@ pub(super) async fn run(command: Option<&Command>) -> ExitCode {
             }),
             Some(Command::Stop) => {
                 let running = stop(&data).await?;
-                wisp_core::session::create_private_dir(&link::daemon_dir(&data))?;
+                link::private_dir(&link::daemon_dir(&data))?;
                 fs::write(stopped(&data), [])?;
                 if running {
                     println!(
@@ -98,7 +98,7 @@ pub(super) async fn run(command: Option<&Command>) -> ExitCode {
 }
 
 fn spawn(program: &Path, data: &Path) -> io::Result<Child> {
-    wisp_core::session::create_private_dir(&link::daemon_dir(data))?;
+    link::private_dir(&link::daemon_dir(data))?;
     keep::spawn(
         program,
         &["daemon".into(), "serve".into()],
@@ -121,7 +121,7 @@ pub(super) async fn ensure(program: &Path, data: &Path) {
 }
 
 pub(super) async fn start(data: &Path) -> io::Result<bool> {
-    wisp_core::session::create_private_dir(&link::daemon_dir(data))?;
+    link::private_dir(&link::daemon_dir(data))?;
     match fs::remove_file(stopped(data)) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
