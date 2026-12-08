@@ -3290,6 +3290,7 @@ pub(super) fn child_with(cwd: std::path::PathBuf, tools: &[&str]) -> kit::ChildS
         endpoint: "env".into(),
         preset_instructions: None,
         plugins: crate::plugin::PluginSwitches::default(),
+        secretless: false,
     }
 }
 

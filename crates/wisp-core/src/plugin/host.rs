@@ -483,6 +483,7 @@ pub struct KernelCall {
     pub(crate) asker: Option<crate::agent::ask::Asker>,
     pub(crate) model_asks: Mutex<Vec<crate::agent::ask::ModelAsk>>,
     pub(crate) finder: Option<tokio::sync::mpsc::Sender<crate::agent::kept::Find>>,
+    pub(crate) secretless: bool,
 }
 
 pub struct CallView {
@@ -521,6 +522,7 @@ impl KernelCall {
             moved: self.moved.clone(),
             deadline: self.deadline,
             user: self.user.clone(),
+            secretless: self.secretless,
         }
     }
 }
@@ -1829,8 +1831,8 @@ impl KernelCall {
     async fn keep_source(&self, name: &str, source: KeepSource) -> KeepEnd {
         match source {
             KeepSource::Command(command) => {
-                let end =
-                    capture_private(&command.program, &command.args, &self.cwd, &self.cancel).await;
+                let scope = self.scope();
+                let end = capture_private(&command.program, &command.args, &self.cwd, &scope).await;
                 match end {
                     PrivateEnd::Ran { status, stdout, .. } if status.success() => {
                         match kept::checked(&stdout) {

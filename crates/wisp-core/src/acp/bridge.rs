@@ -1,11 +1,9 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -30,6 +28,7 @@ use wisp_protocol::{ContentBlock, link};
 use wisp_tool_text::question::SECRET_CAPABILITY;
 
 use crate::jobs::exec::pty::TOOLS_ARG;
+use crate::plugin::Registry;
 use crate::tool::{ToolEntry, ToolSpec, Toolbox};
 
 pub(crate) const NOT_TEXT: &str = "Wisp left out a part of this result that isn't text.";
@@ -40,24 +39,30 @@ const PREFIX: &str = "wisp-tools-";
 const SOCKET: &str = "s";
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
-static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+pub(crate) fn barred(toolbox: &Toolbox, registry: Option<&Registry>) -> impl Fn(&str) -> bool {
+    move |name| {
+        name == crate::search::WEB_SEARCH
+            || toolbox
+                .get(name)
+                .or_else(|| toolbox.held_tool(name))
+                .zip(registry)
+                .is_some_and(|(found, plugins)| {
+                    plugins.plugin_provides(found.tool().id(), SECRET_CAPABILITY)
+                })
+    }
+}
 
-pub(crate) fn listed(toolbox: &Toolbox, sent: &[ToolSpec]) -> Vec<ToolEntry> {
-    let all_names: BTreeSet<String> = toolbox
-        .names()
-        .into_iter()
-        .chain(toolbox.held_names())
-        .collect();
-    let secret_plugin = toolbox
-        .provider_in(SECRET_CAPABILITY, &all_names)
-        .and_then(|name| toolbox.get(name).or_else(|| toolbox.held_tool(name)))
-        .map(|entry| entry.tool().id());
+pub(crate) fn listed(
+    toolbox: &Toolbox,
+    sent: &[ToolSpec],
+    registry: Option<&Registry>,
+) -> Vec<ToolEntry> {
+    let barred = barred(toolbox, registry);
     let mut entries: Vec<ToolEntry> = sent
         .iter()
-        .filter(|spec| spec.name != crate::search::WEB_SEARCH)
+        .filter(|spec| !barred(&spec.name))
         .filter(|spec| toolbox.is_enabled(&spec.name))
         .filter_map(|spec| toolbox.get(&spec.name))
-        .filter(|entry| Some(entry.tool().id()) != secret_plugin)
         .cloned()
         .collect();
     entries.sort_by(|a, b| a.spec().name.cmp(&b.spec().name));
@@ -68,7 +73,6 @@ pub(crate) fn listed(toolbox: &Toolbox, sent: &[ToolSpec]) -> Vec<ToolEntry> {
 pub(crate) struct BridgeCall {
     pub(crate) connection: u64,
     pub(crate) request_id: RequestId,
-    pub(crate) generation: u64,
     pub(crate) cancel: CancellationToken,
     pub(crate) name: String,
     pub(crate) arguments: Map<String, Value>,
@@ -98,16 +102,15 @@ impl BridgeCall {
 pub(crate) struct Bridge {
     dir: TempDir,
     reached: watch::Receiver<bool>,
-    generation: u64,
     cancel: CancellationToken,
     calls: mpsc::UnboundedReceiver<BridgeCall>,
+    seen: Vec<(u64, RequestId)>,
     task: Option<JoinHandle<()>>,
 }
 
 impl Bridge {
     pub(crate) async fn start(listed: Vec<ToolEntry>, run: Option<&Path>) -> io::Result<Self> {
         let (dir, listener) = bind(run)?;
-        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
 
         let cancel = CancellationToken::new();
         let (calls_tx, calls_rx) = mpsc::unbounded_channel();
@@ -118,22 +121,21 @@ impl Bridge {
             calls: calls_tx,
             reached: reached_tx,
             connection: 0,
-            generation,
         };
         let task = tokio::spawn(serve(listener, handler, cancel.clone()));
 
         Ok(Self {
             dir,
             reached: reached_rx,
-            generation,
             cancel,
             calls: calls_rx,
+            seen: Vec::new(),
             task: Some(task),
         })
     }
 
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
+    pub(crate) fn folder(&self) -> &Path {
+        self.dir.path()
     }
 
     pub(crate) fn entry(&self, program: &Path) -> Option<Value> {
@@ -150,6 +152,9 @@ impl Bridge {
     pub(crate) fn reached(&self, limit: Duration) -> impl Future<Output = bool> + use<> {
         let mut reached = self.reached.clone();
         async move {
+            if limit.is_zero() {
+                return *reached.borrow();
+            }
             let listing = reached.wait_for(|&listed| listed);
             let waited = tokio::time::timeout(limit, listing).await;
             matches!(waited, Ok(Ok(_)))
@@ -158,7 +163,9 @@ impl Bridge {
 
     pub(crate) async fn next_call(&mut self) -> Option<BridgeCall> {
         while let Some(call) = self.calls.recv().await {
-            if !call.cancel.is_cancelled() {
+            let key = (call.connection, call.request_id.clone());
+            if !call.cancel.is_cancelled() && !self.seen.contains(&key) {
+                self.seen.push(key);
                 return Some(call);
             }
         }
@@ -186,6 +193,11 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
+}
+
+pub(crate) fn is_tools_folder(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| name.starts_with(PREFIX))
 }
 
 fn bind(run: Option<&Path>) -> io::Result<(TempDir, UnixListener)> {
@@ -246,7 +258,6 @@ struct BridgeHandler {
     calls: mpsc::UnboundedSender<BridgeCall>,
     reached: watch::Sender<bool>,
     connection: u64,
-    generation: u64,
 }
 
 impl ServerHandler for BridgeHandler {
@@ -290,7 +301,6 @@ impl ServerHandler for BridgeHandler {
         let call = BridgeCall {
             connection: self.connection,
             request_id: context.id,
-            generation: self.generation,
             cancel: cancel.clone(),
             name,
             arguments: request.arguments.unwrap_or_default(),
@@ -327,7 +337,7 @@ fn mcp_tool(entry: &ToolEntry) -> Tool {
     Tool::new(spec.name.clone(), spec.description.clone(), schema)
 }
 
-fn not_listed(name: &str) -> String {
+pub(crate) fn not_listed(name: &str) -> String {
     format!("{name} {NOT_LISTED}")
 }
 

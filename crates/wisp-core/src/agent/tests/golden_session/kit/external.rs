@@ -8,11 +8,15 @@ use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue,
 use wisp_protocol::{CacheEffect, ImageSource, ImageType, RetryOffer, TodoStatus, ToolAction};
 
 use super::*;
-use crate::acp::{AUTH_REQUIRED, CANCEL_LIMIT, SLOW_START};
+use crate::acp::bridge::{NOT_LISTED, is_tools_folder};
+use crate::acp::{AUTH_REQUIRED, CANCEL_LIMIT, NOT_REACHED, SLOW_START};
 use crate::agent::external::{
     AFTER_PROMPT_GATE, AFTER_SNAPSHOT_GATE, BEFORE_PROMPT_GATE, CARRIED_CLOSE, CARRIED_OPEN, Gate,
 };
-use crate::test_guard::{acp_unknowns, external_launch, gone, is_turn_end, pid_in, text};
+use crate::jobs::exec::pty::TOOLS_ARG;
+use crate::test_guard::{
+    acp_agent, acp_unknowns, external_launch, gone, is_turn_end, pid_in, text,
+};
 
 const RPC_ERR: &str = "Antigravity reported an error (code -32005).";
 const EXIT_7: &str = "Antigravity stopped (exit code 7). Your next message starts it again.";
@@ -801,10 +805,14 @@ async fn external_boundary_unknowns_restart_after_exit_and_answer_beats_eof() {
                 replay: true,
                 ..post.clone()
             });
-            assert_eq!(method_frames(&env, "session/load").len(), 1);
+            let loads = method_frames(&env, "session/load");
+            assert_eq!(loads.len(), 1);
+            assert_eq!(loads[0]["params"]["mcpServers"][0]["name"], "wisp");
         }
         assert_eq!(updates, want, "{case}");
         assert_eq!(agent.history().len(), 2 * turns, "{case}");
+        let tools = agent.wisp_dirs.iter().filter(|dir| is_tools_folder(dir));
+        assert_eq!(tools.count(), 1, "{case}");
     }
 
     let gate = arm_gate(&AFTER_PROMPT_GATE, 0);
@@ -2444,4 +2452,96 @@ async fn external_auth_error_restores_retry_offer_after_resume_and_completes() {
     assert_eq!(typed(&agent, 0), [text("hello")]);
     assert_eq!(agent.history()[1].content, [text("retried ok")]);
     assert_eq!(method_frames(&env, "session/new").len(), 2);
+}
+
+#[tokio::test]
+async fn external_agy_calls_wisp_tools_with_wisps_card_and_without_secrets() {
+    let command = crate::test_guard::secret_probe();
+    let (env, store, _, session) = start_external("ext-wisp-tools", "wisp-tools", None).await;
+    let calls = [
+        json!({"name": "bash", "arguments": {"command": command}}),
+        json!({"name": "keep_secret", "arguments": {"name": "Y_TOKEN", "command": "printf y"}}),
+    ];
+    let lines = calls.map(|call| call.to_string()).join("\n");
+    fs::write(env.work().join("acp-tool-calls.jsonl"), lines).unwrap();
+    session.send(ClientCommand::send("u1", "run")).await;
+    let (agent, seen) = finish_turn(session).await;
+
+    let offered = &method_frames(&env, "session/new")[0]["params"]["mcpServers"];
+    assert_eq!(offered[0]["name"], "wisp");
+    assert_eq!(offered[0]["command"], acp_agent());
+    assert_eq!(offered[0]["args"][0], TOOLS_ARG);
+    let listed = fs::read_to_string(env.work().join("acp-tools-listed")).unwrap();
+    let listed: Vec<Value> = serde_json::from_str(&listed).unwrap();
+    let names: Vec<&str> = listed
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"bash"), "{names:?}");
+    for barred in ["web_search", "keep_secret", "ask_secret"] {
+        assert!(!names.contains(&barred), "{names:?}");
+    }
+    let results: Vec<Value> = fs::read_to_string(env.work().join("acp-tool-results.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(results.len(), 2, "{results:?}");
+    let ran = &results[0]["result"];
+    assert_eq!(ran["isError"], false, "{ran}");
+    let output = ran["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(output.contains("<||plain>"), "{ran}");
+    let refused = &results[1]["result"];
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(
+        refused["content"][0]["text"],
+        format!("keep_secret {NOT_LISTED}")
+    );
+    let requested = pick!(
+        &seen,
+        AgentEvent::ToolCallRequested { call_id, tool, refused, .. } => (call_id, tool, *refused)
+    );
+    assert_eq!(requested.len(), 1, "{requested:?}");
+    assert_eq!((requested[0].1.as_str(), requested[0].2), ("bash", false));
+    let finished = pick!(&seen, AgentEvent::ToolCallFinished { call_id, .. } => call_id);
+    assert_eq!(finished, [requested[0].0]);
+    assert!(pick!(&seen, AgentEvent::PluginsChanged { .. } => ()).is_empty());
+    assert!(
+        matches!(
+            turn_ends(&seen)[..],
+            [TurnOutcome::Completed { tool_calls: 1, .. }]
+        ),
+        "{seen:?}"
+    );
+    assert_eq!(agent.history().len(), 2);
+    assert_eq!(agent.history()[1].content, [text("done")]);
+    assert_no_canaries(&store, &seen);
+    assert!(agent.caller().secretless);
+    assert!(agent.wisp_dirs.iter().any(|dir| is_tools_folder(dir)));
+}
+
+#[tokio::test]
+async fn external_unreached_tools_show_the_line_once_and_the_chat_goes_on() {
+    let line = PluginNote {
+        plugin: PROVIDER_ANTIGRAVITY.to_owned(),
+        message: NOT_REACHED.to_owned(),
+    };
+    for relay in [Some("no-relay"), None] {
+        let (_env, _, _, mut session) =
+            start_external_with("ext-tools-unreached", "wisp-tools", |launch| {
+                launch.relay = relay.map(|name| launch.cwd.join(name));
+                launch.reach_limit = Duration::ZERO;
+            })
+            .await;
+        let mut seen = session.turn("u1", "first").await;
+        seen.extend(session.turn("u2", "second").await);
+        let (_, rest) = session.finish().await;
+        seen.extend(rest);
+        let notes: Vec<_> = pick!(&seen, AgentEvent::PluginsChanged { notes, .. } => notes)
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(notes, [&line], "{relay:?}");
+        assert_eq!(turn_ends(&seen).len(), 2);
+    }
 }

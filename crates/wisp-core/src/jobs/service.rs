@@ -49,6 +49,7 @@ pub struct Scope {
     pub moved: CancellationToken,
     pub deadline: Option<Instant>,
     pub user: UserChannel,
+    pub secretless: bool,
 }
 
 impl Scope {
@@ -60,11 +61,20 @@ impl Scope {
             moved: CancellationToken::new(),
             deadline: None,
             user: UserChannel::none(),
+            secretless: false,
         }
     }
 
     fn carrier(&self) -> Carrier {
         Carrier::Call(self.call_id.clone())
+    }
+
+    fn secrets(&self, program: &str, args: &[String]) -> (Vec<(String, String)>, Vec<OsString>) {
+        if self.secretless {
+            (Vec::new(), super::hidden_env())
+        } else {
+            (crate::secrets::kept::named(program, args), Vec::new())
+        }
     }
 }
 
@@ -312,11 +322,8 @@ impl Jobs {
         let program = PathBuf::from(&spec.program);
         let cwd = PathBuf::from(&spec.cwd);
         let args: Vec<OsString> = spec.args.iter().map(OsString::from).collect();
-        let kept = if spec.keep {
-            Vec::new()
-        } else {
-            crate::secrets::kept::named(&spec.program, &spec.args)
-        };
+        let (kept, unset) = scope.secrets(&spec.program, &spec.args);
+        let kept = if spec.keep { Vec::new() } else { kept };
         let env: Vec<(&str, &str)> = kept
             .iter()
             .chain(&spec.env)
@@ -327,6 +334,7 @@ impl Jobs {
             args: &args,
             cwd: &cwd,
             env: &env,
+            unset: &unset,
             stdin: spec.stdin && !terminal,
             log: log.as_deref(),
         };
@@ -517,10 +525,12 @@ pub(crate) async fn capture_private(
     program: &str,
     args: &[String],
     cwd: &Path,
-    cancel: &CancellationToken,
+    scope: &Scope,
 ) -> PrivateEnd {
-    let named = crate::secrets::kept::named(program, args);
-    let spawned = super::private_command(program, args, Some(cwd))
+    let (named, unset) = scope.secrets(program, args);
+    let mut command = super::private_command(program, args, Some(cwd));
+    super::remove_env(&mut command, &unset);
+    let spawned = command
         .envs(named.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -555,7 +565,7 @@ pub(crate) async fn capture_private(
     };
     tokio::select! {
         biased;
-        () = cancel.cancelled() => PrivateEnd::Stopped,
+        () = scope.cancel.cancelled() => PrivateEnd::Stopped,
         read = read => match read {
             Ok((stdout, stderr, status)) => PrivateEnd::Ran { status, stdout, stderr },
             Err(end) => end,

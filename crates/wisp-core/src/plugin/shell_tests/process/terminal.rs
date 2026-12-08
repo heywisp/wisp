@@ -610,6 +610,7 @@ async fn a_terminal_child_does_not_inherit_columns_or_lines() {
         args: &args,
         cwd: &work,
         env: &[("COLUMNS", "7"), ("LINES", "3")],
+        unset: &[],
         stdin: false,
         log: None,
     };

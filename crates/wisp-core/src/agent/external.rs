@@ -18,7 +18,11 @@ use super::{
     Agent, Captured, Durability, LiveTail, LogWrite, Pending, emit, mask_live, millis, naming,
     output_view, todo_provenance, translate, withdraw,
 };
+#[cfg(unix)]
+use crate::acp::bridge::{self, Bridge, BridgeCall};
 use crate::acp::{self, AcpError, Control, Link, OpenSource, wire};
+#[cfg(unix)]
+use crate::jobs::exec::pty::own_binary;
 use crate::models::list::{ListMeta, ModelList};
 use crate::provider::anthropic::forms::{call_names, flat_line, result_line};
 use crate::provider::{
@@ -91,6 +95,67 @@ pub(super) struct Acp {
     events: mpsc::UnboundedReceiver<acp::Event>,
     offer: Offers,
     cancel_limit: Duration,
+    tools: WispTools,
+}
+
+#[derive(Default)]
+struct WispTools {
+    #[cfg(unix)]
+    bridge: Option<Bridge>,
+    #[cfg(unix)]
+    watch: Option<Duration>,
+    #[cfg(unix)]
+    since: Option<tokio::time::Instant>,
+}
+
+enum Served {
+    #[cfg(unix)]
+    Call(BridgeCall),
+    #[cfg(unix)]
+    Reached(bool),
+    Closed,
+}
+
+impl WispTools {
+    fn end_prompt(&mut self) {
+        #[cfg(unix)]
+        if let Some(bridge) = &mut self.bridge {
+            bridge.end_prompt();
+        }
+    }
+
+    async fn close(&mut self) {
+        #[cfg(unix)]
+        if let Some(bridge) = self.bridge.take() {
+            bridge.close().await;
+        }
+    }
+
+    async fn next(&mut self) -> Served {
+        #[cfg(unix)]
+        if let Some(bridge) = &mut self.bridge {
+            let watched = self.watch.map(|limit| {
+                let since = *self.since.get_or_insert_with(tokio::time::Instant::now);
+                bridge.reached(limit.saturating_sub(since.elapsed()))
+            });
+            return tokio::select! {
+                biased;
+                Some(reached) = async { Some(watched?.await) } => {
+                    self.watch = None;
+                    Served::Reached(reached)
+                }
+                call = bridge.next_call() => call.map_or(Served::Closed, Served::Call),
+            };
+        }
+        Served::Closed
+    }
+}
+
+async fn next_served(tools: &mut Option<&mut WispTools>) -> Served {
+    match tools {
+        Some(tools) => tools.next().await,
+        None => Served::Closed,
+    }
 }
 
 enum Wait<T> {
@@ -126,6 +191,7 @@ struct AcpIo<'a> {
     control: Option<&'a Control>,
     offer: Option<&'a mut Offers>,
     stream: Option<&'a mut LiveStream>,
+    tools: Option<&'a mut WispTools>,
 }
 
 impl<'a> AcpIo<'a> {
@@ -135,6 +201,7 @@ impl<'a> AcpIo<'a> {
             control: None,
             offer: None,
             stream: None,
+            tools: None,
         }
     }
 
@@ -269,6 +336,22 @@ fn card_outcome(status: Option<&str>) -> Option<ToolOutcome> {
     })
 }
 
+async fn antigravity_note(events: &mpsc::Sender<AgentEvent>, message: String) {
+    let notes = vec![PluginNote {
+        plugin: PROVIDER_ANTIGRAVITY.to_owned(),
+        message,
+    }];
+    let event = AgentEvent::PluginsChanged {
+        added: Vec::new(),
+        updated: Vec::new(),
+        removed: Vec::new(),
+        kept: Vec::new(),
+        notes,
+        links: None,
+    };
+    emit(events, event).await;
+}
+
 fn unknown_log(
     kind: UnknownKind,
     request: bool,
@@ -359,6 +442,7 @@ impl Agent {
             return;
         };
         acp.link.close().await;
+        acp.tools.close().await;
         let _ = self.drain_acp(AcpIo::bare(&mut acp.events), events).await;
     }
 
@@ -428,6 +512,7 @@ impl Agent {
         let mut stream = LiveStream::default();
         let control = acp.link.control();
         let cancel_limit = acp.cancel_limit;
+        acp.tools.end_prompt();
         #[cfg(test)]
         hit_gate(&BEFORE_PROMPT_GATE, &acp.events).await;
         let (waited, esc_cancelled) = {
@@ -435,7 +520,8 @@ impl Agent {
             tokio::pin!(prompt);
             let mut begun = false;
             let first = {
-                let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                let mut io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                io.tools = Some(&mut acp.tools);
                 let work = std::future::poll_fn(|cx| {
                     begun = true;
                     prompt.as_mut().poll(cx)
@@ -459,6 +545,7 @@ impl Agent {
                 other => (other, false),
             }
         };
+        acp.tools.end_prompt();
 
         let (err, keep) = match waited {
             Wait::Done(Ok(response), ended) => {
@@ -511,6 +598,7 @@ impl Agent {
             launch.cwd = tools.workspace.root.clone();
         }
         let cancel_limit = launch.cancel_limit;
+        let tools = self.serve_tools(&mut launch, events).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let started = self
             .wait_acp(
@@ -528,6 +616,7 @@ impl Agent {
                     events: rx,
                     offer: Offers::default(),
                     cancel_limit,
+                    tools,
                 };
                 let control = acp.link.control();
                 let (logged_id, stale_id) = match self.acp_session_id.as_deref() {
@@ -695,6 +784,21 @@ impl Agent {
                         .await;
                     }
                     None => rx_open = false,
+                },
+                served = next_served(&mut io.tools), if io.tools.is_some() => match served {
+                    #[cfg(unix)]
+                    Served::Call(call) => {
+                        if let Some(stream) = io.stream.as_deref_mut() {
+                            self.run_bridge_call(call, stream, commands, events).await;
+                        }
+                    }
+                    #[cfg(unix)]
+                    Served::Reached(reached) => {
+                        if !reached {
+                            antigravity_note(events, acp::NOT_REACHED.to_owned()).await;
+                        }
+                    }
+                    Served::Closed => io.tools = None,
                 },
             }
         }
@@ -909,19 +1013,7 @@ impl Agent {
         };
         self.log(events, record).await;
         if let Some(message) = note {
-            let notes = vec![PluginNote {
-                plugin: PROVIDER_ANTIGRAVITY.to_owned(),
-                message,
-            }];
-            let event = AgentEvent::PluginsChanged {
-                added: Vec::new(),
-                updated: Vec::new(),
-                removed: Vec::new(),
-                kept: Vec::new(),
-                notes,
-                links: None,
-            };
-            emit(events, event).await;
+            antigravity_note(events, message).await;
         }
     }
 
@@ -1101,11 +1193,7 @@ impl Agent {
             Some(card) if card.finished => return false,
             Some(_) => {}
             None => {
-                self.close_block(stream, events).await;
-                let block = stream.next_index;
-                stream.next_index += 1;
-                let turn = self.track().index;
-                let step = self.track().step;
+                let (block, turn, step) = self.card_slot(stream, events).await;
                 let call_id = format!("acp-{turn}-{}", stream.cards.len() + 1);
                 let display = self.checked_card(info);
                 let opened = Instant::now();
@@ -1286,6 +1374,18 @@ impl Agent {
         }
     }
 
+    async fn card_slot(
+        &mut self,
+        stream: &mut LiveStream,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> (usize, u64, u32) {
+        self.close_block(stream, events).await;
+        let block = stream.next_index;
+        stream.next_index += 1;
+        let track = self.track();
+        (block, track.index, track.step)
+    }
+
     async fn emit_provider(
         &mut self,
         stream: &mut LiveStream,
@@ -1305,8 +1405,112 @@ impl Agent {
             *self.acp = Some(acp);
         } else {
             acp.link.stop().await;
+            acp.tools.close().await;
             let _ = self.drain_acp(AcpIo::bare(&mut acp.events), events).await;
         }
+    }
+
+    #[cfg(unix)]
+    async fn serve_tools(
+        &mut self,
+        launch: &mut acp::Launch,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> WispTools {
+        let listed = bridge::listed(&self.toolbox, &self.sent, self.hooks.registry.as_deref());
+        let relay = launch
+            .relay
+            .clone()
+            .or_else(|| own_binary().map(Path::to_path_buf));
+        let started = Bridge::start(listed, self.run_dir.as_deref()).await.ok();
+        let Some((bridge, entry)) = started.and_then(|bridge| {
+            let entry = bridge.entry(relay.as_deref()?)?;
+            Some((bridge, entry))
+        }) else {
+            antigravity_note(events, acp::NOT_REACHED.to_owned()).await;
+            return WispTools::default();
+        };
+        launch.mcp_servers = vec![entry];
+        self.wisp_dirs
+            .retain(|dir| dir.exists() || !bridge::is_tools_folder(dir));
+        let folder = bridge.folder().to_path_buf();
+        if !self.wisp_dirs.iter().any(|dir| folder.starts_with(dir)) {
+            self.wisp_dirs.push(folder);
+        }
+        WispTools {
+            bridge: Some(bridge),
+            watch: Some(launch.reach_limit),
+            since: None,
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn serve_tools(
+        &mut self,
+        _launch: &mut acp::Launch,
+        _events: &mpsc::Sender<AgentEvent>,
+    ) -> WispTools {
+        WispTools::default()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn refused_call(
+        &self,
+        pinned: &crate::tool::ToolEntry,
+        input: &Value,
+    ) -> Option<String> {
+        let name = &pinned.spec().name;
+        let offered = self.toolbox.is_enabled(name)
+            && self
+                .toolbox
+                .get(name)
+                .is_some_and(|now| std::sync::Arc::ptr_eq(now.tool(), pinned.tool()));
+        if !offered {
+            return Some(bridge::not_listed(name));
+        }
+        let barred = bridge::barred(&self.toolbox, self.hooks.registry.as_deref());
+        let caller = crate::plugin::caller::Caller::read_only_agent();
+        match caller.sync_scope(|| self.forward_call(name, input)) {
+            Ok(Some((target, _))) if barred(&target) => Some(bridge::not_listed(&target)),
+            _ => None,
+        }
+    }
+
+    #[cfg(unix)]
+    async fn run_bridge_call(
+        &mut self,
+        mut call: BridgeCall,
+        stream: &mut LiveStream,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let input = Value::Object(std::mem::take(&mut call.arguments));
+        if let Some(text) = self.refused_call(&call.tool, &input) {
+            call.answer(&[ContentBlock::Text { text }], true);
+            return;
+        }
+        let (block, turn, step) = self.card_slot(stream, events).await;
+        let found = super::FoundCall {
+            block,
+            id: format!("acp-{turn}-wisp-{block}"),
+            name: std::mem::take(&mut call.name),
+            input,
+            model_visible: true,
+        };
+        let model = self.session.model.clone();
+        let requested = self.request_calls(step, vec![found], &model, events).await;
+        let Some(run) = requested.into_iter().next() else {
+            return;
+        };
+        let (result, _) = self
+            .run_call(run, &StopReason::ToolUse, None, &[], commands, events)
+            .await;
+        if let ContentBlock::ToolResult {
+            content, is_error, ..
+        } = result
+        {
+            call.answer(&content, is_error);
+        }
+        self.drain_deferred(commands, events).await;
     }
 
     fn stop_outcome(&mut self, err: Option<AcpError>) -> TurnOutcome {
@@ -1392,7 +1596,7 @@ impl Agent {
             cost: None,
             committed,
             steps: 1,
-            tool_calls: 0,
+            tool_calls: self.track().tool_calls,
         }
     }
 }

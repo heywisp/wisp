@@ -331,7 +331,9 @@ fn option_pairs(req: &wire::PermissionRequest) -> Vec<(&str, &str)> {
 
 #[tokio::test]
 async fn handshake_argv_cwd_and_env_allow_list() {
-    let (dir, launch) = scenario("env-markers");
+    let (dir, mut launch) = scenario("env-markers");
+    let servers = fixture("session_new_request")["params"]["mcpServers"].clone();
+    launch.mcp_servers = servers.as_array().unwrap().clone();
     let mut asked = Vec::new();
     let (tx, mut events) = mpsc::unbounded_channel();
     let link = Link::start(
@@ -393,7 +395,6 @@ async fn handshake_argv_cwd_and_env_allow_list() {
     check_outbound(&frames[1], "session_new_request", |spec| {
         spec["id"] = json!(2);
         spec["params"]["cwd"] = json!(dir.path());
-        spec["params"]["mcpServers"] = json!([]);
     });
     check_outbound(&frames[2], "session_set_config_option_request", |spec| {
         spec["id"] = json!(3);

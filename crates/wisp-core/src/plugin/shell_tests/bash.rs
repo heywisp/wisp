@@ -474,6 +474,7 @@ async fn setsid_does_not_fork_so_the_spawned_pid_leads_its_session_and_group() {
                 args: &args,
                 cwd: &work,
                 env: &NON_INTERACTIVE,
+                unset: &[],
                 stdin: false,
                 log: None,
             })
@@ -642,6 +643,7 @@ async fn the_reader_queue_and_the_sink_stay_bounded() {
             args: &args,
             cwd: &rig.work,
             env: &NON_INTERACTIVE,
+            unset: &[],
             stdin: false,
             log: None,
         })
@@ -1945,6 +1947,7 @@ async fn job_env_child() {
                 ("GIT_ASKPASS", "/tmp/caller-askpass"),
                 ("GIT_TERMINAL_PROMPT", "1"),
             ],
+            unset: &[],
             stdin: false,
             log: None,
         })

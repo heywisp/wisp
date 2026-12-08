@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 use wisp_plugin_api::host::{
     Captured, FoundRow, HoldSpec, JobEnd, JobError, Mode, Read, Row, Rows, Size, Span, SpawnSpec,
     StoppedBy, Typing, WaitFor, Waited, Written,
@@ -727,8 +726,27 @@ async fn the_private_child_builder_sets_no_kept_secret() {
     assert_eq!(built.stdout, b"<>");
     let args = ["-c".to_owned(), script.to_owned()];
     let cwd = std::env::temp_dir();
-    let ran = capture_private("sh", &args, &cwd, &CancellationToken::new()).await;
+    let ran = capture_private("sh", &args, &cwd, &Scope::new("c1")).await;
     assert!(matches!(ran, PrivateEnd::Ran { stdout, .. } if stdout == b"<CANARY-builder-0001>"));
+}
+
+#[tokio::test]
+async fn a_secretless_scope_gets_no_kept_secret_and_no_held_variable() {
+    let script = crate::test_guard::secret_probe();
+    let args = ["-c".to_owned(), script.to_owned()];
+    let cwd = std::env::temp_dir();
+    let mut rig = Rig::new();
+    for (secretless, want) in [(false, "<kept|held|plain>\n"), (true, "<||plain>\n")] {
+        let scope = Scope {
+            secretless,
+            ..Scope::new("c1")
+        };
+        let job = rig.spawn(&scope, rig.sh(script)).await;
+        assert!(matches!(waited(&job, for_end()).await, Waited::Ended(_)));
+        assert_eq!(shown(&job.tail(1).await), Some((1, 1, want)));
+        let ran = capture_private("sh", &args, &cwd, &scope).await;
+        assert!(matches!(ran, PrivateEnd::Ran { stdout, .. } if stdout == want.as_bytes()));
+    }
 }
 
 #[tokio::test]

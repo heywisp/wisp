@@ -631,6 +631,7 @@ impl Walk<'_> {
                 removed: &removed_ids(&logged)
                     | &self.parent_of(parent_session).caller().plugins.removed,
             },
+            secretless: self.parent_of(parent_session).secretless(),
         };
         let folded = fold(&path, records, &self.tree.renames);
         let found = links(records);

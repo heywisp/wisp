@@ -264,6 +264,7 @@ fn caller(endpoint: &str) -> Caller {
         endpoint: endpoint.into(),
         can_inherit_endpoint: true,
         plugins: crate::plugin::PluginSwitches::default(),
+        secretless: false,
     }
 }
 

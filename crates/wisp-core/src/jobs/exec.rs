@@ -41,6 +41,7 @@ pub struct Launch<'a> {
     pub args: &'a [OsString],
     pub cwd: &'a Path,
     pub env: &'a [(&'a str, &'a str)],
+    pub unset: &'a [OsString],
     pub stdin: bool,
     pub log: Option<&'a Path>,
 }
@@ -169,7 +170,7 @@ impl Spawner for HostSpawner {
                 command
             }
         };
-        super::apply_job_env(&mut command);
+        job_env(&mut command, launch);
         command
             .args(launch.args)
             .current_dir(launch.cwd)
@@ -207,7 +208,7 @@ impl Spawner for HostSpawner {
         let mut command = Command::new(runner);
         command.arg(arg).arg(launch.program);
         let pair = pty::open(size)?;
-        super::apply_job_env(&mut command);
+        job_env(&mut command, launch);
         command
             .args(launch.args)
             .current_dir(launch.cwd)
@@ -232,6 +233,11 @@ impl Spawner for HostSpawner {
             follower: None,
         })
     }
+}
+
+fn job_env(command: &mut Command, launch: &Launch<'_>) {
+    super::apply_job_env(command);
+    super::remove_env(command, launch.unset);
 }
 
 pub fn find_program(name: &str) -> Option<PathBuf> {

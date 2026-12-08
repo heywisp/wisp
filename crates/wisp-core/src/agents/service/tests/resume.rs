@@ -88,6 +88,7 @@ pub(super) async fn resume(old: Run, mut setup: Setup, scripts: Vec<(&str, Vec<S
         unusable: setup.unusable,
     };
     let Built { agent, .. } = kit.build_main(spec, &tree).await.unwrap();
+    let agent = agent.with_secretless(setup.secretless);
     let notice = agent.resume_notice_text().map(str::to_owned);
     tree.loaded = load_tree(
         &kit,

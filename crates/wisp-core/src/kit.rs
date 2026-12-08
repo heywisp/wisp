@@ -476,6 +476,7 @@ pub struct ChildSpec {
     pub endpoint: String,
     pub preset_instructions: Option<PresetSource>,
     pub plugins: PluginSwitches,
+    pub secretless: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -686,6 +687,7 @@ impl Kit {
         agent = agent.with_start_layers(self.start_layers.clone());
         agent = agent.with_config_dir(self.instructions.config_dir.as_deref());
         agent = agent.with_wisp_dirs(self.wisp_dirs());
+        agent = agent.with_run_dir(self.run_dir());
         if let Some(problem) = agent.channel_problem() {
             return Err(KitError::Channel(problem));
         }
@@ -958,6 +960,8 @@ impl Kit {
                 .with_start_layers(self.start_layers.clone())
                 .with_config_dir(self.instructions.config_dir.as_deref())
                 .with_wisp_dirs(self.wisp_dirs())
+                .with_run_dir(self.run_dir())
+                .with_secretless(spec.secretless)
                 .with_parent(spec.parent)
                 .with_plugin_switches(&spec.plugins)
         };
@@ -976,20 +980,26 @@ impl Kit {
         Ok((agent, checklist, missing))
     }
 
+    fn data_dir(&self) -> Option<&Path> {
+        self.plugin_data
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+    }
+
     fn wisp_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = Vec::new();
         if let Some(config) = &self.instructions.config_dir {
             dirs.push(config.clone());
         }
-        if let Some(data) = self
-            .plugin_data
-            .as_deref()
-            .and_then(Path::parent)
-            .filter(|p| !p.as_os_str().is_empty())
-        {
+        if let Some(data) = self.data_dir() {
             dirs.push(data.to_path_buf());
         }
         dirs
+    }
+
+    fn run_dir(&self) -> Option<PathBuf> {
+        self.data_dir().map(wisp_protocol::link::run_dir)
     }
 
     fn price_on(&self, connected: &Connected, model: &str) -> Option<ModelInfo> {

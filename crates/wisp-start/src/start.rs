@@ -191,6 +191,7 @@ fn require_pin_log(inputs: &Inputs<'_>, log: bool) -> Result<(), Stop> {
 
 pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
     wisp_core::version::set_commit(env!("WISP_COMMIT"));
+    wisp_core::jobs::set_inherited(crate::paths::real_vars());
     let setup = inputs.setup;
     require_pin_log(
         &inputs,

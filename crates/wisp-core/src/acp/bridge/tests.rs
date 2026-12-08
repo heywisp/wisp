@@ -18,6 +18,7 @@ use wisp_protocol::{ContentBlock, ImageSource, ImageType};
 
 use super::{Bridge, NOT_LISTED, NOT_TEXT, PROMPT_ENDED, SOCKET, listed};
 use crate::jobs::exec::pty::TOOLS_ARG;
+use crate::plugin::Registry;
 use crate::session::REDACTED;
 use crate::test_guard::{ScratchDir, acp_agent};
 use crate::tool::{ToolEntry, Toolbox, testkit};
@@ -262,7 +263,7 @@ async fn the_relay_carries_both_mcp_lifecycles_and_reached_follows_it() {
     let mut params = meta;
     params["name"] = json!("echo");
     params["arguments"] = json!({"text": "ping"});
-    relay.request(3, "tools/call", params).await;
+    relay.request(3, "tools/call", params.clone()).await;
     let call = tokio::time::timeout(WAIT, bridge.next_call())
         .await
         .unwrap()
@@ -278,6 +279,10 @@ async fn the_relay_carries_both_mcp_lifecycles_and_reached_follows_it() {
     let called = relay.answer().await;
     assert_eq!(called["id"], 3);
     assert_eq!(called["result"]["content"][0]["text"], "pong");
+    relay.request(3, "tools/call", params).await;
+    wait_queued(&bridge, 1).await;
+    assert_queue_empty(&mut bridge).await;
+    assert!(relay.answer().await.get("error").is_some());
     assert!(relay.ended().await);
 
     let mut probed = Relay::start(&entry);
@@ -343,13 +348,15 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
         fetch.spec().clone(),
     ];
 
-    let pinned = listed(&toolbox, &sent);
+    let config = crate::plugin::PluginConfig::default();
+    let (registry, _) = Registry::from_sources(vec![testkit::secret_source()], &config);
+    let pinned = listed(&toolbox, &sent, Some(&registry));
     assert_eq!(entry_names(&pinned), ["echo", "fetch", "snap"]);
 
     let mut ask_disabled = toolbox.clone();
     ask_disabled.set_enabled(wisp_plugin_secret::NAME, false);
     assert!(ask_disabled.is_enabled(wisp_plugin_secret::keep::NAME));
-    let without_ask = listed(&ask_disabled, &sent);
+    let without_ask = listed(&ask_disabled, &sent, Some(&registry));
     assert_eq!(entry_names(&without_ask), ["echo", "fetch", "snap"]);
 
     let mut ask_held = toolbox.clone();
@@ -357,8 +364,23 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
     ask_held.set_enabled(wisp_plugin_secret::NAME, false);
     assert!(ask_held.get(wisp_plugin_secret::NAME).is_none());
     assert!(ask_held.is_enabled(wisp_plugin_secret::keep::NAME));
-    let with_ask_held = listed(&ask_held, &sent);
+    let with_ask_held = listed(&ask_held, &sent, Some(&registry));
     assert_eq!(entry_names(&with_ask_held), ["echo", "fetch", "snap"]);
+
+    let ask_not_loaded = Toolbox::new([echo.clone(), keep_secret.clone()]);
+    let without_ask_loaded = listed(&ask_not_loaded, &sent, Some(&registry));
+    assert_eq!(entry_names(&without_ask_loaded), ["echo"]);
+
+    let vault = wisp_plugin_testkit::MANIFEST.replace(
+        "name = \"echo\"\n",
+        "name = \"echo\"\nprovides = [\"secret\"]\n",
+    );
+    let sources = vec![
+        testkit::secret_source(),
+        (vault, testkit::make_with(Default::default())),
+    ];
+    let (two, _) = Registry::from_sources(sources, &config);
+    assert!(listed(&toolbox, &sent, Some(&two)).is_empty());
 
     let mut bridge = Bridge::start(pinned, None).await.unwrap();
     let mut client = connect(&bridge).await;
@@ -418,7 +440,6 @@ async fn cancellation_and_a_closed_connection_trip_tokens_and_skip_cancelled_cal
         .unwrap()
         .unwrap();
     assert_eq!(call.name, "fetch");
-    assert_eq!(call.generation, bridge.generation());
     assert!(!call.cancel.is_cancelled());
     second.cancel(None).await.unwrap();
     tokio::time::timeout(WAIT, call.cancel.cancelled())

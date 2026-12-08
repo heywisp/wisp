@@ -270,6 +270,7 @@ pub struct Link {
     control: Control,
     reader: JoinHandle<()>,
     cwd: PathBuf,
+    mcp_servers: Vec<Value>,
     start_deadline: Instant,
     capabilities: wire::AgentCapabilities,
 }
@@ -382,6 +383,7 @@ impl Link {
             },
             reader,
             cwd: launch.cwd,
+            mcp_servers: launch.mcp_servers,
             start_deadline,
             capabilities: wire::AgentCapabilities::default(),
         };
@@ -444,7 +446,7 @@ impl Link {
         let req = wire::SessionOpenRequest {
             session_id: session_id.clone(),
             cwd: self.cwd.clone(),
-            mcp_servers: Vec::new(),
+            mcp_servers: self.mcp_servers.clone(),
         };
         let Response::Session(response) = self.control.peer.request(method, req, None).await?
         else {

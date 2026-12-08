@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -71,6 +71,56 @@ fn prompt_done(id: &Value, stop: Option<&str>) -> Result<Value, serde_json::Erro
         done["result"]["stopReason"] = json!(reason);
     }
     Ok(done)
+}
+
+struct Mcp {
+    _process: Child,
+    input: ChildStdin,
+    output: io::BufReader<ChildStdout>,
+    next: u64,
+}
+
+impl Mcp {
+    fn start(entry: &Value) -> Option<Self> {
+        let args = entry["args"].as_array()?.iter().filter_map(Value::as_str);
+        let mut process = Command::new(entry["command"].as_str()?)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let input = process.stdin.take()?;
+        let output = io::BufReader::new(process.stdout.take()?);
+        Some(Self {
+            _process: process,
+            input,
+            output,
+            next: 0,
+        })
+    }
+
+    fn ask(&mut self, method: &str, mut params: Value) -> Option<Value> {
+        self.next += 1;
+        let info = json!({"name": "antigravity-client", "version": "v1.0.0"});
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/clientCapabilities": {"roots": {"listChanged": true}},
+            "io.modelcontextprotocol/clientInfo": info,
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        });
+        let frame = json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params});
+        send(&mut self.input, &frame).ok()?;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.output.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let answer: Value = serde_json::from_str(&line).ok()?;
+            if answer["id"] == self.next {
+                return Some(answer);
+            }
+        }
+    }
 }
 
 fn wait_file(name: &str) {
@@ -497,6 +547,7 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
         .open("acp-received.jsonl")?;
     let mut out = io::stdout().lock();
     let mut sid = String::from("sess-0");
+    let mut mcp: Option<Mcp> = None;
     let mut pending: Option<Value> = None;
     let mut waiting: Vec<Value> = Vec::new();
     let (mut saw_cancel, mut repeated_ask, mut reopened, mut prompts) = (false, false, false, 0u32);
@@ -650,6 +701,15 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                     send(&mut out, &chunk(&sid, false, "stray during open"))?;
                 }
                 send(&mut out, &with_id(reply, id))?;
+                if scenario == "wisp-tools" {
+                    mcp = params["mcpServers"].get(0).and_then(Mcp::start);
+                    let tools = mcp.as_mut().and_then(|mcp| {
+                        mcp.ask("server/discover", json!({}))?;
+                        mcp.ask("tools/list", json!({}))
+                    });
+                    let listed = tools.map(|tools| tools["result"]["tools"].to_string());
+                    fs::write("acp-tools-listed", listed.unwrap_or_default())?;
+                }
                 if scenario == "stall-stdin" {
                     std::thread::sleep(Duration::from_secs(60));
                 }
@@ -826,6 +886,20 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                 send(&mut out, &chunk(&sid, false, "done"))?;
                 send(&mut out, &prompt_done(id, None)?)?;
                 send(&mut out, &ask_titled(json!("late-1"), "Late ask")?)?;
+            }
+            "session/prompt" if scenario == "wisp-tools" => {
+                let calls = fs::read_to_string("acp-tool-calls.jsonl").unwrap_or_default();
+                let mut results = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open("acp-tool-results.jsonl")?;
+                for line in calls.lines().filter(|line| !line.trim().is_empty()) {
+                    let params: Value = serde_json::from_str(line)?;
+                    let answer = mcp.as_mut().and_then(|m| m.ask("tools/call", params));
+                    writeln!(results, "{}", answer.unwrap_or_default())?;
+                }
+                send(&mut out, &chunk(&sid, false, "done"))?;
+                send(&mut out, &prompt_done(id, None)?)?;
             }
             "session/prompt" if scenario == "empty-text" || scenario.starts_with("stop-") => {
                 let stop = scenario.strip_prefix("stop-");

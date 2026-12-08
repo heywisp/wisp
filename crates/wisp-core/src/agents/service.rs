@@ -74,6 +74,7 @@ pub struct Caller {
     pub endpoint: String,
     pub(crate) can_inherit_endpoint: bool,
     pub plugins: crate::plugin::PluginSwitches,
+    pub(crate) secretless: bool,
 }
 
 impl Caller {
@@ -1347,6 +1348,7 @@ impl AgentsService {
             endpoint: plan.target.name.clone(),
             preset_instructions: plan.instructions.clone(),
             plugins: caller.plugins.clone(),
+            secretless: caller.secretless,
         };
         let built = self.shared.kit.build_child(spec).await;
         let mut tree = self.tree();
