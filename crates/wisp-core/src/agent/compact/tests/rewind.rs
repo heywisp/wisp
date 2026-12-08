@@ -1084,7 +1084,7 @@ async fn a_point_after_a_byte_change_has_no_baseline() {
     agent.session.cache_ttl = ttl;
     let hour = agent.quote_fixed_tokens(agent.next_endpoint(), ttl);
     assert!(hour > 0);
-    crate::agent::append_user(
+    wisp_protocol::log::append_user(
         &mut agent.history,
         vec![ContentBlock::Text {
             text: "fourth".into(),

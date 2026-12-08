@@ -1787,9 +1787,6 @@ run yet. OpenAI's search on the ChatGPT subscription was checked live on
     notice covers its drops. A resume, a compaction and a rewind to a masked
     point keep no earlier drop list, so the notice may show once more after
     them.
-  The same kind of notice also says "Antigravity couldn't reopen this chat,
-  so it starts without the earlier turns." when Antigravity starts a new
-  session because it couldn't reopen the chat's earlier one.
 
 ## `wisp doctor`
 

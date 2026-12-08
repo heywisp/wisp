@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 use wisp_plugin_api::prompt::News;
 use wisp_protocol::log::{
     BlockPosition, CredentialSource, ImageRef, LEAD_DATA, LEAD_FILL, LEAD_SENT, LEAD_TOOLS,
-    LeadEntry, LogEvent, LoggedInput, LoggedMessage, Slot, ToolContext, TurnLead, input_slots,
+    LeadEntry, LogEvent, LoggedInput, LoggedMessage, Slot, ToolContext, TurnLead, append_user,
+    input_slots,
 };
 use wisp_protocol::settings::{AccountModel, Landing, is_vendor};
 use wisp_protocol::subscription_auth::AuthCommand;
@@ -23,10 +24,9 @@ use wisp_protocol::{
     AccountSpend, AgentEvent, BlockKind, CLOSED_PAUSE_NOTE, CacheTtl, ClientCommand, ContentBlock,
     Cost, DeliveryMode, DetachReason, DiscardReason, Effort, EffortMarker, ErrorDetail, ErrorKind,
     FailureSource, GaveUp, ImageData, InputId, InstructionsSource, InstructionsSummary, Message,
-    MessageTime, MissCause, NotRunReason, Pair, PluginRecord, RejectKind, ReportedEnd, RequestId,
-    RetryClass, Role, SessionConfig, SessionView, StopReason, TextSpan, TodoItem, ToolOutcome,
-    ToolOutputView, TurnOrigin, TurnOutcome, TurnStats, Typed, UnfinishedReason, Usage,
-    WorkspaceChange,
+    MessageTime, MissCause, NotRunReason, Pair, PluginRecord, ReportedEnd, RequestId, RetryClass,
+    Role, SessionConfig, SessionView, StopReason, TextSpan, TodoItem, ToolOutcome, ToolOutputView,
+    TurnOrigin, TurnOutcome, TurnStats, Typed, UnfinishedReason, Usage, WorkspaceChange,
 };
 use wisp_tool_text::output::{Captured, failed_text, invalid_input_text};
 
@@ -143,7 +143,6 @@ pub const BASE_SYSTEM_PROMPT: &str = "You are Wisp, a helpful assistant running 
 Answer clearly and concisely; use plain text and Markdown sparingly.";
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 pub const EXTERNAL_COMPACT: &str = "Antigravity manages this chat's context itself.";
-pub const EXTERNAL_REWIND: &str = "Antigravity chats can't be rewound or forked.";
 const FALLBACK_MIN_CACHEABLE: u64 = 4096;
 const NO_ACCOUNT_LEFT: &str = "No account is left; sign in to one first.";
 const OUTPUT_TICK: Duration = Duration::from_millis(50);
@@ -1143,6 +1142,7 @@ pub struct Agent {
     naming: Box<naming::Naming>,
     acp: Option<external::Acp>,
     acp_session_id: Option<String>,
+    acp_held: usize,
     wisp_dirs: Vec<PathBuf>,
 }
 
@@ -1311,6 +1311,7 @@ impl Agent {
             naming: Box::default(),
             acp: None,
             acp_session_id: None,
+            acp_held: 0,
             wisp_dirs: Vec::new(),
         }
         .with_start_flags()
@@ -3776,12 +3777,6 @@ impl Agent {
                 };
                 self.enqueue(queued, events).await;
             }
-            ClientCommand::Rewind { request, .. } | ClientCommand::RewindPoints { request }
-                if self.external() =>
-            {
-                self.refuse_rewind(request, RejectKind::NotRewindable, EXTERNAL_REWIND, events)
-                    .await;
-            }
             ClientCommand::Rewind { to, request } => {
                 self.enqueue(Queued::Rewind { request, to }, events).await;
             }
@@ -5373,6 +5368,23 @@ impl Agent {
         message
     }
 
+    async fn commit_logged(
+        &mut self,
+        record: LogEvent,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Option<u64> {
+        let result = Box::pin(self.log_unboxed(events, record, Durability::Flush)).await;
+        let synced = self.sync_log(events).await;
+        if result.persisted
+            && synced
+            && let Some(track) = self.track.as_mut()
+        {
+            self.brief_owner
+                .materialized(std::mem::take(&mut track.opening_briefs));
+        }
+        result.seq.filter(|_| synced)
+    }
+
     async fn commit_record(
         &mut self,
         message: Message,
@@ -5387,16 +5399,7 @@ impl Agent {
             model,
             stop_reason,
         };
-        let result = Box::pin(self.log_unboxed(events, record, Durability::Flush)).await;
-        let synced = self.sync_log(events).await;
-        if result.persisted
-            && synced
-            && let Some(track) = self.track.as_mut()
-        {
-            self.brief_owner
-                .materialized(std::mem::take(&mut track.opening_briefs));
-        }
-        result.seq.filter(|_| synced)
+        self.commit_logged(record, events).await
     }
 
     #[allow(
@@ -6951,16 +6954,6 @@ impl Agent {
         let hour = usage.cache_creation_1h_input_tokens.unwrap_or(0);
         let (read, rewrite) = pricing::prefix_quote(&info, missed, hour, self.session.cache_ttl);
         Some(rewrite - read)
-    }
-}
-
-pub(crate) fn append_user(history: &mut Vec<Message>, blocks: Vec<ContentBlock>) {
-    match history.last_mut() {
-        Some(last) if last.role == Role::User => last.content.extend(blocks),
-        _ => history.push(Message {
-            role: Role::User,
-            content: blocks,
-        }),
     }
 }
 

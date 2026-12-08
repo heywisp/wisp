@@ -972,7 +972,7 @@ mod tail_marks {
     }
 
     #[tokio::test]
-    async fn external_chats_keep_the_full_view_and_their_rewind_refusal() {
+    async fn external_chats_keep_the_full_view() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = disk(dir.path(), 11, false);
         fill(&mut h, 1..=11).await;
@@ -1005,20 +1005,6 @@ mod tail_marks {
             "this is the session's; send it to main"
         )));
         assert_eq!(std::fs::read(path).unwrap(), bytes);
-        let request = RequestId(22);
-        let events = h
-            .idle(vec![ClientCommand::Rewind {
-                to: wisp_protocol::RewindPoint::Turn { turn: 1 },
-                request,
-            }])
-            .await;
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, AgentEvent::Rejected {
-            request: Some(answer), kind: Some(RejectKind::NotRewindable), reason, ..
-        } if *answer == request && reason == crate::agent::EXTERNAL_REWIND))
-        );
     }
 
     fn recorded_setting(endpoint: &str, model: &str) -> LogEvent {

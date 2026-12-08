@@ -1192,18 +1192,13 @@ impl Fold {
                 model,
                 ..
             } => {
-                if self.opening_mail.0 == *turn {
-                    let mail = std::mem::take(&mut self.opening_mail.1);
-                    self.out.waiting_mail.retain(|id| !mail.contains(id));
-                }
-                if let Some(last) = self.out.last_turn.as_mut().filter(|t| t.open(Some(*turn))) {
-                    last.opening_committed = true;
-                    if message.role == Role::Assistant {
+                self.opening_committed(*turn);
+                if message.role == Role::Assistant {
+                    let open = self.out.last_turn.as_mut().filter(|t| t.open(Some(*turn)));
+                    if let Some(last) = open {
                         last.replied = true;
                         last.committed_steps += 1;
                     }
-                }
-                if message.role == Role::Assistant {
                     if !masked
                         && message
                             .content
@@ -1847,6 +1842,9 @@ impl Fold {
                     }
                 }
             }
+            LogEvent::InputCommitted { turn, inputs, .. } if inputs.is_empty() => {
+                self.opening_committed(*turn);
+            }
             LogEvent::InputCommitted { inputs, .. } => {
                 for input in inputs {
                     self.out.open_inputs.retain(|open| open != &input.id);
@@ -1894,6 +1892,16 @@ impl Fold {
             }
             LogEvent::ResumeFellBack { .. } => self.out.fell_back(&record.event),
             _ => {}
+        }
+    }
+
+    fn opening_committed(&mut self, turn: u64) {
+        if self.opening_mail.0 == turn {
+            let mail = std::mem::take(&mut self.opening_mail.1);
+            self.out.waiting_mail.retain(|id| !mail.contains(id));
+        }
+        if let Some(last) = self.out.last_turn.as_mut().filter(|t| t.open(Some(turn))) {
+            last.opening_committed = true;
         }
     }
 

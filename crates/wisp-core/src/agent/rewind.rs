@@ -622,6 +622,7 @@ impl Agent {
         let cache = cache_of(&quote.warm);
         let todos_before = self.todos.clone();
         self.restore_point(&mark, cache == CacheEffect::Kept);
+        self.drop_acp_session(events).await;
         self.rewind.applied += 1;
         self.withdraw_dropped_posted(mark.posted.as_ref(), events)
             .await;

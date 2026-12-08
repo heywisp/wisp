@@ -668,14 +668,24 @@ impl Agent {
         self.compaction.plan_unknown = logged.compaction_plan_unknown;
         let ledgers = self.replay_notes(&kept);
         records.iter().for_each(|r| self.naming.see(&r.event));
-        self.acp_session_id = records
-            .iter()
-            .rev()
-            .find_map(|r| match &r.event {
-                LogEvent::AcpSession { session_id } => Some(session_id.as_str()),
-                _ => None,
-            })
-            .map(str::to_owned);
+        let mut reopen = None;
+        for record in records {
+            match &record.event {
+                LogEvent::AcpSession { session_id } => reopen = Some((session_id.as_str(), false)),
+                LogEvent::Rewound { .. } => reopen = None,
+                LogEvent::InputCommitted { .. } | LogEvent::MessageCommitted { .. } => {
+                    if let Some((_, ran)) = &mut reopen {
+                        *ran = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.acp_session_id = reopen.map(|(id, _)| id.to_owned());
+        self.acp_held = match reopen {
+            Some((_, true)) => super::external::held_blocks(&self.history),
+            _ => 0,
+        };
 
         self.turns = logged.turns_seen;
         self.queue.lane.seed(records);

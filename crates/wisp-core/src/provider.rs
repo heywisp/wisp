@@ -1215,6 +1215,7 @@ pub(crate) fn not_sent_note(media_type: &str, slice: Option<FileSlice>, why: Not
 }
 
 pub(crate) const NO_TEXT: &str = "[no text]";
+pub(crate) const IMAGE_PLACEHOLDER: &str = "[image]";
 pub(crate) const REASONING_ITEM: &str = "reasoning";
 
 fn said<'a>(blocks: impl IntoIterator<Item = &'a ContentBlock>) -> Option<&'a str> {

@@ -161,7 +161,7 @@ pub struct Appended {
 
 pub fn fork_request(view: &[Message], appended: Appended) -> Vec<Message> {
     let mut messages = view.to_vec();
-    crate::agent::append_user(&mut messages, appended.user);
+    wisp_protocol::log::append_user(&mut messages, appended.user);
     messages.extend(appended.marker.map(Message::effort));
     messages
 }

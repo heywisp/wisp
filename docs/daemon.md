@@ -437,13 +437,13 @@ opening without sending the host's internal answer to the window.
 
 Every window opened by `DescribeSession` may ask for a tail with `Hello.tail`.
 The start view, when still available, stays full, as do chats run by an
-external agent, which cannot be rewound. A tail starts after a
-completed turn with no open question and with the waiting inputs accounted
-for. The host looks back from the last completed turn, up to ten turns and
-8 MiB to the cut, not before the applicable compaction. The first candidate
-is allowed even past the byte or compaction limit. The running turn is replayed
-separately. Without a cut, a usable boundary or a proven exact range read,
-the host uses the full view or the usual refusal if that read also fails.
+external agent. A tail starts after a completed turn with no open question and
+with the waiting inputs accounted for. The host looks back from the last
+completed turn, up to ten turns and 8 MiB to the cut, not before the applicable
+compaction. The first candidate is allowed even past the byte or compaction
+limit. The running turn is replayed separately. Without a cut, a usable
+boundary or a proven exact range read, the host uses the full view or the usual
+refusal if that read also fails.
 
 A tail is built from the same log records as the full view and exposes no name
 the full view does not. It seeds replay with crossing input acceptances, rewrite

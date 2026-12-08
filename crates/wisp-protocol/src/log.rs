@@ -2060,7 +2060,7 @@ fn parts(inputs: &[LoggedInput], opening: bool) -> Vec<Part<'_>> {
     inputs.iter().map(|input| part(input, opening)).collect()
 }
 
-fn append_user(history: &mut Vec<Message>, blocks: Vec<ContentBlock>) {
+pub fn append_user(history: &mut Vec<Message>, blocks: Vec<ContentBlock>) {
     match history.last_mut() {
         Some(last) if last.role == Role::User => last.content.extend(blocks),
         _ => history.push(Message {
@@ -2499,31 +2499,33 @@ fn rebuild_versioned<'a>(
                     m.rendered = false;
                 }
             }
-            LogEvent::InputCommitted { turn, inputs, .. } => match pending.as_mut() {
-                Some(user) if marker.is_some() || !tool_message.is_empty() => {
-                    user.after.extend(parts(inputs, false));
+            LogEvent::InputCommitted { turn, inputs, .. } if !inputs.is_empty() => {
+                match pending.as_mut() {
+                    Some(user) if marker.is_some() || !tool_message.is_empty() => {
+                        user.after.extend(parts(inputs, false));
+                    }
+                    Some(user) => user.parts.extend(parts(inputs, false)),
+                    None => {
+                        let mut withdrawals = Withdrawals::new(std::mem::take(&mut deferred));
+                        let blocks = part_blocks(
+                            *turn,
+                            &parts(inputs, false),
+                            &mut blobs,
+                            &mut withdrawals,
+                            &lost,
+                        )?;
+                        withdrawals.finish()?;
+                        append_after(&mut history, blocks, boundary);
+                        let origin = Origin {
+                            endpoint: current,
+                            turn: *turn,
+                            source,
+                        };
+                        origins.tag(&history, &origin);
+                        open_tail = None;
+                    }
                 }
-                Some(user) => user.parts.extend(parts(inputs, false)),
-                None => {
-                    let mut withdrawals = Withdrawals::new(std::mem::take(&mut deferred));
-                    let blocks = part_blocks(
-                        *turn,
-                        &parts(inputs, false),
-                        &mut blobs,
-                        &mut withdrawals,
-                        &lost,
-                    )?;
-                    withdrawals.finish()?;
-                    append_after(&mut history, blocks, boundary);
-                    let origin = Origin {
-                        endpoint: current,
-                        turn: *turn,
-                        source,
-                    };
-                    origins.tag(&history, &origin);
-                    open_tail = None;
-                }
-            },
+            }
             LogEvent::InputRevised { turn, inputs } if version == UNVERSIONED || version >= 44 => {
                 if let Some(user) = pending.as_mut().filter(|user| Some(user.turn) == *turn) {
                     for input in inputs {
@@ -2540,20 +2542,25 @@ fn rebuild_versioned<'a>(
                     }
                 }
             }
-            LogEvent::MessageCommitted {
-                turn,
-                message,
-                stop_reason,
-                model,
-            } => {
+            LogEvent::InputCommitted { turn, .. } | LogEvent::MessageCommitted { turn, .. } => {
                 let origin = Origin {
                     endpoint: current,
                     turn: *turn,
                     source,
                 };
+                let committed = match event {
+                    LogEvent::MessageCommitted {
+                        message,
+                        stop_reason,
+                        model,
+                        ..
+                    } => Some((message, stop_reason, model)),
+                    _ => None,
+                };
                 if let Some(user) = pending.take() {
                     points.opened(user.turn, rewind::opening_at(&history, boundary));
-                    let late_marker = message.is_turn_system() && user.after.is_empty();
+                    let turn_system = committed.is_some_and(|(m, _, _)| m.is_turn_system());
+                    let late_marker = turn_system && user.after.is_empty();
                     let mut withdrawals = Withdrawals::new(std::mem::take(&mut deferred));
                     let mut blocks: Vec<ContentBlock> = user
                         .lead
@@ -2592,7 +2599,13 @@ fn rebuild_versioned<'a>(
                         withdrawals.finish()?;
                     }
                     origins.tag(&history, &origin);
+                    if committed.is_none() {
+                        open_tail = None;
+                    }
                 }
+                let Some((message, stop_reason, model)) = committed else {
+                    continue;
+                };
                 if message.role == Role::Assistant {
                     served = model.as_deref();
                 }
