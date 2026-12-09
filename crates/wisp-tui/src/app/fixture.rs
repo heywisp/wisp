@@ -402,6 +402,7 @@ pub(crate) fn search_forms(models: &[ModelFacts]) -> SearchForms {
         pairs,
         refused: Vec::new(),
         kept: None,
+        always_on: Vec::new(),
     }
 }
 

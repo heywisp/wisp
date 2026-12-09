@@ -962,6 +962,7 @@ fn searching_on_manifest() -> SessionFacts {
             pairs,
             refused: Vec::new(),
             kept: None,
+            always_on: Vec::new(),
         },
         ..facts
     }

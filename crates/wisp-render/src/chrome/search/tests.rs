@@ -33,6 +33,7 @@ fn forms() -> SearchForms {
         ],
         refused: Vec::new(),
         kept: None,
+        always_on: Vec::new(),
     }
 }
 

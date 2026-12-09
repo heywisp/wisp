@@ -1020,6 +1020,7 @@ async fn an_ordinary_chat_switches_to_antigravity_and_lists_it_in_switch_targets
     });
     let mut live = Live::with(direct.clone(), None, move |agent| {
         let agent = agent
+            .with_catalog(crate::tool::testkit::catalog())
             .with_connections(
                 vec![
                     connection("direct", direct),
@@ -1055,5 +1056,12 @@ async fn an_ordinary_chat_switches_to_antigravity_and_lists_it_in_switch_targets
     };
     let events = live.until(changed).await;
     assert_eq!(answers(&events), [(1, true)]);
+    assert_eq!(
+        search_reason_in(&mut live, 2).await.as_deref(),
+        Some("always on for this account")
+    );
+    let back = ClientCommand::shortcut(RequestId(3), Some("direct".into()), None, None);
+    live.send(back).await;
+    assert_eq!(search_reason_in(&mut live, 4).await, None);
     live.end().await;
 }

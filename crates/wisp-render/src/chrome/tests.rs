@@ -3599,6 +3599,7 @@ fn searching(form: SearchForm, chat_only: bool) -> SearchForms {
         }],
         refused: Vec::new(),
         kept: None,
+        always_on: Vec::new(),
     }
 }
 

@@ -1910,6 +1910,7 @@ async fn a_resumed_refusal_shows_search_off_on_the_welcome_card() {
             }],
             refused: Vec::new(),
             kept: None,
+            always_on: Vec::new(),
         },
         ..resumed_facts()
     };
@@ -1939,6 +1940,7 @@ async fn a_resumed_chat_that_began_without_search_stops_saying_so_once_the_catal
             }],
             refused: Vec::new(),
             kept: Some(("claude-api".to_owned(), "test-model".to_owned(), false)),
+            always_on: Vec::new(),
         },
         ..resumed_facts()
     };

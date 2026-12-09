@@ -14,7 +14,7 @@ use wisp_core::settings::{Current, Given, Layers, background_band};
 use wisp_protocol::context::unknown_window;
 use wisp_protocol::settings::{self, names};
 use wisp_protocol::settings::{Place, SettingValue, Target};
-use wisp_protocol::{CONFIG_FILE, CacheTtl};
+use wisp_protocol::{ALWAYS_ON, CONFIG_FILE, CacheTtl};
 use wisp_render::chrome;
 use wisp_render::chrome::context::{point_reason, point_verb, window_text};
 use wisp_render::theme::glyphs::{GlyphSet, Glyphs};
@@ -320,6 +320,10 @@ pub fn search_rows(
         wisp_protocol::shown_model(model).to_owned(),
     )];
     for (name, wire) in endpoints {
+        if wire.external() {
+            rows.push((name.clone(), ALWAYS_ON.to_owned()));
+            continue;
+        }
         let listed = listed_row(ready, name, model);
         let facts = SearchFacts::resolve(&loaded.settings, name, model, *wire, listed.as_ref());
         rows.push((
@@ -353,7 +357,12 @@ pub fn search_forms(
     ids.sort();
     ids.dedup();
     let mut pairs = Vec::new();
+    let mut always_on = Vec::new();
     for (endpoint, wire) in endpoints {
+        if wire.external() {
+            always_on.push(endpoint.clone());
+            continue;
+        }
         for model in &ids {
             let listed = listed_row(ready, endpoint, model);
             let facts =
@@ -373,6 +382,7 @@ pub fn search_forms(
         pairs,
         refused: Vec::new(),
         kept: kept.map(|(endpoint, model, had)| (endpoint.to_owned(), model.to_owned(), had)),
+        always_on,
     }
 }
 

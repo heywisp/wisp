@@ -1454,8 +1454,10 @@ tool is the bundled `web-search` plugin's, whose manifest asks for the
 `web_search` native family, `docs/plugins.md`), the model's resolved
 `web_search` list holds a version the endpoint's wire speaks, and the endpoint
 doesn't set `native_web_search = false`. On an Antigravity account the form is
-`on` whenever `web_search` is in `--tools`, since Antigravity brings its own
-web search; Wisp sends it no search tool. Anthropic's wire speaks the dated
+`on` whenever `web_search` is in `--tools`; Antigravity searches the web itself
+either way and Wisp sends it no search tool, so there the `Web search` row and
+`wisp doctor` read `always on for this account` and the row has no Enter.
+Anthropic's wire speaks the dated
 versions (`web_search_` and eight digits). A Claude chat declares the bundled
 plugin's fixed `web_search(query)` function; the plugin searches through one
 uncached `model.ask` carrying the native tool and returns the findings and sources.
@@ -1494,7 +1496,8 @@ its form, and its `tools` bytes, for the session.
   saved off reads `on · this chat`. The reasons the row, the start banner, the
   line a switch of model or account prints and `wisp doctor` give are one
   list: `not on this model`, `not on this account` (the provider or a
-  gateway refused it) and `off for this account`.
+  gateway refused it), `off for this account` and, on Antigravity,
+  `always on for this account`.
 
 - **A resumed session keeps the tools it logged.** A Claude chat logged with the
   server tool moves to the fixed function at its next opening with one rebuild.
@@ -1699,9 +1702,10 @@ its form, and its `tools` bytes, for the session.
 - **In the TUI.** `wisp` resolves every pair's form at start, with the same
   rules, for each endpoint and every model it can name (the priced models,
   every ID or alias in the model file and `config.toml`, and the chat's
-  model); any other model has no native search. A refusal then moves every
-  model on its endpoint to `none`. With `web_search` left out of `--tools`,
-  the TUI shows nothing about search.
+  model); any other model has no native search, except on an Antigravity
+  account, where every model searches. A refusal then moves every model on its
+  endpoint to `none`. With `web_search` left out of `--tools`, the TUI shows
+  nothing about search.
   - **Pickers.** A `/model` or `/account` row whose form differs from the
     pair in use says so beside its cost, in short: `web search: on → off`
     or `web search: off → on`. When the session holds thinking such a

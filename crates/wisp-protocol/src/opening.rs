@@ -179,6 +179,8 @@ pub struct SearchForms {
     pub pairs: Vec<SearchPair>,
     pub refused: Vec<String>,
     pub kept: Option<(String, String, bool)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always_on: Vec<String>,
 }
 
 impl SearchForms {
@@ -188,6 +190,9 @@ impl SearchForms {
         }
         if self.refused.iter().any(|e| e == endpoint) {
             return Some(SearchForm::None(NoSearch::Refused));
+        }
+        if self.always_on.iter().any(|e| e == endpoint) {
+            return Some(SearchForm::Native);
         }
         let listed = self
             .pairs

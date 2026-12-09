@@ -111,7 +111,7 @@ content!(Said, redactions, {
 });
 
 content!(SearchForms, redactions, {
-    Self { requested: _, chat_only: _, pairs, refused, kept } => [pairs, refused] {
+    Self { requested: _, chat_only: _, pairs, refused, kept, always_on } => [pairs, refused, always_on] {
         if let Some((endpoint, model, _)) = kept {
             endpoint.redact(redactions);
             model.redact(redactions);
