@@ -975,6 +975,16 @@ fn acp_v1_contract_fixtures_match_wire_types_and_extra_fields() {
         ("update_usage_update", &[]),
         ("update_session_info_update", &["/update/_meta"][..]),
         ("update_user_message_chunk", &["/update/messageId"][..]),
+        (
+            "update_available_commands_update",
+            &[
+                "/update/availableCommands/0/description",
+                "/update/availableCommands/0/input",
+                "/update/availableCommands/1/description",
+                "/update/availableCommands/2/description",
+                "/update/availableCommands/2/input",
+            ][..],
+        ),
     ] {
         check_fixture::<wire::SessionNotification>(name, "params", extra_paths, &[]);
     }

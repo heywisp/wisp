@@ -3000,6 +3000,14 @@ mod compaction {
             lines[1],
             "   [text.muted|context compacted \u{b7} 182k \u{2192} 14k \u{b7} $0.28]"
         );
+        let mut unknown = compacted(CompactionTrigger::Manual, CompactionEngine::Native, 2);
+        if let AgentEvent::Compacted { after, cost, .. } = &mut unknown {
+            *after = 0;
+            *cost = None;
+        }
+        let rows = rows_after(&[unknown], &[], Detail::Scrollback);
+        let lines: Vec<&str> = rows.lines().collect();
+        assert_eq!(lines[1], "   [text.muted|context compacted]", "{rows}");
     }
 
     #[test]

@@ -73,6 +73,36 @@ fn prompt_done(id: &Value, stop: Option<&str>) -> Result<Value, serde_json::Erro
     Ok(done)
 }
 
+fn counted(
+    id: &Value,
+    stop: Option<&str>,
+    [input, read, output, thought]: [u64; 4],
+) -> Result<Value, serde_json::Error> {
+    let mut done = prompt_done(id, stop)?;
+    done["result"]["usage"] = json!({
+        "inputTokens": input,
+        "outputTokens": output,
+        "cachedReadTokens": read,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": thought,
+        "totalTokens": input + read + output
+    });
+    Ok(done)
+}
+
+fn command_list(scenario: &str) -> Result<Option<Value>, serde_json::Error> {
+    if scenario != "no-compact" && !scenario.starts_with("compact") {
+        return Ok(None);
+    }
+    let mut list = fixture!("update_available_commands_update")?;
+    if scenario != "no-compact"
+        && let Value::Array(names) = &mut list["params"]["update"]["availableCommands"]
+    {
+        names.push(json!({"name": "compact"}));
+    }
+    Ok(Some(list))
+}
+
 struct Mcp {
     _process: Child,
     input: ChildStdin,
@@ -682,6 +712,9 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                     fixture!("session_resume_response")?
                 };
                 send(&mut out, &with_id(reply, id))?;
+                if let Some(list) = command_list(&scenario)? {
+                    send(&mut out, &list)?;
+                }
                 if scenario == "wisp-tools" {
                     mcp = relay(&params);
                 }
@@ -724,6 +757,9 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                     send(&mut out, &chunk(&sid, false, "stray during open"))?;
                 }
                 send(&mut out, &with_id(reply, id))?;
+                if let Some(list) = command_list(&scenario)? {
+                    send(&mut out, &list)?;
+                }
                 if scenario == "wisp-tools" {
                     mcp = relay(&params);
                     let tools = mcp.as_mut().and_then(|m| m.ask("tools/list", json!({})));
@@ -940,17 +976,21 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                 send(&mut out, &chunk(&sid, false, "done"))?;
                 send(&mut out, &prompt_done(id, None)?)?;
             }
+            "session/prompt" if params["prompt"][0]["text"] == "/compact" => {
+                send(&mut out, &chunk(&sid, false, "CANARY compact reply"))?;
+                send(&mut out, &chunk(&sid, true, "CANARY compact thought"))?;
+                let used = json!({"sessionUpdate": "usage_update", "used": 60000, "size": 200000});
+                send(&mut out, &update(&sid, used))?;
+                match scenario.as_str() {
+                    "compact-esc" => pending = Some(id.clone()),
+                    "compact-error" => send(&mut out, &err(id, -32005, "CANARY-compact-err"))?,
+                    "compact-refusal" => send(&mut out, &prompt_done(id, Some("refusal"))?)?,
+                    _ => send(&mut out, &counted(id, None, [2446, 9300, 334, 34])?)?,
+                }
+            }
             "session/prompt" if scenario.starts_with("usage") => {
                 send(&mut out, &chunk(&sid, false, "counted"))?;
-                let mut done = prompt_done(id, scenario.strip_prefix("usage-"))?;
-                done["result"]["usage"] = json!({
-                    "inputTokens": 2102,
-                    "outputTokens": 120,
-                    "cachedReadTokens": 7118,
-                    "cachedWriteTokens": 0,
-                    "thoughtTokens": 85,
-                    "totalTokens": 9340
-                });
+                let done = counted(id, scenario.strip_prefix("usage-"), [2102, 7118, 120, 85])?;
                 send(&mut out, &done)?;
             }
             "session/prompt" if scenario == "empty-text" || scenario.starts_with("stop-") => {

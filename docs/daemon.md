@@ -371,7 +371,10 @@ until reopened. A completed turn whose usage is unknown (`null`, log version
 one. An older window already showing such a chat skips that turn's end; one
 that opens such a chat afterwards can't read its history: the host follows the
 opening with a `WindowOpen` frame, so that window's open ends at once with its
-own error, and it needs a newer window.
+own error, and it needs a newer window. An Antigravity chat's own `/compact`
+also kept `CONTRACT` at `1`: its `compacted` event carries `after` 0 when the
+size after is unknown, and a newer window draws `context compacted` alone; an
+older window draws a fill change to `0`.
 
 A newer window on an older host gets no `next_cache_ttl` in `SettingsChanged`
 and follows lifetime picks as before. An older window on a newer host ignores

@@ -1201,6 +1201,7 @@ async fn an_external_kit_chat_builds_wisp_tools_but_skips_background_work_and_re
 
     let env = Env::new("kit-external");
     fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
+    fs::write(env.work().join("acp-scenario"), "no-compact").unwrap();
     let fake = Fake::with(
         Knobs {
             external: Some(crate::test_guard::external_launch(&env.work())),

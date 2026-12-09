@@ -1273,10 +1273,11 @@ fn joined_facts(facts: &[String], pen: &Pen) -> String {
 fn divider_rows(divider: &Divider, pen: &Pen, detail: Detail) -> Vec<StyledLine> {
     let rule = StyledSpan::new(pen.glyphs.rule.repeat(pen.measure), Look::fg(Token::Line));
     let mut out = vec![pen.row(pen.indent(), StyledLine::new(vec![rule]))];
-    let mut facts = vec![
-        copy::CONTEXT_COMPACTED.to_owned(),
-        copy::fill_change(divider.before, divider.after, pen.glyphs.arrow),
-    ];
+    let mut facts = vec![copy::CONTEXT_COMPACTED.to_owned()];
+    if divider.after > 0 {
+        let change = copy::fill_change(divider.before, divider.after, pen.glyphs.arrow);
+        facts.push(change);
+    }
     facts.extend(divider.cost.iter().map(copy::Fact::text));
     if divider.partial {
         facts.push(copy::COMPACTED_PARTIAL.to_owned());
