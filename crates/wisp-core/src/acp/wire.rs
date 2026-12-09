@@ -204,6 +204,28 @@ pub enum ChunkContent {
     Other(Value),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StepItem {
+    Content {
+        content: TextBlock,
+    },
+    Diff {
+        path: String,
+        #[serde(rename = "oldText")]
+        old_text: Option<String>,
+        #[serde(rename = "newText")]
+        new_text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StepContent {
+    Known(StepItem),
+    Other(Value),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallUpdate {
@@ -211,7 +233,7 @@ pub struct ToolCallUpdate {
     pub title: Option<String>,
     pub kind: Option<String>,
     pub status: Option<String>,
-    pub content: Option<Vec<Value>>,
+    pub content: Option<Vec<StepContent>>,
     pub locations: Option<Vec<Value>>,
     pub raw_input: Option<Value>,
     pub raw_output: Option<Value>,

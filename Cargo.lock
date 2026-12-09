@@ -6067,6 +6067,7 @@ dependencies = [
  "windows-native-keyring-store",
  "wisp-contain",
  "wisp-core",
+ "wisp-diff",
  "wisp-index",
  "wisp-instructions",
  "wisp-media",

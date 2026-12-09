@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 #[cfg(unix)]
 use tokio_util::sync::CancellationToken;
@@ -14,28 +14,34 @@ use wisp_protocol::plugin::PluginNote;
 #[cfg(unix)]
 use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::{
-    AgentEvent, ClientCommand, CompactionEngine, CompactionFailure, ContentBlock, Effort,
-    ErrorKind, ImageSource, InputId, Message, NOTHING_TO_COMPACT, OutputKind, Role, StopReason,
-    TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose, TurnOutcome, Usage,
+    AgentEvent, ClientCommand, CompactionEngine, CompactionFailure, ContentBlock, DiffView, Effort,
+    ErrorKind, ExitStatus, Fact, ImageSource, InputId, Message, NOTHING_TO_COMPACT, OutputKind,
+    Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose,
+    ToolView, TurnOutcome, Usage,
 };
+use wisp_tool_text::code::{check_side, line_count};
+use wisp_tool_text::output::{command_display, first_line};
 
 use super::compact::{Outcome, cancelled, no_summary};
 use super::{
-    Agent, Captured, Durability, LiveTail, LogWrite, Pending, emit, mask_live, millis, naming,
-    output_view, todo_provenance, translate, withdraw,
+    Agent, Durability, LiveTail, LogWrite, Pending, emit, mask_live, millis, naming, output_view,
+    todo_provenance, translate, withdraw,
 };
 #[cfg(unix)]
 use crate::acp::bridge::{self, Bridge, BridgeCall};
 use crate::acp::{self, AcpError, Control, Link, OpenSource, wire};
+use crate::call::OutputSink;
 #[cfg(unix)]
 use crate::jobs::exec::pty::own_binary;
 use crate::models::list::{ListMeta, ModelList};
+use crate::plugin::convert;
 use crate::provider::anthropic::forms::{call_names, flat_line, result_line};
 use crate::provider::{
     Assembler, Delta, IMAGE_PLACEHOLDER, MODEL_CANT_TAKE, ProviderEvent, anthropic, foreign,
 };
+use crate::workspace::Workspace;
 
-const ACP_STEP_TOOL: &str = "acp_step";
+pub(super) const ACP_STEP_TOOL: &str = "acp_step";
 const COMPACT_NAME: &str = "compact";
 
 struct ModelOffer {
@@ -178,9 +184,11 @@ enum ChunkKind {
 }
 
 struct Card {
-    call_id: String,
+    call_id: Option<String>,
     opened: Instant,
     finished: bool,
+    frame: wire::ToolCallUpdate,
+    facts: Vec<Fact>,
 }
 
 #[derive(Default)]
@@ -190,6 +198,7 @@ struct LiveStream {
     open: Option<(usize, ChunkKind)>,
     next_index: usize,
     cards: BTreeMap<String, Card>,
+    opened: usize,
     cancelling: bool,
 }
 
@@ -308,27 +317,133 @@ fn path_in_dirs(raw: &str, root: Option<&Path>, dirs: &[PathBuf]) -> bool {
     })
 }
 
-fn touches_wisp_dir(locations: Option<&[Value]>, root: Option<&Path>, dirs: &[PathBuf]) -> bool {
-    if dirs.is_empty() {
-        return false;
-    }
+fn location_paths(locations: Option<&[Value]>) -> impl Iterator<Item = &str> {
     locations
         .into_iter()
         .flatten()
         .filter_map(|item| item.get("path").and_then(Value::as_str))
-        .any(|path| path_in_dirs(path, root, dirs))
 }
 
-fn card_outcome(status: Option<&str>) -> Option<ToolOutcome> {
-    let is_error = match status? {
+fn touches_wisp_dir(locations: Option<&[Value]>, root: Option<&Path>, dirs: &[PathBuf]) -> bool {
+    if dirs.is_empty() {
+        return false;
+    }
+    location_paths(locations).any(|path| path_in_dirs(path, root, dirs))
+}
+
+fn card_outcome(info: &wire::ToolCallUpdate) -> Option<ToolOutcome> {
+    let is_error = match info.status.as_deref()? {
         "completed" => false,
         "failed" => true,
         _ => return None,
     };
-    Some(ToolOutcome::Completed {
-        is_error,
-        exit: None,
+    let exit = step_exit(info).map(|code| ExitStatus::Code { code });
+    Some(ToolOutcome::Completed { is_error, exit })
+}
+
+fn step_action(info: &wire::ToolCallUpdate) -> ToolAction {
+    match info.kind.as_deref() {
+        Some("read") => ToolAction::Read,
+        Some("edit" | "delete" | "move") => ToolAction::Edit,
+        Some("search") => ToolAction::Search,
+        Some("fetch") => ToolAction::Fetch,
+        _ => ToolAction::Run,
+    }
+}
+
+fn file_step(action: &ToolAction) -> bool {
+    matches!(action, ToolAction::Read | ToolAction::Edit)
+}
+
+fn step_command(info: &wire::ToolCallUpdate) -> Option<&str> {
+    if info.kind.as_deref() != Some("execute") {
+        return None;
+    }
+    info.raw_input.as_ref()?.get("CommandLine")?.as_str()
+}
+
+fn step_exit(info: &wire::ToolCallUpdate) -> Option<i32> {
+    step_command(info)?;
+    let code = info.raw_output.as_ref()?.get("exit_code")?.as_i64()?;
+    i32::try_from(code).ok()
+}
+
+fn step_diffs(info: &wire::ToolCallUpdate) -> impl Iterator<Item = (&str, Option<&str>, &str)> {
+    info.content.iter().flatten().filter_map(|c| match c {
+        wire::StepContent::Known(wire::StepItem::Diff {
+            path,
+            old_text,
+            new_text,
+        }) => Some((path.as_str(), old_text.as_deref(), new_text.as_str())),
+        _ => None,
     })
+}
+
+fn step_path(info: &wire::ToolCallUpdate) -> Option<&str> {
+    let title = info.title.as_deref().map(str::trim);
+    let named = title.filter(|t| t.contains('/') && !t.contains(char::is_whitespace));
+    step_diffs(info)
+        .map(|(path, _, _)| path)
+        .chain(location_paths(info.locations.as_deref()))
+        .chain(named)
+        .next()
+}
+
+fn step_text(info: &wire::ToolCallUpdate) -> String {
+    let texts: Vec<&str> = info
+        .content
+        .iter()
+        .flatten()
+        .filter_map(|c| match c {
+            wire::StepContent::Known(wire::StepItem::Content {
+                content: wire::TextBlock::Text { text },
+            }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    texts.join("\n")
+}
+
+fn shown_path(raw: &str, workspace: &Workspace) -> String {
+    let path = wisp_instructions::lexical(&workspace.root.join(raw));
+    match path.strip_prefix(&workspace.root) {
+        Ok(rest) if rest.as_os_str().is_empty() => ".".to_owned(),
+        Ok(rest) => rest.display().to_string(),
+        Err(_) => workspace.shorten(&path),
+    }
+}
+
+fn diff_view(path: Option<String>, old: &str, new: &str) -> Option<DiffView> {
+    let fits = |text: &str| check_side(line_count(text), text.len(), "").is_ok();
+    if !fits(old) || !fits(new) {
+        return None;
+    }
+    let diff = wisp_diff::diff_texts(old, new);
+    diff.has_changes().then(|| DiffView {
+        path,
+        old_path: None,
+        language: None,
+        hunks: diff.text(),
+        added: diff.added,
+        removed: diff.removed,
+    })
+}
+
+fn waits(info: &wire::ToolCallUpdate) -> bool {
+    step_action(info) == ToolAction::Edit
+        && step_diffs(info).next().is_none()
+        && card_outcome(info).is_none()
+}
+
+fn patch(card: &mut wire::ToolCallUpdate, frame: &wire::ToolCallUpdate) {
+    let frame = frame.clone();
+    card.title = frame.title.or(card.title.take());
+    card.kind = frame.kind.or(card.kind.take());
+    card.status = frame.status.or(card.status.take());
+    card.content = frame.content.or(card.content.take());
+    card.locations = frame.locations.or(card.locations.take());
+    card.raw_input = frame.raw_input.or(card.raw_input.take());
+    card.raw_output = frame.raw_output.or(card.raw_output.take());
 }
 
 fn reported_usage(raw: Option<&Value>, billing: wisp_protocol::Billing) -> Option<Usage> {
@@ -1288,25 +1403,49 @@ impl Agent {
         }
     }
 
-    fn checked_card(&self, info: &wire::ToolCallUpdate) -> ToolDisplay {
-        let action = match info.kind.as_deref() {
-            Some("read") => ToolAction::Read,
-            Some("edit" | "delete" | "move") => ToolAction::Edit,
-            Some("search") => ToolAction::Search,
-            Some("fetch") => ToolAction::Fetch,
-            _ => ToolAction::Run,
-        };
-        let mut display = ToolDisplay {
-            action,
+    fn checked_card(&self, info: &wire::ToolCallUpdate) -> (ToolDisplay, Value) {
+        let title = info
+            .title
+            .clone()
+            .filter(|t| !t.is_empty() && self.display_text_is_safe(t));
+        let display = ToolDisplay {
+            action: step_action(info),
             verbs: None,
             target: String::new(),
             output: OutputKind::None,
             view: None,
-            title: info.title.clone().filter(|t| !t.is_empty()),
+            title,
             purpose: ToolPurpose::Run,
         };
-        if !self.rejection_display_is_safe(&display) {
+        let Some(command) = step_command(info) else {
+            return (self.step_view(info, display), Value::Null);
+        };
+        let repeats = |t: &str| t.trim() == command.trim() || t.trim() == first_line(command);
+        let title = display.title.clone().filter(|t| !repeats(t));
+        let shown = convert::display(command_display(command, title)).unwrap_or(display);
+        (shown, json!({"command": command}))
+    }
+
+    fn step_view(&self, info: &wire::ToolCallUpdate, mut display: ToolDisplay) -> ToolDisplay {
+        let Some(tools) = self.tools.as_ref().filter(|_| file_step(&display.action)) else {
+            return display;
+        };
+        let shown = |raw: &str| {
+            let path = shown_path(raw, &tools.workspace);
+            self.display_text_is_safe(&path).then_some(path)
+        };
+        if let Some(path) = step_path(info).and_then(shown) {
+            display.target = path;
             display.title = None;
+        }
+        let diffs: Vec<DiffView> = step_diffs(info)
+            .filter_map(|(path, old, new)| diff_view(shown(path), old.unwrap_or_default(), new))
+            .collect();
+        if !diffs.is_empty() {
+            display.view = Some(ToolView::Diff {
+                title: None,
+                files: diffs,
+            });
         }
         display
     }
@@ -1317,73 +1456,130 @@ impl Agent {
         stream: &mut LiveStream,
         events: &mpsc::Sender<AgentEvent>,
     ) -> bool {
-        match stream.cards.get(&info.tool_call_id) {
-            Some(card) if card.finished => return false,
-            Some(_) => {}
-            None => {
-                let (block, turn, step) = self.card_slot(stream, events).await;
-                let call_id = format!("acp-{turn}-{}", stream.cards.len() + 1);
-                let display = self.checked_card(info);
-                let opened = Instant::now();
-                self.emit(
-                    events,
-                    AgentEvent::ToolCallRequested {
-                        step,
-                        block,
-                        call_id: call_id.clone(),
-                        tool: ACP_STEP_TOOL.to_owned(),
-                        input: Value::Null,
-                        display,
-                        refused: false,
-                    },
-                )
-                .await;
-                self.emit(
-                    events,
-                    AgentEvent::ToolCallStarted {
-                        call_id: call_id.clone(),
-                        cwd: String::new(),
-                        movable: false,
-                        file: None,
-                    },
-                )
-                .await;
-                stream.cards.insert(
-                    info.tool_call_id.clone(),
-                    Card {
-                        call_id,
-                        opened,
-                        finished: false,
-                    },
-                );
-            }
+        if !self.take_frame(info, stream, events).await {
+            return false;
         }
-        if let Some(outcome) = card_outcome(info.status.as_deref())
-            && let Some(card) = stream.cards.get_mut(&info.tool_call_id)
+        let id = info.tool_call_id.as_str();
+        let opens = stream
+            .cards
+            .get(id)
+            .is_some_and(|card| card.call_id.is_none() && !waits(&card.frame));
+        if opens {
+            self.open_card(id, stream, events).await;
+        }
+        if let Some(card) = stream.cards.get_mut(id)
+            && let Some(outcome) = card_outcome(&card.frame)
         {
             card.finished = true;
-            self.finish_card(card.call_id.clone(), outcome, card.opened, events)
-                .await;
+            let exit = step_exit(&card.frame).map(|code| Fact::Exit { code });
+            card.facts.extend(exit);
+            self.finish_card(card, outcome, events).await;
         }
         true
     }
 
-    async fn finish_card(
+    async fn take_frame(
         &mut self,
-        call_id: String,
-        outcome: ToolOutcome,
-        opened: Instant,
+        info: &wire::ToolCallUpdate,
+        stream: &mut LiveStream,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> bool {
+        match stream.cards.get_mut(&info.tool_call_id) {
+            Some(card) if card.finished => return false,
+            Some(card) => patch(&mut card.frame, info),
+            None => {
+                let card = Card {
+                    call_id: None,
+                    opened: Instant::now(),
+                    finished: false,
+                    frame: info.clone(),
+                    facts: Vec::new(),
+                };
+                stream.cards.insert(info.tool_call_id.clone(), card);
+            }
+        }
+        for item in info.content.iter().flatten() {
+            if let wire::StepContent::Other(raw) = item {
+                let record = unknown_log(UnknownKind::UnknownContent, false, false, None, raw);
+                self.log(events, record).await;
+            }
+        }
+        true
+    }
+
+    async fn open_card(
+        &mut self,
+        id: &str,
+        stream: &mut LiveStream,
         events: &mpsc::Sender<AgentEvent>,
     ) {
+        let (block, turn, step) = self.card_slot(stream, events).await;
+        stream.opened += 1;
+        let call_id = format!("acp-{turn}-{}", stream.opened);
+        let Some(card) = stream.cards.get_mut(id) else {
+            return;
+        };
+        let (display, input) = self.checked_card(&card.frame);
+        let folder = step_command(&card.frame).is_some() || file_step(&display.action);
+        let cwd = match &self.tools {
+            Some(tools) if folder => tools.workspace.shorten(&tools.workspace.root),
+            _ => String::new(),
+        };
+        if let Some(ToolView::Diff { files, .. }) = &display.view {
+            let added = files.iter().map(|f| f.added).sum();
+            let removed = files.iter().map(|f| f.removed).sum();
+            card.facts.push(Fact::Diffstat { added, removed });
+        }
+        card.call_id = Some(call_id.clone());
+        self.emit(
+            events,
+            AgentEvent::ToolCallRequested {
+                step,
+                block,
+                call_id: call_id.clone(),
+                tool: ACP_STEP_TOOL.to_owned(),
+                input,
+                display,
+                refused: false,
+            },
+        )
+        .await;
+        self.emit(
+            events,
+            AgentEvent::ToolCallStarted {
+                call_id,
+                cwd,
+                movable: false,
+                file: None,
+            },
+        )
+        .await;
+    }
+
+    async fn finish_card(
+        &mut self,
+        card: &Card,
+        outcome: ToolOutcome,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        let Some(call_id) = &card.call_id else {
+            return;
+        };
+        let mut sink = OutputSink::detached(call_id.clone());
+        if step_command(&card.frame).is_some() || step_action(&card.frame) != ToolAction::Run {
+            sink.write(step_text(&card.frame).as_bytes()).await;
+        }
+        let mut output = output_view(&sink.finish().await);
+        output.file_problem = None;
         self.emit(
             events,
             AgentEvent::ToolCallFinished {
-                call_id,
+                call_id: call_id.clone(),
                 outcome,
-                output: output_view(&Captured::default()),
-                facts: Vec::new(),
+                output,
+                facts: card.facts.clone(),
                 state: None,
-                duration_ms: millis(opened.elapsed()),
+                duration_ms: millis(card.opened.elapsed()),
                 result: None,
                 process: None,
                 attachments: Vec::new(),
@@ -1395,13 +1591,19 @@ impl Agent {
     }
 
     async fn settle_cards(&mut self, stream: &mut LiveStream, events: &mpsc::Sender<AgentEvent>) {
-        for card in stream.cards.values_mut() {
-            if !card.finished {
-                card.finished = true;
-                let call_id = card.call_id.clone();
-                self.finish_card(call_id, ToolOutcome::Cancelled, card.opened, events)
-                    .await;
-            }
+        let waiting: Vec<String> = stream
+            .cards
+            .iter()
+            .filter(|(_, card)| card.call_id.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in waiting {
+            self.open_card(&id, stream, events).await;
+        }
+        for running in stream.cards.values_mut().filter(|card| !card.finished) {
+            running.finished = true;
+            self.finish_card(running, ToolOutcome::Cancelled, events)
+                .await;
         }
     }
 
@@ -2077,5 +2279,18 @@ mod tests {
         assert!(touches_wisp_dir(Some(&locs), Some(&chat), &dirs));
         assert!(!touches_wisp_dir(Some(&locs[..2]), Some(&chat), &dirs));
         assert!(!touches_wisp_dir(Some(&locs), Some(&chat), &[]));
+
+        let mut workspace = Workspace {
+            root: chat.clone(),
+            home: Some(root.clone()),
+            temp: root.clone(),
+        };
+        assert_eq!(shown_path(&str_of(&ok), &workspace), "ok");
+        assert_eq!(shown_path("sub/../ok", &workspace), "ok");
+        assert_eq!(shown_path(&str_of(&chat), &workspace), ".");
+        assert_eq!(shown_path("../config/keys", &workspace), "~/config/keys");
+        assert_eq!(shown_path("/etc/hosts", &workspace), "/etc/hosts");
+        workspace.home = None;
+        assert_eq!(shown_path(&str_of(&keys), &workspace), str_of(&keys));
     }
 }

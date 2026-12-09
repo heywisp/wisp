@@ -1251,6 +1251,29 @@ fn a_calls_target_is_the_one_its_request_showed() {
     );
     assert_eq!(agent.target_of("c3", "echo", &hidden), "{}");
     assert_eq!(agent.history_view().calls.last().unwrap().target, "{}");
+
+    let mut shown = crate::tool::fallback_display("acp_step", &Value::Null);
+    shown.target = "cargo test".into();
+    agent.note_event(
+        &AgentEvent::ToolCallRequested {
+            step: 1,
+            block: 0,
+            call_id: "agy".into(),
+            tool: "acp_step".into(),
+            input: json!({"command": "cargo test"}),
+            display: shown,
+            refused: false,
+        },
+        None,
+    );
+    agent.note_event(&AgentEvent::call_started("agy", "~/work"), None);
+    let outcome = ToolOutcome::Completed {
+        is_error: false,
+        exit: Some(ExitStatus::Code { code: 101 }),
+    };
+    agent.note_event(&AgentEvent::call_finished("agy", outcome), None);
+    let ledger = wisp_plugin_compaction::ledger(&agent.history_view().calls);
+    assert_eq!(ledger.last().unwrap(), "- turn 0: acp_step  \u{b7} done");
 }
 
 #[test]

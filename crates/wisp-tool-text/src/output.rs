@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use wisp_plugin_api::host;
-use wisp_plugin_api::types::{Completed, ExitStatus, Failure, Outcome};
+use wisp_plugin_api::types::{
+    Action, Completed, Display, ExitStatus, Failure, Outcome, OutputKind,
+};
 
 use crate::paths::shorten_path;
 
@@ -356,6 +358,26 @@ pub fn fallback_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> String {
 
 pub fn cut_target(text: &str) -> String {
     cut_chars(text, FALLBACK_TARGET_CHARS)
+}
+
+pub fn first_line(command: &str) -> String {
+    command
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .trim_end()
+        .to_owned()
+}
+
+pub fn command_display(command: &str, title: Option<String>) -> Display {
+    Display {
+        action: Action::Run,
+        verbs: None,
+        target: first_line(command),
+        output: OutputKind::Text,
+        view: None,
+        title,
+    }
 }
 
 pub const HELD_KEY_NOTE: &str = "[redacted] marks a key Wisp holds; the original is unchanged.";

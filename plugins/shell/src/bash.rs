@@ -8,11 +8,11 @@ use wisp_plugin_api::host::{
 use wisp_plugin_api::tools::{
     ClientTool, Effect, Purpose, Tags, Timeouts, ToolDef, ToolKind, ToolMeta,
 };
-use wisp_plugin_api::types::{
-    Action, Completed, Display, ExitStatus, Fact, Failure, Outcome, OutputKind, ToolRun,
-};
+use wisp_plugin_api::types::{Completed, Display, ExitStatus, Fact, Failure, Outcome, ToolRun};
 use wisp_tool_text::jobs::BASH_ARGS;
-use wisp_tool_text::output::{Captured, ResultStyle, group, problem_of, result_text_with};
+use wisp_tool_text::output::{
+    Captured, ResultStyle, command_display, first_line, group, problem_of, result_text_with,
+};
 use wisp_tool_text::question::SECRET_TOOL;
 use wisp_tool_text::terminal::DEFAULT_SIZE;
 
@@ -217,14 +217,7 @@ fn title(input: &Value) -> Option<String> {
 }
 
 pub(crate) fn display(parsed: &BashInput, input: &Value) -> Display {
-    Display {
-        action: Action::Run,
-        verbs: None,
-        target: first_line(&parsed.command),
-        output: OutputKind::Text,
-        view: None,
-        title: title(input),
-    }
+    command_display(&parsed.command, title(input))
 }
 
 fn flag(map: &Map<String, Value>, key: &str) -> Result<bool, String> {
@@ -254,15 +247,6 @@ pub(crate) fn time_limit_ms(input: &Value, timing: &Timing) -> Option<u64> {
 
 pub(crate) fn movable(input: &Value) -> bool {
     parse(input).is_ok_and(|parsed| !parsed.background)
-}
-
-pub fn first_line(command: &str) -> String {
-    command
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or_default()
-        .trim_end()
-        .to_owned()
 }
 
 fn quote(text: &str) -> String {

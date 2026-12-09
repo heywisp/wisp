@@ -270,6 +270,138 @@ fn wisp_perm_frames() -> Result<Vec<Value>, serde_json::Error> {
     Ok(frames)
 }
 
+const HELD_STEP: &str = "CANARY-acp-held-0123456789abcdef";
+
+fn said(text: &str) -> Value {
+    json!({"type": "content", "content": {"type": "text", "text": text}})
+}
+
+fn changed(path: String, old: &str, new: &str) -> Value {
+    json!({"type": "diff", "path": path, "oldText": old, "newText": new})
+}
+
+fn agy_step(sid: &str, step: &Value, frame: Value) -> Value {
+    let mut body = step.clone();
+    if let (Some(fields), Value::Object(extra)) = (body.as_object_mut(), frame) {
+        fields.extend(extra);
+    }
+    update(sid, body)
+}
+
+fn card_frames(sid: &str) -> Vec<Value> {
+    let here = std::env::current_dir().unwrap_or_default();
+    let at = |name: &str| here.join(name).display().to_string();
+    let step = |id: &str, kind: &str, title: &str, input: Value| {
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "title": title,
+            "kind": kind,
+            "rawInput": input,
+        })
+    };
+    let file = |id: &str, kind: &str, title: &str, name: &str| {
+        let mut base = step(id, kind, title, json!({"Path": at(name)}));
+        base["locations"] = json!([{"path": at(name)}]);
+        base
+    };
+    let run = |id: &str, title: &str, command: &str| {
+        step(id, "execute", title, json!({"CommandLine": command}))
+    };
+    let begun = json!({"sessionUpdate": "tool_call", "status": "in_progress"});
+    let done = |text: &str| json!({"status": "completed", "content": [said(text)]});
+    let edit_a = file("call-a", "edit", "Edit the config", "src/a.rs");
+    let key_title = "Run sk-ant-CANARY0123456789abcdefghijklmn";
+    let run_b = run("call-b", key_title, "cargo clippy --workspace");
+    let error = format!("error: one\nerror: {HELD_STEP}");
+    let failed = json!({
+        "status": "completed",
+        "content": [said(&error)],
+        "rawOutput": {"output": error, "exit_code": 101},
+    });
+    let edit_e = file("call-e", "edit", "Edit the notes", "src/b.rs");
+    let diff = json!({
+        "status": "completed",
+        "content": [changed(at("src/a.rs"), &format!("x = {HELD_STEP}\n"), "x = 2\n")],
+    });
+    let run_f = run("call-f", "printf ok", "printf ok");
+    let read_g = file("call-g", "read", "Read the log", "build.log");
+    let relay = json!({"Arguments": {"text": "hi"}, "ServerName": "wisp", "ToolName": "echo"});
+    let relay_h = step("call-h", "execute", "Echo hi", relay);
+    let mut relayed = done("CANARY-relay-text");
+    relayed["rawOutput"] = json!({"exit_code": 0});
+    let edit_i = file("call-i", "edit", "Edit two files", "src/c.rs");
+    let edits = json!({"status": "completed", "content": [
+        changed(at("sk-ant-CANARY0123456789abcdefghijklmn.rs"), "a\n", "b\n"),
+        changed(at("src/c.rs"), "c\n", "d\n"),
+        changed(at("src/d.rs"), "same\n", "same\n"),
+        changed(at("big.log"), "", &"\n".repeat(10_001)),
+    ]});
+    let delete_j = file("call-j", "delete", "Delete old.rs", "old.rs");
+    let deleted = json!({"status": "completed", "content": [changed(at("old.rs"), "x\ny\n", "")]});
+    let mut move_k = file("call-k", "move", "Move m.rs", "src/m.rs");
+    move_k["locations"] = json!([{"path": at("src/m.rs")}, {"path": at("lib/m.rs")}]);
+    vec![
+        chunk(sid, false, "before"),
+        agy_step(sid, &edit_a, begun.clone()),
+        agy_step(sid, &run_b, begun.clone()),
+        agy_step(sid, &run_b, failed),
+        agy_step(sid, &edit_e, begun.clone()),
+        agy_step(sid, &edit_a, diff.clone()),
+        agy_step(sid, &edit_a, diff),
+        agy_step(sid, &run_f, begun.clone()),
+        agy_step(sid, &run_f, done("ok")),
+        agy_step(sid, &read_g, begun.clone()),
+        agy_step(sid, &read_g, done("line 1\nline 2")),
+        agy_step(sid, &relay_h, begun),
+        agy_step(sid, &relay_h, relayed),
+        update(
+            sid,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-d",
+                "title": "Fetch spec",
+                "kind": "fetch",
+                "status": "completed",
+                "content": [said("page")],
+            }),
+        ),
+        agy_step(sid, &edit_i, edits),
+        agy_step(sid, &delete_j, deleted),
+        agy_step(sid, &move_k, json!({"status": "completed"})),
+        update(
+            sid,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-c",
+                "title": "Search the docs",
+                "kind": "search",
+                "status": "in_progress",
+                "content": [said("found")],
+            }),
+        ),
+        update(
+            sid,
+            json!({
+                "sessionUpdate": "plan",
+                "entries": [{"content": "Check status", "status": "weird"}],
+            }),
+        ),
+        update(sid, json!({"sessionUpdate": "plan", "entries": []})),
+        update(
+            sid,
+            json!({
+                "sessionUpdate": "session_info_update",
+                "title": format!(
+                    "{}https://user:CANARY_acp_pass_012345678@example.invalid/x",
+                    "topic ".repeat(27)
+                ),
+            }),
+        ),
+        chunk(sid, false, "after"),
+    ]
+}
+
 fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, serde_json::Error> {
     Ok(match (scenario, prompts) {
         ("auth-once", _) => vec![chunk(sid, false, "retried ok")],
@@ -357,110 +489,7 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
                 mixed,
             ]
         }
-        ("cards", _) => vec![
-            chunk(sid, false, "before"),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-a",
-                    "title": "Edit the config",
-                    "kind": "edit",
-                    "status": "pending",
-                    "rawInput": {"path": "/workspace/CANARY-acp-input"},
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "call-a",
-                    "status": "in_progress",
-                    "content": [{
-                        "type": "content",
-                        "content": {"type": "text", "text": "CANARY-acp-content"},
-                    }],
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-b",
-                    "title": "Run sk-ant-CANARY0123456789abcdefghijklmn",
-                    "kind": "execute",
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "call-b",
-                    "status": "failed",
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "call-a",
-                    "status": "completed",
-                    "content": [{
-                        "type": "diff",
-                        "path": "/workspace/config.toml",
-                        "oldText": "CANARY-acp-diff",
-                        "newText": "updated",
-                    }],
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "call-a",
-                    "status": "completed",
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-d",
-                    "title": "Fetch spec",
-                    "kind": "fetch",
-                    "status": "completed",
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-c",
-                    "title": "Search the docs",
-                    "kind": "search",
-                    "status": "in_progress",
-                }),
-            ),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "plan",
-                    "entries": [{"content": "Check status", "status": "weird"}],
-                }),
-            ),
-            update(sid, json!({"sessionUpdate": "plan", "entries": []})),
-            update(
-                sid,
-                json!({
-                    "sessionUpdate": "session_info_update",
-                    "title": format!(
-                        "{}https://user:CANARY_acp_pass_012345678@example.invalid/x",
-                        "topic ".repeat(27)
-                    ),
-                }),
-            ),
-            chunk(sid, false, "after"),
-        ],
+        ("cards", _) => card_frames(sid),
         ("unknown-and-method", _) => vec![
             canary_update(sid, "CANARY_unknown_kind", "kind"),
             update(
@@ -510,6 +539,10 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
                         "path": "a.rs",
                         "oldText": "CANARY-invented-diff-old",
                         "newText": "CANARY-invented-diff-new",
+                    }, {
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": "CANARY-invented-step-image",
                     }],
                     "_meta": {
                         "https://signed.example/CANARY-ext-key": ["Bearer CANARY-ext-header"],
