@@ -82,6 +82,10 @@ impl Credential {
             SubscriptionProvider::billing,
         )
     }
+
+    pub fn whole_turn_usage(self) -> bool {
+        self == Self::AntigravityApp
+    }
 }
 
 pub use wisp_protocol::opening::{
@@ -689,6 +693,7 @@ impl Tally {
         out.extend(
             output_per_second
                 .filter(|_| facts.credential().is_some())
+                .filter(|_| !facts.credential.is_some_and(Credential::whole_turn_usage))
                 .map(|rate| RowFact::Speed(copy::tokens_per_second("", rate))),
         );
         out

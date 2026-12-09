@@ -29,7 +29,7 @@ If a chat says Antigravity may not be signed in or can't reach Google, run `agy`
 ## What works today
 
 - Interactive chats (`wisp`), single-turn runs (`wisp --output jsonl`) and resuming saved chats (`wisp --resume`).
-- Streaming replies and thinking, Esc to stop a turn, and Antigravity's reported context fill.
+- Streaming replies and thinking, Esc to stop a turn, and the context fill and token counts Antigravity reports.
 - Picking Antigravity's models and effort in `/model`, from the list Antigravity offered last. A new account shows no models until its first chat has sent a message, and that chat runs the model Antigravity picks. Effort is sent as Antigravity's thinking level (`low`, `medium`, `high` or `xhigh`). A chat set to a level Antigravity doesn't offer runs at the nearest one below it, so `max` runs at `xhigh`. Antigravity reports no prices, so its models say `cost unknown`.
 - Antigravity's own tools shown as read-only cards; Wisp allows each of Antigravity's permission requests at once, except reads of Wisp's own files (see Your files below).
 - Wisp's own tools and your MCP servers' tools, as the chat has them, except `web_search` (Antigravity searches the web itself), `keep_secret` and `ask_secret`. Each call shows on Wisp's own card, beside Antigravity's card for the same step. These calls never get kept secrets: a `$NAME` gets nothing, and commands don't get the variables whose values Wisp hides. Neither do the new commands of the helpers below an agent on Antigravity or beside it when it messages them (`docs/agents.md`, "No user"). If Antigravity can't reach Wisp's tools, the chat says so once and Antigravity goes on with its own. Wisp can't turn that search off; the `Web search` row reads `always on for this account`.
@@ -40,7 +40,6 @@ If a chat says Antigravity may not be signed in or can't reach Google, run `agy`
 Not supported on Antigravity accounts yet:
 
 - `/compact`.
-- Token counts and price figures (Antigravity reports context fill only).
 
 ## Limits
 

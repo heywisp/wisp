@@ -913,7 +913,9 @@ impl Tracker {
                 self.running = true;
                 Answer::Other
             }
-            AgentEvent::StepEnded { usage: Some(u), .. } => {
+            AgentEvent::StepEnded { usage: Some(u), .. }
+                if !whole_turn_usage(facts, &self.session.endpoint) =>
+            {
                 if self.prefix.is_none() {
                     let one_hour = match (u.cache_creation_1h_input_tokens, self.ttl) {
                         (Some(n), _) => n,
@@ -1373,6 +1375,13 @@ fn joined(pair: Answer, notes: Vec<String>) -> Answer {
 
 fn priced(facts: &Facts, endpoint: &str) -> bool {
     facts.endpoint_facts(endpoint).is_none_or(|e| e.priced)
+}
+
+fn whole_turn_usage(facts: &Facts, endpoint: &str) -> bool {
+    facts
+        .endpoint_facts(endpoint)
+        .and_then(|e| e.credential)
+        .is_some_and(wisp_render::chrome::Credential::whole_turn_usage)
 }
 
 #[cfg(test)]

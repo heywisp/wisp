@@ -291,8 +291,10 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
                 {"optionId": "reject-always", "name": "Always reject", "kind": "reject_always"},
             ]);
             let mut titled = ask_titled(json!("no-allow-1"), "Delete temp")?;
+            titled["params"]["toolCall"]["toolCallId"] = json!("call-no-allow-1");
             titled["params"]["options"] = reject.clone();
             let mut plain = ask(json!("no-allow-2"), false, false)?;
+            plain["params"]["toolCall"]["toolCallId"] = json!("call-no-allow-2");
             plain["params"]["options"] = reject;
             vec![titled, plain]
         }
@@ -937,6 +939,19 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 send(&mut out, &chunk(&sid, false, "done"))?;
                 send(&mut out, &prompt_done(id, None)?)?;
+            }
+            "session/prompt" if scenario.starts_with("usage") => {
+                send(&mut out, &chunk(&sid, false, "counted"))?;
+                let mut done = prompt_done(id, scenario.strip_prefix("usage-"))?;
+                done["result"]["usage"] = json!({
+                    "inputTokens": 2102,
+                    "outputTokens": 120,
+                    "cachedReadTokens": 7118,
+                    "cachedWriteTokens": 0,
+                    "thoughtTokens": 85,
+                    "totalTokens": 9340
+                });
+                send(&mut out, &done)?;
             }
             "session/prompt" if scenario == "empty-text" || scenario.starts_with("stop-") => {
                 let stop = scenario.strip_prefix("stop-");

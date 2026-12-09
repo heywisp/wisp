@@ -2975,7 +2975,11 @@ impl Agent {
             .cloned()
             .collect();
         self.track().lead_epoch = self.epoch_number();
-        let previous_prompt_tokens = self.last.as_ref().map(|l| l.prompt_tokens);
+        let previous_prompt_tokens = self
+            .last
+            .as_ref()
+            .filter(|_| !self.external())
+            .map(|l| l.prompt_tokens);
         let said = inputs
             .iter()
             .filter(|i| !i.is_mail())
@@ -5488,6 +5492,7 @@ impl Agent {
         let logged = self.epoch.take_logged_entry();
         let unsent = self.epoch.take_unsent_betas();
         let (thread, thread_error) = self.threads.logged();
+        let one_request = usage.filter(|_| !self.external());
         let record = LogEvent::StepEnded {
             turn,
             step,
@@ -5496,12 +5501,12 @@ impl Agent {
             list_usd: spend.list_usd,
             model: Some(model.to_owned()).filter(|m| !m.is_empty()),
             lower_bound,
-            prompt_tokens: usage.map(|u| u.prompt_tokens()),
+            prompt_tokens: one_request.map(|u| u.prompt_tokens()),
             response_id,
             window,
             compact_at,
-            used: usage.map(|u| used_of(&u, iterations)),
-            first_pass: usage
+            used: one_request.map(|u| used_of(&u, iterations)),
+            first_pass: one_request
                 .filter(|_| !iterations.is_empty())
                 .map(|u| misses::first_pass(&u, iterations)),
             accepted,

@@ -2709,7 +2709,7 @@ fn missing_measurements_and_replay_hide_the_rate_but_custom_endpoints_do_not() {
         assert!(!row.contains("tok/s"), "{row}");
     }
     for fault in [
-        "start", "text", "usage", "end", "span", "zero", "open", "edit", "replay",
+        "start", "text", "usage", "end", "span", "zero", "open", "edit", "replay", "agy",
     ] {
         let mut s = Status::new();
         s.submitted(d(0), FULL);
@@ -2739,6 +2739,9 @@ fn missing_measurements_and_replay_hide_the_rate_but_custom_endpoints_do_not() {
         let mut f = facts();
         if fault == "replay" {
             f.credential = None;
+        }
+        if fault == "agy" {
+            f.credential = Some(Credential::AntigravityApp);
         }
         let row = line(&s.row(d(30_000), FULL, &f, layout(149)));
         assert!(!row.contains("tok/s"), "{fault}: {row}");

@@ -9,12 +9,14 @@ use tokio::sync::mpsc;
 #[cfg(unix)]
 use tokio_util::sync::CancellationToken;
 use wisp_protocol::log::{LogEvent, UnknownKind};
+#[cfg(unix)]
 use wisp_protocol::plugin::PluginNote;
+#[cfg(unix)]
 use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::{
     AgentEvent, ClientCommand, ContentBlock, Effort, ErrorKind, ImageSource, InputId, Message,
     OutputKind, Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome,
-    ToolPurpose, TurnOutcome,
+    ToolPurpose, TurnOutcome, Usage,
 };
 
 use super::{
@@ -339,6 +341,20 @@ fn card_outcome(status: Option<&str>) -> Option<ToolOutcome> {
     })
 }
 
+fn reported_usage(raw: Option<&Value>, billing: wisp_protocol::Billing) -> Option<Usage> {
+    let count = |key: &str| raw?.get(key)?.as_u64();
+    Some(Usage {
+        input_tokens: count("inputTokens")?,
+        output_tokens: count("outputTokens")?,
+        cache_read_input_tokens: count("cachedReadTokens").unwrap_or(0),
+        cache_creation_input_tokens: count("cachedWriteTokens").unwrap_or(0),
+        reasoning_tokens: count("thoughtTokens").unwrap_or(0),
+        billing,
+        ..Usage::default()
+    })
+}
+
+#[cfg(unix)]
 async fn antigravity_note(events: &mpsc::Sender<AgentEvent>, message: String) {
     let notes = vec![PluginNote {
         plugin: PROVIDER_ANTIGRAVITY.to_owned(),
@@ -595,8 +611,9 @@ impl Agent {
                 self.settle_cards(&mut stream, events).await;
                 let alive = ended.is_none() && drained.is_none();
                 self.settle_acp(acp, alive, events).await;
+                let usage = reported_usage(response.usage.as_ref(), self.account_billing());
                 return self
-                    .finish_prompt(stop_reason, pending, &stream.asm, events)
+                    .finish_prompt(stop_reason, usage, pending, &stream.asm, events)
                     .await;
             }
             Wait::Cancelled | Wait::TimedOut => (None, false),
@@ -613,7 +630,7 @@ impl Agent {
         self.settle_cards(&mut stream, events).await;
         self.restore(pending);
         self.keep_partial(&stream.asm);
-        self.end_external_step(events).await;
+        self.end_external_step(None, events).await;
         self.stop_outcome(err)
     }
 
@@ -929,7 +946,9 @@ impl Agent {
                 self.log(events, record).await;
             }
             acp::Event::Permission { id, request } => {
-                let live = matches!(stream, Some((s, true)) if !s.cancelling);
+                let live = stream
+                    .filter(|(s, active)| *active && !s.cancelling)
+                    .map(|(s, _)| s);
                 self.handle_permission(&id, *request, control, live, events)
                     .await;
             }
@@ -1010,12 +1029,13 @@ impl Agent {
         id: &Value,
         request: wire::PermissionRequest,
         control: Option<&Control>,
-        live: bool,
+        stream: Option<&mut LiveStream>,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        let (record, note) = {
+        let live = stream.is_some();
+        let (record, refused) = {
             let safe = |t: &str| !t.is_empty() && self.display_text_is_safe(t);
-            let title = request.tool_call.title.filter(|t| safe(t));
+            let title = request.tool_call.title.clone().filter(|t| safe(t));
             let root = self.tools.as_ref().map(|t| t.workspace.root.as_path());
             let locs = request.tool_call.locations.as_deref();
             let blocked = live && touches_wisp_dir(locs, root, &self.wisp_dirs);
@@ -1034,22 +1054,19 @@ impl Agent {
             };
             let record = LogEvent::AcpPermission {
                 turn: self.running_turn(),
-                title: title.clone(),
+                title,
                 kind: kind.to_owned(),
                 option,
             };
-            let note = (live && !blocked && picked.is_none() && sent).then(|| {
-                let tail = "but offered no way to allow it, so Wisp refused.";
-                match title {
-                    Some(t) => format!("asked permission for {t} {tail}"),
-                    None => format!("asked permission {tail}"),
-                }
-            });
-            (record, note)
+            (record, !blocked && picked.is_none() && sent)
         };
         self.log(events, record).await;
-        if let Some(message) = note {
-            antigravity_note(events, message).await;
+        if let Some(stream) = stream.filter(|_| refused) {
+            let failed = wire::ToolCallUpdate {
+                status: Some("failed".to_owned()),
+                ..request.tool_call
+            };
+            self.handle_card(&failed, stream, events).await;
         }
     }
 
@@ -1572,16 +1589,17 @@ impl Agent {
         self.failed(error_kind(err), err.to_string())
     }
 
-    async fn end_external_step(&mut self, events: &mpsc::Sender<AgentEvent>) {
+    async fn end_external_step(&mut self, usage: Option<Usage>, events: &mpsc::Sender<AgentEvent>) {
         let step = self.track().step;
         let model = self.session.model.clone();
-        self.end_step(step, None, &model, &[], false, None, events)
+        self.end_step(step, usage, &model, &[], false, None, events)
             .await;
     }
 
     async fn finish_prompt(
         &mut self,
         stop_reason: wire::StopReason,
+        usage: Option<Usage>,
         pending: &mut Pending,
         asm: &Assembler,
         events: &mpsc::Sender<AgentEvent>,
@@ -1633,14 +1651,14 @@ impl Agent {
         self.log_heard(opened, events).await;
         let Some(stop_reason) = mapped else {
             self.keep_partial(asm);
-            self.end_external_step(events).await;
+            self.end_external_step(usage, events).await;
             return self.cancelled();
         };
-        self.end_external_step(events).await;
+        self.end_external_step(usage, events).await;
         TurnOutcome::Completed {
             stop_reason,
             model,
-            usage: None,
+            usage: self.track().usage,
             cost: None,
             committed,
             steps: self.track().step,
@@ -1672,6 +1690,32 @@ mod tests {
             (AcpError::ModelRefused { code: -32602 }, ErrorKind::Server),
         ] {
             assert_eq!(error_kind(&error), want, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn reported_usage_needs_input_and_output_counts() {
+        let billing = wisp_protocol::Billing::AntigravityPlan;
+        let counted = Usage {
+            input_tokens: 9,
+            output_tokens: 4,
+            cache_creation_input_tokens: 3,
+            billing,
+            ..Usage::default()
+        };
+        let partial = serde_json::json!({"outputTokens": 4});
+        let mistyped = serde_json::json!({"inputTokens": 9, "outputTokens": "4"});
+        let sent = serde_json::json!({"inputTokens": 9, "outputTokens": 4, "cachedWriteTokens": 3});
+        for (raw, want) in [
+            (None, None),
+            (Some(Value::Null), None),
+            (Some(Value::from(5)), None),
+            (Some(serde_json::json!({})), None),
+            (Some(partial), None),
+            (Some(mistyped), None),
+            (Some(sent), Some(counted)),
+        ] {
+            assert_eq!(reported_usage(raw.as_ref(), billing), want, "{raw:?}");
         }
     }
 
