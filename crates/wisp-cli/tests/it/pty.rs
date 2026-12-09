@@ -654,12 +654,10 @@ fn login_without_a_word_or_terminal_says_what_to_give() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let expected = if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
         "wisp: say what to sign in to: wisp login claude, chatgpt, antigravity or key.\n"
-    } else {
-        "wisp: say what to sign in to: wisp login claude, chatgpt or key.\n"
-    };
-    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    );
     let status = command_in(&home.0, WISP)
         .args(["--config"])
         .arg(home.file("config.toml"))
@@ -785,13 +783,7 @@ fn login_lists_take_the_arrow_keys_and_numbers_only_when_they_cannot() {
         ];
         args.extend(key.then(|| "key".into()));
         let mut session = launch(&home, term, rows, true, &args, &[]);
-        let prompt = if key {
-            "Choose [1]: "
-        } else if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
-            "Choose 1-4: "
-        } else {
-            "Choose 1-3: "
-        };
+        let prompt = if key { "Choose [1]: " } else { "Choose 1-4: " };
         session.wait_for(prompt);
         assert!(!session.saw(b"esc cancel"), "{term} {rows}");
         let shown = session.shown();
@@ -834,6 +826,26 @@ fn login_lists_take_the_arrow_keys_and_numbers_only_when_they_cannot() {
         std::fs::read_to_string(esc.home.file("config.toml")).unwrap(),
         saved
     );
+
+    let home = Home::new("login-app");
+    let args: Vec<OsString> = vec![
+        "--config".into(),
+        home.file("config.toml").into_os_string(),
+        "login".into(),
+        "Home".into(),
+    ];
+    let mut session = launch(&home, "dumb", 24, true, &args, &[]);
+    session.wait_for("Choose 1-4: ");
+    session.send(b"3\r");
+    assert!(session.finish().0.success());
+    assert_eq!(
+        home.read("config.toml"),
+        "[endpoints.home]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n"
+    );
+    let mut session = launch(&home, "dumb", 24, true, &args[..3], &[]);
+    session.wait_for("Choose 1-3: ");
+    session.send(b"\x03");
+    let _ = session.finish();
 }
 
 fn key_sign_in(name: &str, rename: &[u8]) -> (vt100::Parser<screen::Updates>, String) {

@@ -1622,27 +1622,14 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
             },
             provider.as_str(),
         );
-        let accounts = crate::auth::accounts::gather(ctx);
         let done = crate::auth::login::Done {
             name: name.to_string(),
-            mark: accounts
-                .as_ref()
-                .ok()
-                .and_then(|a| a.get(name.as_str())?.mark),
+            mark: None,
             ready: true,
             cleanup_pending: false,
         };
-        let first = accounts.is_ok_and(|a| a.is_first(name.as_str()));
-        let lines = crate::auth::login::result_lines(
-            kind,
-            &done,
-            false,
-            first,
-            &wisp_tui::term::prompt::glyphs(),
-            wisp_tui::term::prompt::terminal_columns(),
-        );
-        let _ = crate::auth::login::print_lines(&lines, &ctx.caps, Stream::Stdout, 0);
-        return ExitCode::SUCCESS;
+        let glyphs = wisp_tui::term::prompt::glyphs();
+        return crate::auth::login::print_done(ctx, kind, done, false, false, &glyphs);
     }
     let lead = if args.default {
         format!("Saved \"{name}\" as your default account.")

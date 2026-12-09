@@ -25,6 +25,19 @@ pub struct EndpointSpec {
     pub default: bool,
 }
 
+impl EndpointSpec {
+    pub fn antigravity_app(name: String, default: bool) -> Self {
+        Self {
+            name,
+            provider: crate::settings::PROVIDER_ANTIGRAVITY.to_owned(),
+            auth: crate::settings::AUTH_ANTIGRAVITY_APP.to_owned(),
+            url: None,
+            store: StoreChoice::Auto,
+            default,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoreChoice {

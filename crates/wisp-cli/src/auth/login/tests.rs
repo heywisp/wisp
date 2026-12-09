@@ -2,7 +2,9 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use wisp_protocol::CodeProblem;
-use wisp_protocol::subscription_auth::{ChallengeKind, LocalState, SubscriptionEndpoint};
+use wisp_protocol::subscription_auth::{
+    ANTIGRAVITY_UNIX, ChallengeKind, LocalState, SubscriptionEndpoint,
+};
 use wisp_render::chrome::account::{self, mockup_mark, vocabulary_slips};
 use wisp_render::theme::glyphs::GlyphSet;
 
@@ -267,10 +269,17 @@ fn the_keyword_table() {
         );
         assert_eq!(
             route(Some("antigravity"), None, None, None, set),
-            Goal::Subscription {
-                provider: SubscriptionProvider::Antigravity,
-                name: None
+            Goal::App { name: None }
+        );
+        assert_eq!(
+            route(Some("antigravity"), None, Some("work"), None, set),
+            Goal::App {
+                name: Some("work".to_owned())
             }
+        );
+        assert_eq!(
+            route(Some("antigravity"), None, Some("Bad!"), None, set),
+            Goal::Refuse(account_name_problem("Bad!"))
         );
         assert_eq!(
             route(None, None, None, Some(ProviderKind::Gemini), set),
@@ -982,7 +991,7 @@ fn the_terminal_sends_the_commands_the_card_sends() {
     ]);
     let none = accounts(vec![]);
     let mut front = Script::new(&["1", "", CODE]);
-    let Picked::Subscription(provider) = first_question(&mut front).unwrap() else {
+    let Picked::Subscription(provider) = first_question(&mut front, None).unwrap() else {
         panic!("expected Claude")
     };
     let wanted = plan_subscription(&mut front, &none, provider, None, true).unwrap();
@@ -1113,11 +1122,20 @@ fn result_lines_and_help_at_three_widths() {
                     },
                     false,
                 ),
+                (
+                    Want {
+                        provider: SubscriptionProvider::Antigravity,
+                        ..want("antigravity")
+                    },
+                    done("antigravity"),
+                    true,
+                ),
             ] {
                 let lines = result_lines(
                     AccountKind::from(want.provider),
                     &done,
                     want.again,
+                    want.provider == SubscriptionProvider::Antigravity,
                     first,
                     &glyphs,
                     width,
@@ -1306,7 +1324,15 @@ fn a_held_name_is_hidden_in_sign_in_and_sign_out_lines_and_never_a_command_argum
         ready: false,
         cleanup_pending: false,
     };
-    let lines = result_lines(AccountKind::ChatGpt, &done, false, false, &glyphs, 80);
+    let lines = result_lines(
+        AccountKind::ChatGpt,
+        &done,
+        false,
+        false,
+        false,
+        &glyphs,
+        80,
+    );
     let mut text = texts(&lines).join("\n");
     let mut outcome = signed_out_of(&[&held, "work"]);
     if let AuthOutcome::LoggedOut {
@@ -1406,7 +1432,7 @@ fn the_cli_help_says_none_of_the_banned_words() {
         }
     }
     let missing_word = super::no_word();
-    let expected = if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
+    let expected = if wisp_core::endpoints::ANTIGRAVITY_DIRECT || ANTIGRAVITY_UNIX {
         "say what to sign in to: wisp login claude, chatgpt, antigravity or key."
     } else {
         "say what to sign in to: wisp login claude, chatgpt or key."
@@ -1500,7 +1526,7 @@ fn every_sign_in_line_says_none_of_the_banned_words() {
     lines.extend(front.asked);
     lines.extend(front.said);
     let mut front = Script::new(&["3"]);
-    first_question(&mut front).unwrap();
+    first_question(&mut front, None).unwrap();
     lines.extend(front.asked);
     let held = accounts(vec![
         claude("claude-work"),
@@ -1606,33 +1632,60 @@ fn the_key_path_gets_the_same_name_step() {
 }
 
 #[test]
+fn the_antigravity_add_asks_only_the_name_and_asks_again_after_a_refusal() {
+    let reserved =
+        "antigravity is reserved by an account Wisp no longer loads; choose another name.";
+    let set = accounts(vec![claude("work")]);
+    let save = |name: &str| {
+        if name == "antigravity" {
+            Err(reserved.to_owned())
+        } else {
+            Ok(vec![format!("note {name}")])
+        }
+    };
+    let mut front = Script::new(&["", "work", "home"]);
+    let added = added_name(&mut front, &set, None, true, &save).unwrap();
+    assert_eq!(added, ("home".to_owned(), vec!["note home".to_owned()]));
+    assert_eq!(
+        front.asked,
+        [
+            "Name for this account: antigravity",
+            "Name for this account: antigravity",
+            "Name for this account: "
+        ]
+    );
+    assert_eq!(front.said, [reserved, "work is taken."]);
+    let mut given = Script::default();
+    let refused = added_name(&mut given, &set, Some("antigravity".into()), true, &save);
+    assert_eq!(refused, Err(Stop::Failed(reserved.to_owned())));
+    assert!(given.asked.is_empty() && given.said.is_empty());
+    let fine = |name: &str| Ok::<_, String>(vec![name.to_owned()]);
+    let mut piped = Script::default();
+    let added = added_name(&mut piped, &set, None, false, &fine).unwrap();
+    assert_eq!(added.0, "antigravity");
+    assert!(piped.asked.is_empty() && piped.said.is_empty());
+}
+
+#[test]
 fn antigravity_loopback_waits_for_the_browser_and_lists_option_in_first_question() {
-    if wisp_core::endpoints::ANTIGRAVITY_DIRECT {
-        let mut picker = Script::new(&["antigravity"]);
-        let picked = first_question(&mut picker).unwrap();
-        assert!(matches!(
-            picked,
-            Picked::Subscription(SubscriptionProvider::Antigravity)
-        ));
-        assert!(
-            picker.asked[0].contains("3  Antigravity   Google AI Pro, Ultra or free")
-                && picker.asked[0].contains("4  API key       Claude, OpenAI, Gemini or a gateway"),
-            "{:?}",
-            picker.asked
-        );
-    } else {
-        let mut picker = Script::new(&["3"]);
-        let picked = first_question(&mut picker).unwrap();
-        assert!(matches!(picked, Picked::Key));
-        assert!(
-            !picker.asked[0].contains("Antigravity")
-                && picker.asked[0].contains("3  API key   Claude, OpenAI, Gemini or a gateway"),
-            "{:?}",
-            picker.asked
-        );
-        let mut refused = Script::new(&["antigravity"]);
-        assert!(first_question(&mut refused).is_err());
-    }
+    let mut picker = Script::new(&["antigravity"]);
+    let picked = first_question(&mut picker, None).unwrap();
+    assert!(matches!(picked, Picked::App));
+    assert!(
+        picker.asked[0].contains("3  Antigravity   Google AI Pro, Ultra or free")
+            && picker.asked[0].contains("4  API key       Claude, OpenAI, Gemini or a gateway"),
+        "{:?}",
+        picker.asked
+    );
+    let mut held = Script::new(&["3"]);
+    let picked = first_question(&mut held, Some("agy")).unwrap();
+    assert!(matches!(picked, Picked::Key));
+    assert!(
+        !held.asked[0].contains("Antigravity")
+            && held.asked[0].contains("3  API key   Claude, OpenAI, Gemini or a gateway"),
+        "{:?}",
+        held.asked
+    );
     let auth = Recorder::new(vec![
         challenge(SubscriptionProvider::Antigravity, "antigravity", true),
         ready("antigravity", SubscriptionProvider::Antigravity),

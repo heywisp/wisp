@@ -32,6 +32,20 @@ pub fn one_antigravity<'a>(
     }
 }
 
+pub fn app_add(held: Option<&str>, adding: Option<&str>) -> Result<(), String> {
+    if !ANTIGRAVITY_UNIX {
+        return Err(ANTIGRAVITY_NOT_UNIX.to_owned());
+    }
+    match (held, adding) {
+        (Some(held), None) => Err(app_sign_in_line(held)),
+        (Some(held), Some(adding)) => {
+            one_antigravity([held], adding)?;
+            Err(app_sign_in_line(adding))
+        }
+        (None, _) => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubscriptionProvider {
@@ -115,14 +129,21 @@ impl SubscriptionProvider {
             .collect()
     }
 
+    pub fn offered(held: Option<&str>) -> Vec<Self> {
+        let mut providers = Self::sign_in_providers();
+        if !Self::Antigravity.available() && app_add(held, None).is_ok() {
+            providers.push(Self::Antigravity);
+        }
+        providers
+    }
+
     pub fn names() -> [&'static str; 3] {
         Self::ALL.map(Self::default_name)
     }
 
     pub fn available_names() -> Vec<&'static str> {
-        Self::ALL
+        Self::offered(None)
             .into_iter()
-            .filter(|provider| provider.available())
             .map(Self::default_name)
             .collect()
     }
@@ -620,24 +641,28 @@ mod tests {
             SubscriptionProvider::Antigravity.login_hint(),
             "Antigravity subscription sign-in uses wisp login antigravity"
         );
-        let (or, pipe, providers, refusal) = if ANTIGRAVITY_DIRECT {
-            (
-                "claude, chatgpt or antigravity",
-                "claude|chatgpt|antigravity",
-                SubscriptionProvider::ALL.as_slice(),
-                None,
-            )
+        let (providers, refusal) = if ANTIGRAVITY_DIRECT {
+            (SubscriptionProvider::ALL.as_slice(), None)
         } else {
             (
-                "claude or chatgpt",
-                "claude|chatgpt",
                 &[SubscriptionProvider::Claude, SubscriptionProvider::ChatGpt][..],
                 Some(ANTIGRAVITY_DIRECT_OFF),
             )
         };
+        let (or, pipe, offered) = if ANTIGRAVITY_DIRECT || ANTIGRAVITY_UNIX {
+            (
+                "claude, chatgpt or antigravity",
+                "claude|chatgpt|antigravity",
+                SubscriptionProvider::ALL.as_slice(),
+            )
+        } else {
+            ("claude or chatgpt", "claude|chatgpt", providers)
+        };
         assert_eq!(SubscriptionProvider::names_or(), or);
         assert_eq!(SubscriptionProvider::names_pipe(), pipe);
         assert_eq!(SubscriptionProvider::sign_in_providers(), providers);
+        assert_eq!(SubscriptionProvider::offered(None), offered);
+        assert_eq!(SubscriptionProvider::offered(Some("agy")), providers);
         assert_eq!(SubscriptionProvider::Antigravity.refusal(), refusal);
         assert_eq!(SubscriptionProvider::from_name("gemini"), None);
     }

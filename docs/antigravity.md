@@ -9,7 +9,7 @@ Install the Antigravity CLI and sign in with the Antigravity app ([CLI installat
 Add the account in Wisp with `/login`: pick Antigravity, then press Enter to add it under the name shown. Adding doesn't run `agy`, so install it first: without it, the chat's first message says `Wisp couldn't find agy on PATH. Install Antigravity, then send again.` Or from a terminal:
 
 ```sh
-wisp account add antigravity --provider antigravity
+wisp login antigravity
 ```
 
 Or add the table to `config.toml`:
@@ -20,7 +20,7 @@ provider = "antigravity"
 auth = "antigravity_app"
 ```
 
-Omitting `auth` on a `provider = "antigravity"` account means `antigravity_app`. The command reads no key, credential store, environment variable or stdin, and works without a terminal.
+Omitting `auth` on a `provider = "antigravity"` account means `antigravity_app`. Adding it asks for no key and saves none, and works without a terminal.
 
 Run `wisp doctor` to confirm that Wisp finds `agy` on `PATH`, then start a chat with `wisp --account antigravity` (or pass `--default` when adding it).
 

@@ -2802,8 +2802,11 @@ fn locked_antigravity_cli_paths_emit_notices_and_protect_toml() {
     assert!(!one.status.success() && err(&one).contains(&notice));
     assert!(!err(&one).contains("no account"));
 
-    let ag = home.run(&["login", "antigravity"]);
+    let ag = home.run(&["login", "--provider", "gemini"]);
     assert!(!ag.status.success() && err(&ag).contains(off));
+    let reserved = home.run(&["login", "antigravity", "--name", "old-demo"]);
+    let line = "old-demo is reserved by an account Wisp no longer loads; choose another name.";
+    assert!(!reserved.status.success() && err(&reserved).contains(line));
     for args in [
         &["config", "set", "endpoints.old-demo.pricing", "list"][..],
         &[
