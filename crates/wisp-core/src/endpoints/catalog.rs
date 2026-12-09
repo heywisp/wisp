@@ -88,9 +88,6 @@ impl CatalogReader {
             .into_iter()
             .collect()
     }
-    pub(crate) fn dropped_provider(&self, alias: &str) -> Option<crate::endpoints::ProviderKind> {
-        self.0.state().dropped.get(alias).copied()
-    }
 }
 
 struct State {
@@ -102,7 +99,6 @@ struct State {
     usage: crate::plan_usage::PlanUsageCache,
     own: BTreeSet<String>,
     removed: BTreeSet<String>,
-    dropped: BTreeMap<String, crate::endpoints::ProviderKind>,
     refetched: BTreeMap<(String, String), watch::Receiver<()>>,
     off: crate::plugin::registry::ProvidersOff,
 }
@@ -176,7 +172,6 @@ impl LiveCatalog {
                 usage: crate::plan_usage::PlanUsageCache::default(),
                 own: BTreeSet::new(),
                 removed: BTreeSet::new(),
-                dropped: BTreeMap::new(),
                 refetched: BTreeMap::new(),
                 off: crate::plugin::registry::ProvidersOff::default(),
             })),
@@ -416,11 +411,6 @@ pub struct CatalogChange {
 impl CatalogChange {
     pub fn publish(mut self, mut refreshed: Reconnected) -> u64 {
         let mut state = self.catalog.state();
-        let previous = crate::agents::endpoints::kind_of(
-            &state.connected.ready,
-            &state.connected.unavailable,
-            &self.alias,
-        );
         refreshed
             .ready
             .retain(|connection| connection.name == self.alias);
@@ -433,12 +423,8 @@ impl CatalogChange {
             state
                 .generations
                 .insert(self.alias.clone(), generation.clone());
-            state.dropped.remove(&self.alias);
         } else {
             state.generations.remove(&self.alias);
-            if let Some(kind) = previous {
-                state.dropped.insert(self.alias.clone(), kind);
-            }
         }
         for connection in &mut refreshed.ready {
             connection.provider =

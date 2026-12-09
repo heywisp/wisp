@@ -30,7 +30,6 @@ fn the_view_lists_ready_endpoints_by_name_with_their_provider_and_never_a_gone_o
     let direct_gone = Gone::from([("direct".to_owned(), GoneAccount::default())]);
     assert_eq!(view.listed(&direct_gone), "claude-api (Claude API)");
     assert_eq!(view.unavailable("gpt"), Some("no key in /opt/keys/gpt.env"));
-    assert_eq!(view.unavailable_provider("gpt"), Some(ProviderKind::OpenAi));
     assert!(view.ready("gpt").is_none());
     assert_eq!(
         view.serving("claude-opus-5-5").map(|r| r.name.as_str()),
@@ -59,10 +58,6 @@ fn the_view_lists_ready_endpoints_by_name_with_their_provider_and_never_a_gone_o
     assert_eq!(
         gone.unavailable("env"),
         Some("ANTHROPIC_AUTH_TOKEN is not set")
-    );
-    assert_eq!(
-        gone.unavailable_provider("env"),
-        Some(ProviderKind::Anthropic)
     );
     assert!(gone.ready("env").is_none());
     let ready = [connection("direct", None)];

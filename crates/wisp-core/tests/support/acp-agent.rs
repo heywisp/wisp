@@ -135,6 +135,12 @@ impl Mcp {
     }
 }
 
+fn relay(params: &Value) -> Option<Mcp> {
+    let mut mcp = Mcp::start(params["mcpServers"].get(0)?)?;
+    mcp.ask("server/discover", json!({}))?;
+    Some(mcp)
+}
+
 fn wait_file(name: &str) {
     while !std::path::Path::new(name).exists() {
         std::thread::sleep(Duration::from_millis(10));
@@ -674,6 +680,9 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                     fixture!("session_resume_response")?
                 };
                 send(&mut out, &with_id(reply, id))?;
+                if scenario == "wisp-tools" {
+                    mcp = relay(&params);
+                }
             }
             "session/new" => {
                 let mut reply = match scenario.as_str() {
@@ -714,11 +723,8 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 send(&mut out, &with_id(reply, id))?;
                 if scenario == "wisp-tools" {
-                    mcp = params["mcpServers"].get(0).and_then(Mcp::start);
-                    let tools = mcp.as_mut().and_then(|mcp| {
-                        mcp.ask("server/discover", json!({}))?;
-                        mcp.ask("tools/list", json!({}))
-                    });
+                    mcp = relay(&params);
+                    let tools = mcp.as_mut().and_then(|m| m.ask("tools/list", json!({})));
                     let listed = tools.map(|tools| tools["result"]["tools"].to_string());
                     fs::write("acp-tools-listed", listed.unwrap_or_default())?;
                 }
@@ -900,6 +906,7 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                 send(&mut out, &ask_titled(json!("late-1"), "Late ask")?)?;
             }
             "session/prompt" if scenario == "wisp-tools" => {
+                prompts += 1;
                 let calls = fs::read_to_string("acp-tool-calls.jsonl").unwrap_or_default();
                 let mut results = OpenOptions::new()
                     .create(true)
@@ -907,7 +914,11 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                     .open("acp-tool-results.jsonl")?;
                 let mut sent = Vec::new();
                 for line in calls.lines().filter(|line| !line.trim().is_empty()) {
-                    let step: Value = serde_json::from_str(line)?;
+                    let mut step: Value = serde_json::from_str(line)?;
+                    let only = step.as_object_mut().and_then(|o| o.remove("prompt"));
+                    if only.is_some_and(|only| only != json!(prompts)) {
+                        continue;
+                    }
                     if let Some(name) = step["wait"].as_str() {
                         wait_file(name);
                     } else if step["close"] == true {

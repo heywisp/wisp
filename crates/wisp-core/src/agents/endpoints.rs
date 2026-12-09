@@ -208,14 +208,6 @@ impl EndpointView {
             .map(|entry| entry.reason.as_str())
     }
 
-    pub fn unavailable_provider(&self, name: &str) -> Option<ProviderKind> {
-        let name = self.account(name);
-        self.unavailable
-            .iter()
-            .find(|entry| entry.name == name)
-            .and_then(|entry| entry.provider)
-    }
-
     pub(crate) fn can_discover(&self, model: &str) -> bool {
         self.ready.iter().any(|ready| ready.can_discover(model))
     }
@@ -352,7 +344,6 @@ fn served_words(ready: &Ready) -> String {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GoneAccount {
     pub billing: Option<Billing>,
-    pub provider: Option<ProviderKind>,
 }
 
 pub type Gone = BTreeMap<String, GoneAccount>;

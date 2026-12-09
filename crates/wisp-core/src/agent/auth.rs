@@ -10,7 +10,6 @@ use wisp_protocol::{AgentEvent, RejectKind, RequestId};
 use super::Agent;
 use super::leave::{Leave, LeaveAction, Left, MoveTo, Parked, ParkedLoss, admitted};
 use crate::agents::OnAccount;
-use crate::agents::endpoints::kind_of;
 use crate::endpoints::EndpointName;
 use crate::endpoints::goes::{
     Account, Goes, Leaving, answering_on, chat_goes, gone_words, signed_out_elsewhere,
@@ -123,11 +122,8 @@ impl Agent {
         let revision = catalog.revision();
         let view = catalog.view();
         for entry in &self.unavailable {
-            if let Some(provider) = entry.provider
-                && !view.lists(&entry.name)
-            {
-                self.agents
-                    .forget_endpoint(&entry.name, None, Some(provider));
+            if entry.provider.is_some() && !view.lists(&entry.name) {
+                self.agents.forget_endpoint(&entry.name, None);
             }
         }
         let names: std::collections::BTreeSet<_> = view
@@ -359,8 +355,7 @@ impl Agent {
 
     pub(super) fn forget_known(&self, name: &str) {
         let billing = self.billing_of(name);
-        let provider = kind_of(&self.connections, &self.unavailable, name);
-        self.agents.forget_endpoint(name, billing, provider);
+        self.agents.forget_endpoint(name, billing);
     }
 
     fn presets_gone(&self, names: &[String], chat: &[String]) -> Vec<PresetGone> {
@@ -396,15 +391,10 @@ impl Agent {
         if let Some(origin) = origin {
             way.origins.insert("/".to_owned(), origin.clone());
         }
-        let external = to.provider.kind().external();
         for agent in agents {
-            if external {
-                way.stay.push(agent.agent.clone());
-            } else {
-                way.follow.push(agent.agent.clone());
-                way.origins
-                    .insert(agent.agent.clone(), agent.effective.clone());
-            }
+            way.follow.push(agent.agent.clone());
+            way.origins
+                .insert(agent.agent.clone(), agent.effective.clone());
         }
         way.charges = way
             .origins

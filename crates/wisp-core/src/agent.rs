@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::stream::BoxStream;
@@ -1145,7 +1146,7 @@ pub struct Agent {
     acp_held: usize,
     wisp_dirs: Vec<PathBuf>,
     run_dir: Option<PathBuf>,
-    spawned_secretless: bool,
+    spawned_secretless: Arc<AtomicBool>,
     call_stop: Option<CancellationToken>,
 }
 
@@ -1317,7 +1318,7 @@ impl Agent {
             acp_held: 0,
             wisp_dirs: Vec::new(),
             run_dir: None,
-            spawned_secretless: false,
+            spawned_secretless: Arc::default(),
             call_stop: None,
         }
         .with_start_flags()
@@ -1362,8 +1363,8 @@ impl Agent {
     }
 
     #[must_use]
-    pub(crate) fn with_secretless(mut self, secretless: bool) -> Self {
-        self.spawned_secretless = secretless;
+    pub(crate) fn with_secretless(self, secretless: bool) -> Self {
+        self.spawned_secretless.store(secretless, Ordering::Relaxed);
         self
     }
 
@@ -1553,7 +1554,11 @@ impl Agent {
     }
 
     pub(crate) fn secretless(&self) -> bool {
-        self.spawned_secretless || self.external()
+        self.spawned_secretless.load(Ordering::Relaxed) || self.external()
+    }
+
+    pub(crate) fn secretless_mark(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.spawned_secretless)
     }
 
     fn provider_at(&self, index: usize) -> &Arc<dyn Provider> {

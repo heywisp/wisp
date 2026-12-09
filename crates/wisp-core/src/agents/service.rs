@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -168,6 +168,7 @@ struct Entry {
     request_seq: u64,
     left_active: Option<(u64, EndRefusal)>,
     halted_reply: bool,
+    secretless: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +268,7 @@ impl Entry {
             request_seq: 0,
             left_active: None,
             halted_reply: false,
+            secretless: Arc::default(),
         }
     }
 
@@ -455,6 +457,16 @@ impl Tree {
     fn get_mut(&mut self, path: &AgentPath) -> Option<&mut Entry> {
         let path = self.resolve(path);
         self.entries.get_mut(&path)
+    }
+
+    fn cut_off(&self, top: &AgentPath, with_top: bool) {
+        let top = self.resolve(top);
+        for entry in self.entries.values() {
+            let path = entry.path();
+            if (with_top && path == top) || top.is_ancestor_of(&path) {
+                entry.secretless.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     fn taken(&self, parent: &AgentPath, name: &str, own: Option<&AgentPath>) -> Result<(), String> {
@@ -975,15 +987,9 @@ impl AgentsService {
             ),
         };
         let mut choices = choices(request, preset.as_ref(), name);
-        let named_fallbacks = choices.len() > 1;
-        if external(tree, view, catalog, &choices[0].endpoint) {
-            choices.truncate(1);
-        } else {
-            choices.retain(|choice| !external(tree, view, catalog, &choice.endpoint));
-        }
         let cascading = choices.len() > 1;
         let adopted = match fixed {
-            Fixed::Preset(_) if !named_fallbacks => fallback(tree, view, catalog, name, caller),
+            Fixed::Preset(_) if !cascading => fallback(tree, view, name, caller),
             _ => None,
         };
         let fixed = if let Some(target) = adopted {
@@ -1021,9 +1027,6 @@ impl AgentsService {
                     continue;
                 }
             };
-            if target.kind().external() {
-                return Err(crate::acp::OWN_CHAT.to_owned());
-            }
             let landing = self.land(
                 choice,
                 target,
@@ -1418,6 +1421,7 @@ impl AgentsService {
         let mut entry = Entry {
             brief_owner: Some(child.brief_owner()),
             processes: child.processes(),
+            secretless: child.secretless_mark(),
             worker,
             cwd: Some(shown_cwd.clone()),
             config: plan.config.clone(),
@@ -1444,6 +1448,11 @@ impl AgentsService {
                 self.now_ms(),
             )
         };
+        if let Some(above) = tree.get(parent)
+            && above.secretless.load(Ordering::Relaxed)
+        {
+            entry.secretless.store(true, Ordering::Relaxed);
+        }
         entry.track_running();
         let shown = entry.shown();
         let node = crate::plugin::convert::node(entry.bare());
@@ -1843,6 +1852,7 @@ impl AgentsService {
         target: &AgentPath,
         text: String,
         wake: bool,
+        secretless: bool,
     ) -> Result<(Reach, Delivery), String> {
         let (reach, from, target) = {
             let tree = self.tree();
@@ -1881,6 +1891,9 @@ impl AgentsService {
                 return Err(format!(
                     "{target} already has {MAX_PEER_MESSAGES} messages from you since its parent last wrote to it; ask your parent (`..`) to take this further"
                 ));
+            }
+            if secretless && reach == Reach::Sibling {
+                tree.cut_off(target, true);
             }
             (reach, from.clone(), target.clone())
         };
@@ -2101,36 +2114,17 @@ fn choices(
         .collect()
 }
 
-fn external(
-    tree: &Tree,
-    view: &EndpointView,
-    catalog: Option<&crate::endpoints::catalog::CatalogReader>,
-    name: &str,
-) -> bool {
-    let kind = view
-        .ready(name)
-        .map(Ready::kind)
-        .or_else(|| view.unavailable_provider(name))
-        .or_else(|| catalog.and_then(|catalog| catalog.dropped_provider(name)))
-        .or_else(|| tree.gone.get(name).and_then(|gone| gone.provider));
-    kind.is_some_and(crate::endpoints::ProviderKind::external)
-}
-
 fn fallback<'v>(
     tree: &Tree,
     view: &'v EndpointView,
-    catalog: Option<&crate::endpoints::catalog::CatalogReader>,
     name: &str,
     caller: &Caller,
 ) -> Option<&'v Ready> {
-    if external(tree, view, catalog, name) {
-        return None;
-    }
     let missing = tree.gone.contains_key(name)
         || (view.ready(name).is_none() && view.unavailable(name).is_none());
     let inherited = caller.inherited_endpoint()?;
     let parent = view.ready(inherited)?;
-    if !missing || tree.gone.contains_key(inherited) || parent.kind().external() {
+    if !missing || tree.gone.contains_key(inherited) {
         return None;
     }
     let from = tree.gone.get(name).and_then(|gone| gone.billing);
@@ -2381,7 +2375,8 @@ impl AgentsHandle {
         }
         let target = address(&self.path(), to).map_err(|r| self.refuse(AgentAction::Send, r))?;
         let target = self.resolve(&target);
-        match service.send_from(&self.path(), &target, text, wake) {
+        let secretless = self.caller.as_ref().is_some_and(|c| c.secretless);
+        match service.send_from(&self.path(), &target, text, wake, secretless) {
             Ok((_, delivery)) => Ok((target, delivery)),
             Err(reason) => Err(self.refuse(AgentAction::Send, reason)),
         }
@@ -2794,17 +2789,17 @@ impl AgentsHandle {
         (presets.collect(), places.collect())
     }
 
-    pub(crate) fn forget_endpoint(
-        &self,
-        name: &str,
-        billing: Option<wisp_protocol::Billing>,
-        provider: Option<crate::endpoints::ProviderKind>,
-    ) {
+    pub(crate) fn forget_endpoint(&self, name: &str, billing: Option<wisp_protocol::Billing>) {
         if let Some(service) = &self.service {
             let mut tree = service.tree();
             let slot = tree.gone.entry(name.to_owned()).or_default();
             slot.billing = billing.or(slot.billing);
-            slot.provider = provider.or(slot.provider);
+        }
+    }
+
+    pub(crate) fn latch_secretless_below(&self) {
+        if let Some(service) = &self.service {
+            service.tree().cut_off(&self.path(), false);
         }
     }
 

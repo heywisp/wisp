@@ -57,6 +57,20 @@ pub(crate) fn external_launch(cwd: &Path) -> crate::acp::Launch {
     }
 }
 
+pub(crate) fn acp_received(work: &Path) -> Vec<Value> {
+    fs::read_to_string(work.join("acp-received.jsonl"))
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+pub(crate) fn acp_tool_calls(work: &Path, steps: &[Value]) {
+    let lines: Vec<String> = steps.iter().map(Value::to_string).collect();
+    fs::write(work.join("acp-tool-calls.jsonl"), lines.join("\n")).unwrap();
+}
+
 pub(crate) fn secret_probe() -> &'static str {
     crate::secrets::kept::keep("X_TOKEN", "CANARY-secret-probe-0001");
     let held = std::env::var("CARGO_MANIFEST_DIR").unwrap();

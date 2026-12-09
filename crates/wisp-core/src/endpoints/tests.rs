@@ -2507,7 +2507,7 @@ fn every_ready_endpoint_logs_the_billing_mode_its_provider_bills() {
             let err = items[0].as_ref().unwrap_err();
             assert_eq!(err.kind, wisp_protocol::ErrorKind::InvalidRequest);
             assert_eq!(err.detail.retry, wisp_protocol::RetryClass::Never);
-            assert_eq!(err.message, crate::acp::OWN_CHAT);
+            assert_eq!(err.message, crate::acp::CHAT_TURNS_ONLY);
             for other in ProviderKind::ALL
                 .into_iter()
                 .filter(|other| *other != provider)

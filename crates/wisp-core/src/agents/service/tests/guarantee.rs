@@ -381,7 +381,7 @@ async fn a_failed_turn_sends_a_failed_notice() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refresh() {
     let now = 1_800_000_000;
     let gate = Arc::new(Semaphore::new(0));
@@ -392,18 +392,13 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
     let agy_dir = crate::test_guard::ScratchDir::new("wisp-core-", "guarantee-agy");
     let agy = scripted([]);
     antigravity_in(&agy, &agy_dir.root);
-    let second = scripted([uses(&[report_call("r1", "done")])]);
     let host = crate::endpoints::testing::AuthHost::with(agent::Connection {
         name: ENV.into(),
         provider: first,
         context: context_with(&[]),
         priced: false,
     });
-    for (name, provider) in [
-        ("spare", spare.clone()),
-        ("agy", agy.clone()),
-        ("second", second.clone()),
-    ] {
+    for (name, provider) in [("spare", spare.clone()), ("agy", agy)] {
         *host.next_provider.lock().unwrap() = Some(provider);
         host.load(name);
     }
@@ -415,7 +410,7 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
             clock: Some(Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None))),
             plan_usage: cache.clone(),
             preset_config: Some(
-                "[agents.presets.worker]\ndescription = 'Works'\nendpoint = 'env'\nfallback = [{endpoint = 'spare', model = 'gpt-6.1-sol'}, {endpoint = 'agy'}, {endpoint = 'second'}]\n",
+                "[agents.presets.worker]\ndescription = 'Works'\nendpoint = 'env'\nfallback = [{endpoint = 'spare', model = 'gpt-6.1-sol'}, {endpoint = 'agy'}]\n",
             ),
             ..Setup::default()
         },
@@ -447,6 +442,7 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
     );
     host.catalog
         .set_providers_off(BTreeMap::from([("openai".into(), false)]));
+    wisp_tools(&run, &[agy_call(1, REPORT, json!({"text": "done"}))]);
     gate.add_permits(1);
     run.child_ended("/worker").await;
     let changed = run
@@ -458,15 +454,101 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
         })
         .await;
     assert!(
-        matches!(inner(&changed, "/worker"), Some(AgentEvent::SettingsChanged { endpoint, .. }) if endpoint == "second"),
+        matches!(inner(&changed, "/worker"), Some(AgentEvent::SettingsChanged { endpoint, .. }) if endpoint == "agy"),
         "{changed:?}"
     );
     super::resume::reported(&mut run, "/worker").await;
-    assert_eq!(second.sent().len(), 1);
     assert!(spare.sent().is_empty());
-    assert!(agy.sent().is_empty());
-    assert!(!agy_dir.root.join("acp-received.jsonl").exists());
+    assert!(run.env.root.join("work/acp-received.jsonl").exists());
     run.quit().await;
+}
+
+#[tokio::test]
+async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes_there() {
+    let setup = || Setup {
+        endpoints: vec![endpoint(ENV), antigravity("agy")],
+        ..Setup::default()
+    };
+    let report = |prompt, text: &str| agy_call(prompt, REPORT, json!({"text": text}));
+    let mut run = start(
+        "guarantee-agy-helper",
+        setup(),
+        vec![("/", vec![done("noted"); 2])],
+    )
+    .await;
+    wisp_tools(&run, &[report(2, "first"), report(3, "second")]);
+    run.spawn(SpawnRequest {
+        endpoint: Some("agy".into()),
+        ..spawn_request("agy", "Look.")
+    })
+    .await;
+    run.child_ended("/agy").await;
+    let prompts = agy_prompts(&run);
+    assert!(prompts[1].contains(NUDGE), "{prompts:?}");
+    let agents = super::resume::list(&mut run).await;
+    assert_eq!(super::resume::entry(&agents, "/agy").model, "model-1");
+    run.root_ended().await;
+    run.send(super::resume::child_send("/agy", "you-1", "More."))
+        .await;
+    run.child_ended("/agy").await;
+    run.root_ended().await;
+    let run = run.quit().await;
+    wisp_tools(&run, &[report(1, "third")]);
+    let again = vec![("/", vec![done("noted")])];
+    let mut run = super::resume::resume(run, setup(), again).await.run;
+    run.send(super::resume::child_send("/agy", "you-2", "Again."))
+        .await;
+    run.child_ended("/agy").await;
+    run.root_ended().await;
+    let agents = super::resume::list(&mut run).await;
+    let agy = super::resume::entry(&agents, "/agy");
+    assert_eq!(agy.endpoint.as_deref(), Some("agy"));
+    let run = run.quit().await;
+    let reports = reports_to(&run, "/");
+    assert_eq!(reports.len(), 3, "{reports:?}");
+    for (text, want) in reports.iter().zip(["first", "second", "third"]) {
+        assert!(text.contains(want), "{reports:?}");
+    }
+}
+
+#[tokio::test]
+async fn two_invalid_reports_on_antigravity_end_the_turn_in_an_error_and_report_invalid_report() {
+    let mut run = start(
+        "guarantee-agy-invalid",
+        Setup {
+            endpoints: vec![endpoint(ENV), antigravity("agy")],
+            ..Setup::default()
+        },
+        vec![("/", vec![done("noted")])],
+    )
+    .await;
+    let refused = agy_call(1, REPORT, json!({"text": "x", "extra": 1}));
+    wisp_tools(&run, &[refused.clone(), refused]);
+    run.spawn(SpawnRequest {
+        endpoint: Some("agy".into()),
+        ..spawn_request("agy", "Look.")
+    })
+    .await;
+    let outcome = run.child_ended("/agy").await;
+    let TurnOutcome::Error { kind, message, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(kind, ErrorKind::Other);
+    assert!(
+        message.starts_with("the report was refused twice"),
+        "{message}"
+    );
+    assert_eq!(agy_prompts(&run).len(), 1);
+    run.root_ended().await;
+    let run = run.quit().await;
+    let mail = run.mail_to("/");
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].0, MailKind::Report);
+    assert!(
+        mail[0].2.contains("two invalid reports (invalid_report)"),
+        "{}",
+        mail[0].2
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -749,11 +831,7 @@ async fn a_move_refused_after_its_choice_sends_the_failed_notice() {
     within("the moving pause", moving.wait()).await;
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint(
-            "second",
-            None,
-            Some(crate::endpoints::ProviderKind::Anthropic),
-        );
+        .forget_endpoint("second", None);
     moving.wait().await;
     run.until("the root to wake", |e| {
         matches!(e, AgentEvent::TurnStarted { .. })
@@ -1052,6 +1130,23 @@ fn reports_to(run: &Run, agent: &str) -> Vec<String> {
         .into_iter()
         .filter(|(kind, _, _)| *kind == MailKind::Report)
         .map(|(_, _, text)| text)
+        .collect()
+}
+
+pub(super) fn agy_call(prompt: u32, name: &str, arguments: Value) -> Value {
+    json!({"prompt": prompt, "name": name, "arguments": arguments})
+}
+
+pub(super) fn wisp_tools(run: &Run, steps: &[Value]) {
+    run.env.write("work/acp-scenario", "wisp-tools");
+    crate::test_guard::acp_tool_calls(&run.env.root.join("work"), steps);
+}
+
+pub(super) fn agy_prompts(run: &Run) -> Vec<String> {
+    crate::test_guard::acp_received(&run.env.root.join("work"))
+        .into_iter()
+        .filter(|frame| frame["method"] == "session/prompt")
+        .map(|frame| frame["params"]["prompt"].to_string())
         .collect()
 }
 

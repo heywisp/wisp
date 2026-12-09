@@ -689,23 +689,25 @@ async fn capture_keeps_a_missing_program_apart_from_one_that_failed() {
     let rig = Rig::new();
     assert_eq!(
         rig.jobs
-            .capture("wisp-no-such-program-anywhere", &[], 2000)
+            .capture("wisp-no-such-program-anywhere", &[], 2000, &[])
             .await,
         Captured::NotFound
     );
     assert!(rig.jobs.which("wisp-no-such-program-anywhere").is_none());
     assert!(matches!(
-        rig.jobs.capture("false", &[], 2000).await,
+        rig.jobs.capture("false", &[], 2000, &[]).await,
         Captured::Failed(ref m) if m.contains("code 1")
     ));
     let started = Instant::now();
     assert!(matches!(
-        rig.jobs.capture("sleep", &["30".to_owned()], 200).await,
+        rig.jobs.capture("sleep", &["30".to_owned()], 200, &[]).await,
         Captured::Failed(ref m) if m.contains("still running")
     ));
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(
-        rig.jobs.capture("echo", &["hi".to_owned()], 2000).await,
+        rig.jobs
+            .capture("echo", &["hi".to_owned()], 2000, &[])
+            .await,
         Captured::Output(b"hi\n".to_vec())
     );
     assert_eq!(
@@ -746,6 +748,10 @@ async fn a_secretless_scope_gets_no_kept_secret_and_no_held_variable() {
         assert_eq!(shown(&job.tail(1).await), Some((1, 1, want)));
         let ran = capture_private("sh", &args, &cwd, &scope).await;
         assert!(matches!(ran, PrivateEnd::Ran { stdout, .. } if stdout == want.as_bytes()));
+        let unset = scope.secrets("sh", &args, true).1;
+        let captured = rig.jobs.capture("sh", &args, 10_000, &unset).await;
+        let want = want.replace("kept", "");
+        assert_eq!(captured, Captured::Output(want.into_bytes()));
     }
 }
 

@@ -7,7 +7,7 @@ use super::*;
 use crate::endpoints::ProviderKind;
 
 const PRESETS: &str = "[agents.presets.reviewer]\ndescription = \"Reviews\"\nendpoint = \"b\"\nmodel = \"claude-opus-5-5\"\n[agents.presets.lost]\ndescription = \"Lost\"\nendpoint = \"sk-ant-api03-canaryCANARY6789\"\nmodel = \"claude-haiku-4-5\"\n";
-const AG_PRESET: &str = "[agents.presets.ag]\ndescription = 'Reviews'\nendpoint = 'agy'\nfallback = [{endpoint = 'env', model = 'claude-haiku-4-5'}]\n";
+const AG_PRESET: &str = "[agents.presets.ag]\ndescription = 'Reviews'\nendpoint = 'agy'\n";
 
 fn two() -> Vec<FakeEndpoint> {
     vec![endpoint(ENV), endpoint("b")]
@@ -69,7 +69,7 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
     };
     let gate = Arc::new(Semaphore::new(0));
     let preset_text = format!(
-        "{}[agents.presets.ag]\ndescription = \"Antigravity\"\nendpoint = \"agy\"\n[agents.presets.missing_agy]\ndescription = \"Missing\"\nendpoint = \"never\"\nfallback = [{{endpoint = \"agy2\"}}]\n",
+        "{}[agents.presets.ag]\ndescription = \"Antigravity\"\nendpoint = \"agy\"\n",
         PRESETS.replace("CANARY", "canary")
     );
     let mut run = start(
@@ -83,7 +83,6 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
                 },
                 sub,
                 antigravity("agy"),
-                antigravity("agy2"),
             ],
             preset_config: Some(preset_text.leak()),
             kernels: kernels.clone(),
@@ -99,16 +98,17 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
                         preset("s1", "r2", "reviewer"),
                         preset("s2", "l2", "lost"),
                         preset("s4", "a2", "ag"),
-                        preset("s5", "m2", "missing_agy"),
                     ]),
                     gated(uses(&[preset("s3", "g2", "reviewer")]), &gate),
                     done("waiting"),
+                    done("noted"),
                     done("noted"),
                     done("noted"),
                 ],
             ),
             ("sub:/lead/r2", vec![uses(&[report_call("r1", "on sub")])]),
             ("sub:/lead/l2", vec![uses(&[report_call("r1", "on sub")])]),
+            ("sub:/lead/a2", vec![uses(&[report_call("r1", "on sub")])]),
             ("/", vec![done("noted"); 4]),
         ],
     )
@@ -140,14 +140,10 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
     );
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint("b", plan, Some(ProviderKind::Anthropic));
+        .forget_endpoint("b", plan);
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint(
-            "agy",
-            Some(wisp_protocol::Billing::AntigravityPlan),
-            Some(ProviderKind::Antigravity),
-        );
+        .forget_endpoint("agy", Some(wisp_protocol::Billing::AntigravityPlan));
     let gone = refused(
         &mut run,
         SpawnRequest {
@@ -165,8 +161,9 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
     .await;
     run.child_ended("/lead/r2").await;
     run.child_ended("/lead/l2").await;
+    run.child_ended("/lead/a2").await;
     let root = service_of(&kernels).handle(AgentPath::root());
-    root.forget_endpoint("sub", plan, Some(ProviderKind::Anthropic));
+    root.forget_endpoint("sub", plan);
     gate.add_permits(1);
     run.child_ended("/lead").await;
     let run = run.quit().await;
@@ -174,7 +171,11 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
     let gone = crate::agents::endpoints::gone_text("b");
     assert!(is_error && text.contains(&gone), "{text}");
     let lead = &run.requests("sub:/lead")[1];
-    for (id, preset, account) in [("s1", "reviewer", "b"), ("s2", "lost", "(not shown)")] {
+    for (id, preset, account) in [
+        ("s1", "reviewer", "b"),
+        ("s2", "lost", "(not shown)"),
+        ("s4", "ag", "agy"),
+    ] {
         let (is_error, text) = result_of(lead, id);
         let said = format!(
             "Preset {preset}'s account {account} isn't set up, so it runs on sub, its parent's account."
@@ -184,26 +185,6 @@ async fn a_preset_endpoint_runs_the_child_there_and_a_spawns_own_endpoint_wins()
             "{text}"
         );
     }
-    let (is_error, text) = result_of(lead, "s4");
-    let agy_gone = crate::agents::endpoints::gone_text("agy");
-    assert!(
-        is_error && text.contains(&agy_gone) && !text.contains("runs on sub, its parent's account"),
-        "{text}"
-    );
-    let (is_error, text) = result_of(lead, "s5");
-    assert!(
-        is_error
-            && text.contains("no account \"never\"")
-            && !text.contains("runs on sub, its parent's account"),
-        "{text}"
-    );
-    assert!(run.requests("sub:/lead/a2").is_empty());
-    assert!(run.requests("sub:/lead/m2").is_empty());
-    let spawned = pick!(
-        &run.seen,
-        AgentEvent::AgentSpawned { agent, .. } => agent.path.as_str()
-    );
-    assert!(!spawned.contains(&"/lead/m2"), "{spawned:?}");
     assert!(!run.env.root.join("work/acp-received.jsonl").exists());
     assert_eq!(
         run.requests("sub:/lead/r2")[0].session.model,
@@ -269,62 +250,16 @@ fn caller(endpoint: &str) -> Caller {
 }
 
 #[test]
-fn no_stand_in_is_taken_from_an_antigravity_caller() {
+fn a_stand_in_is_taken_from_an_antigravity_caller() {
     use wisp_protocol::Billing::{AnthropicPlan, AntigravityPlan};
     let agy = ready("agy", ProviderKind::Antigravity, AntigravityPlan);
     let sub = ready("sub", ProviderKind::Anthropic, AnthropicPlan);
     let view = EndpointView::new(&[agy, sub], &[], None);
     let tree = Tree::default();
-    assert!(fallback(&tree, &view, None, "b", &caller("agy")).is_none());
-    let chosen = fallback(&tree, &view, None, "b", &caller("sub"));
-    assert_eq!(chosen.map(|r| r.name.as_str()), Some("sub"));
-}
-
-#[test]
-fn a_removed_antigravity_account_is_read_from_the_newest_record_and_gets_no_stand_in() {
-    use wisp_protocol::Billing::{AnthropicPlan, AntigravityPlan};
-    let agy = ready("agy", ProviderKind::Antigravity, AntigravityPlan);
-    let sub = ready("sub", ProviderKind::Anthropic, AnthropicPlan);
-    let catalog = crate::endpoints::catalog::LiveCatalog::new(crate::kit::Connected {
-        provider: sub.provider.clone(),
-        ready: vec![sub.clone(), agy.clone()],
-        unavailable: Vec::new(),
-        active: "sub".into(),
-        env_account: None,
-    });
-    let change = catalog.begin_logout("agy").unwrap();
-    let mut after = catalog.view();
-    after.ready.retain(|c| c.name != "agy");
-    change.publish(after);
-    let reader = catalog.reader();
-    let only_sub = EndpointView::new(std::slice::from_ref(&sub), &[], None);
-    let mut tree = Tree::default();
-    let taken = fallback(&tree, &only_sub, Some(&reader), "agy", &caller("sub"));
-    assert!(taken.is_none());
-    tree.gone.insert(
-        "agy".into(),
-        crate::agents::endpoints::GoneAccount {
-            billing: Some(AnthropicPlan),
-            provider: Some(ProviderKind::Anthropic),
-        },
-    );
-    tree.gone.insert(
-        "sub".into(),
-        crate::agents::endpoints::GoneAccount {
-            billing: Some(AntigravityPlan),
-            provider: Some(ProviderKind::Antigravity),
-        },
-    );
-    let view = EndpointView::new(&[agy, sub], &[], None);
-    assert!(external(&tree, &view, None, "agy"));
-    assert!(!external(&tree, &view, None, "sub"));
-    let unavail = EndpointView::new(
-        &[],
-        &[unavailable("agy", "off", Some(ProviderKind::Antigravity))],
-        None,
-    );
-    assert!(external(&tree, &unavail, None, "agy"));
-    assert!(external(&tree, &only_sub, Some(&reader), "agy"));
+    for parent in ["agy", "sub"] {
+        let chosen = fallback(&tree, &view, "b", &caller(parent));
+        assert_eq!(chosen.map(|r| r.name.as_str()), Some(parent));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -420,7 +355,7 @@ async fn endpoint_refusals_name_endpoints_and_providers_only() {
     sent_once_on(&run, "old:/c").await;
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint("old", None, Some(ProviderKind::Anthropic));
+        .forget_endpoint("old", None);
     let gone = refused(&mut run, named("old")).await;
     assert_eq!(
         gone,
@@ -995,7 +930,7 @@ async fn a_childs_retry_moves_only_where_it_may() {
     );
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint("old", None, Some(ProviderKind::Anthropic));
+        .forget_endpoint("old", None);
     let refused = retry_refused(&mut run, "/w", "old").await;
     assert_eq!(
         refused,
@@ -1076,7 +1011,7 @@ async fn a_childs_offer_counts_only_the_endpoints_it_may_move_to() {
     .await;
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint("old", None, Some(ProviderKind::Anthropic));
+        .forget_endpoint("old", None);
     let failed = failed_child(&mut run, "/w").await;
     assert!(
         matches!(&failed, TurnOutcome::Error { offer: None, .. }),
@@ -1378,7 +1313,7 @@ async fn an_endpoint_main_removes_is_refused_to_every_later_spawn() {
     assert!(!run.env.root.join("work/acp-received.jsonl").exists());
     service_of(&kernels)
         .handle(AgentPath::root())
-        .forget_endpoint("agy", None, None);
+        .forget_endpoint("agy", None);
     let still_gone = refused(
         &mut run,
         SpawnRequest {
@@ -1390,81 +1325,6 @@ async fn an_endpoint_main_removes_is_refused_to_every_later_spawn() {
     assert_eq!(still_gone, crate::agents::endpoints::gone_text("agy"));
     assert!(env_provider.sent().is_empty());
     assert!(!run.env.root.join("work/acp-received.jsonl").exists());
-    let _ = run.quit().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_antigravity_account_removed_mid_turn_does_not_fall_back_to_native() {
-    let gate = Arc::new(Semaphore::new(0));
-    let env_provider = scripted([
-        gated(
-            uses(&[call(
-                "s1",
-                SPAWN_AGENT,
-                json!({"name": "ag", "preset": "ag", "task": "Review"}),
-            )]),
-            &gate,
-        ),
-        done("noted"),
-    ]);
-    let agy_provider = Fake::with(
-        Knobs {
-            billing: Some(wisp_protocol::Billing::AntigravityPlan),
-            ..Knobs::default()
-        },
-        [],
-    );
-    table(&agy_provider, Table::Antigravity);
-    let host = crate::endpoints::testing::AuthHost::with_connections(
-        agent::Connection {
-            name: ENV.into(),
-            provider: env_provider.clone(),
-            context: context_with(&[]),
-            priced: true,
-        },
-        vec![agent::Connection {
-            name: "agy".into(),
-            provider: agy_provider.clone(),
-            context: context_with(&[]),
-            priced: false,
-        }],
-    );
-    let mut run = start(
-        "endpoints-spawn-gap",
-        Setup {
-            endpoint_host: Some(host.clone()),
-            preset_config: Some(AG_PRESET),
-            ..Setup::default()
-        },
-        Vec::new(),
-    )
-    .await;
-    run.say("spawn").await;
-    run.until("turn started", |e| {
-        matches!(e, AgentEvent::TurnStarted { .. })
-    })
-    .await;
-    let change = host.catalog.begin_logout("agy").unwrap();
-    let mut view = host.catalog.view();
-    view.ready.retain(|connection| connection.name != "agy");
-    view.endpoints.retain(|endpoint| endpoint.name != "agy");
-    change.publish(view);
-    gate.add_permits(1);
-    run.root_ended().await;
-    let requests = env_provider.sent();
-    assert_eq!(requests.len(), 2);
-    let (is_error, text) = result_of(&requests[1], "s1");
-    assert!(is_error, "{text}");
-    assert_eq!(
-        text,
-        crate::agents::endpoints::unknown_text("agy", "env (Claude API)")
-    );
-    assert!(
-        !run.seen
-            .iter()
-            .any(|e| matches!(e, AgentEvent::AgentSpawned { .. }))
-    );
-    assert!(agy_provider.sent().is_empty());
     let _ = run.quit().await;
 }
 
@@ -1641,7 +1501,6 @@ fn fallback_setup(clock: Arc<ShiftedClock>, billing: wisp_protocol::Billing) -> 
             },
             openai("spare", billing),
             endpoint("removed"),
-            antigravity("agy"),
         ],
         unavailable: vec![
             unavailable("offline", "not signed in", Some(ProviderKind::Anthropic)),
@@ -1653,7 +1512,7 @@ fn fallback_setup(clock: Arc<ShiftedClock>, billing: wisp_protocol::Billing) -> 
         ],
         clock: Some(clock),
         preset_config: Some(
-            "[agents.presets.reviewer]\ndescription = 'Reviews'\nendpoint = 'first'\nmodel = 'claude-opus-5-5'\neffort = 'high'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.missing]\ndescription = 'Reviews'\nendpoint = 'not-set-up'\nfallback = [{endpoint = 'first', model = 'gpt-6-astra'}, {endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.misfit]\ndescription = 'Reviews'\nendpoint = 'first'\nmodel = 'gpt-6-astra'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.effort]\ndescription = 'Reviews'\nendpoint = 'first'\nmodel = 'claude-opus-4-6'\neffort = 'high'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.agy_ready]\ndescription = 'Reviews'\nendpoint = 'agy'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.agy_off]\ndescription = 'Reviews'\nendpoint = 'agy-off'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n",
+            "[agents.presets.reviewer]\ndescription = 'Reviews'\nendpoint = 'first'\nmodel = 'claude-opus-5-5'\neffort = 'high'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.missing]\ndescription = 'Reviews'\nendpoint = 'not-set-up'\nfallback = [{endpoint = 'first', model = 'gpt-6-astra'}, {endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.misfit]\ndescription = 'Reviews'\nendpoint = 'first'\nmodel = 'gpt-6-astra'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.effort]\ndescription = 'Reviews'\nendpoint = 'first'\nmodel = 'claude-opus-4-6'\neffort = 'high'\nfallback = [{endpoint = 'spare', model = 'gpt-6-astra', effort = 'high'}]\n[agents.presets.agy_off]\ndescription = 'Reviews'\nendpoint = 'agy-off'\n",
         ),
         ..Setup::default()
     }
@@ -1703,10 +1562,10 @@ async fn a_guard_refuses_only_its_model_at_spawn_and_keeps_the_fallback_reason()
     let now = 1_800_000_000;
     let cache = crate::plan_usage::PlanUsageCache::default();
     let mut run = start("example-guard-spawn", Setup {
-        endpoints: vec![subscription("example"), subscription("example2"), antigravity("agy")],
+        endpoints: vec![subscription("example"), subscription("example2")],
         clock: Some(Arc::new(ShiftedClock::at(jiff::Timestamp::from_second(now).unwrap(), None))),
         plan_usage: cache.clone(),
-        preset_config: Some("[agents.presets.work]\ndescription = 'Works'\nendpoint = 'example'\nmodel = 'claude-fable-5-2'\neffort = 'high'\nfallback = [{endpoint = 'example', model = 'claude-opus-5-5', effort = 'high'}]\n[agents.presets.pair]\ndescription = 'Works'\nendpoint = 'example'\nmodel = 'claude-fable-5-2'\neffort = 'high'\nfallback = [{endpoint = 'example2', model = 'claude-fable-5-2', effort = 'high'}]\n[agents.presets.to_agy]\ndescription = 'Works'\nendpoint = 'example'\nmodel = 'claude-fable-5-2'\neffort = 'high'\nfallback = [{endpoint = 'agy'}]\n[agents.presets.from_agy]\ndescription = 'Works'\nendpoint = 'agy'\nfallback = [{endpoint = 'example2', model = 'claude-opus-5-5', effort = 'high'}]\n"),
+        preset_config: Some("[agents.presets.work]\ndescription = 'Works'\nendpoint = 'example'\nmodel = 'claude-fable-5-2'\neffort = 'high'\nfallback = [{endpoint = 'example', model = 'claude-opus-5-5', effort = 'high'}]\n[agents.presets.pair]\ndescription = 'Works'\nendpoint = 'example'\nmodel = 'claude-fable-5-2'\neffort = 'high'\nfallback = [{endpoint = 'example2', model = 'claude-fable-5-2', effort = 'high'}]\n"),
         ..Setup::default()
     }, vec![("example:/open", vec![uses(&[report_call("r1", "example report")])]), ("example:/fallback", vec![uses(&[report_call("r2", "example report")])])]).await;
     let generation = cache
@@ -1769,31 +1628,6 @@ async fn a_guard_refuses_only_its_model_at_spawn_and_keeps_the_fallback_reason()
         reason,
         "no account preset pair names has room: example refused a request for claude-fable-5-2, retry in 5d21h; example2 reached its Fable weekly limit for claude-fable-5-2, resets in 5d21h"
     );
-    let to_agy = refused(
-        &mut run,
-        SpawnRequest {
-            preset: Some("to_agy".into()),
-            ..spawn_request("to-agy", "Review.")
-        },
-    )
-    .await;
-    assert_eq!(
-        to_agy,
-        "account example refused a request for claude-fable-5-2, retry in 5d21h; spawn on another account or model"
-    );
-    assert!(!run.env.root.join("work/acp-received.jsonl").exists());
-    let from_agy = refused(
-        &mut run,
-        SpawnRequest {
-            preset: Some("from_agy".into()),
-            ..spawn_request("from-agy", "Review.")
-        },
-    )
-    .await;
-    assert_eq!(from_agy, crate::acp::OWN_CHAT);
-    assert!(run.requests("example2:/from-agy").is_empty());
-    assert!(run.requests("agy:/from-agy").is_empty());
-    assert!(!run.env.root.join("work/acp-received.jsonl").exists());
     run.quit().await;
 }
 
@@ -1841,7 +1675,7 @@ async fn a_spawn_runs_on_the_first_choice_with_room_and_tells_its_parent() {
         let mut run = serve(rooted);
         service_of(&kernels)
             .handle(AgentPath::root())
-            .forget_endpoint("removed", None, Some(ProviderKind::Anthropic));
+            .forget_endpoint("removed", None);
         let request = |name| SpawnRequest {
             preset: Some("reviewer".into()),
             ..spawn_request(name, "Review.")
@@ -1922,18 +1756,6 @@ async fn a_spawn_runs_on_the_first_choice_with_room_and_tells_its_parent() {
             );
         }
         let mail_before = run.mail_to("/").len();
-        let agy_ready = refused(
-            &mut run,
-            SpawnRequest {
-                preset: Some("agy_ready".into()),
-                ..spawn_request("agy-ready", "Review.")
-            },
-        )
-        .await;
-        assert_eq!(agy_ready, crate::acp::OWN_CHAT);
-        assert!(run.requests("spare:/agy-ready").is_empty());
-        assert_eq!(run.mail_to("/").len(), mail_before);
-        assert!(!run.env.root.join("work/acp-received.jsonl").exists());
         let agy_off = refused(
             &mut run,
             SpawnRequest {
@@ -1947,25 +1769,6 @@ async fn a_spawn_runs_on_the_first_choice_with_room_and_tells_its_parent() {
             "{agy_off}"
         );
         assert!(run.requests("spare:/agy-off").is_empty());
-        assert_eq!(run.mail_to("/").len(), mail_before);
-        assert!(!run.env.root.join("work/acp-received.jsonl").exists());
-        service_of(&kernels)
-            .handle(AgentPath::root())
-            .forget_endpoint(
-                "agy",
-                Some(wisp_protocol::Billing::AntigravityPlan),
-                Some(ProviderKind::Antigravity),
-            );
-        let agy_gone = refused(
-            &mut run,
-            SpawnRequest {
-                preset: Some("agy_ready".into()),
-                ..spawn_request("agy-gone", "Review.")
-            },
-        )
-        .await;
-        assert_eq!(agy_gone, crate::agents::endpoints::gone_text("agy"));
-        assert!(run.requests("spare:/agy-gone").is_empty());
         assert_eq!(run.mail_to("/").len(), mail_before);
         assert!(!run.env.root.join("work/acp-received.jsonl").exists());
         let unknown = refused(

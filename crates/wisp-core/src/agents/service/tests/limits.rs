@@ -1175,7 +1175,7 @@ async fn a_child_waiting_for_a_slot_shows_queued_reads_mail_as_running_and_keeps
     .await;
     assert!(sent_at(&run.providers.timeline(), "/a").is_empty());
     let (_, delivery) = service_of(&kernels)
-        .send_from(&path("/"), &path("/a"), "hello".into(), true)
+        .send_from(&path("/"), &path("/a"), "hello".into(), true, false)
         .unwrap();
     assert!(
         matches!(delivery, wisp_plugin_api::host::Delivery::Running),

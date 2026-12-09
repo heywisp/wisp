@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -468,6 +469,34 @@ impl Agent {
     async fn run_external_unboxed(
         &mut self,
         mut pending: Pending,
+        mut ids: Vec<InputId>,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> TurnOutcome {
+        self.agents.latch_secretless_below();
+        loop {
+            let outcome = self
+                .external_prompt(&mut pending, ids, commands, events)
+                .await;
+            if !matches!(outcome, TurnOutcome::Completed { .. }) {
+                return outcome;
+            }
+            if let Some(super::child::ReportEnd::Invalid(message)) = self.report_end() {
+                return self.failed(ErrorKind::Other, message);
+            }
+            if self.track().stopped || self.agents.restarting() {
+                return outcome;
+            }
+            match self.nudge(&mut pending, commands, events).await {
+                ControlFlow::Continue(nudged) => ids = nudged,
+                ControlFlow::Break(()) => return outcome,
+            }
+        }
+    }
+
+    async fn external_prompt(
+        &mut self,
+        pending: &mut Pending,
         ids: Vec<InputId>,
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
@@ -504,7 +533,7 @@ impl Agent {
             track.step
         };
         self.track().step_accepted = false;
-        let blocks = self.stage_input(&mut pending, step, acp.link.supports_images());
+        let blocks = self.stage_input(pending, step, acp.link.supports_images());
         emit(events, AgentEvent::StepStarted { step }).await;
         if !ids.is_empty() {
             self.log_delivered(&ids, step, events).await;
@@ -567,7 +596,7 @@ impl Agent {
                 let alive = ended.is_none() && drained.is_none();
                 self.settle_acp(acp, alive, events).await;
                 return self
-                    .finish_prompt(stop_reason, &mut pending, &stream.asm, events)
+                    .finish_prompt(stop_reason, pending, &stream.asm, events)
                     .await;
             }
             Wait::Cancelled | Wait::TimedOut => (None, false),
@@ -582,7 +611,7 @@ impl Agent {
         };
         self.settle_acp(acp, keep, events).await;
         self.settle_cards(&mut stream, events).await;
-        self.restore(&mut pending);
+        self.restore(pending);
         self.keep_partial(&stream.asm);
         self.end_external_step(events).await;
         self.stop_outcome(err)
@@ -1075,7 +1104,7 @@ impl Agent {
             .rewind
             .marks
             .last()
-            .filter(|mark| Some(mark.turn) == self.running_turn())
+            .filter(|mark| pending.opening > 0 && Some(mark.turn) == self.running_turn())
             .map(|mark| mark.lead_offsets())
             .unwrap_or_default();
         let carried = carried_text(&self.history, self.acp_held, &self.lead_blocks());
@@ -1614,7 +1643,7 @@ impl Agent {
             usage: None,
             cost: None,
             committed,
-            steps: 1,
+            steps: self.track().step,
             tool_calls: self.track().tool_calls,
         }
     }
@@ -1861,11 +1890,7 @@ mod tests {
             }
             prompt.await.unwrap();
             link.close().await;
-            let frames: Vec<Value> = std::fs::read_to_string(dir.path().join("acp-received.jsonl"))
-                .unwrap()
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect();
+            let frames = crate::test_guard::acp_received(dir.path());
             for (id, expected) in ["busy-1", "busy-2"].into_iter().zip(want) {
                 let mut replies = frames
                     .iter()

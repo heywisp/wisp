@@ -1,3 +1,4 @@
+use super::guarantee::{agy_call, wisp_tools};
 use super::*;
 use crate::agent::render_mail;
 use crate::stack_alarm::{Timer, on_alarm_stack};
@@ -948,6 +949,37 @@ async fn a_child_runs_with_its_parents_kept_secrets() {
     let _ = run.quit().await;
 }
 
+fn both(id: &str) -> [B; 3] {
+    [
+        call(
+            &format!("b{id}"),
+            "bash",
+            json!({"command": "printf %s \"${CHILD_TOKEN:?}\""}),
+        ),
+        call(
+            &format!("k{id}"),
+            "keep_secret",
+            json!({"name": "COPY_TOKEN", "command": "printf %s \"${LOOKUP_TOKEN:?}\""}),
+        ),
+        call(
+            &format!("p{id}"),
+            "bash",
+            json!({"command": crate::test_guard::secret_probe()}),
+        ),
+    ]
+}
+
+fn cut_off(request: &Sent) -> bool {
+    let text = request.last_user_texts().join("\n");
+    let unset = ["CHILD_TOKEN", "LOOKUP_TOKEN"]
+        .map(|name| text.contains(&format!("{name}: parameter null or not set")));
+    match unset {
+        [true, true] if text.contains("<||plain>") => true,
+        [false, false] if text.contains("<kept|held|plain>") => false,
+        _ => panic!("{text}"),
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_secretless_chats_child_gets_no_kept_secret_also_after_a_resume() {
@@ -959,15 +991,7 @@ async fn a_secretless_chats_child_gets_no_kept_secret_also_after_a_resume() {
         secretless: true,
         ..Setup::default()
     };
-    let bash = json!({"command": "printf %s \"${CHILD_TOKEN:?}\""});
-    let keep = json!({"name": "COPY_TOKEN", "command": "printf %s \"${LOOKUP_TOKEN:?}\""});
-    let both = |b: &str, k: &str| {
-        uses(&[
-            call(b, "bash", bash.clone()),
-            call(k, "keep_secret", keep.clone()),
-        ])
-    };
-    let work = vec![both("b1", "k1"), uses(&[report_call("r1", "done")])];
+    let work = vec![uses(&both("1")), uses(&[report_call("r1", "done")])];
     let mut run = start(
         "spawn-secretless",
         setup(),
@@ -977,18 +1001,156 @@ async fn a_secretless_chats_child_gets_no_kept_secret_also_after_a_resume() {
     run.spawn(spawn_request("work", "Use it.")).await;
     run.root_ended().await;
     let run = run.quit().await;
-    let again = vec![("/work", vec![both("b2", "k2"), done("bye")])];
+    let again = vec![("/work", vec![uses(&both("2")), done("bye")])];
     let mut run = super::resume::resume(run, setup(), again).await.run;
     run.send(super::resume::child_send("/work", "you-1", "Again."))
         .await;
     run.child_ended("/work").await;
     let sent = run.requests("/work");
     for request in [&sent[1], sent.last().unwrap()] {
-        let text = request.last_user_texts().join("\n");
-        for name in ["CHILD_TOKEN", "LOOKUP_TOKEN"] {
-            let unset = format!("{name}: parameter null or not set");
-            assert!(text.contains(&unset), "{text}");
-        }
+        assert!(cut_off(request));
     }
+    let _ = run.quit().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helpers_already_there_lose_kept_secrets_once_the_chat_runs_on_antigravity() {
+    crate::secrets::kept::keep("CHILD_TOKEN", "CANARY-child-kept-0003");
+    crate::secrets::kept::keep("LOOKUP_TOKEN", "CANARY-lookup-kept-0002");
+    let setup = || Setup {
+        shell: true,
+        plugins: vec!["keep_secret"],
+        endpoints: vec![endpoint(ENV), antigravity("agy")],
+        ..Setup::default()
+    };
+    let report = || uses(&[report_call("r1", "done")]);
+    let gate = Arc::new(Semaphore::new(0));
+    let work = vec![
+        uses(&[spawn_call("s1", "sub", "Wait.")]),
+        uses(&both("1")),
+        report(),
+        done("noted"),
+        uses(&both("3")),
+        report(),
+        uses(&both("4")),
+        done("ok"),
+    ];
+    let sub = vec![
+        gated(uses(&both("2")), &gate),
+        report(),
+        uses(&both("5")),
+        done("ok"),
+    ];
+    let mut run = start(
+        "spawn-agy-cut-off",
+        setup(),
+        vec![
+            ("/", vec![done("noted"), done("back"), done("noted")]),
+            ("/work", work),
+            ("/work/sub", sub),
+            ("/fresh", vec![uses(&both("6")), report()]),
+        ],
+    )
+    .await;
+    run.spawn(spawn_request("work", "Use it.")).await;
+    run.child_ended("/work").await;
+    gate.add_permits(1);
+    run.child_ended("/work/sub").await;
+    run.child_ended("/work").await;
+    run.root_ended().await;
+    let message = json!({"to": "work", "text": "Check.", "wake": true});
+    wisp_tools(&run, &[agy_call(1, SEND_MESSAGE, message)]);
+    move_chat(&mut run, 90, "agy", None).await;
+    run.say("Check the work.").await;
+    run.root_ended().await;
+    run.child_ended("/work").await;
+    run.root_ended().await;
+    run.send(super::resume::child_send("/work/sub", "you-1", "Again."))
+        .await;
+    run.child_ended("/work/sub").await;
+    move_chat(&mut run, 91, ENV, Some(MODEL)).await;
+    run.say("Back.").await;
+    run.root_ended().await;
+    run.spawn(spawn_request("fresh", "Use it.")).await;
+    run.child_ended("/fresh").await;
+    run.root_ended().await;
+    run.send(super::resume::child_send("/work", "you-2", "Again."))
+        .await;
+    run.child_ended("/work").await;
+    let run = run.quit().await;
+    let steps = vec![uses(&both("7")), done("ok"), uses(&both("8")), report()];
+    let again = vec![("/work", steps)];
+    let mut run = super::resume::resume(run, setup(), again).await.run;
+    run.send(super::resume::child_send("/work", "you-3", "Again."))
+        .await;
+    run.child_ended("/work").await;
+    move_chat(&mut run, 92, "agy", None).await;
+    run.say("Check it again.").await;
+    run.root_ended().await;
+    run.child_ended("/work").await;
+    run.root_ended().await;
+    let work = run.requests("/work");
+    let sub = run.requests("/work/sub");
+    assert!(!cut_off(&work[2]) && !cut_off(&sub[1]));
+    assert!(cut_off(&work[5]) && cut_off(&sub[3]) && cut_off(&work[7]));
+    assert!(!cut_off(&run.requests("/fresh")[1]));
+    assert!(!cut_off(&work[9]) && cut_off(&work[11]));
+    let _ = run.quit().await;
+}
+
+async fn move_chat(run: &mut Run, id: u64, account: &str, model: Option<&str>) {
+    let model = model.map(str::to_owned);
+    let to = ClientCommand::shortcut(RequestId(id), Some(account.into()), model, None);
+    let answer = super::switches::provider_answer(run, to, id).await;
+    assert!(
+        matches!(answer, AgentEvent::SettingsChanged { .. }),
+        "{answer:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sibling_an_antigravity_helper_messages_loses_kept_secrets_and_its_parent_keeps_them() {
+    crate::secrets::kept::keep("CHILD_TOKEN", "CANARY-child-kept-0004");
+    crate::secrets::kept::keep("LOOKUP_TOKEN", "CANARY-lookup-kept-0003");
+    let root = vec![done("noted"), done("noted"), uses(&both("r")), done("ok")];
+    let ops = vec![
+        uses(&[report_call("r1", "ready")]),
+        uses(&both("o")),
+        done("ok"),
+    ];
+    let mut run = start(
+        "spawn-agy-sibling",
+        Setup {
+            shell: true,
+            plugins: vec!["keep_secret"],
+            endpoints: vec![endpoint(ENV), antigravity("agy")],
+            ..Setup::default()
+        },
+        vec![("/", root), ("/ops", ops)],
+    )
+    .await;
+    run.spawn(spawn_request("ops", "Stand by.")).await;
+    run.child_ended("/ops").await;
+    run.root_ended().await;
+    let message = json!({"to": "../ops", "text": "Check.", "wake": true});
+    let steps = [
+        agy_call(1, SEND_MESSAGE, message),
+        agy_call(1, REPORT, json!({"text": "sent"})),
+    ];
+    wisp_tools(&run, &steps);
+    run.spawn(SpawnRequest {
+        endpoint: Some("agy".into()),
+        ..spawn_request("scout", "Ask ops.")
+    })
+    .await;
+    run.child_ended("/scout").await;
+    run.child_ended("/ops").await;
+    run.root_ended().await;
+    run.say("Check yours.").await;
+    run.root_ended().await;
+    assert!(cut_off(&run.requests("/ops")[2]));
+    assert!(!cut_off(&run.requests("/")[3]));
     let _ = run.quit().await;
 }

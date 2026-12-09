@@ -916,13 +916,16 @@ async fn resetting_an_on_session_override_to_saved_off_is_refused_without_a_chan
 }
 
 #[tokio::test]
-async fn a_helper_is_refused_a_move_onto_antigravity() {
+async fn a_helper_moves_to_antigravity_and_back_and_keeps_its_prefix() {
     let mut setup = provider_setup(true);
     setup.endpoints.push(antigravity("agy"));
     let mut run = start(
         "helper-onto-agy",
         setup,
-        vec![("other:/onto", vec![uses(&[report_call("r1", "Done")])])],
+        vec![(
+            "other:/onto",
+            vec![uses(&[report_call("r1", "Done")]), done("back")],
+        )],
     )
     .await;
     run.spawn(SpawnRequest {
@@ -934,28 +937,35 @@ async fn a_helper_is_refused_a_move_onto_antigravity() {
     .await;
     run.child_ended("/onto").await;
     super::resume::idle(&mut run, "/onto").await;
-    let request = RequestId(90);
-    run.send(child(
-        "/onto",
-        ClientCommand::shortcut(request, Some("agy".into()), None, None),
-    ))
-    .await;
-    let answer = run
-        .until("the helper's answer", |e| {
-            matches!(inner(e, "/onto"),
-                Some(AgentEvent::Rejected { request: Some(r), .. })
-                    | Some(AgentEvent::SettingsChanged { answers: Some(r), .. }) if *r == request)
-        })
-        .await;
-    assert!(
-        matches!(inner(&answer, "/onto"), Some(AgentEvent::Rejected { reason, .. }) if reason == crate::acp::OWN_CHAT),
-        "{answer:?}"
-    );
+    for (id, account, model) in [(90, "agy", None), (91, "other", Some(MODEL))] {
+        let request = RequestId(id);
+        let model = model.map(str::to_owned);
+        let to = ClientCommand::shortcut(request, Some(account.into()), model, None);
+        run.send(child("/onto", to)).await;
+        let answer = run
+            .until("the helper's answer", |e| {
+                matches!(inner(e, "/onto"),
+                    Some(AgentEvent::Rejected { request: Some(r), .. })
+                        | Some(AgentEvent::SettingsChanged { answers: Some(r), .. }) if *r == request)
+            })
+            .await;
+        let Some(AgentEvent::SettingsChanged { .. }) = inner(&answer, "/onto") else {
+            panic!("{answer:?}");
+        };
+        let input = format!("you-{id}");
+        run.send(super::resume::child_send("/onto", &input, "Again."))
+            .await;
+        run.child_ended("/onto").await;
+    }
+    let sent = run.requests("other:/onto");
+    assert_eq!(sent.len(), 2);
+    crate::agent::testing::assert_prefix_kept(&sent);
+    assert!(run.env.root.join("work/acp-received.jsonl").exists());
     run.quit().await;
 }
 
 #[tokio::test]
-async fn a_provider_switch_way_to_antigravity_leaves_helpers_behind() {
+async fn a_provider_switch_way_to_antigravity_takes_helpers_along() {
     let mut setup = provider_setup(true);
     setup.endpoints.push(antigravity("agy"));
     let mut run = start(
@@ -990,9 +1000,9 @@ async fn a_provider_switch_way_to_antigravity_leaves_helpers_behind() {
             .unwrap()
     };
     let agy = way("agy");
-    assert_eq!(agy.stay, ["worker"]);
-    assert!(agy.follow.is_empty());
-    assert!(!agy.origins.contains_key("worker"));
+    assert_eq!(agy.follow, ["worker"]);
+    assert!(agy.stay.is_empty());
+    assert_eq!(agy.origins["worker"].account, "g1");
     let other = way("other");
     assert_eq!(other.follow, ["worker"]);
     assert!(other.stay.is_empty());
