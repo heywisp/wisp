@@ -107,6 +107,13 @@ impl Accounts {
             .collect()
     }
 
+    pub(crate) fn app(&self) -> Option<&str> {
+        self.list
+            .iter()
+            .find(|account| account.held == Held::App)
+            .map(|account| account.name.as_str())
+    }
+
     pub(crate) fn is_first(&self, name: &str) -> bool {
         self.list.iter().all(|account| account.name == name)
     }

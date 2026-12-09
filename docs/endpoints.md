@@ -114,7 +114,7 @@ the official app for `antigravity`:
 | `gemini` | `api_key` | Native Gemini API, `x-goog-api-key`; `wisp account add --provider gemini` |
 | `gemini` | `bearer` | Native Gemini API, `Authorization: Bearer`, including gateways |
 | `gemini` | `antigravity_subscription` | Direct mode (Cloud Code PA, `daily-cloudcode-pa.googleapis.com` by default, `https://*.googleapis.com` `url` override allowed): locked off (`ANTIGRAVITY_DIRECT = false`) until Google's terms allow it (an Antigravity subscription works through the `antigravity_app` row below); existing tables stay untouched in `config.toml`, are not loaded and keep their names reserved; their stored records stay in Wisp's store and move with the others through the ordinary write path, and nothing signs in, refreshes, sends or shows them |
-| `antigravity` | `antigravity_app` | Official Antigravity app (`agy acp`) on Linux and macOS; keeps its own Google sign-in; `/login`, or `wisp account add NAME --provider antigravity` (see [Antigravity](antigravity.md)) |
+| `antigravity` | `antigravity_app` | Official Antigravity app (`agy acp`) on Linux and macOS; keeps its own Google sign-in; `/login`, `wisp login antigravity`, or `wisp account add NAME --provider antigravity` (see [Antigravity](antigravity.md)) |
 
 Apart from `antigravity_app`, which runs the official app, these subscription profiles deliberately send the reference client's identity.
 They use no official CLI subprocess. Live login acceptance, account entitlement,
@@ -143,9 +143,10 @@ with `wisp account import`, or sign in.
 ### Subscription login and status
 
 ```sh
-wisp login                 # asks: Claude, ChatGPT or an API key
+wisp login                 # asks: Claude, ChatGPT, Antigravity or an API key
 wisp login claude          # a Claude Pro or Max subscription
 wisp login chatgpt         # a ChatGPT Plus or Pro subscription
+wisp login antigravity     # an Antigravity account: Google AI Pro, Ultra or free
 wisp login key             # an API key: Claude, OpenAI, Gemini or a gateway
 wisp login claude-work     # sign in again to an account
 wisp status                # every account and what needs you
@@ -155,7 +156,7 @@ wisp --account chatgpt --model gpt-6.1-sol --effort low
 wisp logout chatgpt
 ```
 
-`wisp login WHAT` takes `claude`, `chatgpt`, `key` or an account's name (`antigravity` is refused while direct mode is locked off until Google's terms allow it; an Antigravity app route is coming later); a new
+`wisp login WHAT` takes `claude`, `chatgpt`, `antigravity`, `key` or an account's name; a new
 name adds an account with that name. Without a word it asks, on a terminal, with
 one list; without a terminal it says what to give and changes nothing. A list is
 chosen from by marking a row with ↑ and ↓ (stopping at the ends) or its number,
@@ -178,7 +179,8 @@ refuses with the `--name` line instead of replacing an account.
 
 A new account without a name gets one step, the same in `wisp login` and
 `/login`: `Name for this account: claude`, with the suggestion (`claude`,
-`chatgpt`, `claude-api`, `openai-api` or `gemini-api`) already in the field. Backspace edits
+`chatgpt`, `antigravity`, `claude-api`, `openai-api` or `gemini-api`) already in
+the field. Backspace edits
 it, Ctrl-U clears it and Enter keeps what is there; capitals become lowercase and
 surrounding spaces are dropped. A taken suggestion leaves the field empty after
 `claude is taken.`; names are never numbered. A taken or invalid name says
@@ -190,7 +192,8 @@ endpoint's name ([The keys-file endpoint](#the-keys-file-endpoint)) is taken whi
 exists.
 `--name NAME`, or a new name as the word, skips the step; signing in again never
 shows it. Without a terminal the suggestion is used when free, and otherwise a
-line names `--name NAME`. A name another window takes while the browser is
+line names `--name NAME`, or for `wisp login antigravity` says why the name is
+refused. A name another window takes while the browser is
 open: `wisp login` asks again with the sign-in kept, so the code is not pasted
 twice, and `/login` ends with `claude is taken.` Naming an existing account of
 that kind signs in to it again.
@@ -234,7 +237,9 @@ claude`, then `Run wisp to start a chat.` after the first account; signing in
 again ends `Signed in again · …`. `wisp login key` asks which kind of key it is
 (Claude API, OpenAI API, Gemini API, or a gateway at a URL you give; `--provider` skips the
 question), then `Paste the API key: ` with the same masked echo, suggests
-`claude-api`, `openai-api` or `gemini-api`, and ends the same way. Naming an account whose key
+`claude-api`, `openai-api` or `gemini-api`, and ends the same way.
+`wisp login antigravity` adds an Antigravity account as `/login`'s Antigravity row does: it asks only the name (`--name` skips it), signs in to nothing, and ends `Added · Antigravity subscription · antigravity`; a refused name is said and asked again, and while an Antigravity account exists it says that account signs in with the Antigravity app itself.
+Naming an account whose key
 is already stored, with a word or `--name`, opens its key edit; a setup-token
 account points to `wisp account edit NAME --replace-key`. `wisp endpoint` is
 another name for `wisp account`.

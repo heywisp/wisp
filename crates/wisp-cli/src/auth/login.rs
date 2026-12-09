@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use wisp_core::endpoints::ProviderKind;
+use wisp_core::endpoints::host::{EndpointHost, HostError, SaveOutcome, check_spec};
 use wisp_core::secrets::StoreKind;
-use wisp_protocol::endpoint::StoreChoice;
+use wisp_protocol::endpoint::{EndpointSpec, StoreChoice};
+use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::subscription_auth::{
     AuthCommand, AuthEvent, AuthFailureKind, AuthOutcome, ChallengeKind, PrivateChallenge,
-    SubscriptionProvider, app_sign_in_line,
+    SubscriptionProvider, app_add, app_sign_in_line,
 };
 use wisp_protocol::{
     ACCOUNT_NAME_LABEL, CodeProblem, RequestId, Secret, account_name, account_name_problem,
@@ -47,7 +49,7 @@ pub(crate) fn no_word() -> String {
 }
 
 pub(crate) fn summary() -> String {
-    let mut words: Vec<&str> = SubscriptionProvider::sign_in_providers()
+    let mut words: Vec<&str> = SubscriptionProvider::offered(None)
         .into_iter()
         .map(SubscriptionProvider::title)
         .collect();
@@ -69,6 +71,9 @@ pub(crate) enum Goal {
     },
     Subscription {
         provider: SubscriptionProvider,
+        name: Option<String>,
+    },
+    App {
         name: Option<String>,
     },
     Key {
@@ -128,6 +133,10 @@ pub(crate) fn route(
             },
             Some(name) if unusable(&name) => Goal::Refuse(account_name_problem(&name)),
             name => Goal::Key { name, provider },
+        },
+        (Some(PROVIDER_ANTIGRAVITY), None) => match name {
+            Some(name) if unusable(&name) => Goal::Refuse(account_name_problem(&name)),
+            name => Goal::App { name },
         },
         (Some(word), None) => match keyword(word) {
             Some(provider) => Goal::Subscription { provider, name },
@@ -857,6 +866,7 @@ pub(crate) fn result_lines(
     kind: AccountKind,
     done: &Done,
     again: bool,
+    added: bool,
     first: bool,
     glyphs: &Glyphs,
     width: usize,
@@ -873,7 +883,7 @@ pub(crate) fn result_lines(
     } else if !again {
         lines.push(SWITCH.to_owned());
     }
-    signed_in_lines(again, false, kind, &name, done.mark, glyphs, width)
+    signed_in_lines(again, added, kind, &name, done.mark, glyphs, width)
         .iter()
         .map(|line| mark_line(line, Token::Text, done.mark, glyphs))
         .chain(
@@ -1021,11 +1031,12 @@ pub(crate) fn plan_subscription(
 
 pub(crate) enum Picked {
     Subscription(SubscriptionProvider),
+    App,
     Key,
 }
 
-pub(crate) fn first_question(front: &mut dyn Front) -> Result<Picked, Stop> {
-    let providers = SubscriptionProvider::sign_in_providers();
+pub(crate) fn first_question(front: &mut dyn Front, held: Option<&str>) -> Result<Picked, Stop> {
+    let providers = SubscriptionProvider::offered(held);
     let mut rows: Vec<Row> = providers
         .iter()
         .copied()
@@ -1045,7 +1056,8 @@ pub(crate) fn first_question(front: &mut dyn Front) -> Result<Picked, Stop> {
         keep_detail: false,
     });
     Ok(match providers.get(front.choose(&rows)?).copied() {
-        Some(provider) => Picked::Subscription(provider),
+        Some(provider) if provider.available() => Picked::Subscription(provider),
+        Some(_) => Picked::App,
         None => Picked::Key,
     })
 }
@@ -1149,13 +1161,17 @@ pub(crate) fn login(
             }
         },
         Goal::Key { name, provider } => return key(ctx, terminal, name, provider),
+        Goal::App { name } => return app(ctx, keychain, front, &accounts, name, args, terminal),
         Goal::Subscription { provider, name } => (provider, name),
         Goal::Pick { name } => {
             if !terminal {
                 return finish(Stop::Failed(no_word()), &ctx.caps);
             }
-            match first_question(front) {
+            match first_question(front, accounts.app()) {
                 Ok(Picked::Subscription(provider)) => (provider, name),
+                Ok(Picked::App) => {
+                    return app(ctx, keychain, front, &accounts, name, args, terminal);
+                }
                 Ok(Picked::Key) => return key(ctx, terminal, name, None),
                 Err(stop) => return finish(stop, &ctx.caps),
             }
@@ -1168,46 +1184,154 @@ pub(crate) fn login(
         Ok(want) => want,
         Err(stop) => return finish(stop, &ctx.caps),
     };
+    let (host, runtime) = match hosted(ctx, keychain) {
+        Ok(hosted) => hosted,
+        Err(stop) => return finish(stop, &ctx.caps),
+    };
+    let result = runtime.block_on(subscribe(&host, front, &accounts, want.clone(), prefs));
+    match result {
+        Ok(done) => print_done(
+            ctx,
+            AccountKind::from(want.provider),
+            done,
+            want.again,
+            false,
+            &tty.glyphs,
+        ),
+        Err(stop) => finish(stop, &ctx.caps),
+    }
+}
+
+fn hosted(
+    ctx: &Context<'_>,
+    keychain: Arc<crate::keychain::Keychain>,
+) -> Result<
+    (
+        crate::manage::host::CliEndpointHost,
+        tokio::runtime::Runtime,
+    ),
+    Stop,
+> {
     let host = crate::manage::host::CliEndpointHost::of(
         ctx,
         None,
         keychain,
         wisp_core::secrets::keyring::Budget::Fresh(wisp_core::secrets::keyring::TERMINAL_DEADLINE),
     );
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
+        .map_err(|_| Stop::Failed("could not start authentication".to_owned()))?;
+    Ok((host, runtime))
+}
+
+pub(crate) fn print_done(
+    ctx: &Context<'_>,
+    kind: AccountKind,
+    mut done: Done,
+    again: bool,
+    added: bool,
+    glyphs: &Glyphs,
+) -> ExitCode {
+    if done.cleanup_pending {
+        eprintln!("{CLEANUP_WARNING}");
+    }
+    let gathered = super::accounts::gather(ctx);
+    done.mark = gathered
+        .as_ref()
+        .ok()
+        .and_then(|accounts| accounts.get(&done.name)?.mark);
+    let first = gathered.is_ok_and(|accounts| accounts.is_first(&done.name));
+    let width = wisp_tui::term::prompt::terminal_columns();
+    let lines = result_lines(kind, &done, again, added, first, glyphs, width);
+    let _ = print_lines(&lines, &ctx.caps, Stream::Stdout, 0);
+    ExitCode::SUCCESS
+}
+
+fn app(
+    ctx: &Context<'_>,
+    keychain: Arc<crate::keychain::Keychain>,
+    front: &mut dyn Front,
+    accounts: &Accounts,
+    name: Option<String>,
+    args: &Args<'_>,
+    terminal: bool,
+) -> ExitCode {
+    let name = match name
+        .map(|given| account_name(&given).ok_or_else(|| account_name_problem(&given)))
+        .transpose()
     {
-        Ok(runtime) => runtime,
-        Err(_) => {
-            return finish(
-                Stop::Failed("could not start authentication".to_owned()),
-                &ctx.caps,
-            );
+        Ok(name) => name,
+        Err(line) => return finish(Stop::Failed(line), &ctx.caps),
+    };
+    let spec = |name: &str| EndpointSpec {
+        store: args.store.unwrap_or(StoreChoice::Auto),
+        ..EndpointSpec::antigravity_app(name.to_owned(), args.make_default)
+    };
+    let named = name
+        .as_deref()
+        .unwrap_or(SubscriptionProvider::Antigravity.default_name());
+    let checked = app_add(accounts.app(), name.as_deref())
+        .and_then(|()| check_spec(&spec(named), &Secret::default()));
+    if let Err(line) = checked {
+        return finish(Stop::Failed(line), &ctx.caps);
+    }
+    let (host, runtime) = match hosted(ctx, keychain) {
+        Ok(hosted) => hosted,
+        Err(stop) => return finish(stop, &ctx.caps),
+    };
+    let save = |name: &str| {
+        let idle = tokio::sync::watch::channel(false).1;
+        match runtime.block_on(host.save(spec(name), Secret::default(), false, idle)) {
+            Ok(SaveOutcome::Saved(saved)) => Ok(saved.notes),
+            Ok(_) => Err("nothing was saved".to_owned()),
+            Err(HostError(line)) => Err(line),
         }
     };
-    let result = runtime.block_on(subscribe(&host, front, &accounts, want.clone(), prefs));
-    match result {
-        Ok(mut done) => {
-            if done.cleanup_pending {
-                eprintln!("{CLEANUP_WARNING}");
+    match added_name(front, accounts, name, terminal, &save) {
+        Ok((name, notes)) => {
+            let done = Done {
+                name,
+                mark: None,
+                ready: true,
+                cleanup_pending: false,
+            };
+            let glyphs = Glyphs::of(ctx.caps.glyphs.value);
+            let code = print_done(ctx, AccountKind::Antigravity, done, false, true, &glyphs);
+            for note in notes {
+                front.say(&note);
             }
-            done.mark = super::accounts::gather(ctx)
-                .ok()
-                .and_then(|a| a.get(&done.name)?.mark);
-            let lines = result_lines(
-                AccountKind::from(want.provider),
-                &done,
-                want.again,
-                accounts.is_first(&done.name),
-                &tty.glyphs,
-                wisp_tui::term::prompt::terminal_columns(),
-            );
-            let _ = print_lines(&lines, &ctx.caps, Stream::Stdout, 0);
-            ExitCode::SUCCESS
+            code
         }
         Err(stop) => finish(stop, &ctx.caps),
+    }
+}
+
+fn added_name(
+    front: &mut dyn Front,
+    accounts: &Accounts,
+    given: Option<String>,
+    terminal: bool,
+    save: &dyn Fn(&str) -> Result<Vec<String>, String>,
+) -> Result<(String, Vec<String>), Stop> {
+    let loaded = |name: &str| accounts.get(name).is_some();
+    let suggested = SubscriptionProvider::Antigravity.default_name();
+    let asking = terminal && given.is_none();
+    let mut name = match given {
+        Some(name) => name,
+        None if asking => name_step(front, &loaded, suggested)?,
+        None => suggested.to_owned(),
+    };
+    loop {
+        match save(&name) {
+            Ok(notes) => return Ok((name, notes)),
+            Err(line) if asking => {
+                front.say(&line);
+                name = name_step(front, &loaded, &name)?;
+            }
+            Err(line) => return Err(Stop::Failed(line)),
+        }
     }
 }
 
@@ -1224,16 +1348,14 @@ fn key(
 }
 
 fn provider_help_words(provider: SubscriptionProvider) -> String {
-    let article = if matches!(provider, SubscriptionProvider::Antigravity) {
-        "an"
-    } else {
-        "a"
-    };
-    format!(
-        "{article} {} {}",
-        provider.title(),
-        provider.subscription_words()
-    )
+    match provider {
+        SubscriptionProvider::Antigravity => format!(
+            "an {} account: {}",
+            provider.title(),
+            provider.subscription_words()
+        ),
+        _ => format!("a {} {}", provider.title(), provider.subscription_words()),
+    }
 }
 
 pub(crate) fn help(width: usize, glyphs: &Glyphs) -> String {
@@ -1242,7 +1364,7 @@ pub(crate) fn help(width: usize, glyphs: &Glyphs) -> String {
     out.push_str(&wrapped(&format!("{}.", summary()), width, "", glyphs));
     out.push_str("\n\nUsage: wisp login WHAT\n\nWHAT is one of:\n");
     let key_words = format!("an API key: {}", SubscriptionProvider::API_KEY_WORDS);
-    let mut whats: Vec<(&str, String)> = SubscriptionProvider::sign_in_providers()
+    let mut whats: Vec<(&str, String)> = SubscriptionProvider::offered(None)
         .into_iter()
         .map(|provider| (provider.default_name(), provider_help_words(provider)))
         .collect();

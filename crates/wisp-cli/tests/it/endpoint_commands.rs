@@ -1240,6 +1240,7 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
         home.read(CONFIG),
         "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n"
     );
+    let table = home.read(CONFIG);
     assert_eq!(home.read(CREDENTIALS), "{corrupt json");
     assert_clean(&added, &["CANARYENV0001"]);
 
@@ -1286,6 +1287,15 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
         (
             &["login", "ag"][..],
             "wisp: ag signs in with the Antigravity app itself, not with Wisp.\n".to_owned(),
+        ),
+        (
+            &["login", "antigravity"][..],
+            "wisp: ag signs in with the Antigravity app itself, not with Wisp.\n".to_owned(),
+        ),
+        (
+            &["login", "antigravity", "--name", "second"][..],
+            "wisp: Only one Antigravity account is allowed: ag and second are both Antigravity.\n"
+                .to_owned(),
         ),
     ] {
         let mut argv = Vec::new();
@@ -1375,4 +1385,21 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
         assert_eq!(err(&output), expected, "{argv:?}");
         assert!(!fresh.exists(CONFIG), "{argv:?}");
     }
+
+    let stored = fresh.endpoint_run(
+        &["login", "antigravity", "--name", "ag", "--store", "file"],
+        "",
+    );
+    assert!(!stored.status.success(), "{}", both(&stored));
+    assert_eq!(err(&stored), extra_err("key_store"));
+    assert!(!fresh.exists(CONFIG));
+    let login = fresh.endpoint_run(&["login", "antigravity", "--name", "ag"], "");
+    assert!(login.status.success(), "{}", both(&login));
+    assert_eq!(
+        out(&login),
+        "Added \u{b7} Antigravity subscription \u{b7} ag\nRun wisp to start a chat.\n"
+    );
+    assert!(err(&login).is_empty(), "{}", err(&login));
+    assert_eq!(fresh.read(CONFIG), table);
+    assert_eq!(fresh.read(CREDENTIALS), "{corrupt json");
 }

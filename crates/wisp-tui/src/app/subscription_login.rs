@@ -5,11 +5,10 @@ use crate::term::{Key, KeyCode};
 use crate::widgets::line_edit::LineEdit;
 use crate::widgets::secret::{Rule, SecretField};
 use std::time::Duration;
-use wisp_protocol::endpoint::{EndpointSpec, StoreChoice, StoreKind};
-use wisp_protocol::settings::{AUTH_ANTIGRAVITY_APP, PROVIDER_ANTIGRAVITY};
+use wisp_protocol::endpoint::{EndpointSpec, StoreKind};
+use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::subscription_auth::{
-    ANTIGRAVITY_NOT_UNIX, ANTIGRAVITY_UNIX, AuthFailureKind, ChallengeKind, SubscriptionProvider,
-    app_sign_in_line, one_antigravity,
+    AuthFailureKind, ChallengeKind, SubscriptionProvider, app_add, app_sign_in_line,
 };
 use wisp_protocol::{
     ACCOUNT_NAME_LABEL, ACCOUNT_NAME_RULE, CodeProblem, KeyProblem, QuestionOption, RequestId,
@@ -97,17 +96,15 @@ pub fn route(words: &str, endpoints: &[Endpoint]) -> Result<Route, String> {
 }
 
 fn app(alias: Option<String>, endpoints: &[Endpoint]) -> Result<Route, String> {
-    if !ANTIGRAVITY_UNIX {
-        return Err(ANTIGRAVITY_NOT_UNIX.to_owned());
-    }
-    match (endpoints.iter().find(|endpoint| endpoint.app), alias) {
-        (Some(held), None) => Err(app_sign_in_line(&held.alias)),
-        (Some(held), Some(alias)) => {
-            one_antigravity([held.alias.as_str()], &alias)?;
-            Err(app_sign_in_line(&alias))
-        }
-        (None, alias) => Ok(Route::App { alias }),
-    }
+    app_add(held(endpoints), alias.as_deref())?;
+    Ok(Route::App { alias })
+}
+
+fn held(endpoints: &[Endpoint]) -> Option<&str> {
+    endpoints
+        .iter()
+        .find(|endpoint| endpoint.app)
+        .map(|endpoint| endpoint.alias.as_str())
 }
 
 pub fn by_name(word: &str, endpoints: &[Endpoint]) -> Result<Route, String> {
@@ -363,9 +360,6 @@ impl Wizard {
     fn adding(&self) -> bool {
         self.app && self.phase == Phase::Starting
     }
-    fn app_row(&self) -> bool {
-        ANTIGRAVITY_UNIX && !self.endpoints.iter().any(|endpoint| endpoint.app)
-    }
     pub fn reauthorizing(&self) -> bool {
         self.reauthorize
     }
@@ -442,10 +436,15 @@ impl Wizard {
     }
     fn choices(&self) -> Vec<Choice> {
         match self.phase {
-            Phase::Provider => SubscriptionProvider::sign_in_providers()
+            Phase::Provider => SubscriptionProvider::offered(held(&self.endpoints))
                 .into_iter()
-                .map(Choice::Provider)
-                .chain(self.app_row().then_some(Choice::App))
+                .map(|provider| {
+                    if provider.available() {
+                        Choice::Provider(provider)
+                    } else {
+                        Choice::App
+                    }
+                })
                 .chain([Choice::Key])
                 .collect(),
             Phase::Account => {
@@ -554,16 +553,8 @@ impl Wizard {
         self.phase = Phase::Starting;
         if self.app {
             self.message.clear();
-            let endpoint = EndpointSpec {
-                name: self.alias.clone(),
-                provider: PROVIDER_ANTIGRAVITY.to_owned(),
-                auth: AUTH_ANTIGRAVITY_APP.to_owned(),
-                url: None,
-                store: StoreChoice::Auto,
-                default: self.first,
-            };
             return Ok(Some(Intent::Add(SaveRequest {
-                endpoint,
+                endpoint: EndpointSpec::antigravity_app(self.alias.clone(), self.first),
                 key: Secret::default(),
                 check: false,
             })));

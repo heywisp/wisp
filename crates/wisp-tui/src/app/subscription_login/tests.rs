@@ -1,6 +1,7 @@
 use super::*;
 use crate::term::clipboard::Destination;
 use crate::testing::{line_text, texts, trimmed};
+use wisp_protocol::endpoint::StoreChoice;
 use wisp_render::styled::Look;
 use wisp_render::theme::glyphs::GlyphSet;
 
