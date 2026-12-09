@@ -2656,3 +2656,21 @@ fn an_opened_skill_uses_the_read_skill_row_and_token_fact() {
         }
     }
 }
+
+#[test]
+fn first_text_line_matches_the_shared_first_line() {
+    for text in [
+        "\n \n  cargo test  \necho done",
+        "a\r\nb",
+        "  lead",
+        "trail  ",
+        "",
+        " \n\t",
+    ] {
+        assert_eq!(
+            super::first_text_line(text).unwrap_or_default(),
+            wisp_tool_text::output::first_line(text),
+            "{text:?}"
+        );
+    }
+}

@@ -7,8 +7,8 @@ use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue, names};
 use wisp_protocol::{
-    CacheEffect, CompactionEngine, CompactionFailure, ImageSource, ImageType, NOTHING_TO_COMPACT,
-    RetryOffer, TodoStatus, ToolAction,
+    CacheEffect, CompactionEngine, CompactionFailure, ExitStatus, Fact, ImageSource, ImageType,
+    NOTHING_TO_COMPACT, RetryOffer, TodoStatus, ToolAction, ToolView,
 };
 
 use super::*;
@@ -28,6 +28,7 @@ const EXIT_7: &str = "Antigravity stopped (exit code 7). Your next message start
 const SHORT_CANCEL: Duration = Duration::from_millis(250);
 const AGY_REPLY: &str = "I'll analyze your code for potential issues. Let me examine it...";
 const LONG_CALL: &str = "touch acp-started && sleep 20";
+const HELD_STEP: &str = "CANARY-acp-held-0123456789abcdef";
 
 async fn start_external_choices(
     case: &str,
@@ -702,7 +703,8 @@ async fn external_unknown_data_and_permissions_stay_tagged_without_canaries() {
     assert_no_canaries(&store, &seen);
 
     let unknowns = pick!(log_events(&store), LogEvent::AcpUnknown(record) => record);
-    let expected: Vec<UnknownRecord> = acp_unknowns::unknown_and_method(None, None)
+    let step_image = acp_unknowns::record(UnknownKind::UnknownContent, 3, &[JsonType::String]);
+    let expected: Vec<UnknownRecord> = acp_unknowns::unknown_and_method(None, Some(step_image))
         .into_iter()
         .map(|(method, mut record)| {
             record.method = method.map(str::to_owned);
@@ -710,6 +712,11 @@ async fn external_unknown_data_and_permissions_stay_tagged_without_canaries() {
         })
         .collect();
     assert_eq!(unknowns, expected);
+    let cards = pick!(&seen, AgentEvent::ToolCallRequested { display, .. } => display);
+    assert_eq!(cards.len(), 1);
+    assert_eq!((cards[0].target.as_str(), &cards[0].view), ("", &None));
+    let sent = pick!(&seen, AgentEvent::ToolCallFinished { output, .. } => output.bytes);
+    assert_eq!(sent, [0]);
 
     let (env, store, _, seen) = run_one("ext-perm", "permissions", "run").await;
     assert_no_card(&seen);
@@ -1273,6 +1280,7 @@ async fn external_idle_updates_before_next_prompt_stay_tagged_never_join_reply()
 
 #[tokio::test]
 async fn external_cards_render_safely_and_settle_open_cards() {
+    crate::session::register_secrets([HELD_STEP.to_owned()]);
     let (env, store, agent, seen) = run_one("ext-cards", "cards", "go").await;
     assert_completed(&seen, true);
     assert_no_canaries(&store, &seen);
@@ -1299,11 +1307,22 @@ async fn external_cards_render_safely_and_settle_open_cards() {
             ..
         } => (*block, call_id.as_str(), tool.as_str(), input, display, *refused)
     );
+    let cmd = "cargo clippy --workspace";
+    let clippy = json!({"command": cmd});
+    let printf = json!({"command": "printf ok"});
+    let null = Value::Null;
     let want_cards = [
-        (1, ToolAction::Edit, Some("Edit the config")),
-        (2, ToolAction::Run, None),
-        (3, ToolAction::Fetch, Some("Fetch spec")),
-        (4, ToolAction::Search, Some("Search the docs")),
+        (1, ToolAction::Run, cmd, None, &clippy),
+        (2, ToolAction::Edit, "src/a.rs", None, &null),
+        (3, ToolAction::Run, "printf ok", None, &printf),
+        (4, ToolAction::Read, "build.log", None, &null),
+        (5, ToolAction::Run, "", Some("Echo hi"), &null),
+        (6, ToolAction::Fetch, "", Some("Fetch spec"), &null),
+        (7, ToolAction::Edit, "", Some("Edit two files"), &null),
+        (8, ToolAction::Edit, "old.rs", None, &null),
+        (9, ToolAction::Edit, "src/m.rs", None, &null),
+        (10, ToolAction::Search, "", Some("Search the docs"), &null),
+        (12, ToolAction::Edit, "src/b.rs", None, &null),
     ];
     assert_eq!(reqs.len(), want_cards.len());
     let ids: Vec<&str> = reqs.iter().map(|r| r.1).collect();
@@ -1312,16 +1331,38 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     for raw in ["call-a", "call-b", "call-c", "call-d"] {
         assert!(!unique.contains(raw), "{ids:?}");
     }
-    for (req, (block, action, title)) in reqs.iter().zip(want_cards) {
+    for (req, (block, action, target, title, input)) in reqs.iter().zip(want_cards) {
         assert_eq!(
             (req.0, req.2, req.3, req.5),
-            (block, "acp_step", &Value::Null, false)
+            (block, "acp_step", input, false)
         );
-        assert_eq!((&req.4.action, req.4.title.as_deref()), (&action, title));
+        let card = &req.4;
+        let shown = (&card.action, card.target.as_str(), card.title.as_deref());
+        assert_eq!(shown, (&action, target, title));
     }
+    let Some(ToolView::Diff { files, .. }) = &reqs[1].4.view else {
+        unreachable!()
+    };
+    let [file] = files.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(
+        (file.path.as_deref(), file.added, file.removed),
+        (Some("src/a.rs"), 1, 1)
+    );
+    assert!(file.hunks.contains("-x = [redacted]"), "{}", file.hunks);
+    let Some(ToolView::Diff { files, .. }) = &reqs[6].4.view else {
+        unreachable!()
+    };
+    let paths: Vec<_> = files.iter().map(|f| f.path.as_deref()).collect();
+    assert_eq!(paths, [None, Some("src/c.rs")]);
 
     let started = pick!(&seen, AgentEvent::ToolCallStarted { call_id, .. } => call_id.as_str());
     assert_eq!(started, ids);
+    let work = "~/work";
+    let cwds = pick!(&seen, AgentEvent::ToolCallStarted { cwd, .. } => cwd.as_str());
+    let want_cwds = [work, work, work, work, "", "", work, work, work, "", work];
+    assert_eq!(cwds, want_cwds);
     let step_at = seen.iter().position(is_step_end).unwrap();
     let all_fin = pick!(&seen, AgentEvent::ToolCallFinished { .. } => ());
     assert_eq!(all_fin.len(), ids.len());
@@ -1333,20 +1374,32 @@ async fn external_cards_render_safely_and_settle_open_cards() {
         is_error: false,
         exit: None,
     };
-    let err = ToolOutcome::Completed {
-        is_error: true,
-        exit: None,
+    let exit_101 = ToolOutcome::Completed {
+        is_error: false,
+        exit: Some(ExitStatus::Code { code: 101 }),
     };
     let cancelled = ToolOutcome::Cancelled;
-    assert_eq!(
-        finished,
-        [
-            (ids[1], &err),
-            (ids[0], &ok),
-            (ids[2], &ok),
-            (ids[3], &cancelled),
-        ]
+    let outcomes = [
+        &exit_101, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &cancelled, &cancelled,
+    ];
+    let want_fins: Vec<_> = ids.iter().copied().zip(outcomes).collect();
+    assert_eq!(finished, want_fins);
+    let tails = pick!(&seen, AgentEvent::ToolCallFinished { output, .. } => output.tail.as_str());
+    let error = "error: one\nerror: [redacted]";
+    let lines = "line 1\nline 2";
+    let want_tails = [error, "", "ok", lines, "", "page", "", "", "", "found", ""];
+    assert_eq!(tails, want_tails);
+    let facts = pick!(&seen, AgentEvent::ToolCallFinished { facts, .. } => facts.as_slice());
+    let exit = [Fact::Exit { code: 101 }];
+    let stat = |added, removed| [Fact::Diffstat { added, removed }];
+    let (one, two, gone) = (stat(1, 1), stat(2, 2), stat(0, 2));
+    let want_facts: [&[Fact]; 11] = [&exit, &one, &[], &[], &[], &[], &two, &gone, &[], &[], &[]];
+    assert_eq!(facts, want_facts);
+    let problems = pick!(
+        &seen,
+        AgentEvent::ToolCallFinished { output, .. } => &output.file_problem
     );
+    assert!(problems.iter().all(|p| p.is_none()), "{problems:?}");
     let todo = TodoItem {
         text: "Check status".to_owned(),
         status: TodoStatus::Pending,
@@ -1362,12 +1415,30 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     );
 
     let log = log_events(&store);
-    let reqs = pick!(&log, LogEvent::ToolCallRequested { call_id, .. } => call_id.as_str());
-    let starts = pick!(&log, LogEvent::ToolCallStarted { call_id, .. } => call_id.as_str());
-    let fins = pick!(&log, LogEvent::ToolCallFinished { call_id, .. } => call_id.as_str());
-    assert_eq!(reqs, ids);
-    assert_eq!(starts, ids);
-    assert_eq!(fins, [ids[1], ids[0], ids[2], ids[3]]);
+    let logged = pick!(
+        &log,
+        LogEvent::ToolCallRequested { call_id, input, display, .. } =>
+            (call_id.as_str(), input, display)
+    );
+    let shown: Vec<_> = reqs.iter().map(|r| (r.1, r.3, r.4)).collect();
+    assert_eq!(logged, shown);
+    let starts = pick!(
+        &log,
+        LogEvent::ToolCallStarted { call_id, cwd, .. } => (call_id.as_str(), cwd.as_str())
+    );
+    let want_starts: Vec<_> = ids.iter().copied().zip(cwds).collect();
+    assert_eq!(starts, want_starts);
+    let fins = pick!(
+        &log,
+        LogEvent::ToolCallFinished { call_id, outcome, output, facts, .. } =>
+            (call_id.as_str(), outcome, output, facts)
+    );
+    let ends = pick!(
+        &seen,
+        AgentEvent::ToolCallFinished { call_id, outcome, output, facts, .. } =>
+            (call_id.as_str(), outcome, output, facts)
+    );
+    assert_eq!(fins, ends);
     assert!(pick!(&log, LogEvent::SessionNamed { .. } => ()).is_empty());
     let unknowns = pick!(
         &log,

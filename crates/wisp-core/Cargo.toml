@@ -48,6 +48,7 @@ uuid.workspace = true
 vt100.workspace = true
 webrtc.workspace = true
 wisp-contain.workspace = true
+wisp-diff.workspace = true
 wisp-instructions.workspace = true
 wisp-media.workspace = true
 wisp-index.workspace = true

@@ -15,7 +15,7 @@ use wisp_tool_text::question::SECRET_CAPABILITY;
 
 pub use bash::{
     BashInput, DEFAULT_TIMEOUT_MS, MAX_COMMAND_BYTES, MAX_TIMEOUT_MS, NON_INTERACTIVE, SYSTEM_LINE,
-    TERMINAL_ENV, first_line, parse_version, script,
+    TERMINAL_ENV, parse_version, script,
 };
 pub use notice::{PROCESSES, notice};
 pub use process::input::{

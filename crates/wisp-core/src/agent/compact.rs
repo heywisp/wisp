@@ -21,6 +21,7 @@ use wisp_protocol::{
     SwitchCompaction, SwitchCompactionCause, ToolOutcome, UnfinishedReason, Usage,
 };
 
+use super::external::ACP_STEP_TOOL;
 use super::fill::used_of;
 use super::retry::{self, AfterFailure};
 use super::search::{holds_thinking_from, open_calls};
@@ -128,12 +129,12 @@ pub(super) fn summed(usage: &Usage, iterations: &[Iteration]) -> Usage {
         .fold(Usage::default(), |sum, i| add_usage(&sum, &i.usage))
 }
 
-fn outcome_text(outcome: &ToolOutcome) -> String {
+fn outcome_text(tool: &str, outcome: &ToolOutcome) -> String {
     match outcome {
         ToolOutcome::Completed {
             exit: Some(ExitStatus::Code { code }),
             ..
-        } => format!("exit {code}"),
+        } if tool != ACP_STEP_TOOL => format!("exit {code}"),
         ToolOutcome::Completed {
             exit: Some(ExitStatus::Signal { signal }),
             ..
@@ -938,6 +939,9 @@ impl Agent {
     pub(super) fn note_event(&mut self, event: &AgentEvent, seq: Option<u64>) {
         let turn = self.running_turn().unwrap_or(self.turns);
         let (lookup, ledger, used) = match event {
+            AgentEvent::ToolCallRequested { tool, .. } if tool == ACP_STEP_TOOL => {
+                (true, String::new(), String::new())
+            }
             AgentEvent::ToolCallRequested {
                 tool,
                 input,
@@ -972,7 +976,7 @@ impl Agent {
             }
             AgentEvent::ToolCallStarted { call_id, cwd, .. } => {
                 if let Some(call) = state.calls.iter_mut().find(|c| c.call_id == *call_id) {
-                    call.cwd = Some(cwd.clone());
+                    call.cwd = (call.tool != ACP_STEP_TOOL).then(|| cwd.clone());
                 }
             }
             AgentEvent::ToolCallFinished {
@@ -984,7 +988,7 @@ impl Agent {
             } => {
                 let home = self.tools.as_ref().and_then(|e| e.workspace.home.clone());
                 if let Some(call) = state.calls.iter_mut().find(|c| c.call_id == *call_id) {
-                    call.status = Some(outcome_text(outcome));
+                    call.status = Some(outcome_text(&call.tool, outcome));
                     call.saved = output
                         .file
                         .as_deref()
