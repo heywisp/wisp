@@ -1,7 +1,7 @@
 use wisp_protocol::{InputId, MailFrom, MailId, PresetChange, QueueReason};
 
 use super::follow::{api, subscription};
-use super::guarantee::{background, idle_as};
+use super::guarantee::{agy_prompts, background, idle_as};
 use super::hooks::native_summary;
 use super::*;
 use crate::kit::Resume;
@@ -2447,21 +2447,11 @@ async fn a_rebound_pending_child_account_does_not_replace_the_last_turn_pair() {
         models: Some("[endpoints.gpt]\nnative_web_search = false\n"),
         ..child_switch_setup()
     };
-    for (rebound, missing_billing, external_pending) in [
-        (Some(endpoint("gpt")), false, false),
-        (Some(openai("gpt", Billing::ChatGptPlan)), false, false),
-        (Some(openai("gpt", Billing::Metered)), true, false),
-        (
-            Some(FakeEndpoint {
-                table: Table::Antigravity,
-                billing: Some(Billing::AntigravityPlan),
-                priced: false,
-                ..endpoint("gpt")
-            }),
-            false,
-            true,
-        ),
-        (None, false, false),
+    for (rebound, missing_billing) in [
+        (Some(endpoint("gpt")), false),
+        (Some(openai("gpt", Billing::ChatGptPlan)), false),
+        (Some(openai("gpt", Billing::Metered)), true),
+        (None, false),
     ] {
         let run = manually_switch_child(setup()).await.quit().await;
         let run = if rebound.is_none() {
@@ -2479,26 +2469,14 @@ async fn a_rebound_pending_child_account_does_not_replace_the_last_turn_pair() {
         } else {
             setup.endpoints.remove(1);
         }
-        if missing_billing || external_pending {
+        if missing_billing {
             run.store.edit(&session_name("/w"), |records| {
                 for record in records {
                     if let LogEvent::SettingsChanged {
-                        provider,
-                        credential_source,
-                        ..
+                        credential_source, ..
                     } = &mut record.event
                     {
-                        if missing_billing {
-                            *credential_source = None;
-                        }
-                        if external_pending {
-                            *provider =
-                                Some(wisp_protocol::settings::PROVIDER_ANTIGRAVITY.to_owned());
-                            *credential_source = Some(wisp_protocol::log::CredentialSource::Mode {
-                                billing: Billing::AntigravityPlan,
-                                source: Box::new(wisp_protocol::log::CredentialSource::App),
-                            });
-                        }
+                        *credential_source = None;
                     }
                 }
             });
@@ -2536,6 +2514,49 @@ async fn a_rebound_pending_child_account_does_not_replace_the_last_turn_pair() {
             "the rejected switch keeps the source tools and prefix",
         );
         assert!(run.requests("gpt:/w").is_empty());
+        let _ = run.quit().await;
+    }
+}
+
+#[tokio::test]
+async fn a_pending_child_move_onto_antigravity_is_kept_at_resume_and_taken_at_its_next_turn() {
+    for source_gone in [false, true] {
+        let run = quit_after_switch().await;
+        run.store.edit(&session_name("/w"), |records| {
+            for record in records {
+                if let LogEvent::SettingsChanged {
+                    provider,
+                    credential_source,
+                    ..
+                } = &mut record.event
+                {
+                    *provider = Some(wisp_protocol::settings::PROVIDER_ANTIGRAVITY.to_owned());
+                    *credential_source = Some(wisp_protocol::log::CredentialSource::Mode {
+                        billing: wisp_protocol::Billing::AntigravityPlan,
+                        source: Box::new(wisp_protocol::log::CredentialSource::App),
+                    });
+                }
+            }
+        });
+        let mut setup = child_switch_setup();
+        setup.endpoints[1] = antigravity("gpt");
+        if source_gone {
+            setup.endpoints.remove(0);
+        }
+        let back = resume(run, setup, vec![]).await;
+        assert_eq!(back.live, ["/w"], "{:?}", back.warnings);
+        assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+        let mut run = back.run;
+        let listed = entry(&list(&mut run).await, "/w").endpoint.clone();
+        assert_eq!(listed.as_deref(), (!source_gone).then_some(ENV));
+        first_moved_child_request(&mut run).await;
+        let listed = entry(&list(&mut run).await, "/w").endpoint.clone();
+        assert_eq!(listed.as_deref(), Some("gpt"));
+        let prompts = agy_prompts(&run);
+        assert!(
+            prompts[0].contains("A message after the move."),
+            "{prompts:?}"
+        );
         let _ = run.quit().await;
     }
 }
@@ -4712,17 +4733,15 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
     let mut run = start(
         "resume-logged-provider",
         Setup {
-            endpoints: vec![narrow, endpoint("b"), endpoint("c"), endpoint("d")],
+            endpoints: vec![narrow, endpoint("b")],
             ..Setup::default()
         },
         vec![
-            ("/", vec![done("noted"); 6]),
+            ("/", vec![done("noted"); 4]),
             ("b:/r", vec![uses(&[report_call("r1", "r")])]),
             ("b:/u", vec![uses(&[report_call("r1", "u")])]),
             ("/f", vec![uses(&[report_call("r1", "f")])]),
             ("/n", vec![uses(&[report_call("r1", "n")])]),
-            ("c:/a", vec![uses(&[report_call("r1", "a")])]),
-            ("d:/e", vec![uses(&[report_call("r1", "e")])]),
         ],
     )
     .await;
@@ -4743,28 +4762,12 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
     reported(&mut run, "/f").await;
     run.spawn(spawn_request("n", "Work.")).await;
     reported(&mut run, "/n").await;
-    run.spawn(SpawnRequest {
-        endpoint: Some("c".into()),
-        model: Some("claude-sonnet-5-5".into()),
-        ..spawn_request("a", "Work.")
-    })
-    .await;
-    reported(&mut run, "/a").await;
-    run.spawn(SpawnRequest {
-        endpoint: Some("d".into()),
-        model: Some("claude-sonnet-5-5".into()),
-        ..spawn_request("e", "Work.")
-    })
-    .await;
-    reported(&mut run, "/e").await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     let run = run.quit().await;
     set_provider(&run, "/", "/r", None);
     set_provider(&run, "/", "/u", None);
     set_provider(&run, "/", "/f", Some("future"));
     set_provider(&run, "/", "/n", None);
-    set_provider(&run, "/", "/a", None);
-    set_provider(&run, "/", "/e", None);
     run.store.edit(&session_name("/n"), |records| {
         for record in records.iter_mut() {
             match &mut record.event {
@@ -4774,35 +4777,21 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
             }
         }
     });
-    run.store.edit(&session_name("/e"), |records| {
-        for record in records.iter_mut() {
-            if let LogEvent::SessionStarted { external, .. } = &mut record.event {
-                *external = Some(wisp_protocol::log::EXTERNAL_ANTIGRAVITY.to_owned());
-            }
-        }
-    });
-    let sizes = [
-        run.records("/e").len(),
-        run.records("/u").len(),
-        run.records("/f").len(),
-    ];
-    let sent_before = [run.requests("c:/a").len(), run.requests("d:/e").len()];
+    let sizes = [run.records("/u").len(), run.records("/f").len()];
     let back = resume(
         run,
         Setup {
-            endpoints: vec![narrow, antigravity("c"), endpoint("d")],
+            endpoints: vec![narrow],
             ..Setup::default()
         },
-        vec![("/a", vec![done("continued")]), ("/", vec![done("ok")])],
+        Vec::new(),
     )
     .await;
-    assert_eq!(back.live, ["/a", "/r"]);
-    assert_eq!(back.ended, ["/e", "/f", "/n", "/u"]);
+    assert_eq!(back.live, ["/r"]);
+    assert_eq!(back.ended, ["/f", "/n", "/u"]);
     assert_eq!(
         back.warnings,
         [
-            "/a ran on account c, which is another provider now; it continues on the keys-file account with model claude-sonnet-5-5; it is metered now".to_owned(),
-            "/e wasn't resumed: it ran on account d, which is another provider now, and the keys-file account is another provider; it stays ended for this run".to_owned(),
             "/f wasn't resumed: it ran on a provider this Wisp doesn't know (a newer Wisp wrote its log); it stays ended for this run".to_owned(),
             "/n wasn't resumed: its log names no account, and the keys-file account can't take its history; it stays ended for this run".to_owned(),
             "/r ran on account b, which isn't configured now; it continues on the keys-file account with model claude-sonnet-5-5".to_owned(),
@@ -4814,12 +4803,6 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
     );
     let mut run = back.run;
     let agents = list(&mut run).await;
-    assert_eq!(entry(&agents, "/a").endpoint.as_deref(), Some(ENV));
-    let e = entry(&agents, "/e");
-    assert_eq!(
-        (e.endpoint.as_deref(), e.provider.as_deref()),
-        (Some("d"), None)
-    );
     let f = entry(&agents, "/f");
     assert_eq!(
         (f.endpoint.as_deref(), f.provider.as_deref()),
@@ -4830,27 +4813,11 @@ async fn a_childs_logged_provider_decides_where_it_resumes() {
         (u.endpoint.as_deref(), u.provider.as_deref()),
         (Some("b"), None)
     );
-    run.send(child_send("/a", "you-a", "Continue.")).await;
-    run.child_ended("/a").await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     let run = run.quit().await;
-    assert_eq!(
-        [
-            run.records("/e").len(),
-            run.records("/u").len(),
-            run.records("/f").len(),
-        ],
-        sizes
-    );
-    assert_eq!(run.requests("/a").len(), 1);
-    assert_eq!(
-        [run.requests("c:/a").len(), run.requests("d:/e").len()],
-        sent_before
-    );
-    assert!(!run.env.root.join("work/acp-received.jsonl").exists());
+    assert_eq!([run.records("/u").len(), run.records("/f").len()], sizes);
     let root = notices(&run, "/");
     for want in [
-        not_resumed("/e", "its account d is another provider now"),
         not_resumed("/u", "its account b isn't configured"),
         not_resumed("/f", "its log names a provider this Wisp doesn't know"),
         not_resumed("/n", "its log names no account"),

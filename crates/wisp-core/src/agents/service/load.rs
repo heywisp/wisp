@@ -28,7 +28,7 @@ use crate::kit::{
     ended_lines, logged_root,
 };
 use crate::provider::Provider;
-use crate::resume::{LoggedSession, billing_mode, carried, external_marker, recover};
+use crate::resume::{LoggedSession, billing_mode, carried, recover};
 use crate::runtime::in_parallel;
 use crate::secrets::scan::{os_detection_home, scrub_todos};
 use crate::session::{Redactions, ResumeLock, Stamp, held, sha256_bytes_hex};
@@ -470,10 +470,7 @@ impl Walk<'_> {
                 kind: LoggedKind::read(Some(provider)),
                 billing: pending.billing,
             };
-            let Some(ready) = view
-                .exact(&selected)
-                .filter(|ready| ready.kind().external() == external_marker(records))
-            else {
+            let Some(ready) = view.exact(&selected) else {
                 self.tree.warnings.push(format!(
                     "{path}'s selected {} is no longer available as chosen",
                     named(name)
@@ -512,7 +509,6 @@ impl Walk<'_> {
                     name: logged.endpoint(),
                     model,
                     kind,
-                    external: external_marker(records),
                     unpriced: logged.lower_bound,
                     billing: saved_billing.unwrap_or_default(),
                 },
@@ -1000,6 +996,7 @@ impl AgentsService {
             entry.kind = Some(child.account_kind());
             entry.commands = Some(commands);
             entry.processes = child.processes();
+            entry.secretless = child.secretless_mark();
             entry.leave = Some(child.leave_sender());
             entry.context = ContextFill::of(&child.context_now());
             entry.warm =
@@ -1057,7 +1054,6 @@ struct Logged<'a> {
     name: Option<&'a str>,
     model: &'a str,
     kind: LoggedKind,
-    external: bool,
     unpriced: bool,
     billing: wisp_protocol::Billing,
 }
@@ -1104,8 +1100,7 @@ fn placed(
     (consented, unusable): (bool, &[Unusable]),
 ) -> Placed {
     let model = wisp_protocol::shown_model(logged.model);
-    let crosses = |ready: &Ready| ready.kind().external() != logged.external;
-    let takes = |ready: &Ready| !crosses(ready) && logged.kind.takes(ready, logged.model);
+    let takes = |ready: &Ready| logged.kind.takes(ready, logged.model);
     let charges = |ready: &Ready| starts_charging(Some(logged.billing), ready.billing());
     let fits = |ready: &Ready| takes(ready) && (consented || !charges(ready));
     let Some(name) = logged.name else {
@@ -1124,7 +1119,6 @@ fn placed(
     let moved = match view.ready(name) {
         Some(ready) => match logged.kind {
             LoggedKind::Known(kind) if kind != ready.kind() => Moved::Another,
-            _ if crosses(ready) => Moved::Another,
             _ if charges(ready) && !consented => Moved::Billing,
             _ => return Placed::There(ready.name.clone()),
         },
@@ -1184,13 +1178,10 @@ fn placed(
         };
     }
     let charges = view.ready(root).is_some_and(takes);
-    let crossing = view.ready(root).is_some_and(crosses);
     let cannot = match logged.kind {
         _ if charges => format!("{root_shown} bills differently"),
-        LoggedKind::Unrecorded if !crossing => {
-            format!("{root_shown} doesn't serve its model {model}")
-        }
-        _ => format!("{root_shown} is another provider"),
+        LoggedKind::Unrecorded => format!("{root_shown} doesn't serve its model {model}"),
+        LoggedKind::Known(_) | LoggedKind::Unknown => format!("{root_shown} is another provider"),
     };
     let cause = match moved {
         Moved::Unavailable(_) => format!("{its} is unavailable"),

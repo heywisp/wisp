@@ -1930,7 +1930,7 @@ async fn job_env_child() {
     }
 
     let jobs = crate::jobs::Jobs::new(crate::jobs::Processes::default(), Arc::new(spawner.clone()));
-    let captured = jobs.capture("env", &["-0".to_owned()], 10_000).await;
+    let captured = jobs.capture("env", &["-0".to_owned()], 10_000, &[]).await;
     let wisp_plugin_api::host::Captured::Output(bytes) = captured else {
         panic!("capture env -0 failed: {captured:?}");
     };

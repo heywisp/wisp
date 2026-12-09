@@ -146,9 +146,6 @@ impl Agent {
         if index == self.endpoint || !self.is_child() {
             return None;
         }
-        if target.provider.kind().external() {
-            return Some(crate::acp::OWN_CHAT.to_owned());
-        }
         if self.agents.endpoint_gone(&target.name) {
             return Some(crate::agents::endpoints::gone_text(&target.name));
         }

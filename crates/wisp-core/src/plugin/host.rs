@@ -1233,12 +1233,18 @@ impl Jobs for PluginHost {
         }
         #[cfg(unix)]
         {
+            let unset = Caller::current()
+                .at
+                .call_id
+                .and_then(|id| self.kernel.call(&id))
+                .map(|call| call.scope().secrets(&program, &args, true).1)
+                .unwrap_or_default();
             async move {
                 let spawner = locked(&self.kernel.spawner)
                     .get_or_insert_with(|| Arc::new(HostSpawner::detect()))
                     .clone();
                 crate::jobs::Jobs::new(Processes::default(), spawner)
-                    .capture(&program, &args, timeout_ms)
+                    .capture(&program, &args, timeout_ms, &unset)
                     .await
             }
             .boxed()

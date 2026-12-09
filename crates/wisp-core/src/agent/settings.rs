@@ -1292,6 +1292,7 @@ impl Agent {
             )
             .await;
         }
+        self.settle_entry();
     }
 
     pub(super) fn falls_back(

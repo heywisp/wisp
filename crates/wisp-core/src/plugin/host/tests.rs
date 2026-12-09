@@ -7,7 +7,7 @@ use wisp_plugin_testkit::host::FakeCall;
 use wisp_protocol::settings::SettingValue;
 
 use super::*;
-use crate::plugin::caller::{Caller, Render};
+use crate::plugin::caller::{At, Caller, Render};
 
 fn plugin_host(owned: &[&str], kernel: &Arc<KernelHost>) -> PluginHost {
     let owned: Vec<String> = owned.iter().map(|s| (*s).to_owned()).collect();
@@ -370,6 +370,31 @@ fn open_with(
     });
     kernel.open_call(call.clone());
     call
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_capture_in_a_secretless_call_drops_the_hidden_variables() {
+    let script = crate::test_guard::secret_probe();
+    let kernel = Arc::new(KernelHost::new());
+    let host = plugin_host(&[], &kernel);
+    for (secretless, want) in [(false, "<|held|plain>\n"), (true, "<||plain>\n")] {
+        let call = open_call(&kernel, "c", "probe");
+        drop(kernel.close_call("c"));
+        let mut call = Arc::try_unwrap(call).ok().unwrap();
+        call.secretless = secretless;
+        kernel.open_call(Arc::new(call));
+        let at = At {
+            call_id: Some("c".to_owned()),
+            ..At::default()
+        };
+        let args = vec!["-c".to_owned(), script.to_owned()];
+        let captured = Caller::default()
+            .hook(0, at)
+            .scope(async { host.capture("sh".to_owned(), args, 10_000).await })
+            .await;
+        assert_eq!(captured, Captured::Output(want.as_bytes().to_vec()));
+    }
 }
 
 #[tokio::test]

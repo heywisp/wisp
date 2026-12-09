@@ -15,7 +15,8 @@ use crate::agent::external::{
 };
 use crate::jobs::exec::pty::TOOLS_ARG;
 use crate::test_guard::{
-    acp_agent, acp_unknowns, external_launch, gone, is_turn_end, pid_in, text,
+    acp_agent, acp_received, acp_tool_calls, acp_unknowns, external_launch, gone, is_turn_end,
+    pid_in, text,
 };
 
 const RPC_ERR: &str = "Antigravity reported an error (code -32005).";
@@ -149,7 +150,7 @@ fn logged_perms(store: &MemoryStore) -> Vec<LoggedPerm> {
 }
 
 fn perm_reply(env: &Env, id: &str) -> Value {
-    let replies: Vec<Value> = received(env)
+    let replies: Vec<Value> = acp_received(&env.work())
         .into_iter()
         .filter(|frame| frame["id"] == id && frame.get("result").is_some())
         .collect();
@@ -169,17 +170,8 @@ fn assert_no_card(seen: &[AgentEvent]) {
     assert!(pick!(seen, AgentEvent::QuestionAsked { .. } => ()).is_empty());
 }
 
-fn received(env: &Env) -> Vec<Value> {
-    fs::read_to_string(env.work().join("acp-received.jsonl"))
-        .unwrap()
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
-}
-
 fn method_frames(env: &Env, method: &str) -> Vec<Value> {
-    received(env)
+    acp_received(&env.work())
         .into_iter()
         .filter(|frame| frame["method"] == method)
         .collect()
@@ -885,7 +877,7 @@ async fn external_secret_guards_and_blocked_ask_cancel_cleanly() {
         seen.extend(second);
         seen.extend(session.finish().await.1);
         assert_no_canaries(&store, &seen);
-        let frames = received(&env);
+        let frames = acp_received(&env.work());
         let second_start = frames
             .iter()
             .rposition(|f| f["method"] == "initialize")
@@ -1064,7 +1056,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     assert!(pick!(&seen, AgentEvent::ToolOutput { .. } => ()).is_empty());
     assert!(pick!(&seen, AgentEvent::SessionNamed { .. } => ()).is_empty());
 
-    let frames = received(&env);
+    let frames = acp_received(&env.work());
     let methods: Vec<Option<&str>> = frames.iter().map(|f| f["method"].as_str()).collect();
     assert_eq!(
         methods,
@@ -1665,7 +1657,7 @@ async fn external_model_offer_and_images_sent_to_agy() {
     session.turn("u3", "three").await;
     session.finish().await;
 
-    let frames = received(&env);
+    let frames = acp_received(&env.work());
     let set_at = frames
         .iter()
         .position(|f| f["method"] == "session/set_config_option")
@@ -1741,7 +1733,7 @@ async fn external_effort_is_sent_to_agy_and_max_fits_to_xhigh() {
     session.turn("u2", "two").await;
     session.finish().await;
 
-    let frames = received(&env);
+    let frames = acp_received(&env.work());
     let prompts: Vec<usize> = frames
         .iter()
         .enumerate()
@@ -1990,7 +1982,7 @@ async fn external_pending_pick_during_startup_suppresses_first_turn_fill_and_run
         changed,
         [(None, "model-2", Effort::Low, &CacheEffect::Kept, Some(2))]
     );
-    let frames = received(&env);
+    let frames = acp_received(&env.work());
     let set_at = frames
         .iter()
         .position(|f| f["method"] == "session/set_config_option")
@@ -2180,7 +2172,7 @@ async fn external_offer_is_saved_and_a_listed_gemini_pick_reaches_agy() {
     session.turn("u2", "two").await;
     session.finish().await;
 
-    let frames = received(&env);
+    let frames = acp_received(&env.work());
     let prompts: Vec<usize> = frames
         .iter()
         .enumerate()
@@ -2459,11 +2451,6 @@ fn bash(command: &str) -> Value {
     json!({"name": "bash", "arguments": {"command": command}})
 }
 
-fn write_steps(env: &Env, steps: &[Value]) {
-    let lines: Vec<String> = steps.iter().map(Value::to_string).collect();
-    fs::write(env.work().join("acp-tool-calls.jsonl"), lines.join("\n")).unwrap();
-}
-
 fn wisp_runs(seen: &[AgentEvent]) -> Vec<(&str, &ToolOutcome)> {
     let commands = pick!(
         seen,
@@ -2482,7 +2469,7 @@ async fn external_agy_calls_wisp_tools_with_wisps_card_and_without_secrets() {
         bash(command),
         json!({"name": "keep_secret", "arguments": {"name": "Y_TOKEN", "command": "printf y"}}),
     ];
-    write_steps(&env, &calls);
+    acp_tool_calls(&env.work(), &calls);
     session.send(ClientCommand::send("u1", "run")).await;
     let (agent, seen) = finish_turn(session).await;
 
@@ -2576,7 +2563,7 @@ async fn external_agy_cancelling_wisp_calls_skips_a_queued_one_and_stops_the_run
         json!({"cancel": true}),
         bash("printf after"),
     ];
-    write_steps(&env, &steps);
+    acp_tool_calls(&env.work(), &steps);
     let began = std::time::Instant::now();
     session.send(ClientCommand::send("u1", "run")).await;
     let (_, seen) = finish_turn(session).await;
@@ -2612,7 +2599,7 @@ async fn external_a_running_wisp_call_stops_when_the_prompt_or_its_connection_en
         if close {
             steps.extend([json!({"close": true}), json!({"wait": "acp-release"})]);
         }
-        write_steps(&env, &steps);
+        acp_tool_calls(&env.work(), &steps);
         let began = std::time::Instant::now();
         session.send(ClientCommand::send("u1", "run")).await;
         let is_finished = |e: &AgentEvent| matches!(e, AgentEvent::ToolCallFinished { .. });
@@ -2620,7 +2607,7 @@ async fn external_a_running_wisp_call_stops_when_the_prompt_or_its_connection_en
         fs::write(env.work().join("acp-release"), "go").unwrap();
         first.extend(session.until(is_turn_end).await);
         let took = began.elapsed();
-        write_steps(&env, &[]);
+        acp_tool_calls(&env.work(), &[]);
         let second = session.turn("u2", "again").await;
         let (_, rest) = session.finish().await;
 
@@ -2641,7 +2628,7 @@ async fn external_a_running_wisp_call_stops_when_the_prompt_or_its_connection_en
 #[tokio::test]
 async fn external_esc_during_a_wisp_call_stops_it_and_cancels_the_prompt_once() {
     let (env, store, _, mut session) = start_external("ext-tools-esc", "wisp-tools", None).await;
-    write_steps(&env, &[bash(LONG_CALL)]);
+    acp_tool_calls(&env.work(), &[bash(LONG_CALL)]);
     session.send(ClientCommand::send("u1", "run")).await;
     let is_started = |e: &AgentEvent| matches!(e, AgentEvent::ToolCallStarted { .. });
     let mut first = session.until(is_started).await;
@@ -2649,7 +2636,7 @@ async fn external_esc_during_a_wisp_call_stops_it_and_cancels_the_prompt_once() 
     session.send(ClientCommand::Cancel).await;
     first.extend(session.until(is_turn_end).await);
     let took = esc_at.elapsed();
-    write_steps(&env, &[bash("printf again")]);
+    acp_tool_calls(&env.work(), &[bash("printf again")]);
     let second = session.turn("u2", "again").await;
     let (agent, _) = session.finish().await;
 

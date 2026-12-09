@@ -7,7 +7,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use wisp_protocol::{Billing, ErrorKind};
 
-use super::{Launch, OWN_CHAT};
+use super::{CHAT_TURNS_ONLY, Launch};
 use crate::endpoints::{EndpointError, ProviderKind, ResolvedEndpoint};
 use crate::models::list::{self, LISTED_ONLY, ListCell, ModelList, SavedList};
 use crate::provider::{ModelCapabilities, Provider, ProviderError, ProviderEvent, Request};
@@ -48,7 +48,7 @@ impl Provider for AcpProvider {
     fn stream(&self, _: &Request<'_>) -> BoxStream<'static, Result<ProviderEvent, ProviderError>> {
         futures::stream::once(futures::future::ready(Err(ProviderError::new(
             ErrorKind::InvalidRequest,
-            OWN_CHAT,
+            CHAT_TURNS_ONLY,
         ))))
         .boxed()
     }

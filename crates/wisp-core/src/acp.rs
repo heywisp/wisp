@@ -65,7 +65,7 @@ pub const AUTH_REQUIRED: &str = "Antigravity may not be signed in, or it can't r
 pub const AGY_NOT_FOUND: &str =
     "Wisp couldn't find agy on PATH. Install Antigravity, then send again.";
 pub const SLOW_START: &str = "Antigravity didn't start within 30 s.";
-pub const OWN_CHAT: &str = "Antigravity runs in its own chat.";
+pub const CHAT_TURNS_ONLY: &str = "Antigravity answers only chat turns.";
 pub const NOT_REACHED: &str = "Antigravity couldn't reach Wisp's tools, so it has only its own.";
 
 pub fn env_allow_list() -> impl Iterator<Item = &'static str> {

@@ -69,9 +69,16 @@ impl Scope {
         Carrier::Call(self.call_id.clone())
     }
 
-    fn secrets(&self, program: &str, args: &[String]) -> (Vec<(String, String)>, Vec<OsString>) {
+    pub(crate) fn secrets(
+        &self,
+        program: &str,
+        args: &[String],
+        keep: bool,
+    ) -> (Vec<(String, String)>, Vec<OsString>) {
         if self.secretless {
             (Vec::new(), super::hidden_env())
+        } else if keep {
+            (Vec::new(), Vec::new())
         } else {
             (crate::secrets::kept::named(program, args), Vec::new())
         }
@@ -322,8 +329,7 @@ impl Jobs {
         let program = PathBuf::from(&spec.program);
         let cwd = PathBuf::from(&spec.cwd);
         let args: Vec<OsString> = spec.args.iter().map(OsString::from).collect();
-        let (kept, unset) = scope.secrets(&spec.program, &spec.args);
-        let kept = if spec.keep { Vec::new() } else { kept };
+        let (kept, unset) = scope.secrets(&spec.program, &spec.args, spec.keep);
         let env: Vec<(&str, &str)> = kept
             .iter()
             .chain(&spec.env)
@@ -461,16 +467,24 @@ impl Jobs {
         exec::find_program(program).map(|path| path.display().to_string())
     }
 
-    pub async fn capture(&self, program: &str, args: &[String], timeout_ms: u64) -> Captured {
+    pub async fn capture(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout_ms: u64,
+        unset: &[OsString],
+    ) -> Captured {
         let Some(path) = exec::find_program(program) else {
             return Captured::NotFound;
         };
-        capture_at(&path, args, Duration::from_millis(timeout_ms)).await
+        capture_at(&path, args, Duration::from_millis(timeout_ms), unset).await
     }
 }
 
-async fn capture_at(path: &Path, args: &[String], limit: Duration) -> Captured {
-    let child = super::private_command(path, args, None)
+async fn capture_at(path: &Path, args: &[String], limit: Duration, unset: &[OsString]) -> Captured {
+    let mut command = super::private_command(path, args, None);
+    super::remove_env(&mut command, unset);
+    let child = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -527,7 +541,7 @@ pub(crate) async fn capture_private(
     cwd: &Path,
     scope: &Scope,
 ) -> PrivateEnd {
-    let (named, unset) = scope.secrets(program, args);
+    let (named, unset) = scope.secrets(program, args, false);
     let mut command = super::private_command(program, args, Some(cwd));
     super::remove_env(&mut command, &unset);
     let spawned = command
