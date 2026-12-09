@@ -1152,6 +1152,12 @@ fn fake_chat(
                         input_ids.push(id.0);
                         fs::write(&sent, input_ids.join("\n")).unwrap();
                     }
+                    Some(ToHost::Exe) => {
+                        let reply = wisp_protocol::AgentEvent::rejected("unknown");
+                        writer
+                            .write_all(jsonl::line(&ToClient::event(reply)).unwrap().as_bytes())
+                            .unwrap();
+                    }
                     Some(ToHost::Restart { .. }) if restart => return,
                     Some(ToHost::End { .. }) => {
                         if waiting.exists() {
@@ -1392,6 +1398,12 @@ fn another_build_is_named_without_restarting_the_chat() {
             build == 0,
             "{listed}"
         );
+        let rows = command(&home, &server, WISP)
+            .args(["daemon", "chats"])
+            .output()
+            .unwrap();
+        assert_eq!(rows.status.code(), Some(1));
+        assert_eq!(support::home::out(&rows), "00000000-0000  older version\n");
         let pty = launch(&home, &server, &["--resume", ID]);
         pty.wait_for(READY);
         if build == 0 {
@@ -2818,6 +2830,7 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
         };
         let quit_out = home.file("self-quit-out");
         let daemon_out = home.file("self-daemon-out");
+        let chats_out = home.file("self-chats-out");
         let other_id = home.file("other-id");
         let open_out = home.file("self-open-out");
         let other_open_out = home.file("other-open-out");
@@ -2826,7 +2839,7 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
         );
         if named {
             work += &format!(
-                "; env -u WISP_JOB {WISP} quit {target} > {quit_out:?} 2>&1; echo code=$? >> {quit_out:?}; env -u WISP_JOB {WISP} daemon > {daemon_out:?} 2>&1; echo code=$? >> {daemon_out:?}; echo .; {WISP} --resume {target} 2> {open_out:?}; echo code=$? >> {open_out:?}; echo .; {WISP} --resume \"$(cat {other_id:?})\" 2> {other_open_out:?}; echo code=$? >> {other_open_out:?}"
+                "; env -u WISP_JOB {WISP} quit {target} > {quit_out:?} 2>&1; echo code=$? >> {quit_out:?}; env -u WISP_JOB {WISP} daemon > {daemon_out:?} 2>&1; echo code=$? >> {daemon_out:?}; env -u WISP_JOB {WISP} daemon chats > {chats_out:?} 2>&1; echo code=$? >> {chats_out:?}; echo .; {WISP} --resume {target} 2> {open_out:?}; echo code=$? >> {open_out:?}; echo .; {WISP} --resume \"$(cat {other_id:?})\" 2> {other_open_out:?}; echo code=$? >> {other_open_out:?}"
             );
         }
         let calls = AtomicUsize::new(0);
@@ -2903,6 +2916,12 @@ fn a_chat_never_restarts_itself_and_says_why_at_once() {
             let daemon = fs::read_to_string(&daemon_out).unwrap();
             assert!(daemon.ends_with("code=0\n"), "{daemon}");
             assert!(!daemon.contains("connection"), "{daemon}");
+            let chats = fs::read_to_string(&chats_out).unwrap();
+            let itself = format!("{}  can't check itself", wisp_protocol::short_id(&session));
+            let answered = format!("{}  pid ", wisp_protocol::short_id(&other_session));
+            assert!(chats.contains(&itself), "{chats}");
+            assert!(chats.contains(&answered), "{chats}");
+            assert!(chats.ends_with("code=1\n"), "{chats}");
             assert_eq!(
                 fs::read_to_string(&open_out).unwrap(),
                 format!(

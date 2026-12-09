@@ -60,6 +60,7 @@ use crate::resume::{Asked, Shown};
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const CHAT_ID: &str = "A chat's id, or the start of one";
+const JSON_HELP: &str = "Print JSON, for scripts";
 
 #[cfg_attr(test, derive(Debug))]
 #[derive(Parser, Default)]
@@ -299,7 +300,7 @@ enum Command {
             help = "Look up NAME's subscription usage now"
         )]
         refresh: bool,
-        #[arg(long, help = "Print JSON, for scripts")]
+        #[arg(long, help = JSON_HELP)]
         json: bool,
     },
     #[command(about = "Sign out of an account")]
@@ -3258,6 +3259,7 @@ mod tests {
         assert!(daemon.contains("Usage: wisp daemon [OPTIONS] [COMMAND]"));
         assert!(daemon.contains("Start Wisp's daemon"));
         assert!(daemon.contains("Stop Wisp's daemon; chats stay open"));
+        assert!(daemon.contains("chats  Show which program each chat kept open runs"));
         assert!(
             !daemon
                 .lines()
@@ -3267,7 +3269,7 @@ mod tests {
             Args::try_parse_from(["wisp", "daemon"]).unwrap().command,
             Some(Command::Daemon { command: None })
         ));
-        for subcommand in ["start", "stop", "serve"] {
+        for subcommand in ["start", "stop", "chats", "serve"] {
             assert!(Args::try_parse_from(["wisp", "daemon", subcommand]).is_ok());
         }
 

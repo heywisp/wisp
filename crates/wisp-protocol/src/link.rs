@@ -36,6 +36,7 @@ pub enum ToHost {
     Restart {
         wait: bool,
     },
+    Exe,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +50,14 @@ pub struct Welcome {
     pub window: bool,
     #[serde(default)]
     pub restart: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exe {
+    pub pid: u32,
+    pub inode: u64,
+    pub sha256: String,
+    pub path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -82,6 +91,7 @@ pub enum ToClient {
     Ended {
         saved: bool,
     },
+    Exe(Exe),
 }
 
 impl ToClient {

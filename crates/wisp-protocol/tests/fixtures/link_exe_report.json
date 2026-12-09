@@ -1,0 +1,9 @@
+{
+  "type": "exe",
+  "data": {
+    "pid": 4242,
+    "inode": 1835092,
+    "sha256": "abababababababababababababababababababababababababababababababab",
+    "path": "/placeholder/wisp"
+  }
+}

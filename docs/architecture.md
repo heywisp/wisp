@@ -1029,7 +1029,8 @@ An always-on daemon at `<data>/daemon/daemon.sock` only lists, starts and relays
 it reads no keys, logs or settings and hosts no kernel. Terminals stay direct.
 A hosted chat starts it unless stopped by command or inside a Wisp job.
 `wisp daemon stop` leaves chats open; an explicit start clears its stop mark.
-The daemon checks the peer's job mark on Linux, refusing an unreadable environment.
+The daemon checks the peer's job mark on Linux; an environment Linux hides
+counts as unmarked, and any other unreadable one as marked.
 These checks are seatbelts, not a sandbox.
 
 **Still proposed (P4):** tool sandboxes that never mount the socket directory,

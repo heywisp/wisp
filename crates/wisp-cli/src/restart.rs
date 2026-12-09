@@ -9,7 +9,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use wisp_client::link::{self as client, Connection};
+use wisp_client::link::{self as client, Connection, LinkError};
 use wisp_protocol::link::{self, Start, ToClient};
 use wisp_protocol::{AgentEvent, RestartState, Unready};
 use wisp_render::chrome::restart::{self as render, Chat, End, Kept, State};
@@ -53,21 +53,11 @@ pub(super) async fn find(data: &Path, ids: Vec<String>) -> Vec<Found> {
     futures::future::join_all(ids.into_iter().map(|id| {
         let titles = &titles;
         async move {
-            let mut inside = false;
-            let (connection, state, inside) = match tokio::time::timeout(ANSWERS_WITHIN, async {
-                let stream = client::dial(&link::socket(data, &id)).await?;
-                inside = wispd::runs_inside(&stream);
-                client::handshake(stream, crate::host::build(), false).await
-            })
-            .await
-            {
-                Ok(Ok(connection)) => (Some(connection), State::Restarting, false),
-                Ok(Err(error)) => (
-                    None,
-                    State::Failed(error.to_string()),
-                    keep::dropped_itself(inside, &error),
-                ),
-                Err(_) => (None, State::NoAnswer, false),
+            let (reached, inside) = reach(data, &id, async |connection| Ok(connection)).await;
+            let (connection, state) = match reached {
+                Some(Ok(connection)) => (Some(connection), State::Restarting),
+                Some(Err(error)) => (None, State::Failed(error.to_string())),
+                None => (None, State::NoAnswer),
             };
             let welcome = connection.as_ref().map(|connection| &connection.welcome);
             let title = titles
@@ -95,6 +85,23 @@ pub(super) async fn find(data: &Path, ids: Vec<String>) -> Vec<Found> {
         }
     }))
     .await
+}
+
+pub(super) async fn reach<T>(
+    data: &Path,
+    id: &str,
+    then: impl AsyncFnOnce(Connection<UnixStream>) -> Result<T, LinkError>,
+) -> (Option<Result<T, LinkError>>, bool) {
+    let mut inside = false;
+    let reached = tokio::time::timeout(ANSWERS_WITHIN, async {
+        let stream = client::dial(&link::socket(data, id)).await?;
+        inside = wispd::runs_inside(&stream);
+        then(client::handshake(stream, crate::host::build(), false).await?).await
+    })
+    .await
+    .ok();
+    let itself = matches!(&reached, Some(Err(error)) if keep::dropped_itself(inside, error));
+    (reached, itself)
 }
 
 async fn kept(data: &Path, prefix: &str) -> Result<String, String> {

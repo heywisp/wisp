@@ -9,7 +9,8 @@ use crate::theme::glyphs::Glyphs;
 use crate::transcript::copy::{ABOUT_TO_RESTART, RESUME_COMMAND, duration};
 
 const IN_WINDOW: &str = "in a window";
-const OLDER_VERSION: &str = "older version";
+pub const OLDER_VERSION: &str = "older version";
+pub const NO_CHATS: &str = "No chat is kept open.";
 const AGENTS_WAIT: &str = "Its agents wait for you.";
 const SEND_MESSAGE_AGAIN: Token = Token::Warn;
 const AGENTS_WAITING: Token = Token::Warn;
@@ -529,7 +530,7 @@ pub fn end(chats: &[Chat], end: &End, layout: Layout) -> Vec<StyledLine> {
         .count();
     let mut out = Vec::new();
     if chats.is_empty() {
-        out.extend(wrapped("No chat is kept open.", "", "", layout));
+        out.extend(wrapped(NO_CHATS, "", "", layout));
         if end.daemon {
             out.extend(wrapped(
                 "Restarted Wisp's daemon on the newest version.",

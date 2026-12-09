@@ -201,16 +201,30 @@ pub fn in_job(_stream: &UnixStream) -> bool {
 #[cfg(target_os = "linux")]
 pub fn pid_in_job(pid: u32) -> bool {
     let mark = format!("{}=", wisp_protocol::WISP_JOB);
-    fs::read(format!("/proc/{pid}/environ")).map_or(true, |bytes| {
-        bytes
+    match fs::read(format!("/proc/{pid}/environ")) {
+        Ok(bytes) => bytes
             .split(|byte| *byte == 0)
-            .any(|entry| entry.starts_with(mark.as_bytes()))
-    })
+            .any(|entry| entry.starts_with(mark.as_bytes())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            gone(pid) || !Path::new("/proc/self").exists()
+        }
+        Err(error) => error.kind() != io::ErrorKind::PermissionDenied,
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn pid_in_job(_pid: u32) -> bool {
     false
+}
+
+#[cfg(target_os = "linux")]
+fn gone(pid: u32) -> bool {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process};
+    i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .is_none_or(|pid| test_kill_process(pid) == Err(Errno::SRCH))
 }
 
 async fn send(stream: &mut BufReader<UnixStream>, frame: FromDaemon) -> io::Result<()> {

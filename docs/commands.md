@@ -742,6 +742,16 @@ short id. A chat with no title is named by its folder.
 A chat a window has is marked `in a window`. Open one with `wisp --resume <id>`;
 quit one without opening it with `wisp quit <id>`.
 
+`wisp daemon chats` shows which program each chat kept open runs: its process
+id, the program's inode and sha256, and the path it started from. Compare
+`sha256` to tell builds apart. A chat that can't be reached or doesn't answer
+within 10 seconds shows `no answer`, one built before this command shows
+`older version`, and on Linux the chat running the command shows
+`can't check itself`. It exits 0 only when every chat kept open answered, or
+none are open; otherwise it prints every row and exits 1. `--json` prints
+`{"chats":[…]}`, one object per chat: `id`, then `pid`, `inode`, `sha256` and
+`path`, or `error` with the row's words.
+
 `wisp daemon start` starts it, or says it is already running. `wisp daemon stop`
 leaves every chat open and prevents another chat start from bringing it back;
 start it explicitly to undo that. Under WSL the status first shows any Windows

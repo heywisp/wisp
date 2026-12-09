@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use wisp_protocol::Pair;
 use wisp_protocol::agents::BUSY_KIND;
 use wisp_protocol::link::{
-    self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost, Welcome,
+    self, CONTRACT, Exe, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost, Welcome,
 };
 use wisp_protocol::{
     AgentEvent, ClientCommand, EARLIER_NOT_NEXT, InputId, Opening, REWIND_EARLIER, RejectKind,
@@ -120,7 +120,7 @@ impl Peer {
         &self,
         outbound: Option<Outbound>,
         building: Arc<Mutex<()>>,
-        mut frames: Vec<ToClient>,
+        frames: impl FnOnce() -> Option<Vec<ToClient>> + Send + 'static,
         paged: Option<Paged>,
     ) -> bool {
         let (built, receiver) = oneshot::channel();
@@ -129,6 +129,9 @@ impl Peer {
             return false;
         }
         tokio::task::spawn_blocking(move || {
+            let Some(mut frames) = frames() else {
+                return;
+            };
             let _turn = building.lock().unwrap_or_else(PoisonError::into_inner);
             publish(outbound.as_deref(), &mut frames, |frames| {
                 lines(frames, false).is_some_and(|out| built.send(out).is_ok())
@@ -182,10 +185,12 @@ impl Handle {
 
 type OutboundFn = dyn Fn(&mut [ToClient], &mut dyn FnMut(&[ToClient])) + Send + Sync;
 type Outbound = Arc<OutboundFn>;
+type ExeFn = dyn Fn() -> Option<Exe> + Send + Sync;
 
 pub struct Host {
     session: Session,
     outbound: Option<Outbound>,
+    exe: Arc<ExeFn>,
     building: Arc<Mutex<()>>,
     first: bool,
     peers: BTreeMap<u64, Peer>,
@@ -214,6 +219,7 @@ impl Host {
         Self {
             session,
             outbound: None,
+            exe: Arc::new(|| None),
             building: Arc::default(),
             first: true,
             peers: BTreeMap::new(),
@@ -243,6 +249,12 @@ impl Host {
         outbound: impl Fn(&mut [ToClient], &mut dyn FnMut(&[ToClient])) + Send + Sync + 'static,
     ) -> Self {
         self.outbound = Some(Arc::new(outbound));
+        self
+    }
+
+    #[must_use]
+    pub fn with_exe(mut self, exe: impl Fn() -> Option<Exe> + Send + Sync + 'static) -> Self {
+        self.exe = Arc::new(exe);
         self
     }
 
@@ -394,7 +406,12 @@ impl Host {
             self.gone(id);
         } else if let Some(peer) = self.peers.get(&id) {
             let sent = if opens(&frames) || paged.is_some() {
-                peer.build(self.outbound.clone(), self.building.clone(), frames, paged)
+                peer.build(
+                    self.outbound.clone(),
+                    self.building.clone(),
+                    move || Some(frames),
+                    paged,
+                )
             } else {
                 publish(self.outbound.as_deref(), &mut frames, |out| peer.send(out))
             };
@@ -557,6 +574,15 @@ impl Host {
             }
             Some(ToHost::Open) if self.accepted(id) => self.open(id),
             Some(ToHost::OpenLive) if self.accepted(id) => self.open_live(id),
+            Some(ToHost::Exe) if self.accepted(id) => {
+                let exe = self.exe.clone();
+                let report = move || Some(vec![ToClient::Exe(exe()?)]);
+                if let Some(peer) = self.peers.get(&id)
+                    && !peer.build(self.outbound.clone(), self.building.clone(), report, None)
+                {
+                    self.gone(id);
+                }
+            }
             Some(ToHost::Command(command))
                 if self.window == Some(id)
                     && self.live

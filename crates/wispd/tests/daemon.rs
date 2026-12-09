@@ -342,14 +342,20 @@ async fn a_named_job_peer_is_refused_without_reading_the_daemons_environment() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_job_check_reads_only_whole_entries_and_refuses_unreadable_peers() {
-    for (mark, expected) in [
-        (Some("1"), true),
-        (Some("11"), true),
-        (Some(""), true),
-        (None, false),
+fn the_job_check_reads_only_whole_entries_and_refuses_gone_peers() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = scratch::ScratchDir::new("wisp-job-", "hidden");
+    let hidden = scratch.root.join("sh");
+    std::fs::copy("/bin/sh", &hidden).unwrap();
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o111)).unwrap();
+    for (program, mark, expected) in [
+        ("sh", Some("1"), true),
+        ("sh", Some("11"), true),
+        ("sh", Some(""), true),
+        ("sh", None, false),
+        (hidden.to_str().unwrap(), None, false),
     ] {
-        let mut command = std::process::Command::new("sh");
+        let mut command = std::process::Command::new(program);
         command
             .args(["-c", "printf READY; read line"])
             .stdin(std::process::Stdio::piped())
@@ -364,6 +370,7 @@ fn the_job_check_reads_only_whole_entries_and_refuses_unreadable_peers() {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(got, expected, "mark {mark:?}");
+        assert!(wispd::daemon::pid_in_job(child.id()));
     }
     assert!(wispd::daemon::pid_in_job(u32::MAX));
 }

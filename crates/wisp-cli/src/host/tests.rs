@@ -143,3 +143,32 @@ async fn hosted_build_host_wires_brief_owners_into_outbound_link_frames() {
     drop(commands);
     let _ = task.join().await;
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hidden_host_still_reports_its_program() {
+    use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+    use std::os::unix::fs::MetadataExt;
+    set_dumpable_behavior(DumpableBehavior::NotDumpable).unwrap();
+    let program = std::env::current_exe().unwrap();
+    let report = super::report(std::fs::File::open("/proc/self/exe"), program.clone());
+    let exe = report().unwrap();
+    assert_eq!(exe.pid, std::process::id());
+    assert_eq!(exe.inode, std::fs::metadata(&program).unwrap().ino());
+    let file = std::fs::File::open(&program).unwrap();
+    assert_eq!(
+        exe.sha256,
+        wisp_core::session::sha256_reader_hex(file).unwrap()
+    );
+    assert_eq!(exe.path, program);
+    assert_eq!(report(), Some(exe));
+}
+
+#[test]
+fn a_program_written_after_its_start_reports_nothing() {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let report = super::report(std::fs::File::open(file.path()), file.path().to_owned());
+    file.write_all(b"written after the start").unwrap();
+    assert_eq!(report(), None);
+}

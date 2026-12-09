@@ -130,7 +130,7 @@ pub(crate) enum EndpointCommand {
     #[command(about = "List your accounts and what needs you")]
     List {
         name: Option<String>,
-        #[arg(long, help = "Print JSON, for scripts")]
+        #[arg(long, help = crate::JSON_HELP)]
         json: bool,
     },
     #[command(
@@ -143,7 +143,7 @@ pub(crate) enum EndpointCommand {
             help = "Look up the latest client release now, then list the models with it"
         )]
         latest: bool,
-        #[arg(long, help = "Print JSON, for scripts")]
+        #[arg(long, help = crate::JSON_HELP)]
         json: bool,
     },
     #[command(about = "Remove an account and delete its stored key")]
