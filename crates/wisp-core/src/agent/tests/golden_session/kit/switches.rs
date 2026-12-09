@@ -1104,22 +1104,28 @@ async fn a_deferred_tool_surfaced_turned_off_and_on_again_is_counted_once() {
 const SUMMARY: &str = "## Goal and standing instructions\nSay hello.\n\n## Decisions\nNone yet.\n\n## State of the work\nDone: the greeting.\n\n## Files, branches and artefacts\nNone.\n\n## Commands, errors and fixes\nNone.\n\n## Open questions\nNone.";
 
 impl Session {
-    async fn compact(&mut self, request: u64) {
+    pub(super) async fn compacting(
+        &mut self,
+        focus: Option<&str>,
+        request: u64,
+    ) -> Vec<AgentEvent> {
         self.send(ClientCommand::Compact {
-            focus: None,
+            focus: focus.map(str::to_owned),
             request: RequestId(request),
         })
         .await;
-        let events = self
-            .until(|e| match e {
-                AgentEvent::Compacted { answers, .. }
-                | AgentEvent::CompactionFailed { answers, .. } => {
-                    *answers == Some(RequestId(request))
-                }
-                AgentEvent::Rejected { request: r, .. } => *r == Some(RequestId(request)),
-                _ => false,
-            })
-            .await;
+        let answer = Some(RequestId(request));
+        self.until(|e| match e {
+            AgentEvent::Compacted { answers, .. } => *answers == answer,
+            AgentEvent::CompactionFailed { answers, .. } => *answers == answer,
+            AgentEvent::Rejected { request: r, .. } => *r == answer,
+            _ => false,
+        })
+        .await
+    }
+
+    async fn compact(&mut self, request: u64) {
+        let events = self.compacting(None, request).await;
         assert!(
             matches!(events.last(), Some(AgentEvent::Compacted { .. })),
             "{:?}",

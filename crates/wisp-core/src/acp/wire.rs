@@ -252,9 +252,18 @@ pub enum SessionUpdate {
         #[serde(rename = "configOptions")]
         config_options: Vec<ConfigOption>,
     },
+    AvailableCommandsUpdate {
+        #[serde(rename = "availableCommands")]
+        available_commands: Vec<AvailableCommand>,
+    },
     UserMessageChunk {
         content: ChunkContent,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableCommand {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

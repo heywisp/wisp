@@ -14,11 +14,12 @@ use wisp_protocol::plugin::PluginNote;
 #[cfg(unix)]
 use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::{
-    AgentEvent, ClientCommand, ContentBlock, Effort, ErrorKind, ImageSource, InputId, Message,
-    OutputKind, Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome,
-    ToolPurpose, TurnOutcome, Usage,
+    AgentEvent, ClientCommand, CompactionEngine, CompactionFailure, ContentBlock, Effort,
+    ErrorKind, ImageSource, InputId, Message, NOTHING_TO_COMPACT, OutputKind, Role, StopReason,
+    TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose, TurnOutcome, Usage,
 };
 
+use super::compact::{Outcome, cancelled, no_summary};
 use super::{
     Agent, Captured, Durability, LiveTail, LogWrite, Pending, emit, mask_live, millis, naming,
     output_view, todo_provenance, translate, withdraw,
@@ -35,6 +36,7 @@ use crate::provider::{
 };
 
 const ACP_STEP_TOOL: &str = "acp_step";
+const COMPACT_NAME: &str = "compact";
 
 struct ModelOffer {
     id: String,
@@ -221,18 +223,6 @@ impl<'a> AcpIo<'a> {
             ..Self::bare(rx)
         }
     }
-
-    fn live(
-        rx: &'a mut mpsc::UnboundedReceiver<acp::Event>,
-        control: &'a Control,
-        offer: &'a mut Offers,
-        stream: &'a mut LiveStream,
-    ) -> Self {
-        Self {
-            stream: Some(stream),
-            ..Self::of(rx, control, offer)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -352,6 +342,18 @@ fn reported_usage(raw: Option<&Value>, billing: wisp_protocol::Billing) -> Optio
         billing,
         ..Usage::default()
     })
+}
+
+fn turn_stop(stop_reason: wire::StopReason) -> Option<StopReason> {
+    use wire::StopReason as AcpStop;
+
+    match stop_reason {
+        AcpStop::EndTurn => Some(StopReason::EndTurn),
+        AcpStop::MaxTokens => Some(StopReason::MaxTokens),
+        AcpStop::MaxTurnRequests => Some(StopReason::Other("max_turn_requests".to_owned())),
+        AcpStop::Refusal => Some(StopReason::Refusal),
+        AcpStop::Cancelled => None,
+    }
 }
 
 #[cfg(unix)]
@@ -517,26 +519,9 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> TurnOutcome {
-        let live = match self.acp.take() {
-            Some(mut acp) => {
-                let control = acp.link.control();
-                let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
-                match self.drain_acp(io, events).await {
-                    None => Some(acp),
-                    Some(_) => {
-                        self.settle_acp(acp, false, events).await;
-                        None
-                    }
-                }
-            }
-            None => None,
-        };
-        let mut acp = match live {
-            Some(acp) => acp,
-            None => match self.start_acp(commands, events).await {
-                Ok(acp) => acp,
-                Err(outcome) => return *outcome,
-            },
+        let mut acp = match self.open_acp(commands, events).await {
+            Ok(acp) => acp,
+            Err(err) => return self.stop_outcome(err),
         };
         if let Err((err, keep)) = self.apply_model(&mut acp, commands, events).await {
             self.settle_acp(acp, keep, events).await;
@@ -557,6 +542,47 @@ impl Agent {
         }
 
         let mut stream = LiveStream::default();
+        match self
+            .prompt_acp(acp, blocks, Some(&mut stream), commands, events)
+            .await
+        {
+            Ok((stop_reason, usage)) => {
+                self.finish_prompt(stop_reason, usage, pending, &stream.asm, events)
+                    .await
+            }
+            Err(err) => {
+                self.restore(pending);
+                self.keep_partial(&stream.asm);
+                self.end_external_step(None, events).await;
+                self.stop_outcome(err)
+            }
+        }
+    }
+
+    async fn open_acp(
+        &mut self,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<Acp, Option<AcpError>> {
+        if let Some(mut acp) = self.acp.take() {
+            let control = acp.link.control();
+            let io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+            if self.drain_acp(io, events).await.is_none() {
+                return Ok(acp);
+            }
+            self.settle_acp(acp, false, events).await;
+        }
+        self.start_acp(commands, events).await
+    }
+
+    async fn prompt_acp(
+        &mut self,
+        mut acp: Acp,
+        blocks: Vec<wire::PromptBlock>,
+        mut stream: Option<&mut LiveStream>,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(wire::StopReason, Option<Usage>), Option<AcpError>> {
         let control = acp.link.control();
         let cancel_limit = acp.cancel_limit;
         acp.tools.end_prompt();
@@ -567,7 +593,8 @@ impl Agent {
             tokio::pin!(prompt);
             let mut begun = false;
             let first = {
-                let mut io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                let mut io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                io.stream = stream.as_deref_mut();
                 io.tools = Some(&mut acp.tools);
                 let work = std::future::poll_fn(|cx| {
                     begun = true;
@@ -578,12 +605,15 @@ impl Agent {
             match first {
                 Wait::Cancelled if !self.closed && begun => {
                     let deadline = tokio::time::Instant::now() + cancel_limit;
-                    stream.cancelling = true;
+                    if let Some(stream) = stream.as_deref_mut() {
+                        stream.cancelling = true;
+                    }
                     let cancel_work = async {
                         let (_, reply) = tokio::join!(control.cancel(), prompt.as_mut());
                         reply
                     };
-                    let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                    let mut io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                    io.stream = stream.as_deref_mut();
                     let second = self
                         .wait_acp(cancel_work, io, Some(deadline), commands, events)
                         .await;
@@ -598,28 +628,30 @@ impl Agent {
             Wait::Done(Ok(response), ended) => {
                 #[cfg(test)]
                 hit_gate(&AFTER_PROMPT_GATE, &acp.events).await;
-                let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                let mut io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                io.stream = stream.as_deref_mut();
                 let drained = self.drain_acp(io, events).await;
                 let stop_reason = if esc_cancelled {
                     wire::StopReason::Cancelled
                 } else {
                     response.stop_reason
                 };
-                if stop_reason != wire::StopReason::Cancelled {
-                    self.close_block(&mut stream, events).await;
+                if let Some(stream) = stream.as_deref_mut() {
+                    if stop_reason != wire::StopReason::Cancelled {
+                        self.close_block(stream, events).await;
+                    }
+                    self.settle_cards(stream, events).await;
                 }
-                self.settle_cards(&mut stream, events).await;
                 let alive = ended.is_none() && drained.is_none();
                 self.settle_acp(acp, alive, events).await;
                 let usage = reported_usage(response.usage.as_ref(), self.account_billing());
-                return self
-                    .finish_prompt(stop_reason, usage, pending, &stream.asm, events)
-                    .await;
+                return Ok((stop_reason, usage));
             }
             Wait::Cancelled | Wait::TimedOut => (None, false),
             Wait::Done(Err(_), _) if esc_cancelled => (None, false),
             Wait::Done(Err(err), ended) => {
-                let io = AcpIo::live(&mut acp.events, &control, &mut acp.offer, &mut stream);
+                let mut io = AcpIo::of(&mut acp.events, &control, &mut acp.offer);
+                io.stream = stream.as_deref_mut();
                 let drained = self.drain_acp(io, events).await;
                 let keep =
                     ended.is_none() && drained.is_none() && matches!(err, AcpError::Rpc { .. });
@@ -627,20 +659,60 @@ impl Agent {
             }
         };
         self.settle_acp(acp, keep, events).await;
-        self.settle_cards(&mut stream, events).await;
-        self.restore(pending);
-        self.keep_partial(&stream.asm);
-        self.end_external_step(None, events).await;
-        self.stop_outcome(err)
+        if let Some(stream) = stream {
+            self.settle_cards(stream, events).await;
+        }
+        Err(err)
+    }
+
+    pub(super) async fn compact_on_agy(
+        &mut self,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Outcome {
+        let engine = CompactionEngine::Native;
+        let failed = |kind, message| Outcome::Failed {
+            engine,
+            kind,
+            message,
+            falls_back: false,
+            too_large: None,
+        };
+        let ended = match self.open_acp(commands, events).await {
+            Ok(acp) if self.acp_held == 0 => {
+                self.settle_acp(acp, true, events).await;
+                let held = CompactionFailure::Other(NOTHING_TO_COMPACT.to_owned());
+                return failed(held, NOTHING_TO_COMPACT.to_owned());
+            }
+            Ok(acp) => {
+                let text = format!("/{COMPACT_NAME}");
+                let blocks = vec![wire::PromptBlock::Text { text }];
+                self.prompt_acp(acp, blocks, None, commands, events).await
+            }
+            Err(err) => Err(err),
+        };
+        match ended {
+            Ok((stop, usage)) => {
+                let model = self.session.model.clone();
+                self.charge(usage, &model, &[], false);
+                match turn_stop(stop) {
+                    Some(StopReason::EndTurn) => Outcome::External,
+                    Some(other) => no_summary(engine, other, false),
+                    None => cancelled(engine),
+                }
+            }
+            Err(None) => cancelled(engine),
+            Err(Some(err)) => failed(CompactionFailure::Error(error_kind(&err)), err.to_string()),
+        }
     }
 
     async fn start_acp(
         &mut self,
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
-    ) -> Result<Acp, Box<TurnOutcome>> {
+    ) -> Result<Acp, Option<AcpError>> {
         let Some(mut launch) = self.provider().external() else {
-            return Err(Box::new(self.failed_acp(&AcpError::Spawn)));
+            return Err(Some(AcpError::Spawn));
         };
         if let Some(tools) = &self.tools {
             launch.cwd = tools.workspace.root.clone();
@@ -708,7 +780,7 @@ impl Agent {
                     Wait::Cancelled | Wait::TimedOut => None,
                 };
                 self.settle_acp(acp, false, events).await;
-                return Err(Box::new(self.stop_outcome(err)));
+                return Err(err);
             }
             Wait::Done(Ok(link), Some(err)) => {
                 link.stop().await;
@@ -718,7 +790,7 @@ impl Agent {
             Wait::Cancelled | Wait::TimedOut => None,
         };
         let _ = self.drain_acp(AcpIo::bare(&mut rx), events).await;
-        Err(Box::new(self.stop_outcome(err)))
+        Err(err)
     }
 
     async fn apply_model(
@@ -1198,7 +1270,10 @@ impl Agent {
                 }
             }
             (SessionUpdate::Plan { entries }, _) => self.apply_plan(entries, events).await,
-            (SessionUpdate::UsageUpdate { used, size, .. }, _) => {
+            (SessionUpdate::AvailableCommandsUpdate { available_commands }, _) => {
+                self.acp_compact = available_commands.iter().any(|c| c.name == COMPACT_NAME);
+            }
+            (SessionUpdate::UsageUpdate { used, size, .. }, _) if !self.compacting() => {
                 self.apply_usage(used, size, events).await;
             }
             (ref update @ SessionUpdate::SessionInfoUpdate { ref title, .. }, _) => {
@@ -1604,20 +1679,12 @@ impl Agent {
         asm: &Assembler,
         events: &mpsc::Sender<AgentEvent>,
     ) -> TurnOutcome {
-        use wire::StopReason as AcpStop;
-
         let end = withdraw::pending_end(&self.history, pending);
         self.accept_at(end, events).await;
         let had_input = pending.has_payload();
         let opened = self.commit_pending_input(pending, events).await;
         self.acp_held = held_blocks(&self.history);
-        let mapped = match stop_reason {
-            AcpStop::EndTurn => Some(StopReason::EndTurn),
-            AcpStop::MaxTokens => Some(StopReason::MaxTokens),
-            AcpStop::MaxTurnRequests => Some(StopReason::Other("max_turn_requests".to_owned())),
-            AcpStop::Refusal => Some(StopReason::Refusal),
-            AcpStop::Cancelled => None,
-        };
+        let mapped = turn_stop(stop_reason);
         let model = self.session.model.clone();
         let content: Vec<ContentBlock> = if mapped.is_some() {
             asm.blocks()

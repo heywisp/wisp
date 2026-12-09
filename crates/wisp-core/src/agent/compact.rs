@@ -366,12 +366,12 @@ impl Outcome {
                 before,
                 partial,
             } => Some((engine, None, summary, before, partial)),
-            Self::Convert | Self::Failed { .. } => None,
+            Self::Convert | Self::External | Self::Failed { .. } => None,
         }
     }
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Native {
         block: ContentBlock,
         before: u64,
@@ -384,6 +384,7 @@ enum Outcome {
         partial: bool,
     },
     Convert,
+    External,
     Failed {
         engine: CompactionEngine,
         kind: CompactionFailure,
@@ -541,7 +542,7 @@ fn falling_back(mut outcome: Outcome) -> Outcome {
     outcome
 }
 
-fn cancelled(engine: CompactionEngine) -> Outcome {
+pub(super) fn cancelled(engine: CompactionEngine) -> Outcome {
     Outcome::Failed {
         engine,
         kind: CompactionFailure::Cancelled,
@@ -577,7 +578,11 @@ pub(super) fn not_smaller(after: u64, before: u64) -> String {
     )
 }
 
-fn no_summary(engine: CompactionEngine, stop_reason: StopReason, falls_back: bool) -> Outcome {
+pub(super) fn no_summary(
+    engine: CompactionEngine,
+    stop_reason: StopReason,
+    falls_back: bool,
+) -> Outcome {
     Outcome::Failed {
         engine,
         message: format!(
@@ -1196,6 +1201,9 @@ impl Agent {
     }
 
     fn has_new_content(&self) -> bool {
+        if self.external() {
+            return self.acp_held > 0;
+        }
         self.history.len() > self.view_from()
     }
 
@@ -1264,7 +1272,7 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) {
         self.start_log(events).await;
-        if self.external() {
+        if self.external() && !self.acp_compact {
             let event = AgentEvent::refused(Some(request), EXTERNAL_COMPACT);
             self.emit(events, event).await;
             return;
@@ -1406,18 +1414,36 @@ impl Agent {
         };
         emit(events, started_event).await;
         let started = Instant::now();
-        let result = self
-            .summarise((gate, focus.as_deref()), true, Fit::View, commands, events)
-            .await;
+        let result = if self.external() {
+            self.compact_on_agy(commands, events).await
+        } else {
+            self.summarise((gate, focus.as_deref()), true, Fit::View, commands, events)
+                .await
+        };
         let by = std::mem::take(&mut self.compaction.instructions_by);
         let (result, texts) = self
             .head_step_for(result, (trigger, Fit::View), commands, events)
             .await;
         let spent = self.spent();
         self.add_compaction_cost(spent.cost);
-        let cache_effect = CacheEffect::Rebuilt {
-            reason: RebuildReason::Compaction,
-        };
+        let compacted =
+            |engine, (before, after, partial), converted, summary| AgentEvent::Compacted {
+                trigger,
+                engine,
+                before,
+                after,
+                partial,
+                converted,
+                cache_effect: CacheEffect::Rebuilt {
+                    reason: RebuildReason::Compaction,
+                },
+                usage: spent.usage,
+                cost: spent.cost,
+                answers: Some(request),
+                turn: None,
+                summary,
+                paused: false,
+            };
         let installed = match result {
             Outcome::Convert => {
                 self.close_compacted_tail(events).await;
@@ -1429,25 +1455,18 @@ impl Agent {
                     instructions_by: by.clone(),
                     requested_by: None,
                 };
-                let (before, after, partial) = self
+                let sizes = self
                     .convert(origin, (&spent, texts.clone()), started, events)
                     .await;
                 self.measure_next(auto::Measure::releasing(0));
-                let event = AgentEvent::Compacted {
-                    trigger,
-                    engine: CompactionEngine::Wisp,
-                    before,
-                    after,
-                    partial,
-                    converted: true,
-                    cache_effect: cache_effect.clone(),
-                    usage: spent.usage,
-                    cost: spent.cost,
-                    answers: Some(request),
-                    turn: None,
-                    summary: self.head_summary(),
-                    paused: false,
-                };
+                let event = compacted(CompactionEngine::Wisp, sizes, true, self.head_summary());
+                emit(events, event).await;
+                emit(events, self.context_changed()).await;
+                None
+            }
+            Outcome::External => {
+                let before = self.fill.external.map_or(0, |(used, _)| used);
+                let event = compacted(CompactionEngine::Native, (before, 0, false), false, None);
                 emit(events, event).await;
                 emit(events, self.context_changed()).await;
                 None
@@ -1506,21 +1525,7 @@ impl Agent {
             };
             let after = self.install(install, events).await;
             self.measure_next(auto::Measure::releasing(0));
-            let event = AgentEvent::Compacted {
-                trigger,
-                engine,
-                before,
-                after,
-                partial,
-                converted: false,
-                cache_effect,
-                usage: spent.usage,
-                cost: spent.cost,
-                answers: Some(request),
-                turn: None,
-                summary: Some(summary),
-                paused: false,
-            };
+            let event = compacted(engine, (before, after, partial), false, Some(summary));
             emit(events, event).await;
             emit(events, self.context_changed()).await;
         }
@@ -1630,7 +1635,9 @@ impl Agent {
                 false,
                 (*engine == CompactionEngine::Wisp).then_some(*before),
             ),
-            Outcome::Convert | Outcome::Failed { .. } => (self.head_summary(), false, None),
+            Outcome::Convert | Outcome::External | Outcome::Failed { .. } => {
+                (self.head_summary(), false, None)
+            }
         };
         HeadAsk {
             run,
@@ -1660,7 +1667,7 @@ impl Agent {
         let fixed = self.fixed_tokens();
         let kept = self.compaction.overflow.kept;
         let (engine, turns, smaller, size) = match result {
-            Outcome::Failed { .. } => return None,
+            Outcome::External | Outcome::Failed { .. } => return None,
             Outcome::Native { block, before, .. } => {
                 let next = self.next_turns();
                 let turns = kept.map_or(next, |k| (next.0, k.last_turn.max(next.0)));

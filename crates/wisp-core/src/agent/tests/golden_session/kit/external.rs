@@ -6,7 +6,10 @@ use wisp_protocol::context::{Category, FigureSource};
 use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue, names};
-use wisp_protocol::{CacheEffect, ImageSource, ImageType, RetryOffer, TodoStatus, ToolAction};
+use wisp_protocol::{
+    CacheEffect, CompactionEngine, CompactionFailure, ImageSource, ImageType, NOTHING_TO_COMPACT,
+    RetryOffer, TodoStatus, ToolAction,
+};
 
 use super::*;
 use crate::acp::bridge::{NOT_LISTED, is_tools_folder};
@@ -1081,6 +1084,144 @@ async fn external_usage_has_no_earlier_request_after_a_switch_or_a_resume() {
     session.turn("u3", "three").await;
     session.finish().await;
     assert_eq!(baselines(&store), [None, None, None]);
+}
+
+fn failed_compactions(seen: &[AgentEvent]) -> Vec<(Option<CompactionEngine>, CompactionFailure)> {
+    pick!(seen, AgentEvent::CompactionFailed { engine, kind, .. } => (*engine, kind.clone()))
+}
+
+#[tokio::test]
+async fn external_compact_asks_agy_and_leaves_history_and_meter_alone() {
+    use crate::agent::testing::{B, done};
+
+    let steps = vec![done(&[B::Text("on work")])];
+    let (env, store, agy, ordinary, agent) =
+        agy_beside_ordinary("ext-compact", "compact", steps, "work").await;
+    let mut session = Session::start(agent);
+    assert_work(&session.turn("u1", "one").await);
+    session.finish().await;
+    let on_agy = resume_beside(&env, &store, &agy, &ordinary, Some("antigravity")).await;
+    assert_eq!(on_agy.endpoint_name(), "antigravity");
+    let mut session = Session::start(on_agy);
+    let held = session.compacting(None, 2).await;
+    let kinds = pick!(&held, AgentEvent::Rejected { kind, .. } => kind.clone());
+    assert_eq!(kinds, [Some(RejectKind::NothingToCompact)]);
+    assert!(!env.work().join("acp-agent.pid").exists());
+
+    assert_completed(&session.turn("u2", "two").await, true);
+    let mut seen = session.compacting(Some("keep the CANARY plan"), 3).await;
+    let meter = session
+        .until(|e| matches!(e, AgentEvent::ContextChanged { .. }))
+        .await;
+    assert_eq!(last_prompt(&env), json!([prompt_text("/compact")]));
+    let compacted = pick!(
+        &seen,
+        AgentEvent::Compacted { engine, before, after, usage, cost: None, summary: None, .. } =>
+            (*engine, *before, *after, usage.map(|u| (u.input_tokens, u.output_tokens)))
+    );
+    assert_eq!(
+        compacted,
+        [(CompactionEngine::Native, 53_000, 0, Some((2446, 334)))]
+    );
+    let used = pick!(&meter, AgentEvent::ContextChanged { used, .. } => *used);
+    assert_eq!(used, [53_000]);
+    seen.extend(meter);
+    let shown = |e: &AgentEvent| is_delta(e) || is_step_end(e) || is_turn_end(e);
+    assert!(!seen.iter().any(shown), "{seen:?}");
+    let three = session.turn("u3", "three").await;
+    assert_eq!(last_prompt(&env), json!([prompt_text("three")]));
+    let step = three.iter().position(is_step_end).unwrap();
+    let used = pick!(&three[..step], AgentEvent::ContextChanged { used, .. } => *used);
+    assert_eq!(used, [53_000]);
+    let (agent, rest) = session.finish().await;
+    seen.extend(rest);
+    assert_eq!(agent.history().len(), 6);
+    assert!(pick!(log_events(&store), LogEvent::ContextCompacted { .. } => ()).is_empty());
+
+    let resumed = resume_beside(&env, &store, &agy, &ordinary, None).await;
+    let mut session = Session::start(resumed);
+    let again = session.compacting(None, 4).await;
+    assert!(
+        matches!(again.last(), Some(AgentEvent::Compacted { .. })),
+        "{again:?}"
+    );
+    assert_eq!(method_frames(&env, "session/load").len(), 1);
+    assert_eq!(last_prompt(&env), json!([prompt_text("/compact")]));
+    seen.extend(again);
+    seen.extend(session.finish().await.1);
+    assert_no_canaries(&store, &seen);
+}
+
+#[tokio::test]
+async fn external_compact_esc_errors_and_a_lost_session_end_like_any_compaction() {
+    let native = Some(CompactionEngine::Native);
+    let (env, store, _, mut session) = start_external("compact-esc", "compact-esc", None).await;
+    session.turn("u1", "one").await;
+    session
+        .send(ClientCommand::Compact {
+            focus: None,
+            request: RequestId(1),
+        })
+        .await;
+    assert!(until(|| method_frames(&env, "session/prompt").len() == 2).await);
+    session.send(ClientCommand::Cancel).await;
+    let mut seen = session
+        .until(|e| matches!(e, AgentEvent::CompactionFailed { .. }))
+        .await;
+    assert_eq!(
+        failed_compactions(&seen),
+        [(native, CompactionFailure::Cancelled)]
+    );
+    assert_eq!(method_frames(&env, "session/cancel").len(), 1);
+    seen.extend(session.turn("u2", "two").await);
+    assert_eq!(last_prompt(&env), json!([prompt_text("two")]));
+    let gate = arm_gate(&BEFORE_PROMPT_GATE, 0);
+    session
+        .send(ClientCommand::Compact {
+            focus: None,
+            request: RequestId(2),
+        })
+        .await;
+    gate.wait().await;
+    session.send(ClientCommand::Cancel).await;
+    gate.wait().await;
+    let stopped = session
+        .until(|e| matches!(e, AgentEvent::CompactionFailed { .. }))
+        .await;
+    assert_eq!(
+        failed_compactions(&stopped),
+        [(native, CompactionFailure::Cancelled)]
+    );
+    assert_eq!(method_frames(&env, "session/prompt").len(), 3);
+    seen.extend(stopped);
+    let (agent, rest) = session.finish().await;
+    seen.extend(rest);
+    assert_eq!(agent.history().len(), 4);
+    assert_no_canaries(&store, &seen);
+
+    let server = CompactionFailure::Error(ErrorKind::Server);
+    let refusal = CompactionFailure::NoSummary {
+        stop_reason: StopReason::Refusal,
+    };
+    for (scenario, kind) in [("compact-error", server), ("compact-refusal", refusal)] {
+        let (_env, store, _, mut session) = start_external(scenario, scenario, None).await;
+        session.turn("u1", "one").await;
+        let mut seen = session.compacting(None, 2).await;
+        assert_eq!(failed_compactions(&seen), [(native, kind)], "{scenario}");
+        seen.extend(session.finish().await.1);
+        assert_no_canaries(&store, &seen);
+    }
+
+    let (env, store, _, mut session) = start_external("compact-lost", "hello", None).await;
+    session.turn("u1", "one").await;
+    session.finish().await;
+    let (_, mut session) = resume_external(&env, &store, "load-missing").await;
+    let mut seen = session.compacting(None, 1).await;
+    let lost = CompactionFailure::Other(NOTHING_TO_COMPACT.to_owned());
+    assert_eq!(failed_compactions(&seen), [(native, lost)]);
+    assert_eq!(method_frames(&env, "session/prompt").len(), 1);
+    seen.extend(session.finish().await.1);
+    assert_no_canaries(&store, &seen);
 }
 
 #[tokio::test]
