@@ -1261,6 +1261,11 @@ fn ids_timestamps_and_hashes() {
         sha256_bytes_hex(&[0, 128, 255]),
         "5240672d7b51756b829ad0ef8d9468b7a078afa2f410484fd3892dab47becb72"
     );
+    let bytes = vec![7_u8; 70_000];
+    assert_eq!(
+        sha256_reader_hex(bytes.as_slice()).ok(),
+        Some(sha256_bytes_hex(&bytes))
+    );
 }
 
 #[test]

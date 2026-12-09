@@ -8100,7 +8100,8 @@ fn frame_targets_mut(frame: &mut wisp_protocol::link::ToClient) -> (bool, &mut [
         | ToClient::Taken
         | ToClient::WindowOpen
         | ToClient::Restarting
-        | ToClient::Ended { .. } => (false, &mut []),
+        | ToClient::Ended { .. }
+        | ToClient::Exe(_) => (false, &mut []),
     }
 }
 

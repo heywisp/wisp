@@ -136,6 +136,13 @@ fn status_lists_titles_and_windowed_chats_but_only_ids_in_a_job() {
         out(&never),
         "Daemon: stopped\nStart it with: wisp daemon start\n\nNo chat is kept open.\n"
     );
+    let none = daemon_command(&home, &server, &["chats"]);
+    assert!(none.status.success(), "{}", both(&none));
+    assert_eq!(out(&none), "No chat is kept open.\n");
+    assert_eq!(
+        out(&daemon_command(&home, &server, &["chats", "--json"])),
+        "{\"chats\":[]}\n"
+    );
     fs::remove_file(home.file(STOPPED)).unwrap();
     assert!(out(&daemon_command(&home, &server, &[])).starts_with("Daemon: not started\n"));
     home.write(STOPPED, "");
@@ -194,6 +201,30 @@ fn status_lists_titles_and_windowed_chats_but_only_ids_in_a_job() {
         assert_eq!(text.matches("in a window").count(), 1);
         assert!(text.ends_with("\nOpen one: wisp --resume <id>\nQuit one: wisp quit <id>\n"));
     }
+    let wisp = fs::metadata(WISP).unwrap();
+    let sha256 = wisp_core::session::sha256_reader_hex(fs::File::open(WISP).unwrap()).unwrap();
+    drop(UnixListener::bind(link::socket(&data(&home), ID)).unwrap());
+    let output = daemon_command(&home, &server, &["chats", "--json"]);
+    assert!(output.status.success(), "{}", both(&output));
+    let listed: Value = serde_json::from_str(&out(&output)).unwrap();
+    let chats = listed["chats"].as_array().unwrap();
+    assert_eq!(chats.len(), 2, "{listed}");
+    for chat in chats {
+        assert_eq!(chat["inode"], std::os::unix::fs::MetadataExt::ino(&wisp));
+        assert_eq!(chat["sha256"], sha256);
+    }
+    let text = out(&daemon_command(&home, &server, &["chats"]));
+    let short = format!("  sha256 {}\n", &sha256[..12]);
+    assert_eq!(text.matches(&short).count(), 2, "{text}");
+    let output = super::command(&home, &server, WISP)
+        .env(wisp_protocol::WISP_JOB, "1")
+        .args(["daemon", "chats"])
+        .output()
+        .unwrap();
+    let job = out(&output);
+    assert_eq!(output.status.code(), Some(1), "{job}");
+    assert_eq!(job.matches("  no answer\n").count(), 2, "{job}");
+    assert!(!job.contains('~') && !job.contains("sha256"), "{job}");
     quit(second);
     assert!(from_terminal(&home, "quit", &[&first_id]).0.success());
 }

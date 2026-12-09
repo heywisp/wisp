@@ -331,6 +331,12 @@ pub fn sha256_json_hex(value: &impl serde::Serialize) -> Option<String> {
     Some(digest)
 }
 
+pub fn sha256_reader_hex(mut reader: impl Read) -> io::Result<String> {
+    let mut hasher = HashWriter(Sha256::new());
+    io::copy(&mut reader, &mut hasher)?;
+    Ok(wisp_plugin_api::hex::encode(&hasher.0.finalize()))
+}
+
 struct HashWriter(Sha256);
 
 impl Write for HashWriter {

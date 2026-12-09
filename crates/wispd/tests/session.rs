@@ -25,7 +25,9 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 use wisp_client::link::{self as client, LinkEnd};
 use wisp_protocol::Pair;
-use wisp_protocol::link::{self, CONTRACT, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost};
+use wisp_protocol::link::{
+    self, CONTRACT, Exe, HOST_FIRST, HOST_LAST, REQUEST_RANGE, ToClient, ToHost,
+};
 use wisp_protocol::settings::{SettingChange, SettingValue, names};
 use wisp_protocol::{
     AgentEvent, ClientCommand, EARLIER_NOT_NEXT, ErrorKind, InputId, RejectKind, RequestId,
@@ -1222,6 +1224,36 @@ async fn an_unknown_line_is_rejected_without_its_text_and_the_connection_stays_u
     .await;
     assert!(matches!(raw.next::<ToClient>().await, ToClient::Welcome(_)));
     script.ended(&mut raw).await;
+}
+
+#[tokio::test]
+async fn an_exe_ask_gets_the_report_and_a_failed_one_closes() {
+    let exe = Exe {
+        pid: 4242,
+        inode: 1835092,
+        sha256: "ab".repeat(32),
+        path: "/placeholder/wisp".into(),
+    };
+    let report = exe.clone();
+    let script = Script::with(SessionView::default(), 16, |session| {
+        Host::new(session).with_exe(move || Some(report.clone()))
+    })
+    .await;
+    let mut raw = Raw::connect(&script.path).await;
+    raw.send(&ToHost::Exe).await;
+    assert_eq!(raw.text().await, UNRECOGNIZED);
+    hello(&mut raw).await;
+    raw.send(&ToHost::Exe).await;
+    assert_eq!(raw.next::<ToClient>().await, ToClient::Exe(exe.clone()));
+    let mut connection = script.connection(7).await;
+    assert_eq!(connection.exe().await, Ok(Some(exe)));
+    let failed = Script::with(SessionView::default(), 16, |session| {
+        Host::new(session).with_exe(|| None)
+    })
+    .await;
+    let mut connection = failed.connection(7).await;
+    let closed = tokio::time::timeout(WAIT, connection.exe()).await.unwrap();
+    assert!(closed.is_err(), "{closed:?}");
 }
 
 #[tokio::test]

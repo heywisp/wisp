@@ -1,16 +1,17 @@
+use std::fs::File;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use wisp_protocol::jsonl;
-use wisp_protocol::link::{self, Ready, Start};
+use wisp_protocol::link::{self, Exe, Ready, Start};
 use wisp_start::scrub::Scrub;
 use wisp_start::start::{self, StartAt};
 use wisp_tui::present::choose::{Chosen, Presenter};
@@ -67,6 +68,14 @@ fn in_window(args: &Args, mut built: start::Built, reason: String) -> Result<(),
 
 async fn serve(args: Args, setup: Setup) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let running = report(
+        File::open(if cfg!(target_os = "linux") {
+            Path::new("/proc/self/exe")
+        } else {
+            program.as_path()
+        }),
+        program.clone(),
+    );
     let folder = std::env::current_dir().map_err(|e| e.to_string())?;
     let _hangups = signal(SignalKind::hangup()).map_err(|e| e.to_string())?;
     let _interrupts = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
@@ -171,7 +180,8 @@ async fn serve(args: Args, setup: Setup) -> Result<(), String> {
             build: build(),
         },
         started.scrub,
-    );
+    )
+    .with_exe(running);
     let _ = ready(Ready::Socket { path: path.clone() });
     let null = std::fs::OpenOptions::new()
         .write(true)
@@ -222,6 +232,30 @@ fn build_host(session: wispd::Session, scrub: Scrub) -> wispd::Host {
     wispd::Host::new(session).with_outbound(move |frames, publish| {
         let _ = scrub.frames(frames, publish);
     })
+}
+
+fn report(opened: io::Result<File>, path: PathBuf) -> impl Fn() -> Option<Exe> + Send + Sync {
+    let opened = opened.ok().and_then(|file| Some((stamp(&file)?, file)));
+    let cached = OnceLock::new();
+    move || {
+        cached
+            .get_or_init(|| {
+                let (before, file) = opened.as_ref()?;
+                let sha256 = wisp_core::session::sha256_reader_hex(file).ok()?;
+                (stamp(file) == Some(*before)).then(|| Exe {
+                    pid: std::process::id(),
+                    inode: before.0,
+                    sha256,
+                    path: path.clone(),
+                })
+            })
+            .clone()
+    }
+}
+
+fn stamp(file: &File) -> Option<(u64, u64, SystemTime)> {
+    let meta = file.metadata().ok()?;
+    Some((meta.ino(), meta.len(), meta.modified().ok()?))
 }
 
 pub(super) fn start_again<'a>(

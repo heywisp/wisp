@@ -146,6 +146,16 @@ the job are listed by id alone too, so other chats' messages never enter its out
 and leaves `<data>/daemon/stopped` so the next chat cannot silently restart it.
 An explicit start removes that mark. A refused stop leaves no mark.
 
+`wisp daemon chats` dials the same chat sockets, all at once, and asks each chat
+for `Exe` within 10 seconds. A socket whose chat is gone is skipped; on Linux
+the chat running the command shows `can't check itself`, and any other chat that
+refuses, drops or doesn't answer in time shows `no answer`. A chat reads only
+its own program file, opened at its start (`/proc/self/exe` on Linux, so the
+running image; elsewhere the path it started from), and hashes it the first
+time it is asked. A file written in place between its start and that first ask,
+or one it can't read, gives `no answer` for the rest of the chat's life.
+On Linux, inside a Wisp job, every chat refuses the command.
+
 The daemon uses `<data>/daemon/daemon.sock`, its 0700 folder and 0600 socket.
 `link::daemon_dir` and `link::daemon_socket` name these paths. Its lifetime lock
 is `daemon.lock`; a dead daemon's socket is replaced on its next start. The
@@ -240,6 +250,7 @@ Client frames are `ToHost`'s variants, host frames `ToClient`'s.
 |---|---|
 | `Restart { wait: true }` | live `Event(Restart)` rows, then `Restarting` and `Ended` |
 | `Restart { wait: false }` | stop now, then `Restarting` and `Ended` |
+| `Exe` | `Exe { pid, inode, sha256, path }` to that peer only, or `Rejected` from an older host |
 
 `Welcome.restart` defaults to false when absent. Only a host sends `GetReady`
 to the main agent; a window's `Command(GetReady)` is refused. A second restart
@@ -247,6 +258,10 @@ peer gets `Rejected`. If the requesting peer leaves before the stop, the host
 cancels getting ready. Restart rows go only to that peer and the window, never
 to the replay. A window opened with `Open` while finishing gets the latest row,
 aged since it was observed. These additive frames leave `CONTRACT` and `DAEMON` at 1.
+
+A host answers `Exe` only to an accepted peer and never logs it; when it can't
+report, it closes that connection. `Exe` and its answer are pinned with the
+permanent frames and leave `CONTRACT` at 1.
 
 `Hello { contract, build, tail }` changes nothing about the chat. `tail` is an
 optional capability (default false) for a window that can show `view.earlier`.
@@ -596,7 +611,8 @@ That fallback is checked again at `Open` and at such a command, including for
 preconnected clients.
 Generic `serve` streams use this fallback too, since they have no process
 ancestry check. Checked local connections retain ordinary take-over. This is
-a seatbelt, not a sandbox: a process that clears its job mark can pass it.
+a seatbelt, not a sandbox: a process that clears its job mark or hides its
+environment can pass it.
 From a Wisp job, a window's `wisp --resume` that such a refusal drops shows
 `wisp: this chat (<id>) can't open itself; open it from outside` for the chat
 that runs the command and
@@ -605,11 +621,15 @@ for another chat.
 
 The daemon uses the same uid check before reading a frame. On Linux, both job
 checks read `/proc/<peer pid>/environ` only to check whether `WISP_JOB` is present,
-regardless of its value; an unreadable environment counts as job-marked and no
-environment text is retained or shown. The daemon refuses all job-marked peers.
+regardless of its value; no environment text is retained or shown. An
+environment Linux refuses to show counts as unmarked, since a Wisp process
+started in a job keeps its environment readable; any other unreadable one,
+such as a peer that has exited, counts as job-marked.
+The daemon refuses all job-marked peers.
 This prevents an agent's commands from listing, starting or opening chats through
 the daemon or stopping it, even from another data folder or an in-window chat.
-Both are seatbelts, not a sandbox: clearing the mark bypasses both job checks.
+Both are seatbelts, not a sandbox: clearing the mark or hiding the environment
+bypasses both job checks.
 Off Linux the daemon has only the uid check and chats keep their fallback.
 
 Secrets cross only in their existing protocol carriers (`Secret`), whose debug

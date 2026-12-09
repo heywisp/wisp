@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
-use wisp_protocol::link::{self, CONTRACT, ToClient, ToHost, Welcome};
+use wisp_protocol::link::{self, CONTRACT, Exe, ToClient, ToHost, Welcome};
 use wisp_protocol::{AgentEvent, Now, Opening, SessionView, jsonl};
 
 use crate::Channels;
@@ -100,6 +100,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     } else {
                         self.end(false).await.map(Some)
                     };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub async fn exe(&mut self) -> Result<Option<Exe>, LinkError> {
+        write(&mut self.stream, &ToHost::Exe).await?;
+        loop {
+            match self.next().await? {
+                ToClient::Exe(exe) => return Ok(Some(exe)),
+                ToClient::Event(event) if matches!(*event, AgentEvent::Rejected { .. }) => {
+                    return Ok(None);
                 }
                 _ => {}
             }

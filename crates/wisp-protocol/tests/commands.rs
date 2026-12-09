@@ -320,7 +320,7 @@ fn a_tail_request_is_additive_to_the_permanent_link() {
 
 #[test]
 fn the_permanent_link_and_daemon_frames_match_their_fixtures() {
-    use wisp_protocol::link::{FromDaemon, ToClient, ToDaemon, ToHost, Welcome};
+    use wisp_protocol::link::{Exe, FromDaemon, ToClient, ToDaemon, ToHost, Welcome};
 
     golden(
         "link_hello",
@@ -337,6 +337,16 @@ fn the_permanent_link_and_daemon_frames_match_their_fixtures() {
     golden("link_end", &ToHost::End { forced: false });
     golden("link_restart", &ToHost::Restart { wait: true });
     golden("link_restarting", &ToClient::Restarting);
+    golden("link_exe", &ToHost::Exe);
+    golden(
+        "link_exe_report",
+        &ToClient::Exe(Exe {
+            pid: 4242,
+            inode: 1835092,
+            sha256: "ab".repeat(32),
+            path: "/placeholder/wisp".into(),
+        }),
+    );
     golden(
         "link_receipt",
         &ToClient::Receipt {

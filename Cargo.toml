@@ -195,3 +195,6 @@ opt-level = 2
 
 [profile.dev.package.tikv-jemalloc-sys]
 opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
