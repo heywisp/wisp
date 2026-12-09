@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
+use wisp_protocol::context::{Category, FigureSource};
 use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
 use wisp_protocol::plugin::PluginNote;
 use wisp_protocol::settings::{PROVIDER_ANTIGRAVITY, SettingChange, SettingValue, names};
@@ -212,6 +213,17 @@ fn turn_ends(events: &[AgentEvent]) -> Vec<&TurnOutcome> {
 
 fn logged_ends(store: &MemoryStore) -> Vec<TurnOutcome> {
     pick!(log_events(store), LogEvent::TurnEnded { outcome, .. } => outcome)
+}
+
+fn baselines(store: &MemoryStore) -> Vec<Option<u64>> {
+    pick!(log_events(store), LogEvent::TurnEnded { stats, .. } => stats.previous_prompt_tokens)
+}
+
+fn meter_estimated(agent: &Agent) -> bool {
+    let AgentEvent::ContextChanged { used_estimated, .. } = agent.context_figures() else {
+        unreachable!()
+    };
+    used_estimated
 }
 
 fn assert_nothing_committed(store: &MemoryStore) {
@@ -1001,6 +1013,77 @@ async fn external_stop_reasons_and_empty_text_reply() {
 }
 
 #[tokio::test]
+async fn external_turn_counts_the_tokens_agy_reports_with_no_cost() {
+    let billing = wisp_protocol::Billing::AntigravityPlan;
+    let want = Usage {
+        input_tokens: 2102,
+        output_tokens: 120,
+        cache_read_input_tokens: 7118,
+        reasoning_tokens: 85,
+        billing,
+        ..Usage::default()
+    };
+    for (scenario, completes) in [("usage", true), ("usage-cancelled", false)] {
+        let (_env, store, fake, session) = start_external(scenario, scenario, None).await;
+        fake.knobs(|k| k.billing = Some(billing));
+        session.send(ClientCommand::send("u1", "hi")).await;
+        let (_, seen) = finish_turn(session).await;
+        let shown = pick!(
+            &seen,
+            AgentEvent::StepEnded { usage, lower_bound, .. } => (*usage, *lower_bound)
+        );
+        assert_eq!(shown, [(Some(want), true)], "{scenario}");
+        let logged = pick!(
+            log_events(&store),
+            LogEvent::StepEnded { usage, lower_bound, prompt_tokens, used, first_pass, .. } =>
+                (usage, lower_bound, prompt_tokens, used, first_pass)
+        );
+        assert_eq!(logged, [(Some(want), true, None, None, None)], "{scenario}");
+        let ended = logged_ends(&store);
+        let ends: Vec<&TurnOutcome> = turn_ends(&seen).into_iter().chain(&ended).collect();
+        assert_eq!(ends.len(), 2, "{scenario}");
+        for outcome in ends {
+            let stopped = matches!(outcome, TurnOutcome::Cancelled { .. });
+            assert_eq!((completed(outcome), stopped), (completes, !completes));
+            assert_eq!(outcome.usage(), Some(&want), "{outcome:?}");
+            assert!(outcome.cost().is_none(), "{outcome:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn external_usage_has_no_earlier_request_after_a_switch_or_a_resume() {
+    use crate::agent::testing::{B, done};
+
+    let steps = vec![done(&[B::Text("on work")])];
+    let (env, store, agy, ordinary, agent) =
+        agy_beside_ordinary("ext-usage-switch", "usage", steps, "work").await;
+    let mut session = Session::start(agent);
+    assert_work(&session.turn("u1", "one").await);
+    settle(&mut session, 1, to_agy(1)).await;
+    session.turn("u2", "two").await;
+    session.finish().await;
+    assert_eq!(baselines(&store), [None, None]);
+    let resumed = resume_beside(&env, &store, &agy, &ordinary, Some("work")).await;
+    assert_eq!(resumed.endpoint_name(), "work");
+    assert!(meter_estimated(&resumed));
+    let rows = resumed.categories(resumed.history().len(), true);
+    let replies = rows.iter().find(|r| r.category == Category::Replies);
+    assert_eq!(replies.unwrap().source, FigureSource::Estimated);
+
+    let (env, store, _, mut session) = start_external("ext-usage-resume", "usage", None).await;
+    session.turn("u1", "one").await;
+    session.finish().await;
+    let (_, agent) = resume_external_agent(&env, &store, "usage").await;
+    assert!(meter_estimated(&agent));
+    let mut session = Session::start(agent);
+    session.turn("u2", "two").await;
+    session.turn("u3", "three").await;
+    session.finish().await;
+    assert_eq!(baselines(&store), [None, None, None]);
+}
+
+#[tokio::test]
 async fn external_idle_updates_before_next_prompt_stay_tagged_never_join_reply() {
     use JsonType::*;
     use UnknownKind::*;
@@ -1186,18 +1269,18 @@ async fn external_permissions_auto_allow_prefer_once_and_refuse_without_allow() 
             perm(None, "cancelled", None),
         ]
     );
-    let notes: Vec<&PluginNote> = pick!(&seen, AgentEvent::PluginsChanged { notes, .. } => notes)
-        .into_iter()
-        .flatten()
-        .collect();
-    let note = |message: &str| PluginNote {
-        plugin: PROVIDER_ANTIGRAVITY.to_owned(),
-        message: message.to_owned(),
+    assert!(pick!(&seen, AgentEvent::PluginsChanged { .. } => ()).is_empty());
+    let titles = pick!(
+        &seen,
+        AgentEvent::ToolCallRequested { display, .. } => display.title.as_deref()
+    );
+    assert_eq!(titles, [Some("Delete temp"), None]);
+    let failed = ToolOutcome::Completed {
+        is_error: true,
+        exit: None,
     };
-    let with_title =
-        "asked permission for Delete temp but offered no way to allow it, so Wisp refused.";
-    let plain = "asked permission but offered no way to allow it, so Wisp refused.";
-    assert_eq!(notes, [&note(with_title), &note(plain)]);
+    let outcomes = pick!(&seen, AgentEvent::ToolCallFinished { outcome, .. } => outcome);
+    assert_eq!(outcomes, [&failed, &failed]);
 
     let env = Env::new("ext-perm-wisp");
     fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
@@ -1999,10 +2082,10 @@ async fn external_pending_pick_during_startup_suppresses_first_turn_fill_and_run
 }
 
 #[tokio::test]
-async fn external_chat_disables_idle_wake_with_open_checklist() {
+async fn external_chat_wakes_when_idle_with_open_checklist_like_any_chat() {
     let env = Env::new("ext-idle-wake");
     let launch = external_launch(&env.work());
-    for (external, expect_some) in [(None, true), (Some(launch), false)] {
+    for external in [None, Some(launch)] {
         let fake = Fake::with(
             Knobs {
                 external,
@@ -2019,7 +2102,7 @@ async fn external_chat_disables_idle_wake_with_open_checklist() {
             status: TodoStatus::Pending,
             section: None,
         });
-        assert_eq!(agent.idle_wake_at().is_some(), expect_some);
+        assert!(agent.idle_wake_at().is_some());
     }
 }
 
@@ -2068,6 +2151,25 @@ fn connect_both(kit: &mut Kit, agy: &Arc<Fake>, ordinary: &Arc<Fake>, start_on: 
             env_account: None,
         })
     });
+}
+
+async fn resume_beside(
+    env: &Env,
+    store: &MemoryStore,
+    agy: &Arc<Fake>,
+    ordinary: &Arc<Fake>,
+    start_on: Option<&str>,
+) -> Agent {
+    let (log, recovered, logged, rebuilt) = reopen_with(store, ordinary.clone());
+    let logged = logged.unwrap();
+    let start_on = start_on.or(logged.endpoint()).unwrap();
+    let mut kit = kit_with(agy.clone(), env, store);
+    connect_both(&mut kit, agy, ordinary, start_on);
+    let built = kit
+        .build(spec_resumed(log, &recovered, &logged, rebuilt))
+        .await
+        .unwrap();
+    built.agent
 }
 
 fn to_agy(req: u64) -> ClientCommand {
@@ -2314,19 +2416,7 @@ async fn a_chat_resumed_away_from_antigravity_carries_the_missed_turns_once() {
     assert_work(&session.turn("u3", "three").await);
     session.finish().await;
 
-    let resume_both = || async {
-        let (log, recovered, logged, rebuilt) = reopen_with(&store, ordinary.clone());
-        let logged = logged.unwrap();
-        let mut kit = kit_with(agy.clone(), &env, &store);
-        connect_both(&mut kit, &agy, &ordinary, logged.endpoint().unwrap());
-        let built = kit
-            .build(spec_resumed(log, &recovered, &logged, rebuilt))
-            .await
-            .unwrap();
-        built.agent
-    };
-
-    let resumed = resume_both().await;
+    let resumed = resume_beside(&env, &store, &agy, &ordinary, None).await;
     assert_eq!(resumed.endpoint_name(), "work");
     let mut session = Session::start(resumed);
     settle(&mut session, 3, to_agy(3)).await;
@@ -2339,7 +2429,7 @@ async fn a_chat_resumed_away_from_antigravity_carries_the_missed_turns_once() {
     assert_eq!(last_prompt(&env), want);
     session.finish().await;
 
-    let resumed = resume_both().await;
+    let resumed = resume_beside(&env, &store, &agy, &ordinary, None).await;
     assert_eq!(resumed.endpoint_name(), "antigravity");
     let mut session = Session::start(resumed);
     assert_completed(&session.turn("u5", "five").await, true);

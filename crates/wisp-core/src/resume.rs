@@ -1249,7 +1249,9 @@ impl Fold {
                 let reply = self.reply.take().filter(|_| !masked);
                 if let (true, Some((reply, served, mark))) = (*accepted, reply) {
                     let output_tokens = usage.as_ref().map_or(0, |u| u.output_tokens);
-                    self.out.replies.push((reply, output_tokens));
+                    if usage.is_none() || prompt_tokens.is_some() {
+                        self.out.replies.push((reply, output_tokens));
+                    }
                     self.out.last_step = prompt_tokens.map(|prompt_tokens| {
                         let (used, first_pass) =
                             LoggedRequest::fills(prompt_tokens, *used, *first_pass);

@@ -137,6 +137,7 @@ pub enum StopReason {
 #[serde(rename_all = "camelCase")]
 pub struct PromptResponse {
     pub stop_reason: StopReason,
+    pub usage: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]

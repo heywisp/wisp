@@ -967,6 +967,12 @@ fn an_endpoint_switch_is_priced_as_a_whole_prompt_at_the_target_endpoint() {
         panic!("a switch rebuilds");
     };
     assert_eq!(rebuild.line(UNI), "cache rebuild ~$0.096");
+    let mut app = f.clone();
+    app.endpoints[2].credential = Some(wisp_render::chrome::Credential::AntigravityApp);
+    let mut agy = Tracker::new(&app);
+    warm(&mut agy, &app);
+    assert_eq!(agy.cache_size(), CacheSize::default());
+    assert!(!agy.has_cache_measurement());
     f.endpoints[0].priced = false;
     assert_eq!(
         t.endpoint_effect(&f, "direct", s(1)).text(UNI),
