@@ -11,7 +11,7 @@ use wisp_protocol::settings::{
 };
 use wisp_protocol::subscription_auth::Way;
 use wisp_protocol::{
-    AgentEvent, CacheEffect, CacheTtl, Effort, KEY_SHAPED_MODEL, PluginEntry, RequestId,
+    ALWAYS_ON, AgentEvent, CacheEffect, CacheTtl, Effort, KEY_SHAPED_MODEL, PluginEntry, RequestId,
     SearchForm, model_withheld, setting_looks_like_key, shown_model,
 };
 
@@ -1584,12 +1584,14 @@ impl Agent {
 
     fn search_marked(&self, mut plugins: Vec<PluginEntry>, pair: &Pending) -> Vec<PluginEntry> {
         let form = self.search_form(self.connection_name(pair.endpoint), &pair.model);
-        let SearchForm::None(why) = form else {
-            return plugins;
+        let why = match form {
+            _ if self.provider_at(pair.endpoint).kind().external() => Some(ALWAYS_ON),
+            SearchForm::None(why) => why.why(),
+            SearchForm::Native => return plugins,
         };
         let tools = plugins.iter_mut().flat_map(|plugin| &mut plugin.tools);
         for tool in tools.filter(|t| t.is_search() && t.unavailable.is_none()) {
-            tool.unavailable = why.why().map(str::to_owned);
+            tool.unavailable = why.map(str::to_owned);
         }
         plugins
     }

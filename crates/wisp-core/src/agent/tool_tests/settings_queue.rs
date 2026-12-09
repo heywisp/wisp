@@ -388,16 +388,24 @@ async fn describe_settings_answers_with_the_layers_and_the_file() {
     live.end().await;
 }
 
-async fn search_reason(config: &str, search: bool) -> Option<String> {
+async fn search_reason(config: &str, search: bool, kind: Option<ProviderKind>) -> Option<String> {
+    let provider = scripted(Vec::new());
+    provider.knobs(|k| k.kind = kind);
     let host = Host::new(false);
-    let mut live = Live::with(scripted(Vec::new()), Some(host), |agent| {
+    let mut live = Live::with(provider, Some(host), |agent| {
         agent
             .with_catalog(crate::tool::testkit::catalog())
             .with_model_settings(crate::test_guard::models(config))
             .with_web_search(search)
     });
+    let reason = search_reason_in(&mut live, 1).await;
+    live.end().await;
+    reason
+}
+
+async fn search_reason_in(live: &mut Live, request: u64) -> Option<String> {
     live.send(ClientCommand::DescribeSettings {
-        request: RequestId(1),
+        request: RequestId(request),
     })
     .await;
     let events = live
@@ -406,31 +414,36 @@ async fn search_reason(config: &str, search: bool) -> Option<String> {
     let Some(AgentEvent::SettingsSnapshot(snapshot)) = events.last() else {
         panic!("{events:?}");
     };
-    let reason = snapshot
+    snapshot
         .plugins
         .iter()
         .flat_map(|p| &p.tools)
         .find(|t| t.name == "web_search")
-        .and_then(|t| t.unavailable.clone());
-    live.end().await;
-    reason
+        .and_then(|t| t.unavailable.clone())
 }
 
 #[tokio::test]
 async fn the_snapshots_catalog_says_why_the_next_pair_has_no_search_and_nothing_where_it_is_sent() {
     let by_model = format!("[models.\"{DEFAULT_MODEL}\"]\nweb_search = []\n");
     let by_account = "[endpoints.env]\nnative_web_search = false\n";
-    assert_eq!(search_reason("", true).await, None);
-    assert_eq!(search_reason("", false).await, None);
+    assert_eq!(search_reason("", true, None).await, None);
+    assert_eq!(search_reason("", false, None).await, None);
     assert_eq!(
-        search_reason(&by_model, true).await.as_deref(),
+        search_reason(&by_model, true, None).await.as_deref(),
         Some("not on this model")
     );
     assert_eq!(
-        search_reason(by_account, true).await.as_deref(),
+        search_reason(by_account, true, None).await.as_deref(),
         Some("off for this account")
     );
-    assert_eq!(search_reason(by_account, false).await, None);
+    assert_eq!(search_reason(by_account, false, None).await, None);
+    let agy = Some(ProviderKind::Antigravity);
+    for search in [true, false] {
+        assert_eq!(
+            search_reason("", search, agy).await.as_deref(),
+            Some("always on for this account")
+        );
+    }
 }
 
 #[tokio::test]

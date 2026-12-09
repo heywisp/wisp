@@ -1216,8 +1216,7 @@ fn doctor_check_resolves_antigravity_and_gemini_api_defaults_without_anthropic_w
     assert!(
         search_sec
             .lines()
-            .any(|l| l
-                == "  antigravity        on (web_search: shipped; native_web_search: default)"),
+            .any(|l| l == "  antigravity        always on for this account"),
         "{search_sec}"
     );
 

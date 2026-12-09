@@ -117,6 +117,8 @@ impl NoSearch {
     }
 }
 
+pub const ALWAYS_ON: &str = "always on for this account";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchForm {

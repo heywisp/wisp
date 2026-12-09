@@ -146,6 +146,15 @@ fn the_web_search_row_reads_the_switch_what_waits_a_reason_or_this_chat() {
             "",
             &[],
         ),
+        (
+            "an account that searches by itself",
+            reason("always on for this account"),
+            None,
+            None,
+            "always on for this account",
+            "",
+            &[],
+        ),
     ];
     for (case, plugin, switch, list, value, keys, sends) in cases {
         let mut screen = row(plugin, switch, list);
@@ -157,15 +166,23 @@ fn the_web_search_row_reads_the_switch_what_waits_a_reason_or_this_chat() {
             _ => assert_eq!(lines(act), sends, "{case}"),
         }
     }
-    let mut screen = row(on, None, None);
-    screen.open_page(Page::Plugins);
-    screen.selected = Some(Spot::Plugin("web-search".to_owned()));
-    let tool = |word: &str| {
-        let layers = screen.detail(&Quote::default()).unwrap().layers;
-        layers.into_iter().find(|l| l.word == word).unwrap().value
-    };
-    assert_eq!(tool("web_search"), "on \u{b7} switch in Web search");
-    assert_eq!(tool("run"), "on \u{b7} switch in Tools");
+    let always = "always on for this account";
+    let pages = [
+        (on, None, "on \u{b7} switch in Web search"),
+        ((true, true, Some(always)), None, always),
+        ((false, false, Some(always)), Some(false), always),
+    ];
+    for (plugin, switch, line) in pages {
+        let mut screen = row(plugin, switch, None);
+        screen.open_page(Page::Plugins);
+        screen.selected = Some(Spot::Plugin("web-search".to_owned()));
+        let tool = |word: &str| {
+            let layers = screen.detail(&Quote::default()).unwrap().layers;
+            layers.into_iter().find(|l| l.word == word).unwrap().value
+        };
+        assert_eq!(tool("web_search"), line);
+        assert!(tool("run").ends_with("switch in Tools"));
+    }
 }
 
 #[test]

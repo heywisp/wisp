@@ -7,7 +7,9 @@ use wisp_protocol::settings::{
     SavedEntry, Secrecy, Section, SettingSpec, SettingValue, SettingsSnapshot, Site, SitePath,
     Status, names, thousands,
 };
-use wisp_protocol::{NOT_A_MODEL_ID, NOT_SHOWN, NoSearch, PluginEntry, VariableName, model_hidden};
+use wisp_protocol::{
+    ALWAYS_ON, NOT_A_MODEL_ID, NOT_SHOWN, NoSearch, PluginEntry, VariableName, model_hidden,
+};
 use wisp_render::chrome::account::ACCOUNT_TITLE;
 use wisp_render::chrome::{Credential, KeyHint, endpoint_card, model_line, short_model};
 use wisp_render::text::sanitize;
@@ -710,6 +712,9 @@ fn plugin_item(plugin: &PluginEntry, snapshot: &SettingsSnapshot) -> Item {
 }
 
 pub(super) fn tool_state(tool: &ToolEntry, plugin: &PluginEntry) -> String {
+    if tool.unavailable.as_deref() == Some(ALWAYS_ON) {
+        return ALWAYS_ON.to_owned();
+    }
     let state = match (&tool.unavailable, plugin.enabled) {
         (Some(why), _) => format!("off ({})", sanitize(why)),
         (None, false) => PLUGIN_OFF.to_owned(),

@@ -119,9 +119,9 @@ pub use rewind::{
 };
 
 pub use search::{
-    CitedSource, NoSearch, RenderingForm, Resend, SEARCH_CITATION, SEARCH_RESULT, SERVER_TOOL_USE,
-    SearchAction, SearchEnd, SearchFailure, SearchForm, SearchHit, SearchOutcome, UnfinishedReason,
-    WEB_SEARCH,
+    ALWAYS_ON, CitedSource, NoSearch, RenderingForm, Resend, SEARCH_CITATION, SEARCH_RESULT,
+    SERVER_TOOL_USE, SearchAction, SearchEnd, SearchFailure, SearchForm, SearchHit, SearchOutcome,
+    UnfinishedReason, WEB_SEARCH,
 };
 
 pub use secret::{

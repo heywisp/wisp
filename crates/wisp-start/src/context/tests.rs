@@ -293,18 +293,14 @@ fn doctor_names_each_endpoints_search_form_and_its_sources() {
                 "trusted".to_owned(),
                 "on (web_search: shipped; native_web_search: account)".to_owned()
             ),
-            (
-                "antigravity".to_owned(),
-                "on (web_search: shipped; native_web_search: default)".to_owned()
-            ),
+            ("antigravity".to_owned(), ALWAYS_ON.to_owned()),
         ]
     );
     let agy = [("antigravity".to_owned(), ProviderKind::Antigravity)];
-    let agy_search = search_rows(&loaded, &agy, "my-model", true, &[]);
-    assert_eq!(
-        agy_search[1].1,
-        "on (web_search: default; native_web_search: default)"
-    );
+    for requested in [true, false] {
+        let agy_search = search_rows(&loaded, &agy, "my-model", requested, &[]);
+        assert_eq!(agy_search[1].1, ALWAYS_ON);
+    }
     let agy_facts = SearchFacts::resolve(
         &loaded.settings,
         "antigravity",
@@ -416,9 +412,6 @@ fn the_tuis_search_forms_are_the_kernels_for_every_pair_it_can_name() {
     ids.push("never-heard-of".to_owned());
     for (endpoint, wire) in &endpoints {
         for id in &ids {
-            if wire.external() && id == "never-heard-of" {
-                continue;
-            }
             let kernel = SearchFacts::resolve(&loaded.settings, endpoint, id, *wire, None);
             assert_eq!(
                 forms.form(endpoint, id),
