@@ -172,6 +172,7 @@ pub struct KernelHost {
     spawner: Mutex<Option<Arc<dyn Spawner>>>,
     bound: Mutex<Bound>,
     snapshot: Mutex<Snapshot>,
+    pub(crate) usage_asked: tokio::sync::Notify,
     calls: Mutex<BTreeMap<String, Arc<KernelCall>>>,
     owned: Mutex<BTreeSet<String>>,
     http: Mutex<Option<reqwest::Client>>,
@@ -253,6 +254,7 @@ impl KernelHost {
             spawner: Mutex::new(None),
             bound: Mutex::default(),
             snapshot: Mutex::default(),
+            usage_asked: tokio::sync::Notify::new(),
             calls: Mutex::default(),
             owned: Mutex::default(),
             http: Mutex::new(None),
@@ -636,8 +638,8 @@ impl PluginHost {
         self
     }
 
-    pub(crate) fn reads_usage(origin: Origin, requested: &[Capability]) -> bool {
-        origin == Origin::Bundled && requested.contains(&Capability::Usage)
+    pub(crate) fn reads_usage(requested: &[Capability]) -> bool {
+        requested.contains(&Capability::Usage)
     }
 
     pub fn id(&self) -> &str {
@@ -1980,13 +1982,15 @@ impl Accounts for PluginHost {
 
 impl Usage for PluginHost {
     fn accounts(&self) -> Vec<AccountUsage> {
-        if !Self::reads_usage(self.origin, &self.capabilities)
+        if !Self::reads_usage(&self.capabilities)
             || self.refuses(Import::UsageAccounts)
             || !super::caller::Caller::current().sees_agents()
         {
             return Vec::new();
         }
-        self.kernel.usage_accounts()
+        let rows = self.kernel.usage_accounts();
+        self.kernel.usage_asked.notify_one();
+        rows
     }
 }
 

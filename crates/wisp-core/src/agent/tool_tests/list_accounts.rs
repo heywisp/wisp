@@ -398,6 +398,51 @@ async fn list_accounts_reads_the_shared_record_and_starts_one_lookup_for_a_stale
             assert!(!text.contains(hidden), "{hidden} in {text}");
         }
     }
+
+    let label = "held-usage-label-canary";
+    let scope = "held-usage-scope-canary";
+    let mut reading = five_hour();
+    reading.windows[0].label = label.into();
+    reading.windows.push(UsageWindow {
+        key: "scoped".into(),
+        label: "Weekly".into(),
+        scope: UsageScope::Model(scope.into()),
+        ..reading.windows[0].clone()
+    });
+    let generation = cache.bind("claude-work", work.clone()).unwrap();
+    cache.observe("claude-work", generation, Ok(reading), NOW);
+    let menus = crate::plugin::host::MENUS_PLUGIN;
+    let refreshable = agent.call_view(menus).unwrap();
+    agent.settings.layers.endpoints[0].expired = true;
+    let expired = agent.call_view(menus).unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let count = |list: &wisp_plugin_api::config::AccountList| {
+        list.rows[0].limits.as_ref().unwrap().windows.len()
+    };
+    for view in [&refreshable, &expired] {
+        assert_eq!(count(&view.accounts.list(&cancel).await), 2);
+    }
+    crate::session::register_secrets([label.to_owned()]);
+    for view in [&refreshable, &expired] {
+        let rows = view.accounts.list(&cancel).await;
+        assert_eq!(count(&rows), 1);
+        assert_eq!(
+            rows.rows[0].limits.as_ref().unwrap().windows[0].label,
+            "Weekly"
+        );
+    }
+    crate::session::register_secrets([scope.to_owned(), "work".into()]);
+    for view in [&refreshable, &expired] {
+        let rows = view.accounts.list(&cancel).await;
+        assert_eq!(count(&rows), 0);
+        assert_eq!(rows.rows[0].name, "claude-work");
+    }
+    assert!(!cache.cached("claude-work", NOW).unwrap().loading);
+    assert_eq!(
+        work.plan_usage_calls(),
+        1,
+        "no lookup started for the fresh reading"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

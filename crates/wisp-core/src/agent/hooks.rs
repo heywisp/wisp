@@ -303,9 +303,10 @@ impl Agent {
             self.usage_display == crate::plan_usage::Display::Enabled
                 && self.hooks.sections.list().iter().any(|section| {
                     &section.name == name
-                        && section.cycle.is_none()
-                        && self.hooks.rendered.contains_key(&section.plugin)
-                        && !self.hooks.switches.off.contains(&section.plugin)
+                        && section.renders(
+                            self.hooks.rendered.contains_key(&section.plugin),
+                            &self.hooks.switches.off,
+                        )
                         && self
                             .hooks
                             .registry

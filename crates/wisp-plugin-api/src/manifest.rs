@@ -43,7 +43,7 @@ pub const DATA_BLOCK: &str = "data-block";
 pub const NO_USER: &str = "no-user";
 pub const KERNEL_CAPABILITIES: [&str; 2] = [DATA_BLOCK, NO_USER];
 
-pub const BUNDLED_IDS: [&str; 27] = [
+pub const BUNDLED_IDS: [&str; 28] = [
     "anthropic",
     "antigravity",
     "gemini",
@@ -69,6 +69,7 @@ pub const BUNDLED_IDS: [&str; 27] = [
     "page",
     "idle",
     "agent-viz",
+    "usage",
     "search",
     "skills",
 ];

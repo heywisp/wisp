@@ -1,0 +1,100 @@
+---
+source: crates/wisp-render/src/chrome/sidebar/tests.rs
+expression: "usage_section(GlyphSet::Unicode)"
+---
+== panel, 39 columns
+╭─────────────────────────────────────╮
+│ Usage               read 16m20s ago │
+├─────────────────────────────────────┤
+│ chatgpt   this chat                 │
+│ 5-hour  reset since                 │
+│ Weekly  ⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀   31% │
+│ claude-work                         │
+│ limit reached                       │
+│ 5-hour  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  100% │
+│ Weekly  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀   93% │
+│ expired                             │
+│ sign-in expired                     │
+│ /login --name expired               │
+│ second                              │
+│ usage unavailable, retry in 12m00s  │
+│ claude                              │
+│ checking                            │
+│ claude-subscription                 │
+│ no limits reported                  │
+├─────────────────────────────────────╯
+== panel, 40 columns
+╭──────────────────────────────────────╮
+│ Usage                read 16m20s ago │
+├──────────────────────────────────────┤
+│ chatgpt   this chat                  │
+│ 5-hour  reset since                  │
+│ Weekly  ⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀   31% │
+│ claude-work                          │
+│ limit reached                        │
+│ 5-hour  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  100% │
+│ Weekly  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀   93% │
+│ expired                              │
+│ sign-in expired                      │
+│ /login --name expired                │
+│ second                               │
+│ usage unavailable, retry in 12m00s   │
+│ claude                               │
+│ checking                             │
+│ claude-subscription                  │
+│ no limits reported                   │
+╰──────────────────────────────────────╯
+== page, 40 columns
+ Usage                   read 16m20s ago
+ chatgpt   this chat
+ 5-hour  reset since
+ Weekly  ⣿⣿⣀⣀⣀⣀⣀   31%  resets in 2h10m
+ claude-work
+ limit reached
+ 5-hour  ⣿⣿⣿⣿⣿⣿⣿  100%  resets in 10m00s
+ Weekly  ⣿⣿⣿⣿⣿⣿⣀   93%  resets in 6d00h
+ expired
+ sign-in expired
+ /login --name expired
+ second
+ usage unavailable, retry in 12m00s
+ claude
+ checking
+ claude-subscription
+ no limits reported
+== page, 80 columns
+ Usage                                                           read 16m20s ago
+ chatgpt   this chat
+ 5-hour  reset since
+ Weekly  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀   31%  resets in 2h10m
+ claude-work
+ limit reached
+ 5-hour  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  100%  resets in 10m00s
+ Weekly  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀   93%  resets in 6d00h
+ expired
+ sign-in expired
+ /login --name expired
+ second
+ usage unavailable, retry in 12m00s
+ claude
+ checking
+ claude-subscription
+ no limits reported
+== page, 120 columns
+ Usage                                                                                                   read 16m20s ago
+ chatgpt   this chat
+ 5-hour  reset since
+ Weekly  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀   31%  resets in 2h10m
+ claude-work
+ limit reached
+ 5-hour  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  100%  resets in 10m00s
+ Weekly  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀   93%  resets in 6d00h
+ expired
+ sign-in expired
+ /login --name expired
+ second
+ usage unavailable, retry in 12m00s
+ claude
+ checking
+ claude-subscription
+ no limits reported

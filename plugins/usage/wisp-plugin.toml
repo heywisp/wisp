@@ -1,0 +1,16 @@
+id = "usage"
+version = "0.1.0"
+world = "0.4.0"
+summary = "Shows your subscription limits in the sidebar"
+
+[capabilities]
+requested = ["usage"]
+
+[[slots]]
+slot = "sidebar"
+name = "limits"
+title = "Usage"
+after = ["agent-viz/topology"]
+marks = ["usage-changed", "model-switched", "settings-changed"]
+refresh_s = 60
+default = "off"

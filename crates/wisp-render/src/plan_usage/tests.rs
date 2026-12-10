@@ -1320,6 +1320,9 @@ fn expired_account_displays_the_clients_shared_login_hint() {
 
 #[test]
 fn the_model_reads_the_percent_and_the_words_usage_and_account_show() {
+    use crate::chrome::account::{self, Surface};
+    use wisp_tool_text::usage as words;
+
     for (value, shown) in [
         (0.0, "0%"),
         (0.4, "0.4%"),
@@ -1340,6 +1343,26 @@ fn the_model_reads_the_percent_and_the_words_usage_and_account_show() {
         crate::chrome::account::billing_word(crate::chrome::account::AccountState::Expired),
         wisp_tool_text::config::SIGN_IN_EXPIRED
     );
+    assert_eq!(
+        crate::chrome::accounts::USAGE_UNAVAILABLE,
+        words::USAGE_UNAVAILABLE
+    );
+    assert_eq!(account::THIS_CHAT, words::THIS_CHAT);
+    assert_eq!(super::page::RESET_SINCE, words::RESET_SINCE);
+    assert_eq!(
+        account::login_again(Surface::App, "second", false),
+        words::login_again("second")
+    );
+    assert_eq!(
+        crate::chrome::context::WARNING_FROM_PERCENT,
+        words::WARNING_FROM_PERCENT
+    );
+    assert_eq!(super::page::OVER_FROM_PERCENT, words::OVER_FROM_PERCENT);
+    for at in [None, Some(NOW - 1), Some(NOW), Some(NOW + 1)] {
+        let mut row = window("5-hour", Some(42.0), 18_000);
+        row.resets_at = at;
+        assert_eq!(row.reset_passed(NOW), words::reset_since(at, NOW));
+    }
 }
 
 #[test]

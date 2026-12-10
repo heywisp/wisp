@@ -16,7 +16,7 @@ fn mask(model: &mut String, hidden: &impl Fn(&str) -> bool) {
     }
 }
 
-fn mask_account(name: &mut String, hidden: &impl Fn(&str) -> bool) {
+pub fn mask_account(name: &mut String, hidden: &impl Fn(&str) -> bool) {
     if name != NOT_SHOWN && hidden(name) {
         NOT_SHOWN.clone_into(name);
     }

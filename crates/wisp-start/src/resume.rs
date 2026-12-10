@@ -536,7 +536,9 @@ impl Health {
     pub fn words(self, var: Option<&str>) -> Option<String> {
         match (self, var) {
             (Self::SignedIn, _) => None,
-            (Self::Expired, _) => Some("sign-in expired".to_owned()),
+            (Self::Expired, _) => {
+                Some(account::billing_word(account::AccountState::Expired).to_owned())
+            }
             (Self::Unset, Some(var)) => Some(format!("{var} not set")),
             (Self::KeyMissing | Self::Unset, _) => Some("key missing".to_owned()),
             (Self::Unreadable, _) => Some(account::CANT_BE_READ.to_owned()),

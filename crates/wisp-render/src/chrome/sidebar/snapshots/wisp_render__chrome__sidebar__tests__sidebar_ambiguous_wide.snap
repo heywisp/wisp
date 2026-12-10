@@ -56,10 +56,10 @@ expression: "every_block_drawn(Theme::new(Mode::Dark, Depth::TrueColor),\nGlyphS
     "∙" #a6a6a6
     "second" #a6a6a6
     "|" #585858
-|| fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀  64%  64k/100k |
+|| fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀   64%  64k/100k |
     "|" #585858
     "fill" #d4d4d4
-    "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿" #d4d4d4
+    "⣿⣿⣿⣿⣿⣿⣿⣿⣿" #d4d4d4
     "⣀⣀⣀⣀⣀⣀" #757575
     "64%" #d4d4d4
     "64k/100k" #a6a6a6
@@ -232,11 +232,11 @@ expression: "every_block_drawn(Theme::new(Mode::Dark, Depth::TrueColor),\nGlyphS
     "∙" #a6a6a6
     "second" #a6a6a6
     "|" #585858
-|| fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  64%  64k/100k |
+|| fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀   64%  64k/100k |
     "|" #585858
     "fill" #d4d4d4
     "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿" #d4d4d4
-    "⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀" #757575
+    "⣀⣀⣀⣀⣀⣀⣀⣀⣀" #757575
     "64%" #d4d4d4
     "64k/100k" #a6a6a6
     "|" #585858

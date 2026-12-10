@@ -3,7 +3,7 @@ use std::time::Duration;
 use wisp_protocol::slot::{SlotBlock, SlotContent, SlotSpan};
 
 use super::super::band::band_cols;
-use super::blocks::{self, Ctx};
+use super::blocks::{self, Ctx, GaugeColumns};
 use super::{Failure, Sidebar};
 use crate::markdown::Layout;
 use crate::motion::{MotionCtx, MotionPolicy};
@@ -129,7 +129,11 @@ fn columns(blocks: &[SlotBlock], width: usize, ctx: &dyn Fn(usize) -> Ctx) -> Ve
         .collect();
     let each = column_width(width, groups.len());
     let one = ctx(each.unwrap_or_else(|| band_cols(width)));
-    let drawn: Vec<Vec<StyledLine>> = groups.iter().map(|g| blocks::body(g, &one)).collect();
+    let gauges = GaugeColumns::new(blocks, &one);
+    let drawn: Vec<Vec<StyledLine>> = groups
+        .iter()
+        .map(|g| blocks::body(g, &gauges, &one))
+        .collect();
     let Some(each) = each else {
         return drawn.join(&[one.blank()][..]);
     };

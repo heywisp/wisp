@@ -18,6 +18,7 @@ pub mod search;
 pub mod switches;
 pub mod terminal;
 pub mod todos;
+pub mod usage;
 pub mod voice;
 
 pub use wisp_plugin_api::manifest::{DATA_BLOCK, NO_USER};

@@ -8,7 +8,6 @@ use tokio::sync::{Semaphore, mpsc};
 use wisp_plugin_api::hooks::{Event, Reply};
 use wisp_plugin_api::usage::UsageState;
 use wisp_plugin_testkit::hooks::{self, Calls, Render, Script};
-use wisp_protocol::RequestId;
 use wisp_protocol::plan_usage::{Percent, PlanUsage, UsageScope, UsageSource, UsageWindow};
 
 use super::*;
@@ -30,9 +29,8 @@ struct Lanes {
     _finished: crate::plugin::hooks::Finished,
 }
 
-async fn lanes(script: Script, render: Render, calls: &Calls) -> Lanes {
+async fn lanes(script: Script, render: Render, calls: &Calls, cache: PlanUsageCache) -> Lanes {
     let now = NOW;
-    let cache = PlanUsageCache::default();
     let generation = cache
         .bind("account", Fake::with(Knobs::default(), []))
         .unwrap();
@@ -78,7 +76,7 @@ async fn lanes(script: Script, render: Render, calls: &Calls) -> Lanes {
 }
 
 #[tokio::test]
-async fn usage_hooks_and_renders_read_live_rows_and_interest_changes() {
+async fn usage_hooks_and_renders_read_live_rows() {
     let calls = Calls::default();
     let (sent, mut heard) = mpsc::unbounded_channel();
     let script: Script = Arc::new(move |host, _, event| {
@@ -89,7 +87,7 @@ async fn usage_hooks_and_renders_read_live_rows_and_interest_changes() {
         let rows = format!("{:?}", host.usage().accounts());
         Box::pin(async move { Ok(hooks::line(&rows)) })
     });
-    let lanes = lanes(script, render, &calls).await;
+    let lanes = lanes(script, render, &calls, PlanUsageCache::default()).await;
     let (cache, generation) = (&lanes.cache, lanes.generation);
     let now = NOW;
     let (events, mut shown) = mpsc::channel(8);
@@ -123,43 +121,11 @@ async fn usage_hooks_and_renders_read_live_rows_and_interest_changes() {
     let rendered = within("changed usage render", shown.recv()).await.unwrap();
     assert!(serde_json::to_string(&rendered).unwrap().contains("43.0"));
     assert_eq!(calls.renders().len(), 2);
+    let mut announced = comparable(rows);
     cache.observe("account", generation, Ok(reading(now + 1)), now + 1);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(350), heard.recv())
-            .await
-            .is_err()
-    );
-    assert!(shown.try_recv().is_err());
-    assert_eq!(calls.count("changed"), 1);
-    assert_eq!(calls.renders().len(), 2);
-    cache.hold("section");
-    let generation = cache.rebind("account", Fake::with(Knobs::default(), []));
-    let (_, rows) = within("checking after replacement", heard.recv())
-        .await
-        .unwrap();
-    assert_eq!(rows[0].state, UsageState::Checking);
-    cache.unhold("section");
-    assert_eq!(
-        lanes.host.usage_accounts()[0].state,
-        UsageState::Unavailable
-    );
-    let (_, rows) = within("last hold removal notice", heard.recv())
-        .await
-        .unwrap();
-    assert_eq!(rows[0].state, UsageState::Unavailable);
-    let (client, _inbox) = mpsc::channel(8);
-    cache.subscribe("account", generation, "client", RequestId(1), &client, "");
-    cache.reset_lookup("account", now);
-    let (_, rows) = within("checking with a listener", heard.recv())
-        .await
-        .unwrap();
-    assert_eq!(rows[0].state, UsageState::Checking);
-    cache.release("client", Some("account"));
-    assert_eq!(
-        lanes.host.usage_accounts()[0].state,
-        UsageState::Unavailable
-    );
-    let (_, rows) = within("last listener release notice", heard.recv())
+    assert!(!changed_rows(&mut announced, lanes.host.usage_accounts()));
+    cache.rebind("account", Fake::with(Knobs::default(), []));
+    let (_, rows) = within("reading withdrawn after replacement", heard.recv())
         .await
         .unwrap();
     assert_eq!(rows[0].state, UsageState::Unavailable);
@@ -183,7 +149,7 @@ async fn a_usage_section_renders_again_once_its_observer_has_updated_it() {
         let text = format!("heard {}", observed.load(Ordering::SeqCst));
         Box::pin(async move { Ok(hooks::line(&text)) })
     });
-    let lanes = lanes(script, render, &calls).await;
+    let lanes = lanes(script, render, &calls, PlanUsageCache::default()).await;
     let (events, mut shown) = mpsc::channel(8);
     lanes
         .slots
@@ -213,4 +179,133 @@ async fn a_usage_section_renders_again_once_its_observer_has_updated_it() {
             .unwrap()
             .contains("heard 1")
     );
+}
+
+async fn shared_lanes(folder: &std::path::Path) -> (Lanes, mpsc::UnboundedReceiver<UsageState>) {
+    let (sent, heard) = mpsc::unbounded_channel();
+    let script: Script = Arc::new(move |host, _, _| {
+        sent.send(host.usage().accounts()[0].state).unwrap();
+        Box::pin(async { Reply::None })
+    });
+    let lanes = lanes(
+        script,
+        hooks::views(),
+        &Calls::default(),
+        PlanUsageCache::shared(folder.to_path_buf()),
+    )
+    .await;
+    (lanes, heard)
+}
+
+async fn write_shared_reading(cache: &PlanUsageCache) {
+    let clock = Arc::new(ShiftedClock::at(Timestamp::from_second(NOW).unwrap(), None));
+    let provider = Fake::with(
+        Knobs {
+            billing: Some(wisp_protocol::Billing::AnthropicPlan),
+            plan_usage: Some(PlanUsage::new(None, vec![]).unwrap()),
+            ..Knobs::default()
+        },
+        [],
+    );
+    assert!(
+        cache
+            .lookup("account", provider, clock, false)
+            .await
+            .unwrap()
+            .snapshot
+            .is_some()
+    );
+}
+
+fn import_state(host: &Arc<KernelHost>) -> UsageState {
+    use crate::plugin::caller::{Caller, Render};
+    use crate::plugin::host::PluginHost;
+    use wisp_plugin_api::manifest::Capability;
+    use wisp_plugin_api::usage::Usage;
+    let plugin =
+        PluginHost::new("context", "0.4.0", &[], host.clone()).capabilities(&[Capability::Usage]);
+    Caller::rendering(Render::Slot).sync_scope(|| plugin.accounts())[0].state
+}
+
+#[tokio::test]
+async fn usage_import_reads_memory_and_the_lane_adopts_disk_once() {
+    for (adopt_before_import, adopt_before_lane) in [(false, false), (true, false), (false, true)] {
+        let folder = tempfile::tempdir().unwrap();
+        let (lanes, mut heard) = shared_lanes(folder.path()).await;
+        let writer = PlanUsageCache::shared(folder.path().to_path_buf());
+        write_shared_reading(&writer).await;
+        let adopt = || {
+            assert!(
+                lanes
+                    .cache
+                    .state("account", NOW)
+                    .unwrap()
+                    .snapshot
+                    .is_some()
+            );
+        };
+        if adopt_before_import {
+            adopt();
+        }
+        let first = if adopt_before_import {
+            UsageState::Ok
+        } else {
+            UsageState::Unavailable
+        };
+        assert_eq!(import_state(&lanes.host), first);
+        if adopt_before_lane {
+            adopt();
+        }
+        assert_eq!(
+            within("disk reading adopted", heard.recv()).await,
+            Some(UsageState::Ok)
+        );
+        let mut announced = comparable(lanes.host.usage_accounts());
+        assert_eq!(import_state(&lanes.host), UsageState::Ok);
+        assert!(!changed_rows(&mut announced, lanes.host.usage_accounts()));
+        lanes.cache.invalidate("account");
+        assert_eq!(
+            within("reading withdrawn", heard.recv()).await,
+            Some(UsageState::Unavailable)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_busy_shared_lookup_is_unavailable_until_the_lane_adopts_the_reading() {
+    let folder = tempfile::tempdir().unwrap();
+    let writer = PlanUsageCache::shared(folder.path().to_path_buf());
+    let (lanes, mut heard) = shared_lanes(folder.path()).await;
+    let claim = std::fs::File::create(folder.path().join("account.lock")).unwrap();
+    crate::file_lock::try_lock(&claim).unwrap();
+    let clock = Arc::new(ShiftedClock::at(Timestamp::from_second(NOW).unwrap(), None));
+    let provider = Fake::with(
+        Knobs {
+            billing: Some(wisp_protocol::Billing::AnthropicPlan),
+            ..Knobs::default()
+        },
+        [],
+    );
+    lanes.cache.hold("section");
+    let state = lanes
+        .cache
+        .lookup("account", provider.clone(), clock, false)
+        .await
+        .unwrap();
+    assert!(!state.loading);
+    assert_eq!(provider.plan_usage_calls(), 0);
+    assert_eq!(import_state(&lanes.host), UsageState::Unavailable);
+    drop(claim);
+    write_shared_reading(&writer).await;
+    import_state(&lanes.host);
+    within("shared reading adopted", async {
+        while let Some(state) = heard.recv().await {
+            if state == UsageState::Ok {
+                return;
+            }
+        }
+        panic!("usage lane ended before adopting the shared reading");
+    })
+    .await;
+    assert_eq!(import_state(&lanes.host), UsageState::Ok);
 }

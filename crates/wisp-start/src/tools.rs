@@ -1002,7 +1002,7 @@ mod tests {
         assert_eq!(
             switch_checked(&path("aa", "usage"), &on(), &BTreeSet::new()),
             Err(
-                "aa/usage is no sidebar section; sections: agent-viz/topology, context/window"
+                "aa/usage is no sidebar section; sections: agent-viz/topology, context/window, usage/limits"
                     .to_owned()
             )
         );

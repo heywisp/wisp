@@ -471,7 +471,7 @@ impl Agent {
             return;
         };
         self.record_side(events).await;
-        self.refresh_plan_usage();
+        self.refresh_plan_usage_for(self.endpoint_name(), &self.session.model);
         if !flight.detached
             && self.active_binding_ready()
             && landed.asm.usage().is_none()

@@ -503,9 +503,9 @@ impl Registry {
     }
 
     pub(crate) fn reads_usage(&self, plugin: &str) -> bool {
-        self.plugins.get(plugin).is_some_and(|loaded| {
-            PluginHost::reads_usage(loaded.origin, &loaded.manifest.capabilities.requested)
-        })
+        self.plugins
+            .get(plugin)
+            .is_some_and(|loaded| PluginHost::reads_usage(&loaded.manifest.capabilities.requested))
     }
 
     pub fn section_problems(&self) -> Vec<HookProblem> {

@@ -287,11 +287,6 @@ impl PlanUsageCache {
         self.wake();
     }
 
-    pub(crate) fn awaited(&self, alias: &str) -> bool {
-        let table = self.table();
-        !table.holders.is_empty() || table.entries.get(alias).is_some_and(listened)
-    }
-
     pub fn invalidate(&self, alias: &str) {
         let mut table = self.table();
         if let Some(entry) = table.entries.get_mut(alias) {
@@ -312,16 +307,22 @@ impl PlanUsageCache {
             .and_then(|folder| record::read(folder, alias));
         let mut table = self.table();
         let entry = table.entries.get_mut(alias).filter(|entry| entry.valid)?;
-        if let Some(stored) = stored {
-            adopt(entry, stored);
+        if stored.is_some_and(|stored| adopt(entry, stored)) {
+            self.wake();
         }
+        Some(usage_state(entry, now))
+    }
+
+    pub(crate) fn cached(&self, alias: &str, now: i64) -> Option<UsageState> {
+        let table = self.table();
+        let entry = table.entries.get(alias).filter(|entry| entry.valid)?;
         Some(usage_state(entry, now))
     }
 
     pub(crate) fn ask(&self, alias: &str, generation: Generation, clock: Arc<dyn Clock>) -> bool {
         let now = clock.now().as_second();
         let stale = self
-            .state(alias, now)
+            .cached(alias, now)
             .is_some_and(|state| state.stale && !state.loading);
         if !stale || !self.available(alias, generation) {
             return false;
@@ -880,9 +881,9 @@ fn recent_shared_attempt(stored: Option<&Record>, now: i64) -> bool {
         .is_some_and(|started| (0..EXPLICIT_REPEAT).contains(&now.saturating_sub(started)))
 }
 
-fn adopt(entry: &mut Entry, stored: Record) {
+fn adopt(entry: &mut Entry, stored: Record) -> bool {
     if stored.checked <= entry.checked {
-        return;
+        return false;
     }
     entry.checked = stored.checked;
     entry.retry_at = stored.next_attempt;
@@ -905,6 +906,7 @@ fn adopt(entry: &mut Entry, stored: Record) {
             entry.error = Some(failure.error);
         }
     }
+    true
 }
 
 fn to_record(entry: &Entry, attempt_started: Option<i64>) -> Record {
@@ -1821,7 +1823,6 @@ mod tests {
         cache.unhold("section");
         assert!(cache.state("alias", now).unwrap().loading);
         cache.unhold("other");
-        assert!(!cache.awaited("alias"));
         assert!(!cache.state("alias", now).unwrap().loading);
         answer.closed().await;
     }
@@ -1840,7 +1841,6 @@ mod tests {
         let (tx, _) = mpsc::channel(8);
         cache.subscribe("alias", generation, "client", RequestId(1), &tx, "model");
         cache.release("client", None);
-        assert!(cache.awaited("alias"));
         cache.refresh("alias", generation, clock.clone(), false);
         provider.ready.notified().await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -1858,10 +1858,8 @@ mod tests {
         cache.reset_lookup("alias", now);
         assert!(cache.held("section"));
         cache.unhold("section");
-        assert!(!cache.awaited("alias"));
         cache.subscribe("alias", generation, "dead", RequestId(2), &tx, "model");
         drop(tx);
-        assert!(!cache.awaited("alias"));
     }
 
     #[tokio::test]

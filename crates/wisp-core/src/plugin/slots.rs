@@ -45,6 +45,12 @@ pub struct Section {
     pub cycle: Option<Vec<String>>,
 }
 
+impl Section {
+    pub(crate) fn renders(&self, known: bool, off: &BTreeSet<String>) -> bool {
+        known && self.cycle.is_none() && !off.contains(&self.plugin)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sections {
     list: Vec<Section>,

@@ -43,7 +43,7 @@ pub use registry::{
     color_word, declare, find, is_tool_name, joined, listed, named, one_of, preload_names,
     provider_plugin, quoted_or, resolve_preload, row_name, word_of,
 };
-pub use scrub::{scrub_changes, scrubbed, scrubbed_settings, scrubbed_with};
+pub use scrub::{mask_account, scrub_changes, scrubbed, scrubbed_settings, scrubbed_with};
 pub use value::{
     ClientVersion, MICROS_PER_USD, SettingValue, TokensOrPercent, parse_bool, parse_tokens,
     parse_usd, thousands, usd_shown, usd_text,

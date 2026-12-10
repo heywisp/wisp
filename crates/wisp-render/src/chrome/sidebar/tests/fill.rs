@@ -327,7 +327,12 @@ fn every_figure_ends_in_one_column_at_the_right_edge() {
                     | SlotBlock::Fill { .. }
             ) {
                 kinds += 1;
-                lines.extend(blocks::body(std::slice::from_ref(block), &ctx));
+                let blocks = std::slice::from_ref(block);
+                lines.extend(blocks::body(
+                    blocks,
+                    &blocks::GaugeColumns::new(blocks, &ctx),
+                    &ctx,
+                ));
             }
         }
         assert_eq!(kinds, 4);

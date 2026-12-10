@@ -1465,23 +1465,24 @@ impl Agent {
         let entries = self.model_entries();
         let offers = offers(&entries);
         let chat = chat(&pair.model);
-        let now = self.clock.now().as_second();
-        let mut asks = Vec::new();
+        let may_refresh = self.usage_display == crate::plan_usage::Display::Enabled;
         let rows = self
             .account_basics()
             .into_iter()
             .map(|(summary, usage)| {
                 let inputs = endpoints::summary_inputs(&summary);
-                let limits = usage.map(|account| {
-                    if !(account.off || account.expired || account.unavailable)
-                        && let Some(generation) = self.usage_generations.get(&summary.name)
+                let usage = usage.map(|account| accounts::SubscriptionUsage {
+                    off: account.off,
+                    refresh: if may_refresh
+                        && !(account.off || account.expired || account.unavailable)
                     {
-                        asks.push((summary.name.clone(), *generation));
-                    }
-                    accounts::limits(self.plan_usage.state(&summary.name, now), account.off)
+                        self.usage_generations.get(&summary.name).copied()
+                    } else {
+                        None
+                    },
                 });
                 let row = AccountRow {
-                    name: endpoints::plain(&summary.name).to_owned(),
+                    name: summary.name.clone(),
                     kind: inputs.map(|(provider, billing, gateway)| {
                         endpoints::account_kind(provider, billing, gateway).to_owned()
                     }),
@@ -1498,20 +1499,11 @@ impl Agent {
                     .iter()
                     .map(|id| shown_model(id).to_owned())
                     .collect(),
-                    limits,
+                    limits: None,
                 };
-                (summary.name.clone(), row)
+                (row, usage)
             })
             .collect();
-        let usage = if self.usage_display == crate::plan_usage::Display::Enabled {
-            Some(accounts::UsageAsk {
-                cache: self.plan_usage.clone(),
-                clock: self.clock.clone(),
-                accounts: asks,
-            })
-        } else {
-            None
-        };
         AccountsView {
             model: shown_model(&pair.model).to_owned(),
             effort: pair.effort.as_str().to_owned(),
@@ -1521,7 +1513,8 @@ impl Agent {
                 .endpoints
                 .clone()
                 .or_else(|| self.agents.endpoint_host()),
-            usage,
+            cache: self.plan_usage.clone(),
+            clock: self.clock.clone(),
         }
     }
 

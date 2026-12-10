@@ -836,13 +836,110 @@ fn a_failing_folded_section_keeps_its_failure_row() {
 }
 
 fn gauge(label: &str) -> SlotBlock {
+    noted_gauge(label, 50, SlotTone::Text, "")
+}
+
+fn noted_gauge(label: &str, value: u64, tone: SlotTone, note: &str) -> SlotBlock {
     SlotBlock::Gauge {
         label: label.into(),
-        value: 50,
+        value,
         max: 100,
-        tone: SlotTone::Text,
-        note: vec![],
+        tone,
+        note: (!note.is_empty())
+            .then(|| text(note, SlotTone::Muted))
+            .into_iter()
+            .collect(),
     }
+}
+
+#[test]
+fn gauge_columns_align_across_blocks_and_drop_notes_together() {
+    let bar = sidebar(vec![(
+        "test/gauges",
+        "Meters",
+        content(vec![
+            noted_gauge("Day", 9, SlotTone::Muted, "today"),
+            line("the other account"),
+            noted_gauge("Weekly", 100, SlotTone::Error, "tomorrow"),
+        ]),
+    )]);
+    for width in [26, 40] {
+        let mut look = Look::new(&bar, width, 20);
+        look.layout = Layout::new(width, GlyphSet::Ascii);
+        let rows = shown(&bar, &look);
+        let (day, week) = (&rows[3], &rows[5]);
+        assert_eq!(day.find('#'), week.find('#'));
+        assert_eq!(day.find('%'), week.find('%'));
+        if width == 40 {
+            assert!(day.contains("today"));
+            assert_eq!(day.find("today"), week.find("tomorrow"));
+        } else {
+            assert!(day.ends_with("9%") && week.ends_with("100%"));
+        }
+    }
+}
+
+fn usage_example(page: bool) -> SlotContent {
+    let reset = |note| if page { note } else { "" };
+    SlotContent {
+        note: vec![text("read 16m20s ago", SlotTone::Muted)],
+        blocks: vec![
+            SlotBlock::Line {
+                spans: vec![
+                    text("chatgpt", SlotTone::Faint),
+                    text("   this chat", SlotTone::Muted),
+                ],
+            },
+            line("5-hour  reset since"),
+            noted_gauge("Weekly", 31, SlotTone::Faint, reset("resets in 2h10m")),
+            line("claude-work"),
+            line("limit reached"),
+            noted_gauge("5-hour", 100, SlotTone::Error, reset("resets in 10m00s")),
+            noted_gauge("Weekly", 93, SlotTone::Error, reset("resets in 6d00h")),
+            line("expired"),
+            line("sign-in expired"),
+            line("/login --name expired"),
+            line("second"),
+            line("usage unavailable, retry in 12m00s"),
+            line("claude"),
+            line("checking"),
+            line("claude-subscription"),
+            line("no limits reported"),
+        ],
+    }
+}
+
+fn usage_section(set: GlyphSet) -> String {
+    let section = "usage/limits";
+    let mut bar = sidebar(vec![(section, "Usage", usage_example(false))]);
+    page::show_page(&mut bar, section, usage_example(true));
+    let mut out = Vec::new();
+    for width in [39, 40] {
+        let mut look = Look::new(&bar, width, 40);
+        look.layout = Layout::new(width, set);
+        look.whole = width == 40;
+        out.push(format!("== panel, {width} columns"));
+        out.extend(trimmed(&draw(&bar, &look).lines));
+    }
+    for width in [40, 80, 120] {
+        let page = bar
+            .draw_page(&PageView {
+                section,
+                now_ms: NOW,
+                layout: Layout::new(width, set),
+            })
+            .unwrap();
+        out.push(format!("== page, {width} columns"));
+        out.extend(trimmed(&[page.title]));
+        out.extend(trimmed(&page.rows));
+    }
+    out.join("\n")
+}
+
+#[test]
+fn usage_section_in_panel_and_page() {
+    insta::assert_snapshot!("usage_section_unicode", usage_section(GlyphSet::Unicode));
+    insta::assert_snapshot!("usage_section_ascii", usage_section(GlyphSet::Ascii));
 }
 
 fn tree_of(n: usize) -> SlotContent {
@@ -1240,7 +1337,7 @@ fn the_returned_rows_name_each_sections_title_and_body() {
     assert!(rows.iter().any(|r| r.contains("more section")), "{rows:?}");
     assert!(rows.iter().any(|r| edge(r)), "{rows:?}");
     assert!(rows.iter().any(|r| r.contains("↓")), "{rows:?}");
-    let half = format!(" fill  {}{}  50%", "⣿".repeat(13), "⣀".repeat(13));
+    let half = format!(" fill  {}{}   50%", "⣿".repeat(12), "⣀".repeat(13));
     assert_eq!(rows[9..12], [" Context".to_owned(), "├┤".to_owned(), half]);
 }
 
@@ -1984,7 +2081,7 @@ fn a_spark_keeps_its_newest_values_and_a_gauge_keeps_four_meter_cells() {
         rows[3],
         format!(" t  {}", blocks::spark_text(&values[8..], 39, &unicode))
     );
-    assert_eq!(rows[4], " a label…  ⣿⣿⣿⣀  99%");
+    assert_eq!(rows[4], " a labe…  ⣿⣿⣿⣀   99%");
     for row in &panel.lines[3..5] {
         for span in row
             .spans
