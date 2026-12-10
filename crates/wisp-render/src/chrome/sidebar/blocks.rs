@@ -16,7 +16,7 @@ use crate::markdown::Layout;
 use crate::motion::{MotionCtx, tree_pulse};
 use crate::picture::{Dot, Mark, SQUARES_PER_ROW, Scene, Strip};
 use crate::styled::{Look, StyledLine, StyledSpan};
-use crate::text::{spans_width, width, wrap};
+use crate::text::{spans_padded, spans_width, width, wrap};
 use crate::theme::glyphs::Glyphs;
 use crate::theme::{Ink, Token};
 use crate::transcript::copy::{self, Fact};
@@ -233,8 +233,8 @@ pub(super) fn failure(failure: &Failure, ctx: &Ctx) -> StyledLine {
     ctx.row(spans)
 }
 
-pub(super) fn body(blocks: &[SlotBlock], ctx: &Ctx) -> Vec<StyledLine> {
-    let groups: Vec<Vec<StyledLine>> = groups(blocks, ctx)
+pub(super) fn body(blocks: &[SlotBlock], gauges: &GaugeColumns, ctx: &Ctx) -> Vec<StyledLine> {
+    let groups: Vec<Vec<StyledLine>> = groups_with_gauges(blocks, gauges, ctx)
         .0
         .into_iter()
         .map(|g| g.into_iter().map(|(line, _)| line).collect())
@@ -243,13 +243,21 @@ pub(super) fn body(blocks: &[SlotBlock], ctx: &Ctx) -> Vec<StyledLine> {
 }
 
 pub(super) fn groups(blocks: &[SlotBlock], ctx: &Ctx) -> (Vec<Vec<Line>>, bool) {
+    groups_with_gauges(blocks, &GaugeColumns::new(blocks, ctx), ctx)
+}
+
+fn groups_with_gauges(
+    blocks: &[SlotBlock],
+    gauges: &GaugeColumns,
+    ctx: &Ctx,
+) -> (Vec<Vec<Line>>, bool) {
     let (mut groups, mut moving) = (vec![vec![]], false);
     for b in blocks {
         if let SlotBlock::Fill { fill } = b {
             groups.extend(fill_groups(fill, ctx));
             groups.push(vec![]);
         } else if let Some(last) = groups.last_mut() {
-            let (lines, moves) = lines(b, ctx);
+            let (lines, moves) = lines(b, gauges, ctx);
             last.extend(lines);
             moving |= moves;
         }
@@ -262,12 +270,12 @@ fn plain(lines: Vec<StyledLine>) -> Vec<Line> {
     lines.into_iter().map(|line| (line, None)).collect()
 }
 
-fn lines(block: &SlotBlock, ctx: &Ctx) -> (Vec<Line>, bool) {
+fn lines(block: &SlotBlock, gauges: &GaugeColumns, ctx: &Ctx) -> (Vec<Line>, bool) {
     let SlotBlock::Topology {
         root, nodes, flows, ..
     } = block
     else {
-        return (plain(self::block(block, ctx)), false);
+        return (plain(self::block(block, gauges, ctx)), false);
     };
     let drawing = panel(&Topology {
         root: root.as_deref(),
@@ -299,7 +307,7 @@ fn strip(scene: Option<&Arc<Scene>>, row: usize) -> Option<Strip> {
     })
 }
 
-fn block(block: &SlotBlock, ctx: &Ctx) -> Vec<StyledLine> {
+fn block(block: &SlotBlock, gauges: &GaugeColumns, ctx: &Ctx) -> Vec<StyledLine> {
     match block {
         SlotBlock::Line { spans } => {
             let spans = ctx.spans(spans);
@@ -329,7 +337,9 @@ fn block(block: &SlotBlock, ctx: &Ctx) -> Vec<StyledLine> {
             max,
             tone,
             note,
-        } => vec![gauge(label, *value, *max, figure(*tone), note, ctx)],
+        } => {
+            vec![gauges.draw(label, *value, *max, figure(*tone), note, ctx)]
+        }
         SlotBlock::Spark {
             label,
             values,
@@ -415,24 +425,58 @@ fn joined(
     spans
 }
 
-fn gauge(
-    label: &str,
-    value: u64,
-    max: u64,
-    tone: Token,
-    note: &[SlotSpan],
-    ctx: &Ctx,
-) -> StyledLine {
-    let pct = format!("{}%", fill_percent(value, max));
-    let used = GAP + width(&pct, ctx.layout.width_mode);
-    let (label, cells, note) = label_and_note(label, used, note, ctx);
-    let cells = cells.max(MIN_METER).min(ctx.meter_max);
-    let bar = cell_bar(value, max, cells, tone.into(), &ctx.glyphs);
-    ctx.row(joined(
-        label,
-        vec![bar, vec![StyledSpan::new(pct, tone)]],
-        note,
-    ))
+pub(super) struct GaugeColumns {
+    label: usize,
+    cells: usize,
+    note: bool,
+}
+
+impl GaugeColumns {
+    pub(super) fn new(blocks: &[SlotBlock], ctx: &Ctx) -> Self {
+        let (mut label, mut note) = (0, 0);
+        for block in blocks {
+            if let SlotBlock::Gauge {
+                label: name,
+                note: words,
+                ..
+            } = block
+            {
+                label = label.max(width(name, ctx.layout.width_mode));
+                note = note.max(ctx.w(&ctx.spans(words)));
+            }
+        }
+        let room = ctx.inner().saturating_sub(2 * GAP + FILL_PERCENT);
+        let label = label.min(room.saturating_sub(MIN_METER));
+        let rest = room.saturating_sub(label);
+        let keep_note = note > 0 && rest >= MIN_METER + GAP + note;
+        let cells = if keep_note { rest - GAP - note } else { rest };
+        Self {
+            label,
+            cells: cells.clamp(MIN_METER, ctx.meter_max),
+            note: keep_note,
+        }
+    }
+
+    fn draw(
+        &self,
+        label: &str,
+        value: u64,
+        max: u64,
+        tone: Token,
+        note: &[SlotSpan],
+        ctx: &Ctx,
+    ) -> StyledLine {
+        let label = ctx.clip(vec![StyledSpan::new(label, Token::Text)], self.label);
+        let label = spans_padded(label, self.label, ctx.layout.width_mode);
+        let pct = format!("{}%", fill_percent(value, max));
+        let percent = vec![
+            StyledSpan::plain(" ".repeat(FILL_PERCENT.saturating_sub(pct.len()))),
+            StyledSpan::new(pct, tone),
+        ];
+        let bar = cell_bar(value, max, self.cells, tone.into(), &ctx.glyphs);
+        let note = if self.note { ctx.spans(note) } else { vec![] };
+        ctx.row(joined(label, vec![bar, percent], note))
+    }
 }
 
 fn column(x: u8, height: u64) -> u8 {

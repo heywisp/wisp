@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use wisp_plugin_api::Plugin;
-use wisp_plugin_api::config::{AccountRow, Limits, SignIn};
+use wisp_plugin_api::config::{AccountRow, SignIn};
 use wisp_plugin_api::slots::{Block, Content, SlotView, Span, Tone, UsdSpan};
 use wisp_plugin_testkit::host::FakeCall;
 use wisp_protocol::settings::SettingValue;
@@ -1632,15 +1632,16 @@ fn view() -> Arc<CallView> {
             model: "claude-opus-5-5".to_owned(),
             effort: "high".to_owned(),
             rows: vec![(
-                "work".to_owned(),
                 AccountRow {
                     name: "work".to_owned(),
                     yours: true,
                     ..AccountRow::default()
                 },
+                None,
             )],
             auth: None,
-            usage: None,
+            cache: Default::default(),
+            clock: Arc::new(crate::clock::StillClock),
         },
     })
 }
@@ -1782,26 +1783,29 @@ async fn sign_in_is_the_status_answer_read_only_for_subscriptions_and_none_after
             state: *state,
         })
         .collect();
-    let row = |alias: String, limits: Option<Limits>| {
+    let row = |name: String, subscribed: bool| {
         (
-            alias.clone(),
             AccountRow {
-                name: alias,
-                limits,
+                name,
                 ..AccountRow::default()
             },
+            subscribed.then_some(accounts::SubscriptionUsage {
+                off: false,
+                refresh: None,
+            }),
         )
     };
     let mut rows: Vec<_> = (0..states.len())
-        .map(|n| row(format!("plan-{n}"), Some(Limits::default())))
+        .map(|n| row(format!("plan-{n}"), true))
         .collect();
-    rows.push(row("api".to_owned(), None));
-    let view = |rows: Vec<(String, AccountRow)>| accounts::AccountsView {
+    rows.push(row("api".to_owned(), false));
+    let view = |rows| accounts::AccountsView {
         model: String::new(),
         effort: String::new(),
         rows,
         auth: Some(host.clone()),
-        usage: None,
+        cache: Default::default(),
+        clock: Arc::new(crate::clock::StillClock),
     };
     let signed = |list: AccountList| -> Vec<Option<SignIn>> {
         list.rows.iter().map(|row| row.sign_in).collect()
@@ -1811,7 +1815,7 @@ async fn sign_in_is_the_status_answer_read_only_for_subscriptions_and_none_after
     expected.push(None);
     assert_eq!(signed(view(rows.clone()).list(&cancel).await), expected);
     assert_eq!(host.calls.lock().unwrap().len(), 1);
-    let api_only = view(vec![row("api".to_owned(), None)]).list(&cancel).await;
+    let api_only = view(vec![row("api".to_owned(), false)]).list(&cancel).await;
     assert_eq!(signed(api_only), [None]);
     assert_eq!(
         host.calls.lock().unwrap().len(),
@@ -2616,7 +2620,7 @@ async fn the_secret_box_and_index_open_are_refused_to_an_installed_plugin() {
 }
 
 #[test]
-fn usage_import_requires_a_bundled_capability_and_an_interactive_caller() {
+fn usage_import_requires_the_capability_and_an_interactive_caller() {
     use wisp_plugin_api::usage::Usage as _;
     let kernel = Arc::new(KernelHost::new());
     kernel.publish(Snapshot {
@@ -2641,8 +2645,7 @@ fn usage_import_requires_a_bundled_capability_and_an_interactive_caller() {
                         .sync_scope(|| host.accounts())
                         .is_empty()
                 );
-                let permitted =
-                    origin == Origin::Bundled && !requested.is_empty() && world == "0.4.0";
+                let permitted = !requested.is_empty() && world == "0.4.0";
                 for caller in [
                     Caller::rendering(Render::Slot),
                     Caller::call(CancellationToken::new(), None),
@@ -2668,8 +2671,60 @@ fn usage_import_requires_a_bundled_capability_and_an_interactive_caller() {
     );
 }
 
-#[test]
-fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
+#[tokio::test]
+async fn usage_import_scrubs_names_and_windows_held_after_the_reading() {
+    use wisp_plugin_api::usage::Usage as _;
+    use wisp_protocol::plan_usage::{PlanUsage, UsageScope, UsageSource, UsageWindow};
+    let kernel = Arc::new(KernelHost::new());
+    let mut snapshot = kernel.snapshot();
+    let name = "held-usage-account-canary";
+    let label = "held-usage-window-canary";
+    let generation = snapshot
+        .usage_cache
+        .bind(
+            name,
+            crate::agent::testing::Fake::with(Default::default(), []),
+        )
+        .unwrap();
+    let now = snapshot.clock.now().as_second();
+    snapshot.usage_cache.observe(
+        name,
+        generation,
+        Ok(PlanUsage::new(
+            None,
+            vec![UsageWindow {
+                key: "five_hour".into(),
+                label: label.into(),
+                duration_seconds: Some(18_000),
+                scope: UsageScope::All,
+                used_percent: None,
+                resets_at: None,
+                observed_at: now,
+                source: UsageSource::UsageEndpoint,
+            }],
+        )
+        .unwrap()),
+        now,
+    );
+    snapshot.usage_accounts.push(UsageAccount {
+        name: name.into(),
+        yours: true,
+        off: false,
+        expired: false,
+        unavailable: false,
+    });
+    kernel.publish(snapshot);
+    let host = PluginHost::new("context", "0.4.0", &[], kernel).capabilities(&[Capability::Usage]);
+    let read = || Caller::rendering(Render::Slot).sync_scope(|| host.accounts());
+    assert_eq!(read()[0].windows[0].label, label);
+    crate::session::register_secrets([name.to_owned(), label.to_owned()]);
+    let rows = read();
+    assert_eq!(rows[0].name, "(not shown)");
+    assert!(rows[0].windows.is_empty());
+}
+
+#[tokio::test]
+async fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
     use accounts::state_of;
     use wisp_plugin_api::usage::UsageState as S;
     use wisp_protocol::plan_usage::{PlanUsage, PlanUsageError as E, UsageState};
@@ -2686,18 +2741,11 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
         stale: false,
         error: None,
     };
-    for (off, expired, unavailable, state, awaited, expected) in [
-        (true, true, true, None, false, S::Off),
-        (false, true, true, None, false, S::SignedOut),
-        (
-            false,
-            false,
-            true,
-            Some(reading.clone()),
-            true,
-            S::Unavailable,
-        ),
-        (false, false, false, None, true, S::Unavailable),
+    for (off, expired, unavailable, state, expected) in [
+        (true, true, true, None, S::Off),
+        (false, true, true, None, S::SignedOut),
+        (false, false, true, Some(reading.clone()), S::Unavailable),
+        (false, false, false, None, S::Unavailable),
         (
             false,
             false,
@@ -2706,19 +2754,7 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
                 snapshot: None,
                 ..reading.clone()
             }),
-            false,
             S::Unavailable,
-        ),
-        (
-            false,
-            false,
-            false,
-            Some(UsageState {
-                snapshot: None,
-                ..reading.clone()
-            }),
-            true,
-            S::Checking,
         ),
         (
             false,
@@ -2729,7 +2765,6 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
                 loading: true,
                 ..reading.clone()
             }),
-            false,
             S::Checking,
         ),
         (
@@ -2740,10 +2775,9 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
                 stale: true,
                 ..reading.clone()
             }),
-            false,
             S::Stale,
         ),
-        (false, false, false, Some(reading.clone()), false, S::Ok),
+        (false, false, false, Some(reading.clone()), S::Ok),
     ] {
         let account = UsageAccount {
             off,
@@ -2751,15 +2785,16 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
             unavailable,
             ..base.clone()
         };
-        assert_eq!(state_of(&account, state.as_ref(), awaited), expected);
+        assert_eq!(state_of(&account, state.as_ref()), expected);
     }
     for (error, expected) in [
         (E::Disabled, S::Off),
         (E::AuthenticationRequired, S::SignedOut),
         (E::ScopeRequired, S::SignedOut),
         (E::AccessDenied, S::Unavailable),
-        (E::Unsupported, S::Unavailable),
+        (E::Unsupported, S::Off),
         (E::Network, S::Stale),
+        (E::InvalidResponse, S::Stale),
         (E::Throttled { retry_at: Some(10) }, S::Stale),
     ] {
         let state = UsageState {
@@ -2767,7 +2802,7 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
             stale: true,
             ..reading.clone()
         };
-        assert_eq!(state_of(&base, Some(&state), true), expected);
+        assert_eq!(state_of(&base, Some(&state)), expected);
         assert_eq!(
             state_of(
                 &base,
@@ -2775,7 +2810,6 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
                     snapshot: None,
                     ..state
                 }),
-                true
             ),
             if expected == S::Stale {
                 S::Unavailable
@@ -2784,6 +2818,15 @@ fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
             }
         );
     }
+    let cache = crate::plan_usage::PlanUsageCache::default();
+    cache
+        .bind(
+            &base.name,
+            crate::agent::testing::Fake::with(Default::default(), []),
+        )
+        .unwrap();
+    cache.hold("shown-usage-section");
+    assert_eq!(accounts::usage(&[base], &cache, 0)[0].state, S::Unavailable);
 }
 
 #[tokio::test]

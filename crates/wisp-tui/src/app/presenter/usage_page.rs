@@ -6,7 +6,7 @@ use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Position;
 use wisp_protocol::plan_usage::{PlanUsageError, UsageAction, UsageState};
 use wisp_protocol::{AgentEvent, Billing, ClientCommand};
-use wisp_render::chrome::account::AccountKind;
+use wisp_render::chrome::account::{AccountKind, AccountState, billing_word};
 use wisp_render::chrome::{Credential, EndpointFacts};
 use wisp_render::markdown::Layout;
 use wisp_render::plan_usage::{AccountView, Refused, UsageHint, UsagePage};
@@ -630,10 +630,11 @@ impl Presenter {
                         &wisp_render::chrome::one_line(&endpoint.name),
                     );
                     let sep = wisp_render::theme::glyphs::Glyphs::of(self.glyphs).separator;
+                    let expired = billing_word(AccountState::Expired);
                     return vec![wisp_render::plan_usage::UsageCandidate {
                         line: wisp_render::styled::StyledLine::new(vec![
                             wisp_render::styled::StyledSpan::new(
-                                format!("sign-in expired {sep} {hint}"),
+                                format!("{expired} {sep} {hint}"),
                                 wisp_render::theme::Token::TextMuted,
                             ),
                         ]),

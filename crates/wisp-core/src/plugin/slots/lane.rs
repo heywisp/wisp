@@ -231,10 +231,7 @@ impl Lane {
     fn start_due(&mut self, now: Instant) {
         let mut due: Vec<(Option<Instant>, usize, SlotView)> = Vec::new();
         for (index, entry) in self.entries.iter_mut().enumerate() {
-            if entry.plugin.is_none()
-                || entry.section.cycle.is_some()
-                || self.off.contains(&entry.section.plugin)
-            {
+            if !entry.section.renders(entry.plugin.is_some(), &self.off) {
                 continue;
             }
             for view in [SlotView::Panel, SlotView::Page] {
@@ -282,12 +279,10 @@ impl Lane {
         };
         for entry in &self.entries {
             sooner(entry.next_refresh);
-            if self.off.contains(&entry.section.plugin) {
+            if !entry.section.renders(entry.plugin.is_some(), &self.off) {
                 continue;
             }
-            let blocked = entry.plugin.is_none()
-                || entry.section.cycle.is_some()
-                || self.busy.contains(&entry.section.plugin);
+            let blocked = self.busy.contains(&entry.section.plugin);
             for view in entry.shown() {
                 sooner(view.wake(blocked));
             }

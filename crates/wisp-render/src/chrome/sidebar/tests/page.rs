@@ -35,7 +35,7 @@ fn rows(bar: &Sidebar, section: &str, width: usize) -> Vec<String> {
     trimmed(&page_of(bar, section, width).rows)
 }
 
-fn show_page(bar: &mut Sidebar, section: &str, content: SlotContent) {
+pub(super) fn show_page(bar: &mut Sidebar, section: &str, content: SlotContent) {
     assert!(bar.event(&AgentEvent::SlotContent {
         section: section.into(),
         view: SlotView::Page,

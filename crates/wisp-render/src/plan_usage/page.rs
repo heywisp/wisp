@@ -8,7 +8,7 @@ use crate::chrome::account::{
 };
 use crate::chrome::{
     KEY_ROW, KeyHint, THIS_CHAT, WIDE_FROM,
-    context::{MeterLevel, cell_bar},
+    context::{MeterLevel, WARNING_FROM_PERCENT, cell_bar},
     key_row, one_line, selected_row, selection_mark,
 };
 use crate::markdown::Layout;
@@ -147,10 +147,12 @@ pub fn percent(value: wisp_protocol::plan_usage::Percent) -> String {
     }
 }
 
+pub(super) const OVER_FROM_PERCENT: u64 = 90;
+
 pub fn severity(window: &UsageWindow) -> MeterLevel {
     match window.used_percent.map(|p| p.value()) {
-        Some(p) if p >= 90.0 => MeterLevel::Over,
-        Some(p) if p >= 75.0 => MeterLevel::Warning,
+        Some(p) if p >= OVER_FROM_PERCENT as f64 => MeterLevel::Over,
+        Some(p) if p >= WARNING_FROM_PERCENT as f64 => MeterLevel::Warning,
         _ => MeterLevel::Calm,
     }
 }
@@ -397,7 +399,7 @@ fn refused_line(refused: &Refused) -> String {
     format!("{KEY_REFUSED}: {first}{}", chars.as_str())
 }
 
-const RESET_SINCE: &str = "reset since";
+pub(super) const RESET_SINCE: &str = "reset since";
 
 fn window_rows(
     window: &UsageWindow,

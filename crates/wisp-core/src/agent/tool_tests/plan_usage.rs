@@ -550,7 +550,8 @@ async fn shown_usage_sections_hold_every_account_pages_refresh_and_window_loss_r
             })
         };
         let (a, b) = (make(), make());
-        let connection = |name: &str, provider: Arc<Metered>| Connection {
+        let unsupported = Fake::with(Knobs::default(), []);
+        let connection = |name: &str, provider: Arc<dyn Provider>| Connection {
             name: name.into(),
             provider,
             priced: true,
@@ -559,12 +560,16 @@ async fn shown_usage_sections_hold_every_account_pages_refresh_and_window_loss_r
         let mut agent = Agent::new(a.clone(), default_session())
             .with_clock(clock.clone())
             .with_connections(
-                vec![connection("a", a.clone()), connection("b", b.clone())],
+                vec![
+                    connection("a", a.clone()),
+                    connection("b", b.clone()),
+                    connection("unsupported", unsupported.clone()),
+                ],
                 vec![],
                 "a",
             )
             .with_plan_usage(PlanUsageCache::default(), display);
-        agent.settings.layers.endpoints = ["a", "b"]
+        agent.settings.layers.endpoints = ["a", "b", "unsupported"]
             .map(|name| {
                 super::list_accounts::summary(name, "anthropic", "anthropic_subscription", true)
             })
@@ -592,6 +597,7 @@ async fn shown_usage_sections_hold_every_account_pages_refresh_and_window_loss_r
             tokio::task::yield_now().await;
             assert_eq!(a.lookups.load(Ordering::SeqCst), 0);
             assert_eq!(b.lookups.load(Ordering::SeqCst), 0);
+            assert_eq!(unsupported.plan_usage_calls(), 0);
             continue;
         }
         let host = agent.hooks.host.as_ref().unwrap();
@@ -601,12 +607,22 @@ async fn shown_usage_sections_hold_every_account_pages_refresh_and_window_loss_r
                 .all(|row| row.state == S::Checking)
         );
         within("both usage lookups", async {
-            while a.lookups.load(Ordering::SeqCst) < 1 || b.lookups.load(Ordering::SeqCst) < 1 {
+            while a.lookups.load(Ordering::SeqCst) < 1
+                || b.lookups.load(Ordering::SeqCst) < 1
+                || unsupported.plan_usage_calls() < 1
+            {
                 tokio::task::yield_now().await;
             }
         })
         .await;
-        assert!(host.usage_accounts().iter().all(|row| row.state == S::Ok));
+        assert_eq!(
+            host.usage_accounts()
+                .iter()
+                .map(|row| row.state)
+                .collect::<Vec<_>>(),
+            [S::Ok, S::Ok, S::Off],
+        );
+        assert_eq!(unsupported.plan_usage_calls(), 1);
         agent
             .usage_command(RequestId(1), "a".into(), UsageAction::Release, &events)
             .await;
@@ -631,6 +647,7 @@ async fn shown_usage_sections_hold_every_account_pages_refresh_and_window_loss_r
             }
         })
         .await;
+        assert_eq!(unsupported.plan_usage_calls(), 1);
         agent.slots_shown(vec![], vec![], &events);
         assert!(!agent.plan_usage.held(&agent.session_id));
         agent.slots_shown(vec![], vec!["context/limits".into()], &events);

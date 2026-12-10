@@ -6002,6 +6002,7 @@ dependencies = [
  "wisp-plugin-api",
  "wisp-plugin-ask-user",
  "wisp-plugin-testkit",
+ "wisp-plugin-usage",
  "wisp-plugins",
  "wisp-protocol",
  "wisp-render",
@@ -6427,6 +6428,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wisp-plugin-usage"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "wisp-plugin-api",
+ "wisp-plugin-testkit",
+ "wisp-tool-text",
+]
+
+[[package]]
 name = "wisp-plugin-view-file"
 version = "0.1.0"
 dependencies = [
@@ -6495,6 +6506,7 @@ dependencies = [
  "wisp-plugin-testkit",
  "wisp-plugin-time",
  "wisp-plugin-todos",
+ "wisp-plugin-usage",
  "wisp-plugin-view-file",
  "wisp-plugin-web-search",
  "wisp-plugin-workspace",

@@ -52,6 +52,10 @@ Enabled plugins add their own commands (`docs/plugins.md`, "Plugin commands"). T
 
 `/sidebar` can't be typed, and nothing can be pasted, while the overlay has the keys. A question card, a step-in card or a Retry choice that appears closes it too, and widening the terminal to 120 columns or more closes an overlay opened below 120 (the panel then docks if the docking rule holds). A turn keeps streaming underneath. A click or drag inside its columns selects nothing and opens nothing, except a click on a section's title or body (below).
 
+### The Usage section
+
+Turn on **Usage** in `/config` under the `usage` plugin's sidebar sections. The box (`usage/limits`) shows the limits Wisp can read for your subscriptions, this chat's first. An old reading shows its age in the title, and a window that has since reset shows `reset since` instead of a bar. Open it with `/sidebar usage/limits` for the reset countdowns. The section starts off.
+
 ### Folding a sidebar section
 
 A click on a section's title, in the docked panel or the overlay, folds the section to its title row (`▸` after the title) or opens it again; a click that slips by one column between the press and the release still counts. The click saves `display.sidebar_folded` at once and quietly: it adds no note to the transcript, and if the change is refused, the section goes back as it was and the reason shows as a hint. A click that refocuses the terminal, the first click while a transcript selection shows, a drag of two or more columns, and a press while a picker, card or suggestion list is open fold nothing. From the keyboard, `/config` folds sections (`display.sidebar_folded`) and pins them to the top of the sidebar (`display.sidebar_pinned`).

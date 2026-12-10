@@ -2727,11 +2727,13 @@ shared by every Wisp process: the last good reading and its time, the next allow
 automatic lookup, the failure count and the last failure (its `PlanUsageError` kind, with
 the service's Retry-After time inside `throttled`, and its time), which is kept after later
 successes. It holds no token or credential; read it with `jq . ~/.local/share/wisp/usage/<name>.json`.
-Every refresh, and every read of an account's state (`list_accounts`, the plugin usage
-read), first adopts a record written after this process's last lookup or adoption
-(passive readings don't count): its reading, its next lookup and failure count, and its
-last failure when that is transient and there is no reading. A refusal that needs the user
-is written for diagnosis with the next lookup allowed at once, but never adopted, so each
+Every refresh and `list_accounts` read first adopts a record written after this process's
+last lookup or adoption (passive readings don't count): its reading, its next lookup and
+failure count, and its last failure when that is transient and there is no reading. The
+`usage.accounts` import reads memory and asks the usage lane to read shared records off
+the calling task; adoption wakes the lane, which announces changes in the exposed rows.
+A refusal that needs the user is written for diagnosis with the next lookup allowed at
+once, but never adopted, so each
 process finds it at its own next lookup. A lookup holds
 `<name>.lock` (`File::try_lock`); when another process holds it the lookup ends quietly, and
 when the record changed meanwhile it is adopted without a request. `Disabled` and accounts

@@ -42,6 +42,11 @@ fn the_bundled_agent_viz_declares_the_section_agents_opens() {
     let sections: Vec<&str> = viz.slots.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(sections, [wisp_tui::app::sidebar::AGENTS_SECTION]);
     assert!(viz.slots.iter().all(|s| s.default_on));
+    let usage = catalog.plugins.iter().find(|p| p.id == "usage").unwrap();
+    assert_eq!(usage.slots.len(), 1);
+    assert_eq!(usage.slots[0].name, "usage/limits");
+    assert!(!usage.slots[0].default_on);
+    assert!(usage.slots[0].order > viz.slots[0].order);
 }
 
 #[test]

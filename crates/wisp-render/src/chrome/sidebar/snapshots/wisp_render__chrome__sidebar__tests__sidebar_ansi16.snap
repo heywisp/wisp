@@ -56,10 +56,10 @@ expression: "every_block_drawn(Theme::new(Mode::Dark, Depth::Ansi16), GlyphSet::
     "∙" Gray
     "second" Gray
     "│" DarkGray
-|│ fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀  64%  64k/100k │
+|│ fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀   64%  64k/100k │
     "│" DarkGray
     "fill" -
-    "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿" -
+    "⣿⣿⣿⣿⣿⣿⣿⣿⣿" -
     "⣀⣀⣀⣀⣀⣀" DarkGray
     "64%" -
     "64k/100k" Gray
@@ -232,11 +232,11 @@ expression: "every_block_drawn(Theme::new(Mode::Dark, Depth::Ansi16), GlyphSet::
     "∙" Gray
     "second" Gray
     "│" DarkGray
-|│ fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀  64%  64k/100k │
+|│ fill  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀   64%  64k/100k │
     "│" DarkGray
     "fill" -
     "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿" -
-    "⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀" DarkGray
+    "⣀⣀⣀⣀⣀⣀⣀⣀⣀" DarkGray
     "64%" -
     "64k/100k" Gray
     "│" DarkGray

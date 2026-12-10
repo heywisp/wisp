@@ -45,6 +45,7 @@ wisp-plugin-show-diff = { path = "plugins/show-diff" }
 wisp-plugin-testkit = { path = "plugins/testkit" }
 wisp-plugin-time = { path = "plugins/time" }
 wisp-plugin-todos = { path = "plugins/todos" }
+wisp-plugin-usage = { path = "plugins/usage" }
 wisp-plugin-view-file = { path = "plugins/view-file" }
 wisp-plugin-web-search = { path = "plugins/web-search" }
 wisp-plugin-workspace = { path = "plugins/workspace" }

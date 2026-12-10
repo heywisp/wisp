@@ -54,6 +54,8 @@ pub fn bundled() -> Vec<Bundled> {
     all.push(wisp_plugin_time::bundled());
     #[cfg(feature = "todos")]
     all.push(wisp_plugin_todos::bundled());
+    #[cfg(feature = "usage")]
+    all.push(wisp_plugin_usage::bundled());
     #[cfg(feature = "view-file")]
     all.push(wisp_plugin_view_file::bundled());
     #[cfg(feature = "web-search")]

@@ -46,6 +46,7 @@ wisp-plugin-agent-viz.workspace = true
 wisp-plugin-api.workspace = true
 wisp-plugin-ask-user.workspace = true
 wisp-plugin-testkit.workspace = true
+wisp-plugin-usage.workspace = true
 wisp-plugins = { workspace = true, features = ["testkit"] }
 image.workspace = true
 insta.workspace = true

@@ -1004,30 +1004,34 @@ fn panel_tree(step: u64) -> AgentEvent {
 }
 
 fn panel_catalog() -> AgentEvent {
+    let plugin = |id: &str, section: &str, title: &str, default_on, order| PluginEntry {
+        prompt_sections: Vec::new(),
+        id: id.to_owned(),
+        version: "0.1.0".to_owned(),
+        summary: String::new(),
+        source: PluginSource::Bundled,
+        installed: true,
+        enabled: true,
+        tools: vec![],
+        commands: vec![],
+        hooks: vec![],
+        slots: vec![SlotEntry {
+            name: section.to_owned(),
+            slot: SlotPlace::Sidebar,
+            title: title.to_owned(),
+            default_on,
+            order,
+            disabled: None,
+        }],
+        settings: vec![],
+        problems: vec![],
+    };
     AgentEvent::CatalogChanged {
         catalog: Catalog {
-            plugins: vec![PluginEntry {
-                prompt_sections: Vec::new(),
-                id: "agent-viz".to_owned(),
-                version: "0.1.0".to_owned(),
-                summary: String::new(),
-                source: PluginSource::Bundled,
-                installed: true,
-                enabled: true,
-                tools: vec![],
-                commands: vec![],
-                hooks: vec![],
-                slots: vec![SlotEntry {
-                    name: "agent-viz/topology".to_owned(),
-                    slot: SlotPlace::Sidebar,
-                    title: "Agents".to_owned(),
-                    default_on: true,
-                    order: 0,
-                    disabled: None,
-                }],
-                settings: vec![],
-                problems: vec![],
-            }],
+            plugins: vec![
+                plugin("agent-viz", "agent-viz/topology", "Agents", true, 0),
+                plugin("usage", "usage/limits", "Usage", false, 1),
+            ],
         },
     }
 }

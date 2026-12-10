@@ -6,6 +6,7 @@ use wisp_plugin_api::config::{AccountList, AccountRow, LimitWindow, Limits, Sign
 use wisp_plugin_api::usage::{AccountUsage, UsageState as State};
 use wisp_protocol::RequestId;
 use wisp_protocol::plan_usage::{Availability, PlanUsageError, UsageState};
+use wisp_protocol::settings::mask_account;
 use wisp_protocol::subscription_auth::{
     AuthCommand, AuthEvent, AuthOutcome, LocalState, SubscriptionEndpoint,
 };
@@ -15,21 +16,31 @@ use crate::agents::endpoints;
 use crate::clock::Clock;
 use crate::endpoints::host::EndpointHost;
 use crate::plan_usage::{Generation, PlanUsageCache};
+use crate::session::{self, RedactionKind, Redactions};
 
 pub(crate) const SIGN_IN_WAIT: Duration = Duration::from_secs(3);
 
-pub(crate) struct UsageAsk {
-    pub(crate) cache: PlanUsageCache,
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) accounts: Vec<(String, Generation)>,
+#[derive(Clone, Copy)]
+pub(crate) struct SubscriptionUsage {
+    pub(crate) off: bool,
+    pub(crate) refresh: Option<Generation>,
 }
 
 pub(crate) struct AccountsView {
     pub(crate) model: String,
     pub(crate) effort: String,
-    pub(crate) rows: Vec<(String, AccountRow)>,
+    pub(crate) rows: Vec<(AccountRow, Option<SubscriptionUsage>)>,
     pub(crate) auth: Option<Arc<dyn EndpointHost>>,
-    pub(crate) usage: Option<UsageAsk>,
+    pub(crate) cache: PlanUsageCache,
+    pub(crate) clock: Arc<dyn Clock>,
+}
+
+fn shown_name(name: &str, held: &Redactions) -> String {
+    let mut name = name.to_owned();
+    mask_account(&mut name, &|text| {
+        held.has_match(text, RedactionKind::LogOnly)
+    });
+    endpoints::plain(&name).to_owned()
 }
 
 pub(crate) fn sign_in(state: LocalState) -> SignIn {
@@ -42,7 +53,7 @@ pub(crate) fn sign_in(state: LocalState) -> SignIn {
     }
 }
 
-pub(crate) fn limits(state: Option<UsageState>, usage_off: bool) -> Limits {
+fn limits(state: Option<UsageState>, usage_off: bool, held: &Redactions) -> Limits {
     if usage_off {
         return Limits {
             problem: Some(PlanUsageError::Disabled.to_string()),
@@ -62,6 +73,7 @@ pub(crate) fn limits(state: Option<UsageState>, usage_off: bool) -> Limits {
                 snapshot
                     .windows
                     .into_iter()
+                    .filter(|window| !session::held_window(window, held, RedactionKind::LogOnly))
                     .map(|window| LimitWindow {
                         label: window.label,
                         used_percent: window.used_percent.map(|p| p.value()),
@@ -105,33 +117,43 @@ async fn signed_in(
 
 impl AccountsView {
     pub(crate) async fn list(&self, cancel: &CancellationToken) -> AccountList {
-        let subscribed = self.rows.iter().any(|(_, row)| row.limits.is_some());
+        let subscribed = self.rows.iter().any(|(_, usage)| usage.is_some());
         let endpoints = match &self.auth {
             Some(host) if subscribed => signed_in(host.clone(), cancel).await,
             _ => Vec::new(),
         };
-        let mut rows = self.rows.clone();
-        if let Some(ask) = &self.usage {
-            for (alias, generation) in &ask.accounts {
-                if ask.cache.ask(alias, *generation, ask.clock.clone())
-                    && let Some((_, row)) = rows.iter_mut().find(|(name, _)| name == alias)
+        let now = self.clock.now().as_second();
+        let readings: Vec<_> = self
+            .rows
+            .iter()
+            .map(|(row, usage)| {
+                let usage = usage.filter(|usage| !usage.off)?;
+                let reading = self.cache.state(&row.name, now);
+                if let Some(generation) = usage.refresh
+                    && self.cache.ask(&row.name, generation, self.clock.clone())
                 {
-                    let now = ask.clock.now().as_second();
-                    row.limits = Some(limits(ask.cache.state(alias, now), false));
+                    self.cache.cached(&row.name, now)
+                } else {
+                    reading
                 }
-            }
-        }
+            })
+            .collect();
+        let held = session::held();
         AccountList {
             model: self.model.clone(),
             effort: self.effort.clone(),
-            rows: rows
-                .into_iter()
-                .map(|(alias, row)| AccountRow {
+            rows: self
+                .rows
+                .iter()
+                .zip(readings)
+                .map(|((row, usage), reading)| AccountRow {
+                    name: endpoints::plain(&row.name).to_owned(),
                     sign_in: endpoints
                         .iter()
-                        .find(|endpoint| endpoint.alias == alias)
+                        .find(|endpoint| endpoint.alias == row.name)
                         .map(|endpoint| sign_in(endpoint.state)),
-                    ..row
+                    limits: usage.map(|usage| limits(reading, usage.off, &held)),
+                    ..row.clone()
                 })
                 .collect(),
         }
@@ -147,9 +169,14 @@ pub struct UsageAccount {
     pub unavailable: bool,
 }
 
-pub(crate) fn state_of(account: &UsageAccount, state: Option<&UsageState>, awaited: bool) -> State {
+pub(crate) fn state_of(account: &UsageAccount, state: Option<&UsageState>) -> State {
     let error = state.and_then(|s| s.error);
-    if account.off || error == Some(PlanUsageError::Disabled) {
+    if account.off
+        || matches!(
+            error,
+            Some(PlanUsageError::Disabled | PlanUsageError::Unsupported)
+        )
+    {
         State::Off
     } else if account.expired
         || matches!(
@@ -160,7 +187,7 @@ pub(crate) fn state_of(account: &UsageAccount, state: Option<&UsageState>, await
         State::SignedOut
     } else if account.unavailable
         || state.is_none_or(|s| {
-            (s.snapshot.is_none() && (s.error.is_some() || (!s.loading && !awaited)))
+            (s.snapshot.is_none() && (s.error.is_some() || !s.loading))
                 || s.error.is_some_and(PlanUsageError::needs_user)
         })
     {
@@ -179,18 +206,19 @@ pub(crate) fn usage(
     cache: &PlanUsageCache,
     now: i64,
 ) -> Vec<AccountUsage> {
+    let held = session::held();
     accounts
         .iter()
         .map(|account| {
-            let reading = cache.state(&account.name, now);
-            let state = state_of(account, reading.as_ref(), cache.awaited(&account.name));
+            let reading = cache.cached(&account.name, now);
+            let state = state_of(account, reading.as_ref());
             let retry_at = reading.as_ref().and_then(|s| match s.error {
                 Some(PlanUsageError::Throttled { retry_at }) => retry_at,
                 _ => None,
             });
-            let limits = limits(reading, account.off);
+            let limits = limits(reading, account.off, &held);
             AccountUsage {
-                name: endpoints::plain(&account.name).to_owned(),
+                name: shown_name(&account.name, &held),
                 yours: account.yours,
                 state,
                 limited: limits.limited,

@@ -427,6 +427,70 @@ async fn a_marked_idle_agent_resends_its_last_request_for_one_token_at_55_minute
 }
 
 #[tokio::test(start_paused = true)]
+async fn keep_warm_only_refreshes_this_chats_usage_with_a_section_held() {
+    use crate::agent::Connection;
+    use wisp_protocol::settings::{CredentialKind, EndpointSummary};
+
+    let other = Fake::with(
+        Knobs {
+            plan_usage: Some(PlanUsage::new(None, vec![]).unwrap()),
+            ..Knobs::default()
+        },
+        [],
+    );
+    let cache = PlanUsageCache::default();
+    let mut rig = Rig::with(vec![answer("msg_1"), refreshed()], |mut agent| {
+        let active = agent.connection().clone();
+        agent.settings.layers.endpoints = [active.name.as_str(), "other"]
+            .map(|name| EndpointSummary {
+                name: name.to_owned(),
+                provider: "anthropic".into(),
+                credential: Some(CredentialKind::Other("anthropic_subscription".into())),
+                official: Some(true),
+                ..EndpointSummary::default()
+            })
+            .to_vec();
+        cache.hold(&agent.session_id);
+        agent
+            .with_connections(
+                vec![
+                    active,
+                    Connection {
+                        name: "other".into(),
+                        provider: other.clone(),
+                        priced: true,
+                        context: implicit_context(),
+                    },
+                ],
+                vec![],
+                IMPLICIT_ENDPOINT,
+            )
+            .with_keep_warm(8)
+            .with_plan_usage(cache.clone(), Display::Enabled)
+    });
+    rig.provider
+        .knobs(|knobs| knobs.plan_usage = Some(PlanUsage::new(None, vec![]).unwrap()));
+    rig.completed("hello").await;
+    rig.refreshed().await;
+    assert_eq!(rig.minutes(), [0, 55]);
+    crate::test_guard::within("keep-warm usage lookups to settle", async {
+        let now = rig.clock.now().as_second();
+        while rig.provider.plan_usage_calls() < 2
+            || ![IMPLICIT_ENDPOINT, "other"]
+                .iter()
+                .all(|alias| cache.cached(alias, now).is_some_and(|state| !state.loading))
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        (rig.provider.plan_usage_calls(), other.plan_usage_calls()),
+        (2, 1),
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_refresh_commits_nothing_but_the_anchor_refreshed_at() {
     let mut warm = Rig::new(vec![answer("msg_1"), refreshed()], 8);
     warm.completed("hello").await;
