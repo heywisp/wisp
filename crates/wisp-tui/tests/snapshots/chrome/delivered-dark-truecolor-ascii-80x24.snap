@@ -68,8 +68,8 @@ expression: body
 | * Committing.
   ~ 1..2 fg Rgb(86, 156, 214)
 |
-| - Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   1s - cost unknown, possibly billed
   ~ 3..8 fg Rgb(117, 117, 117); 8..37 fg Rgb(212, 212, 212)

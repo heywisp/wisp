@@ -53,8 +53,8 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2s · 1 request · 1 tool · cost unknown, possibly billed
   ~ 3..29 fg Rgb(117, 117, 117); 29..58 fg Rgb(212, 212, 212)
@@ -67,8 +67,8 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2s · 1 request · 1 tool · cost unknown, possibly billed
   ~ 3..29 fg Rgb(117, 117, 117); 29..58 fg Rgb(212, 212, 212)
@@ -81,8 +81,8 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2s · 1 request · 1 tool · cost unknown, possibly billed
   ~ 3..29 fg Rgb(117, 117, 117); 29..58 fg Rgb(212, 212, 212)
@@ -167,8 +167,8 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2s · 1 request · 1 tool · cost unknown, possibly billed
   ~ 3..29 fg Rgb(117, 117, 117); 29..58 fg Rgb(212, 212, 212)
@@ -181,8 +181,8 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2s · 1 request · 1 tool · cost unknown, possibly billed
   ~ 3..29 fg Rgb(117, 117, 117); 29..58 fg Rgb(212, 212, 212)
@@ -195,8 +195,8 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2s · 1 request · 1 tool · cost unknown, possibly billed
   ~ 3..29 fg Rgb(117, 117, 117); 29..58 fg Rgb(212, 212, 212)
@@ -209,8 +209,8 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2s · cost unknown, possibly billed
   ~ 3..8 fg Rgb(117, 117, 117); 8..37 fg Rgb(212, 212, 212)
@@ -224,7 +224,7 @@ expression: body
   ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(86, 156, 214); 4..5 fg Rgb(30, 30, 30) bg Rgb(212, 212, 212); 5..40 fg Rgb(117, 117, 117); 119..120 fg Rgb(88, 88, 88)
 |├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
   ~ 0..120 fg Rgb(88, 88, 88)
-|│ ⢎⠶⡰  Stopped. Nothing from this turn was kept.                              Claude API   sonnet-5-5 low · cached 92% │
-  ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(130, 130, 130); 3..4 fg Rgb(86, 156, 214); 4..5 fg Rgb(130, 130, 130); 7..48 fg Rgb(166, 166, 166); 78..88 fg Rgb(166, 166, 166); 91..101 fg Rgb(212, 212, 212); 102..118 fg Rgb(166, 166, 166); 119..120 fg Rgb(88, 88, 88)
+|│ ⢎⠶⡰  Stopped. Wisp didn't add this turn to the chat's history.              Claude API   sonnet-5-5 low · cached 92% │
+  ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(130, 130, 130); 3..4 fg Rgb(86, 156, 214); 4..5 fg Rgb(130, 130, 130); 7..64 fg Rgb(166, 166, 166); 78..88 fg Rgb(166, 166, 166); 91..101 fg Rgb(212, 212, 212); 102..118 fg Rgb(166, 166, 166); 119..120 fg Rgb(88, 88, 88)
 |╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
   ~ 0..120 fg Rgb(88, 88, 88)

@@ -19,6 +19,7 @@ pub use link::{AcpError, Control, Link, OpenResult, OpenSource, extra_fields, up
 pub use peer::{find_agy, find_agy_in};
 pub use provider::AcpProvider;
 pub use wisp_protocol::log::{JsonType, UnknownKind, UnknownRecord};
+pub use wisp_protocol::subscription_auth::ANTIGRAVITY_AUTH_REQUIRED as AUTH_REQUIRED;
 
 type EnvReader = (&'static str, fn() -> Option<OsString>);
 
@@ -76,7 +77,6 @@ macro_rules! agy_lookup_places {
 #[cfg(unix)]
 pub(crate) const AGY_FALLBACK_DIR: &str = agy_fallback_dir!();
 pub const AGY_PLACES: &str = agy_lookup_places!();
-pub const AUTH_REQUIRED: &str = "Antigravity may not be signed in, or it can't reach Google. Run agy in a terminal to check, then send again.";
 pub const AGY_NOT_FOUND: &str = concat!(
     "Wisp couldn't find agy ",
     agy_lookup_places!(),

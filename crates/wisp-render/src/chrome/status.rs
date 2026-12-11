@@ -1525,8 +1525,12 @@ impl Status {
                 right.clear();
             }
             let after_note = usize::from(hints.first().is_some_and(|h| h.does().is_empty()));
+            let stopped_for_keys = !line.notice
+                && spans_text(&line.lead) == copy::STOPPED
+                && hints.iter().any(|h| !h.does().is_empty());
             match stop {
                 None if asking && !line.notice => full.cut(room.saturating_sub(reserve), layout),
+                None if stopped_for_keys => vec![],
                 None => line.spans(&glyphs),
                 Some(stop) => {
                     let stop_w = width(&stop.text(), mode);
@@ -1535,6 +1539,10 @@ impl Status {
                         hints.insert(after_note.min(hints.len()), stop.clone());
                         keep = Some(stop);
                         line.spans(&glyphs)
+                    } else if stopped_for_keys && room >= GROUP_GAP + stop_w {
+                        hints.insert(after_note.min(hints.len()), stop.clone());
+                        keep = Some(stop);
+                        vec![]
                     } else if short > width(glyphs.more, mode) {
                         hints.insert(after_note.min(hints.len()), stop.clone());
                         keep = Some(stop);

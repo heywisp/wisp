@@ -2865,15 +2865,42 @@ async fn a_chat_started_on_antigravity_sends_work_the_request_a_work_chat_sends(
 
 #[tokio::test]
 async fn external_auth_error_offers_retry_and_switch_and_retry_completes() {
-    let (env, store, _, _, agent) =
+    let (env, store, agy, ordinary, agent) =
         agy_beside_ordinary("ext-auth-retry", "auth-once", Vec::new(), "antigravity").await;
+    agy.knobs(|k| k.billing = Some(wisp_protocol::Billing::AntigravityPlan));
     let mut session = Session::start(agent);
 
     session.send(ClientCommand::send("u1", "hello")).await;
     let first = session.until(is_turn_end).await;
-    assert_error_offer(&first, ErrorKind::Auth, AUTH_REQUIRED, true);
+    assert_error_offer(&first, ErrorKind::Other, AUTH_REQUIRED, true);
+    assert_eq!(
+        pick!(&first, AgentEvent::TurnEnded { stats, .. } => stats.billing),
+        vec![Some(wisp_protocol::Billing::AntigravityPlan)]
+    );
     assert_nothing_committed(&store);
     assert_no_canaries(&store, &first);
+    let logged = records(&store);
+    let replayed = crate::resume::transcript(&logged, &crate::tool::Toolbox::default(), None);
+    assert_eq!(
+        pick!(&replayed, AgentEvent::TurnEnded { stats, .. } => stats.billing),
+        vec![Some(wisp_protocol::Billing::AntigravityPlan)]
+    );
+    let mut snapshot = MemoryStore::default();
+    for record in &logged {
+        snapshot.append("s1", record).unwrap();
+    }
+    let resumed_offer = resume_beside(&env, &snapshot, &agy, &ordinary, None).await;
+    assert!(matches!(
+        resumed_offer.retry_offer(),
+        Some((
+            1,
+            RetryOffer {
+                retry: true,
+                switch: true,
+                ..
+            }
+        ))
+    ));
 
     session
         .send(ClientCommand::Retry {
@@ -2885,6 +2912,10 @@ async fn external_auth_error_offers_retry_and_switch_and_retry_completes() {
     let second = session.until(is_turn_end).await;
     let (agent, rest) = session.finish().await;
     assert_completed(&second, true);
+    assert_eq!(
+        pick!(&second, AgentEvent::TurnEnded { stats, .. } => stats.billing),
+        vec![None]
+    );
     assert!(turn_ends(&rest).is_empty());
     assert_eq!(
         pick!(&second, AgentEvent::TextDelta { text, .. } => text.as_str()).concat(),
@@ -2902,7 +2933,7 @@ async fn external_auth_error_restores_retry_offer_after_resume_and_completes() {
         start_external("ext-auth-resume-retry", "auth-once", None).await;
     session.send(ClientCommand::send("u1", "hello")).await;
     let first = session.until(is_turn_end).await;
-    assert_error(&first, ErrorKind::Auth, AUTH_REQUIRED);
+    assert_error(&first, ErrorKind::Other, AUTH_REQUIRED);
     session.finish().await;
 
     let (_, resumed) = resume_external_agent(&env, &store, "auth-once").await;

@@ -24,5 +24,5 @@ expression: body
 || (+)  Done - 18s - v 475 tokens - cached 92%      Claude API   sonnet-5-5 low |
   ~ 0..1 fg Rgb(88, 88, 88); 2..5 fg Rgb(137, 209, 133); 7..11 fg Rgb(137, 209, 133); 11..45 fg Rgb(166, 166, 166); 51..61 fg Rgb(166, 166, 166); 64..74 fg Rgb(212, 212, 212); 75..78 fg Rgb(166, 166, 166); 79..80 fg Rgb(88, 88, 88)
 == stopped
-|| (*)  Stopped. Nothing from this turn was kept.   Claude API   sonnet-5-5 low |
-  ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(128, 128, 128); 3..4 fg Rgb(72, 124, 168); 4..5 fg Rgb(128, 128, 128); 7..48 fg Rgb(166, 166, 166); 51..61 fg Rgb(166, 166, 166); 64..74 fg Rgb(212, 212, 212); 75..78 fg Rgb(166, 166, 166); 79..80 fg Rgb(88, 88, 88)
+|| (*)  Stopped. Wisp didn't add this turn to the chat's history.    Claude API |
+  ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(128, 128, 128); 3..4 fg Rgb(72, 124, 168); 4..5 fg Rgb(128, 128, 128); 7..64 fg Rgb(166, 166, 166); 68..78 fg Rgb(166, 166, 166); 79..80 fg Rgb(88, 88, 88)

@@ -43,7 +43,7 @@ pub fn shutting_down(detail: Option<&str>, glyphs: &Glyphs) -> String {
 }
 
 pub const REQUEST_NOT_SENT: &str = "Wisp didn't send the request.";
-pub const NOTHING_KEPT: &str = "Nothing from this turn was kept.";
+pub const NOTHING_KEPT: &str = "Wisp didn't add this turn to the chat's history.";
 pub const NOT_KEPT: &str = "not kept in history";
 pub const CACHE_MISS: &str = "cache miss";
 pub const COST_UNKNOWN: &str = "cost unknown";
@@ -1292,6 +1292,15 @@ pub fn rejected(reason: &str) -> String {
     format!("This message wasn't sent: {reason}.")
 }
 
+pub fn endpoint_notice(reason: &str) -> String {
+    let reason = reason.trim().trim_end_matches('.');
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!("{reason}.")
+    }
+}
+
 pub const SENT_WHILE_WORKING: &str = "sent while working";
 pub const QUEUED_TAG: &str = "queued";
 pub const NOT_KEPT_TAG: &str = "not kept";
@@ -2198,6 +2207,28 @@ pub fn shown_rebuild(
     })
 }
 
+pub(crate) fn unknown_cost(
+    outcome: &TurnOutcome,
+    stats: &TurnStats,
+) -> Option<(&'static str, Token)> {
+    if outcome.completed_usage_unknown() {
+        return None;
+    }
+    if matches!(outcome, TurnOutcome::Completed { .. }) {
+        return Some((COST_UNKNOWN, Token::TextFaint));
+    }
+    let subscription = outcome
+        .usage()
+        .map(|u| u.billing)
+        .or(stats.billing)
+        .is_some_and(|b| b.is_subscription());
+    match (subscription, outcome.usage()) {
+        (true, None) => None,
+        (true, Some(_)) => Some((COST_UNKNOWN, Token::TextFaint)),
+        (false, _) => Some((POSSIBLY_BILLED, Token::Text)),
+    }
+}
+
 pub fn footer_parts(
     outcome: &TurnOutcome,
     stats: &TurnStats,
@@ -2220,17 +2251,14 @@ pub fn footer_parts(
     {
         parts.push((Fact::plain(words), Token::Text));
     }
-    match (outcome.cost(), outcome) {
-        (Some(c), _) => parts.extend(
+    if let Some(c) = outcome.cost() {
+        parts.extend(
             cost_facts(&c)
                 .into_iter()
                 .map(|fact| (fact, Token::TextFaint)),
-        ),
-        (None, _) if outcome.completed_usage_unknown() => {}
-        (None, TurnOutcome::Completed { .. }) => {
-            parts.push((Fact::plain(COST_UNKNOWN), Token::TextFaint));
-        }
-        (None, _) => parts.push((Fact::plain(POSSIBLY_BILLED), Token::Text)),
+        );
+    } else if let Some((label, token)) = unknown_cost(outcome, stats) {
+        parts.push((Fact::plain(label), token));
     }
     if let Some(reason) = shown_rebuild(rebuilt, cache_miss, outcome.usage()) {
         parts.push((Fact::plain(cache_rebuilt(&reason)), Token::TextFaint));

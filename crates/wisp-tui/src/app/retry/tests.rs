@@ -466,6 +466,31 @@ fn keys_move_act_and_dismiss() {
     assert_eq!(rig.menu().selected, None);
 }
 
+fn unpriced_empty(facts: &mut Facts, name: &str, with_effort: bool) {
+    let endpoint = facts.endpoints.iter_mut().find(|e| e.name == name).unwrap();
+    endpoint.provider = "antigravity".into();
+    endpoint.credential = Some(Credential::AntigravityApp);
+    endpoint.priced = false;
+    endpoint.complete = true;
+    endpoint.default_model = Some(String::new());
+    endpoint.models = if with_effort {
+        Vec::new()
+    } else {
+        vec![AccountModel {
+            id: String::new(),
+            listed: None,
+            caps: Some(wisp_render::chrome::ModelCaps {
+                supported: false,
+                efforts: Vec::new(),
+                default_effort: None,
+                per_message_effort: false,
+                adaptive_thinking: false,
+                max_output: None,
+            }),
+        }]
+    };
+}
+
 #[test]
 fn the_retry_picker_prices_each_endpoint_and_preselects_the_first_other() {
     let mut rig = Rig::new(&error(offer(true, true, RetryFocus::Switch), 18));
@@ -587,6 +612,18 @@ fn the_retry_picker_prices_each_endpoint_and_preselects_the_first_other() {
     rig.choice.pick_on("claude-api", &cx);
     assert_eq!(rig.menu().selected, Some(0));
     assert_eq!(rig.key(KeyCode::Enter), retry);
+
+    let mut rig = Rig::new(&error(offer(true, true, RetryFocus::Switch), 18));
+    unpriced_empty(&mut rig.facts, "direct", false);
+    unpriced_empty(&mut rig.facts, "gateway", true);
+    rig.choice.picking(Some(RequestId(10)));
+    assert_eq!(rig.menu().choices[0].effect, "checking\u{2026}");
+    rig.choice.answered(RequestId(10));
+    assert_eq!(rig.menu().choices[0].effect, "cache rebuild, no prices");
+    assert_eq!(
+        rig.menu().choices[1].effect,
+        "medium \u{b7} cache rebuild, no prices"
+    );
 }
 
 #[test]
@@ -671,6 +708,57 @@ fn a_retry_that_starts_is_used_with_its_merged_note() {
         assert_eq!(rig.tracker.session().effort, Some(retried_effort));
         assert_eq!(rig.tracker.next().effort, Some(Effort::Low));
     }
+    let mut rig = Rig::new(&error(offer(true, true, RetryFocus::Retry), 0));
+    unpriced_empty(&mut rig.facts, "direct", false);
+    let cx = rig.cx();
+    let mut choice = rig.choice.clone();
+    choice.sent(Some("direct"), RequestId(6), &cx);
+    rig.choice = choice;
+    rig.apply(&settings_changed(Changed {
+        endpoint: "direct".into(),
+        model: String::new(),
+        effort: Effort::Medium,
+        ..Changed::default()
+    }));
+    let seen = rig.apply(&AgentEvent::retry_started(2, 1, Some(RequestId(6))));
+    assert_eq!(
+        seen,
+        Seen::Retried {
+            used: "Retried on direct".to_owned(),
+            note: Some(
+                "Retrying your message on direct \u{b7} cache rebuild (no prices)".to_owned()
+            ),
+        }
+    );
+    let mut rig = Rig::new(&error(offer(true, true, RetryFocus::Retry), 0));
+    unpriced_empty(&mut rig.facts, "manifest", false);
+    rig.facts
+        .endpoints
+        .iter_mut()
+        .find(|e| e.name == "manifest")
+        .unwrap()
+        .priced = true;
+    rig.apply(&settings_changed(Changed {
+        endpoint: "manifest".into(),
+        model: String::new(),
+        effort: Effort::Low,
+        ..Changed::default()
+    }));
+    let cx = rig.cx();
+    let mut choice = rig.choice.clone();
+    choice.sent(None, RequestId(7), &cx);
+    rig.choice = choice;
+    let seen = rig.apply(&AgentEvent::retry_started(2, 1, Some(RequestId(7))));
+    assert_eq!(
+        seen,
+        Seen::Retried {
+            used: "Retried".to_owned(),
+            note: Some(
+                "Retrying your message on manifest \u{b7} claude-opus-5-5 at medium \u{b7} cache warm ~$0.076"
+                    .to_owned()
+            ),
+        }
+    );
 }
 
 #[test]
@@ -697,6 +785,18 @@ fn a_retry_this_window_did_not_send_draws_its_line_and_closes_the_choice_even_af
         );
         assert!(rig.choice.failed().is_none());
     }
+    let mut facts = endpoint_facts();
+    facts.model = String::new();
+    unpriced_empty(&mut facts, "manifest", false);
+    let mut rig = Rig::on(facts, &error(offer(true, true, RetryFocus::Retry), 0));
+    let seen = rig.apply(&AgentEvent::retry_started(2, 1, None));
+    assert_eq!(
+        seen,
+        Seen::Retried {
+            used: "Retried".to_owned(),
+            note: Some("Retrying your message on manifest".to_owned()),
+        }
+    );
 }
 
 #[test]

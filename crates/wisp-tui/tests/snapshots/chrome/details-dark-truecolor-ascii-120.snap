@@ -43,8 +43,8 @@ expression: body
 | * Partial.
   ~ 1..2 fg Rgb(86, 156, 214)
 |
-| - Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   0.9s - $0.003+ - cached 92%
   ~ 3..30 fg Rgb(117, 117, 117)
@@ -52,8 +52,8 @@ expression: body
 | > Question 3
   ~ 0..1 bg Rgb(38, 38, 38); 1..2 fg Rgb(130, 130, 130) bg Rgb(38, 38, 38); 2..3 bg Rgb(38, 38, 38); 3..13 fg Rgb(212, 212, 212) bg Rgb(38, 38, 38); 13..120 bg Rgb(38, 38, 38)
 |
-| x Anthropic had a server error. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(244, 135, 113); 3..32 fg Rgb(244, 135, 113); 32..65 fg Rgb(212, 212, 212)
+| x Anthropic had a server error. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(244, 135, 113); 3..32 fg Rgb(244, 135, 113); 32..81 fg Rgb(212, 212, 212)
 |   HTTP 200 - api_error - request req_011Stream - mid-stream
   ~ 3..60 fg Rgb(166, 166, 166)
 |   Upstream provider stream was interrupted.
@@ -120,8 +120,8 @@ expression: body
 | * Partial.
   ~ 1..2 fg Rgb(86, 156, 214)
 |
-| - Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   0.9s - $0.003+ - cached 92%
   ~ 3..30 fg Rgb(117, 117, 117)
@@ -131,8 +131,8 @@ expression: body
 | > Question 3
   ~ 0..1 bg Rgb(38, 38, 38); 1..2 fg Rgb(130, 130, 130) bg Rgb(38, 38, 38); 2..3 bg Rgb(38, 38, 38); 3..13 fg Rgb(212, 212, 212) bg Rgb(38, 38, 38); 13..120 bg Rgb(38, 38, 38)
 |
-| x Anthropic had a server error. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(244, 135, 113); 3..32 fg Rgb(244, 135, 113); 32..65 fg Rgb(212, 212, 212)
+| x Anthropic had a server error. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(244, 135, 113); 3..32 fg Rgb(244, 135, 113); 32..81 fg Rgb(212, 212, 212)
 |   HTTP 200 - api_error - request req_011Stream - mid-stream
   ~ 3..60 fg Rgb(166, 166, 166)
 |   Upstream provider stream was interrupted.

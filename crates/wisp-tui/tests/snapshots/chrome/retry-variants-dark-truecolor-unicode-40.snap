@@ -64,7 +64,7 @@ expression: body
   ~ 3..35 fg Rgb(166, 166, 166)
 |  enter send · /account switch account
   ~ 2..7 fg Rgb(212, 212, 212); 7..15 fg Rgb(166, 166, 166); 15..23 fg Rgb(212, 212, 212); 23..38 fg Rgb(166, 166, 166)
-|(8 blank rows)
+|(7 blank rows)
 | › Read the cache code
   ~ 0..1 bg Rgb(38, 38, 38); 1..2 fg Rgb(130, 130, 130) bg Rgb(38, 38, 38); 2..3 bg Rgb(38, 38, 38); 3..22 fg Rgb(212, 212, 212) bg Rgb(38, 38, 38); 22..40 bg Rgb(38, 38, 38)
 |
@@ -100,8 +100,10 @@ expression: body
   ~ 3..38 fg Rgb(212, 212, 212)
 |   1 Nov 15:10 +00:00
   ~ 3..21 fg Rgb(212, 212, 212)
-|   Nothing from this turn was kept.
+|   Wisp didn't add this turn to the
   ~ 3..35 fg Rgb(212, 212, 212)
+|   chat's history.
+  ~ 3..18 fg Rgb(212, 212, 212)
 |   Wisp retries by itself then.
   ~ 3..31 fg Rgb(212, 212, 212)
 |

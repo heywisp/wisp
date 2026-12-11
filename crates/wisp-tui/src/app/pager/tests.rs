@@ -26,6 +26,7 @@ fn ended() -> AgentEvent {
             duration_ms: 18_000,
             retries: 0,
             previous_prompt_tokens: Some(9_000),
+            billing: None,
         },
         ..End::default()
     })

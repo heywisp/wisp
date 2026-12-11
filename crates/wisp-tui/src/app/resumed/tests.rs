@@ -598,12 +598,21 @@ fn a_turn_scoped_change_updates_history_pair_without_a_note() {
 
 #[test]
 fn a_replayed_retry_says_what_it_retried_on() {
-    for takes_effort in [true, false] {
+    for (model, takes_effort) in [
+        ("claude-opus-5-5", true),
+        ("claude-opus-5-5", false),
+        ("", false),
+    ] {
         let mut facts = known();
-        if !takes_effort {
-            crate::app::fixture::with_levels(&mut facts, "claude-opus-5-5", &[], Effort::High);
+        if model.is_empty() {
+            let mut empty = facts.models[0].clone();
+            empty.id.clear();
+            facts.models.push(empty);
         }
-        let mut history = History::new(GlyphSet::Unicode, Some(pair("claude-opus-5-5")));
+        if !takes_effort {
+            crate::app::fixture::with_levels(&mut facts, model, &[], Effort::High);
+        }
+        let mut history = History::new(GlyphSet::Unicode, Some(pair(model)));
         let mut t = transcript();
         history.apply(
             &turn_ended(End {
@@ -617,9 +626,13 @@ fn a_replayed_retry_says_what_it_retried_on() {
         );
         history.apply(&started(Some(1)), &facts, &mut t);
         let note = history.take_retry_note().unwrap_or_default();
-        assert!(note.contains("work"), "{note}");
-        assert!(note.contains("claude-opus-5-5"), "{note}");
-        assert_eq!(note.contains(" at "), takes_effort, "{note}");
+        if model.is_empty() {
+            assert_eq!(note, "Retrying your message on work");
+        } else {
+            assert!(note.contains("work"), "{note}");
+            assert!(note.contains(model), "{note}");
+            assert_eq!(note.contains(" at "), takes_effort, "{note}");
+        }
         assert_eq!(history.take_retry_note(), None);
         history.apply(&started(None), &facts, &mut t);
         assert_eq!(history.take_retry_note(), None);

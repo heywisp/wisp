@@ -620,7 +620,10 @@ fn the_footer_counts_requests_and_tools_and_stops_say_what_was_kept() {
         "{rows}"
     );
     for (kept, want) in [
-        (0, "Stopped. Nothing from this turn was kept.".to_owned()),
+        (
+            0,
+            "Stopped. Wisp didn't add this turn to the chat's history.".to_owned(),
+        ),
         (
             2,
             "Stopped. 2 steps were kept: the commands that ran and their output.".to_owned(),

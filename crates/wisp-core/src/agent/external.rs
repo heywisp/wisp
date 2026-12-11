@@ -267,8 +267,8 @@ async fn hit_gate(
 
 fn error_kind(error: &AcpError) -> ErrorKind {
     match error {
-        AcpError::AuthRequired => ErrorKind::Auth,
-        AcpError::Stopped(_)
+        AcpError::AuthRequired
+        | AcpError::Stopped(_)
         | AcpError::NotFound
         | AcpError::Spawn
         | AcpError::UnsupportedVersion(_) => ErrorKind::Other,
@@ -2002,7 +2002,7 @@ mod tests {
     fn error_kind_maps_every_acp_error() {
         let exit = Some(ExitStatus::Code { code: 1 });
         for (error, want) in [
-            (AcpError::AuthRequired, ErrorKind::Auth),
+            (AcpError::AuthRequired, ErrorKind::Other),
             (AcpError::Stopped(exit), ErrorKind::Other),
             (AcpError::Stopped(None), ErrorKind::Other),
             (AcpError::NotFound, ErrorKind::Other),

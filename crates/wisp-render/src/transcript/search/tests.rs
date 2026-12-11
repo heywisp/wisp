@@ -28,6 +28,7 @@ fn stats() -> TurnStats {
         duration_ms: 9_000,
         retries: 0,
         previous_prompt_tokens: None,
+        billing: None,
     }
 }
 

@@ -10,6 +10,7 @@ pub const ANTIGRAVITY_DIRECT_OFF: &str =
     "Antigravity's direct mode is off: Google's terms don't allow it yet.";
 pub const ANTIGRAVITY_UNIX: bool = cfg!(unix);
 pub const ANTIGRAVITY_NOT_UNIX: &str = "Antigravity accounts need Linux or macOS.";
+pub const ANTIGRAVITY_AUTH_REQUIRED: &str = "Antigravity may not be signed in, or it can't reach Google. Run agy in a terminal to check, then send again.";
 
 pub fn app_sign_in_line(name: &str) -> String {
     format!("{name} signs in with the Antigravity app itself, not with Wisp.")

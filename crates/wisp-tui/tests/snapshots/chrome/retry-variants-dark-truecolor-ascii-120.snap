@@ -30,8 +30,8 @@ expression: body
 |
 | x Claude refused the key for manifest - API
   ~ 1..2 fg Rgb(244, 135, 113); 3..44 fg Rgb(244, 135, 113)
-|   Nothing from this turn was kept.
-  ~ 3..35 fg Rgb(212, 212, 212)
+|   Wisp didn't add this turn to the chat's history.
+  ~ 3..51 fg Rgb(212, 212, 212)
 |
 | > Enter a new key, then retry
   ~ 0..1 bg Rgb(4, 57, 94); 1..2 fg Rgb(86, 156, 214) bg Rgb(4, 57, 94); 2..3 bg Rgb(4, 57, 94); 3..30 fg Rgb(212, 212, 212) bg Rgb(4, 57, 94); 30..120 bg Rgb(4, 57, 94)
@@ -84,8 +84,8 @@ expression: body
 |
 | x Claude refused the key for manifest - API
   ~ 1..2 fg Rgb(244, 135, 113); 3..44 fg Rgb(244, 135, 113)
-|   Nothing from this turn was kept.
-  ~ 3..35 fg Rgb(212, 212, 212)
+|   Wisp didn't add this turn to the chat's history.
+  ~ 3..51 fg Rgb(212, 212, 212)
 |
 |   0.8s - cost unknown, possibly billed
   ~ 3..10 fg Rgb(117, 117, 117); 10..39 fg Rgb(212, 212, 212)
@@ -159,8 +159,8 @@ expression: body
 |
 | x Claude refused the key for manifest - API
   ~ 1..2 fg Rgb(244, 135, 113); 3..44 fg Rgb(244, 135, 113)
-|   Nothing from this turn was kept.
-  ~ 3..35 fg Rgb(212, 212, 212)
+|   Wisp didn't add this turn to the chat's history.
+  ~ 3..51 fg Rgb(212, 212, 212)
 |
 |   0.8s - cost unknown, possibly billed
   ~ 3..10 fg Rgb(117, 117, 117); 10..39 fg Rgb(212, 212, 212)
@@ -227,8 +227,8 @@ expression: body
 |
 | x Claude refused the key for manifest - API
   ~ 1..2 fg Rgb(244, 135, 113); 3..44 fg Rgb(244, 135, 113)
-|   Nothing from this turn was kept.
-  ~ 3..35 fg Rgb(212, 212, 212)
+|   Wisp didn't add this turn to the chat's history.
+  ~ 3..51 fg Rgb(212, 212, 212)
 |
 |   0.8s - cost unknown, possibly billed
   ~ 3..10 fg Rgb(117, 117, 117); 10..39 fg Rgb(212, 212, 212)
@@ -260,8 +260,8 @@ expression: body
 | * Reading the cache code first.
   ~ 1..2 fg Rgb(86, 156, 214)
 |
-| - Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   0.9s - cost unknown, possibly billed
   ~ 3..10 fg Rgb(117, 117, 117); 10..39 fg Rgb(212, 212, 212)
@@ -275,8 +275,8 @@ expression: body
   ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(86, 156, 214); 4..5 fg Rgb(30, 30, 30) bg Rgb(212, 212, 212); 5..40 fg Rgb(117, 117, 117); 119..120 fg Rgb(88, 88, 88)
 |+----------------------------------------------------------------------------------------------------------------------+
   ~ 0..120 fg Rgb(88, 88, 88)
-|| (*)  Stopped. Nothing from this turn was kept.                                       * direct - API   sonnet-5-5 low |
-  ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(133, 133, 133); 3..4 fg Rgb(72, 124, 168); 4..5 fg Rgb(133, 133, 133); 7..48 fg Rgb(166, 166, 166); 87..89 fg Rgb(41, 184, 219); 89..95 fg Rgb(166, 166, 166); 95..98 fg Rgb(117, 117, 117); 98..101 fg Rgb(166, 166, 166); 104..114 fg Rgb(212, 212, 212); 115..118 fg Rgb(166, 166, 166); 119..120 fg Rgb(88, 88, 88)
+|| (*)  Stopped. Wisp didn't add this turn to the chat's history.                       * direct - API   sonnet-5-5 low |
+  ~ 0..1 fg Rgb(88, 88, 88); 2..3 fg Rgb(133, 133, 133); 3..4 fg Rgb(72, 124, 168); 4..5 fg Rgb(133, 133, 133); 7..64 fg Rgb(166, 166, 166); 87..89 fg Rgb(41, 184, 219); 89..95 fg Rgb(166, 166, 166); 95..98 fg Rgb(117, 117, 117); 98..101 fg Rgb(166, 166, 166); 104..114 fg Rgb(212, 212, 212); 115..118 fg Rgb(166, 166, 166); 119..120 fg Rgb(88, 88, 88)
 |+----------------------------------------------------------------------------------------------------------------------+
   ~ 0..120 fg Rgb(88, 88, 88)
 == limit waiting
@@ -377,8 +377,8 @@ expression: body
   ~ 1..2 fg Rgb(244, 135, 113); 3..64 fg Rgb(244, 135, 113)
 |   Fable weekly 100% used - resets Sun 1 Nov 15:10 +00:00
   ~ 3..57 fg Rgb(212, 212, 212)
-|   Nothing from this turn was kept.
-  ~ 3..35 fg Rgb(212, 212, 212)
+|   Wisp didn't add this turn to the chat's history.
+  ~ 3..51 fg Rgb(212, 212, 212)
 |   Wisp retries by itself then.
   ~ 3..31 fg Rgb(212, 212, 212)
 |

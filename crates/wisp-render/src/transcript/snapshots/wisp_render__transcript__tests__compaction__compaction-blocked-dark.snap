@@ -6,7 +6,8 @@ expression: out
    [Rgb(166, 166, 166)|Blocked by aa/gate: not ^[[2Jnow]
 
  [Rgb(244, 135, 113)|⨯] [Rgb(244, 135, 113)|Anthropic said the conversation is too long for the model.][Rgb(212, 212, 212)| /compact]
-   [Rgb(212, 212, 212)|summarises it so your next message fits. Nothing from this turn was kept.]
+   [Rgb(212, 212, 212)|summarises it so your next message fits. Wisp didn't add this turn to the]
+   [Rgb(212, 212, 212)|chat's history.]
    [Rgb(166, 166, 166)|prompt is too long: 250000 tokens > 200000 maximum]
 
    [Rgb(117, 117, 117)|0.9s · ][Rgb(212, 212, 212)|cost unknown, possibly billed]

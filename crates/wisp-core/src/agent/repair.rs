@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use tokio::sync::mpsc;
 use wisp_protocol::log::{ImageRef, LeadEntry, LogEvent, LogRecord, LoggedInput};
 use wisp_protocol::{
-    AgentEvent, ContentBlock, DeliveryMode, ErrorKind, ImageData, InputId, QuestionEnd,
+    AgentEvent, Billing, ContentBlock, DeliveryMode, ErrorKind, ImageData, InputId, QuestionEnd,
     ReportedEnd, Role, TurnOutcome, TurnStats, UnfinishedReason, Usage, WithdrawnBy,
 };
 
@@ -113,6 +113,17 @@ fn tail_billed(last: Option<&LastTurn>) -> bool {
     }
 }
 
+fn repaired_billing(records: &[LogRecord], last: &LastTurn) -> Option<Billing> {
+    if last.usage.is_some() || last.usd.is_some() {
+        return None;
+    }
+    let name = last.endpoint.as_deref()?;
+    let end = records.iter().position(
+        |record| matches!(record.event, LogEvent::TurnStarted { turn, .. } if turn == last.turn),
+    )?;
+    crate::resume::billing_mode(&records[..=end], name).filter(Billing::is_subscription)
+}
+
 impl Agent {
     pub(super) fn withhold(&mut self, ids: &[InputId]) {
         let (taken, kept): (Vec<_>, Vec<_>) = self
@@ -157,6 +168,7 @@ impl Agent {
                     duration_ms: millis_between(&last.started_at, &last.last_at),
                     retries: last.retries,
                     previous_prompt_tokens: None,
+                    billing: repaired_billing(records, last),
                 },
                 inputs: self.retry_inputs(logged, last),
                 failed: self.failed_pair(last),

@@ -15,7 +15,7 @@ use wisp_render::transcript::{
 
 use super::inputs::{Applied, Inputs, Stage};
 use super::picker::display_effort;
-use super::settings::Tracker;
+use super::settings::{Tracker, shown_provider};
 use super::view::View;
 use crate::widgets::composer::{Composer, Saved};
 
@@ -59,7 +59,11 @@ pub fn agent_facts(facts: &Facts, entry: &AgentEntry, listed: Option<&[EndpointF
         effort: entry.effort.as_str().to_owned(),
         cache_ttl: entry.cache_ttl.unwrap_or(facts.cache_ttl),
         endpoint_name: entry.endpoint.clone(),
-        provider: (entry.provider.clone()).unwrap_or_else(|| facts.provider.clone()),
+        provider: entry
+            .provider
+            .as_deref()
+            .map(|provider| shown_provider(&one_line(provider)))
+            .unwrap_or_else(|| facts.provider.clone()),
         endpoints: listed.map_or_else(|| facts.endpoints.clone(), <[EndpointFacts]>::to_vec),
         next: None,
         ..facts.clone()
@@ -489,6 +493,11 @@ impl Models {
             model.composer.restore_ahead(&texts);
         }
         model.transcript.endpoint(entry.endpoint.as_deref());
+        if !model.transcript.is_running() {
+            let mut child = agent_facts(facts, entry, model.listed.as_deref());
+            model.tracker.show(&mut child);
+            model.transcript.set_provider(&child.provider);
+        }
         None
     }
 

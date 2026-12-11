@@ -602,6 +602,7 @@ async fn a_search_turn_shows_its_row_and_numbered_sources() {
                 duration_ms: 2_000,
                 retries: 0,
                 previous_prompt_tokens: None,
+                billing: None,
             },
             ..End::default()
         }),

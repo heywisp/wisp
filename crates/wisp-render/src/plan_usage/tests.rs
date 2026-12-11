@@ -1263,23 +1263,23 @@ fn limit_refusal_retains_the_turn_endpoint_after_selection_changes() {
                 );
                 assert!(!shown.contains("example2"), "{shown}");
                 if is_guard && account.is_some() {
-                    let (headline, reading) = if columns == 40 {
+                    let (headline, reading, kept) = if columns == 40 {
                         (
                             format!("{expected} {sep} retry\n   after Fri 30 Oct 09:00 +00:00"),
                             format!(
                                 "Fable weekly 100% used {sep} resets Sun\n   1 Nov 15:10 +00:00"
                             ),
+                            "Wisp didn't add this turn to the\n   chat's history.",
                         )
                     } else {
                         (
                             format!("{expected} {sep} retry after Fri 30 Oct 09:00 +00:00"),
                             format!("Fable weekly 100% used {sep} resets Sun 1 Nov 15:10 +00:00"),
+                            "Wisp didn't add this turn to the chat's history.",
                         )
                     };
                     assert!(
-                        shown.contains(&format!(
-                            "{headline}\n   {reading}\n   Nothing from this turn was kept."
-                        )),
+                        shown.contains(&format!("{headline}\n   {reading}\n   {kept}")),
                         "{shown}"
                     );
                 }

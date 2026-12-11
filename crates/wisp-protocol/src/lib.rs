@@ -2055,6 +2055,8 @@ pub struct TurnStats {
     pub duration_ms: u64,
     pub retries: u32,
     pub previous_prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing: Option<Billing>,
 }
 
 pub const NATIVE_ITEM: &str = "wisp_native_item";
@@ -2416,6 +2418,12 @@ impl Billing {
     pub fn is_metered(&self) -> bool {
         *self == Self::Metered
     }
+
+    pub fn is_subscription(&self) -> bool {
+        subscription_auth::SubscriptionProvider::ALL
+            .into_iter()
+            .any(|provider| provider.billing() == *self)
+    }
 }
 
 pub fn starts_charging(from: Option<Billing>, to: Billing) -> bool {
@@ -2707,5 +2715,30 @@ mod tests {
             Some(Billing::AntigravityPlan),
             Billing::AntigravityPlan
         ));
+        for provider in subscription_auth::SubscriptionProvider::ALL {
+            assert!(provider.billing().is_subscription());
+        }
+        assert!(!Billing::Metered.is_subscription());
+        assert!(!Billing::Mixed.is_subscription());
+        let stats = TurnStats::default();
+        let stats_json = serde_json::to_string(&stats).unwrap();
+        assert!(!stats_json.contains("billing"), "{stats_json}");
+        assert_eq!(
+            serde_json::from_str::<TurnStats>(&stats_json).unwrap(),
+            stats
+        );
+        let sub_stats = TurnStats {
+            billing: Some(Billing::AntigravityPlan),
+            ..TurnStats::default()
+        };
+        let sub_json = serde_json::to_string(&sub_stats).unwrap();
+        assert!(
+            sub_json.contains(r#""billing":"antigravity_plan""#),
+            "{sub_json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<TurnStats>(&sub_json).unwrap(),
+            sub_stats
+        );
     }
 }

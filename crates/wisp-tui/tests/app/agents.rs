@@ -1571,6 +1571,110 @@ async fn the_chat_header_ends_with_its_cost_and_its_status_row_says_where_it_run
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_helper_names_its_own_provider_on_failure_and_refreshes_when_idle() {
+    let account = |name: &str, provider: &str| EndpointFacts {
+        name: name.to_owned(),
+        provider: provider.to_owned(),
+        mark: crate::mockup_mark(name),
+        ..super::session_account(wisp_render::chrome::Endpoint::Official)
+    };
+    let mut f = facts();
+    f.provider = "Antigravity".to_owned();
+    f.endpoint_name = Some("antigravity".to_owned());
+    f.endpoints = [
+        ("antigravity", "antigravity"),
+        ("gpt", "openai"),
+        ("direct", "anthropic"),
+    ]
+    .map(|(name, provider)| account(name, provider))
+    .into();
+    let switch = |endpoint: &str, model: &str| {
+        crate::events::settings_changed(crate::events::Changed {
+            endpoint: endpoint.to_owned(),
+            model: model.to_owned(),
+            effort: Effort::Medium,
+            ..crate::events::Changed::default()
+        })
+    };
+    let network_end = || {
+        turn_ended(End {
+            ending: crate::events::Ending::Error(wisp_protocol::ErrorKind::Network),
+            message: "reset".to_owned(),
+            attempts: 1,
+            ..End::default()
+        })
+    };
+    run_agents_on(screen(), f, None, options(Start::Stalled), |a| async move {
+        let coder = on(entry("/coder", idle(None), 0.0), "gpt", "openai", false);
+        a.emit(spawned(coder.clone())).await;
+        a.ctrl('t').key(KeyCode::Down).key(KeyCode::Enter);
+        a.settle().await;
+        a.emit(wrapped("/coder", AgentEvent::turn_started(1))).await;
+        a.emit(AgentEvent::AgentsSnapshot {
+            request: None,
+            agents: vec![on(coder, "direct", "anthropic", true)],
+        })
+        .await;
+        a.emit(wrapped("/coder", switch("direct", "claude-opus-5-5")))
+            .await;
+        for event in [
+            AgentEvent::StepStarted { step: 1 },
+            AgentEvent::BlockStarted {
+                index: 0,
+                kind: wisp_protocol::BlockKind::Text,
+            },
+            AgentEvent::TextDelta {
+                index: 0,
+                text: "partial".to_owned(),
+            },
+            network_end(),
+        ] {
+            a.emit(wrapped("/coder", event)).await;
+        }
+        line_with(
+            &a.settle().await,
+            "The connection to OpenAI failed. Wisp didn't add this turn to the chat's history.",
+        );
+        a.emit(wrapped(
+            "/coder",
+            AgentEvent::CompactionFailed {
+                trigger: wisp_protocol::CompactionTrigger::Manual,
+                engine: Some(wisp_protocol::CompactionEngine::Native),
+                kind: wisp_protocol::CompactionFailure::Error(wisp_protocol::ErrorKind::Overloaded),
+                message: "busy".to_owned(),
+                usage: None,
+                cost: None,
+                answers: None,
+                turn: None,
+                paused: false,
+                requested_by: None,
+            },
+        ))
+        .await;
+        let lines = a.settle().await;
+        line_with(&lines, "Compaction failed: Anthropic is overloaded.");
+        let mut gem = super::endpoints::summary("gem", false);
+        gem.provider = "gemini".to_owned();
+        let added = AgentEvent::EndpointsChanged {
+            endpoints: vec![gem],
+            on_accounts: None,
+        };
+        a.emit(wrapped("/coder", added)).await;
+        a.emit(wrapped("/coder", switch("gem", "gemini-4-neon")))
+            .await;
+        a.emit(wrapped("/coder", AgentEvent::turn_started(2))).await;
+        a.emit(wrapped("/coder", network_end())).await;
+        line_with(
+            &a.settle().await,
+            "The connection to Gemini failed. Wisp didn't add this turn to the chat's history.",
+        );
+        a.key(KeyCode::Esc);
+        a.ctrl('c').ctrl('c');
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_childs_code_block_in_its_chat_names_its_language_with_no_copy() {
     steering_on(screen(), options(Start::Stalled), |a| async move {
         a.emit(spawned(entry("/coder", AgentState::Running, 0.0)))

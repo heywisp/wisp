@@ -25,20 +25,15 @@ pub fn footer(outcome: &TurnOutcome, stats: &TurnStats, ttl: CacheTtl, glyphs: &
     }
     parts.push(timing);
     if stats.retries > 0 {
-        let noun = if stats.retries == 1 {
-            "retry"
-        } else {
-            "retries"
-        };
-        parts.push(format!("{} {noun}", stats.retries));
+        parts.push(copy::retries(stats.retries));
     }
     if let Some(u) = outcome.usage() {
         parts.extend(usage_parts(u, stats.previous_prompt_tokens, ttl));
     }
-    match outcome.cost() {
-        Some(c) => parts.extend(copy::cost_facts(&c).iter().map(Fact::text)),
-        None if outcome.completed_usage_unknown() => {}
-        None => parts.push(copy::COST_UNKNOWN.to_owned()),
+    if let Some(c) = outcome.cost() {
+        parts.extend(copy::cost_facts(&c).iter().map(Fact::text));
+    } else if copy::unknown_cost(outcome, stats).is_some() {
+        parts.push(copy::COST_UNKNOWN.to_owned());
     }
     match outcome {
         TurnOutcome::Completed {

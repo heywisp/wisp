@@ -205,6 +205,7 @@ fn hostile_text_never_reaches_a_span_unescaped() {
                         duration_ms: 3,
                         retries: 1,
                         previous_prompt_tokens: Some(4),
+                        billing: None,
                     },
                 },
             ];
