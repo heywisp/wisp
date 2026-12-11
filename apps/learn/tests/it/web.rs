@@ -7,7 +7,7 @@
 
 use crate::LEARN;
 use crate::client::{Socket, get, next_text, open, page};
-use crate::home::{CONFIG, Home, KEYS_FILE, command_in};
+use crate::home::{CONFIG, Home, KEYS_FILE, assert_hidden, command_in};
 use crate::server::{Server, free_port, text_reply, tool_reply};
 
 use std::io::{BufRead, BufReader};
@@ -197,6 +197,7 @@ async fn learn_serves_the_page_and_drops_what_the_browser_may_not_send() {
         .spawn()
         .unwrap();
     let port = bound(&mut child);
+    assert_hidden(child.id());
     let config = home.read(CONFIG);
     let (code, page) = get(port, &page(port, "/")).await;
     assert_eq!(code, 200, "{page}");

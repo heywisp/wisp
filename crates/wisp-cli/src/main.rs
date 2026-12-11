@@ -582,6 +582,7 @@ fn main() -> ExitCode {
     }
     host::build();
     wisp_start::paths::use_process_env();
+    wisp_start::paths::hide_process();
     tools::leave_out(plugins::LEARN_ONLY);
     let mut args = match parse_args() {
         Ok(args) => args,
