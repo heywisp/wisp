@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use wisp_plugin_api::prompt::News;
 use wisp_protocol::log::{
     BlockPosition, CredentialSource, ImageRef, LEAD_DATA, LEAD_FILL, LEAD_SENT, LEAD_TOOLS,
-    LeadEntry, LogEvent, LoggedInput, LoggedMessage, Slot, ToolContext, TurnLead, append_user,
-    input_slots,
+    LeadEntry, LogEvent, LoggedInput, LoggedMessage, Slot, StepBlocks, ToolContext, TurnLead,
+    append_user, input_slots,
 };
 use wisp_protocol::settings::{AccountModel, Landing, is_vendor};
 use wisp_protocol::subscription_auth::AuthCommand;
@@ -5453,12 +5453,25 @@ impl Agent {
         stop_reason: Option<StopReason>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<u64> {
+        self.commit_record_at(message, model, stop_reason, None, events)
+            .await
+    }
+
+    async fn commit_record_at(
+        &mut self,
+        message: Message,
+        model: Option<String>,
+        stop_reason: Option<StopReason>,
+        positions: Option<StepBlocks>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Option<u64> {
         let turn = self.running_turn().unwrap_or(self.turns);
         let record = LogEvent::MessageCommitted {
             turn,
             message: LoggedMessage::stored(&message, crate::session::blob_ref),
             model,
             stop_reason,
+            positions,
         };
         self.commit_logged(record, events).await
     }

@@ -109,6 +109,7 @@ fn sample_records() -> Vec<LogRecord> {
             LogEvent::MessageCommitted {
                 model: None,
                 stop_reason: None,
+                positions: None,
                 turn: 1,
                 message: tricky_message().into(),
             },
@@ -246,6 +247,7 @@ fn message_committed_round_trips_byte_identically() {
         LogEvent::MessageCommitted {
             model: None,
             stop_reason: None,
+            positions: None,
             turn: 1,
             message: tricky_message().into(),
         },
@@ -317,6 +319,7 @@ fn v42_log_opens_appends_a_current_slice_and_rebuilds() {
     let commit = |slice| LogEvent::MessageCommitted {
         model: None,
         stop_reason: None,
+        positions: None,
         turn: 1,
         message: LoggedMessage::stored(
             &Message {
@@ -796,6 +799,7 @@ fn redactions_scrub_every_string_but_the_conversation() {
             .into(),
         model: None,
         stop_reason: None,
+        positions: None,
     };
     log.record(committed.clone());
     let mut accepted = one_of_every_event()
@@ -3063,6 +3067,7 @@ fn one_of_every_event() -> Vec<LogEvent> {
             message: tricky_message().into(),
             model: Some("claude-opus-5-5".into()),
             stop_reason: None,
+            positions: None,
         },
         LogEvent::ToolCallRequested {
             turn: 1,

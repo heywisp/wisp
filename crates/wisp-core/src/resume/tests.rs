@@ -1487,6 +1487,7 @@ fn a_lost_tool_attachment_is_noted_with_its_type_and_size() {
             message: stored,
             model: None,
             stop_reason: None,
+            positions: None,
         },
     });
     let lines = reread(&records).unwrap();

@@ -20,7 +20,7 @@ use crate::agent::external::{
 use crate::jobs::exec::pty::TOOLS_ARG;
 use crate::test_guard::{
     acp_agent, acp_received, acp_tool_calls, acp_unknowns, external_launch, gone, is_turn_end,
-    pid_in, text,
+    pid_in, reply_timeline, text,
 };
 
 const RPC_ERR: &str = "Antigravity reported an error (code -32005).";
@@ -1606,6 +1606,119 @@ async fn external_cards_render_safely_and_settle_open_cards() {
         }) => ()
     );
     assert_eq!(unknowns.len(), 2);
+
+    let positions = pick!(
+        &log,
+        LogEvent::MessageCommitted { positions: Some(pos), .. } => (pos.step, pos.blocks.as_slice())
+    );
+    assert_eq!(positions, [(1, &[0, 13][..])]);
+    let card_records = records(&store);
+    let replayed = crate::resume::transcript(&card_records, &Toolbox::default(), None);
+    assert_eq!(reply_timeline(&replayed), reply_timeline(&seen));
+
+    let legacy_jsonl: String = card_records
+        .iter()
+        .map(|r| {
+            let mut v = serde_json::to_value(r).unwrap();
+            if v["type"] == "message_committed" {
+                v.as_object_mut().unwrap().remove("positions");
+            }
+            format!("{v}\n")
+        })
+        .collect();
+    let legacy_records: Vec<LogRecord> = crate::session::read_lines(legacy_jsonl.as_bytes())
+        .lines
+        .into_iter()
+        .map(|l| match l {
+            crate::session::Line::Record(r) => *r,
+            other => panic!("unexpected line: {other:?}"),
+        })
+        .collect();
+    assert_eq!(legacy_records.len(), card_records.len());
+    assert!(legacy_records.iter().all(|r| {
+        !matches!(
+            &r.event,
+            LogEvent::MessageCommitted {
+                positions: Some(_),
+                ..
+            }
+        )
+    }));
+    let rebuilt = |r: &[LogRecord]| rebuild_checked(&store, r, None).unwrap().unwrap().messages;
+    assert_eq!(rebuilt(&legacy_records), rebuilt(&card_records));
+    assert_eq!(rebuilt(&legacy_records), *agent.history());
+    let legacy_replayed = crate::resume::transcript(&legacy_records, &Toolbox::default(), None);
+    let legacy_tl = reply_timeline(&legacy_replayed);
+    assert_eq!(legacy_tl.len(), 15, "{legacy_tl:?}");
+    assert_eq!(&legacy_tl[13..], ["text:0:before", "text:1:after"]);
+}
+
+#[tokio::test]
+async fn external_reply_resumes_with_the_same_rendered_rows_as_live() {
+    use wisp_render::markdown::{Layout, Renderer};
+    use wisp_render::text::spans_text;
+    use wisp_render::theme::glyphs::GlyphSet;
+    use wisp_render::transcript::{Config, Detail, Transcript};
+
+    let (env, store, _, session) = start_external("ext-cards-mix", "wisp-tools", None).await;
+    let before = "First placeholder fragment before the native read card, wrapping at 40 cols.";
+    let middle = "Middle placeholder fragment between the native and bridged bash cards.";
+    let after = "Final placeholder fragment after both cards: ";
+    let chunk = |s: &str| {
+        json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": s},
+        }})
+    };
+    let native = json!({"update": {
+        "sessionUpdate": "tool_call", "toolCallId": "nat-1", "title": "Read app",
+        "kind": "read", "status": "completed",
+        "locations": [{"path": env.work().join("src/app.rs").display().to_string()}],
+    }});
+    acp_tool_calls(
+        &env.work(),
+        &[
+            chunk(before),
+            native,
+            chunk(middle),
+            bash("printf ok"),
+            chunk(after),
+        ],
+    );
+    session.send(ClientCommand::send("u1", "mix")).await;
+    let (_, live) = finish_turn(session).await;
+    let toolbox = started(Tools::Default).toolbox;
+    let resumed = crate::resume::transcript(&records(&store), &toolbox, None);
+    let render = |events: &[AgentEvent], width| {
+        let mut t = Transcript::new(Config {
+            provider: "Antigravity".to_owned(),
+            cache_ttl: CacheTtl::OneHour,
+            logging: true,
+        });
+        events.iter().for_each(|e| t.apply(e, Duration::ZERO));
+        let layout = Layout::new(width, GlyphSet::Unicode);
+        t.rows(&Renderer::new(layout), Detail::Scrollback)
+    };
+    for width in [40, 80, 120] {
+        let (live_rows, resumed_rows) = (render(&live, width), render(&resumed, width));
+        assert_eq!(resumed_rows, live_rows, "width {width}");
+        let text = resumed_rows
+            .iter()
+            .map(|r| spans_text(&r.spans))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let at = [
+            text.find("First placeholder fragment"),
+            text.find("src/app.rs"),
+            text.find("Middle placeholder fragment"),
+            text.find("printf ok"),
+            text.find("Final placeholder fragment"),
+        ];
+        assert!(
+            at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1]),
+            "width {width}:\n{text}"
+        );
+    }
 }
 
 #[tokio::test]

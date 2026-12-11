@@ -1044,6 +1044,7 @@ fn answered() -> Vec<LogEvent> {
             .into(),
             model: None,
             stop_reason: None,
+            positions: None,
         },
         LogEvent::ProcessHeard {
             turn: 1,

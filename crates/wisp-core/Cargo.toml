@@ -103,6 +103,7 @@ wisp-plugin-todos.workspace = true
 wisp-plugin-view-file.workspace = true
 wisp-plugin-workspace.workspace = true
 wisp-plugins.workspace = true
+wisp-render.workspace = true
 wit-parser.workspace = true
 
 [[bin]]

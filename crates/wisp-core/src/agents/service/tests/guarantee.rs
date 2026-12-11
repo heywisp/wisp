@@ -465,6 +465,8 @@ async fn a_used_up_child_skips_a_provider_switched_off_before_the_catalog_refres
 
 #[tokio::test]
 async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes_there() {
+    use crate::test_guard::reply_timeline as tl;
+
     let setup = || Setup {
         endpoints: vec![endpoint(ENV), antigravity("agy")],
         ..Setup::default()
@@ -483,6 +485,11 @@ async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes
             },
         })
     };
+    let say = |prompt, text: &str| {
+        json!({"prompt": prompt, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+        }})
+    };
     let mut run = start(
         "guarantee-agy-helper",
         setup(),
@@ -493,8 +500,10 @@ async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes
         &run,
         &[
             report(1, " "),
+            say(1, "mid-1"),
             native(1, "step-1", "failed"),
             report(2, "first"),
+            say(2, "mid-2"),
             native(2, "step-2", "completed"),
             report(3, "second"),
         ],
@@ -518,6 +527,20 @@ async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes
         })
         .collect();
     assert_eq!(live_ids, want_ids);
+    let want_order = [
+        "card:1:0:report",
+        "text:1:mid-1",
+        "card:1:2:acp_step",
+        "text:3:done",
+        "card:2:0:report",
+        "text:1:mid-2",
+        "card:2:2:acp_step",
+        "text:3:done",
+    ];
+    assert_eq!(
+        tl(run.seen.iter().filter_map(|e| inner(e, "/agy"))),
+        want_order
+    );
     let agents = super::resume::list(&mut run).await;
     assert_eq!(super::resume::entry(&agents, "/agy").model, "model-1");
     run.root_ended().await;
@@ -587,6 +610,7 @@ async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes
     );
     assert_eq!(replayed_ids.len(), 6, "{replayed_ids:?}");
     assert_eq!(&replayed_ids[..4], ["acp-1-wisp-0", "acp-1-1", w2, n2]);
+    assert_eq!(&tl(&replayed)[..8], want_order);
     let reports = reports_to(&run, "/");
     assert_eq!(reports.len(), 3, "{reports:?}");
     for (text, want) in reports.iter().zip(["first", "second", "third"]) {

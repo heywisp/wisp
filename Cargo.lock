@@ -6096,6 +6096,7 @@ dependencies = [
  "wisp-plugin-workspace",
  "wisp-plugins",
  "wisp-protocol",
+ "wisp-render",
  "wisp-tool-text",
  "wit-parser 0.262.0",
  "zbus",

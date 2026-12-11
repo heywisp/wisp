@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 #[cfg(unix)]
 use tokio_util::sync::CancellationToken;
-use wisp_protocol::log::{LogEvent, UnknownKind};
+use wisp_protocol::log::{LogEvent, StepBlocks, UnknownKind};
 #[cfg(unix)]
 use wisp_protocol::plugin::PluginNote;
 #[cfg(unix)]
@@ -1943,13 +1943,15 @@ impl Agent {
         self.acp_held = held_blocks(&self.history);
         let mapped = turn_stop(stop_reason);
         let model = self.session.model.clone();
-        let content: Vec<ContentBlock> = if mapped.is_some() {
-            asm.blocks()
-                .filter(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()))
-                .cloned()
-                .collect()
+        let (blocks, content): (Vec<usize>, Vec<ContentBlock>) = if mapped.is_some() {
+            asm.indexed_blocks()
+                .filter_map(|(i, block)| match block {
+                    ContentBlock::Text { text } if !text.is_empty() => Some((i, block.clone())),
+                    _ => None,
+                })
+                .unzip()
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let committed = !content.is_empty();
         if committed {
@@ -1960,7 +1962,11 @@ impl Agent {
             self.history.push(reply.clone());
             self.sync_history();
             self.acp_held = held_blocks(&self.history);
-            self.commit_record(reply, Some(model.clone()), None, events)
+            let positions = Some(StepBlocks {
+                step: self.track().step,
+                blocks,
+            });
+            self.commit_record_at(reply, Some(model.clone()), None, positions, events)
                 .await;
             self.track().committed_steps += 1;
         } else if had_input {

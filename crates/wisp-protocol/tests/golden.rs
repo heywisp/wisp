@@ -710,6 +710,7 @@ fn every_new_log_record_matches_its_fixture() {
                     }.into(),
                     model: None,
                     stop_reason: None,
+                    positions: None,
                 },
             ),
         ),
@@ -731,6 +732,7 @@ fn every_new_log_record_matches_its_fixture() {
                     }.into(),
                     model: Some("claude-sonnet-5-5".into()),
                     stop_reason: None,
+                    positions: None,
                 },
             ),
         ),
@@ -2045,6 +2047,7 @@ fn version_six_fields_are_left_out_when_absent() {
         message: Message::user_text("hi").into(),
         model: None,
         stop_reason: None,
+        positions: None,
     };
     let line = serde_json::to_string(&committed).unwrap();
     assert!(!line.contains("model"));
@@ -3504,6 +3507,7 @@ fn web_search_records() -> Vec<(&'static str, LogRecord)> {
                     message: assistant("Searching").into(),
                     model: Some("claude-haiku-5-5".into()),
                     stop_reason: Some(StopReason::PauseTurn),
+                    positions: None,
                 },
             ),
         ),
@@ -3641,6 +3645,7 @@ fn paused(turn: u64, text: &str) -> LogEvent {
         message: assistant(text).into(),
         model: None,
         stop_reason: Some(StopReason::PauseTurn),
+        positions: None,
     }
 }
 
@@ -3729,6 +3734,7 @@ fn a_user_message_sent_as_a_pause_stop_reason_is_not_paused() {
             message: Message::user_text("odd").into(),
             model: None,
             stop_reason: Some(StopReason::PauseTurn),
+            positions: None,
         },
     ];
     let rebuilt = rebuild_history(events.iter(), no_images).unwrap();
@@ -4546,6 +4552,7 @@ fn the_context_line_is_logged_from_version_fourteen_and_rebuilt_after_the_stamp(
             message: assistant("6%").into(),
             model: None,
             stop_reason: None,
+            positions: None,
         },
     ];
     let rebuilt = rebuild_history(events.iter(), |_| Ok("AAAA".into()))
