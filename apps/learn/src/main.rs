@@ -307,7 +307,7 @@ fn remember(event: &AgentEvent, file: &Path) -> Result<(), String> {
 
 fn key_warning(folder: &Path) -> Option<String> {
     let key = folder.join(KEY);
-    let home = home_dir().map(|h| h.display().to_string());
+    let home = home_dir();
     wisp_core::secrets::readable_by_others(&key)
         .then(|| format!("learn: {} {READABLE}", short(&key, home.as_deref())))
 }

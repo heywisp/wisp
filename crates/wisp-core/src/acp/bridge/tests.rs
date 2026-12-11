@@ -129,6 +129,7 @@ impl Relay {
         let args = entry["args"].as_array().unwrap().iter();
         let mut process = Command::new(entry["command"].as_str().unwrap())
             .args(args.map(|arg| arg.as_str().unwrap()))
+            .env(wisp_protocol::WISP_JOB, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)

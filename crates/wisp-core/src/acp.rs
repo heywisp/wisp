@@ -61,9 +61,27 @@ pub const CLOSE_LIMIT: Duration = Duration::from_secs(2);
 pub const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 pub const REACH_LIMIT: Duration = Duration::from_secs(10);
 
+macro_rules! agy_fallback_dir {
+    () => {
+        ".local/bin"
+    };
+}
+
+macro_rules! agy_lookup_places {
+    () => {
+        concat!("on PATH or in ~/", agy_fallback_dir!())
+    };
+}
+
+#[cfg(unix)]
+pub(crate) const AGY_FALLBACK_DIR: &str = agy_fallback_dir!();
+pub const AGY_PLACES: &str = agy_lookup_places!();
 pub const AUTH_REQUIRED: &str = "Antigravity may not be signed in, or it can't reach Google. Run agy in a terminal to check, then send again.";
-pub const AGY_NOT_FOUND: &str =
-    "Wisp couldn't find agy on PATH. Install Antigravity, then send again.";
+pub const AGY_NOT_FOUND: &str = concat!(
+    "Wisp couldn't find agy ",
+    agy_lookup_places!(),
+    ". Install Antigravity, then send again."
+);
 pub const SLOW_START: &str = "Antigravity didn't start within 30 s.";
 pub const CHAT_TURNS_ONLY: &str = "Antigravity answers only chat turns.";
 pub const NOT_REACHED: &str = "Antigravity couldn't reach Wisp's tools, so it has only its own.";

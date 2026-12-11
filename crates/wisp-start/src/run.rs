@@ -519,7 +519,7 @@ pub fn start_presets(
     warn_tokens: u64,
     extra: wisp_core::agents::Presets,
 ) -> CheckedPresets {
-    let place = preset_place(sources, warn_tokens);
+    let place = preset_place(sources, home_dir().as_deref(), warn_tokens);
     let config = sources.config.as_ref().ok().and_then(Option::as_ref);
     let presets = config.map(|c| c.presets.clone()).unwrap_or_default();
     agents::checked(presets.joined(extra), Some(view), &place)
@@ -535,11 +535,12 @@ pub fn named_preset<'a>(
 
 pub fn preset_place(
     sources: &endpoints::Sources,
+    home: Option<&Path>,
     warn_tokens: u64,
 ) -> wisp_core::agents::PresetPlace {
     wisp_core::agents::PresetPlace::of_config(
         sources.config_path.as_deref(),
-        home_dir().filter(|h| h.is_absolute()),
+        home.filter(|h| h.is_absolute()).map(Path::to_path_buf),
         warn_tokens,
     )
 }

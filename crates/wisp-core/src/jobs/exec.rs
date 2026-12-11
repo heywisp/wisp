@@ -175,7 +175,6 @@ impl Spawner for HostSpawner {
             .args(launch.args)
             .current_dir(launch.cwd)
             .envs(launch.env.iter().copied())
-            .env(wisp_protocol::WISP_JOB, "1")
             .stdin(if launch.stdin && !kept {
                 Stdio::piped()
             } else {
@@ -184,6 +183,7 @@ impl Spawner for HostSpawner {
             .stdout(stdout)
             .stderr(stderr)
             .kill_on_drop(!kept);
+        super::mark_job(&mut command);
         let mut child = command.spawn()?;
         drop(command);
         let stdin = child.stdin.take();
@@ -213,13 +213,13 @@ impl Spawner for HostSpawner {
             .args(launch.args)
             .current_dir(launch.cwd)
             .envs(launch.env.iter().copied())
-            .env(wisp_protocol::WISP_JOB, "1")
             .env_remove("COLUMNS")
             .env_remove("LINES")
             .stdin(Stdio::from(pair.subordinate.try_clone()?))
             .stdout(Stdio::from(pair.subordinate.try_clone()?))
             .stderr(Stdio::from(pair.subordinate))
             .kill_on_drop(true);
+        super::mark_job(&mut command);
         let output = pty::read_master(&pair.master)?;
         let port = pty::PtyPort::new(pair.master)?;
         let child = command.spawn()?;
@@ -252,7 +252,7 @@ pub fn find_program_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|candidate| is_executable(candidate))
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }

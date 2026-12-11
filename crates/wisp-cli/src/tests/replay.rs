@@ -73,7 +73,6 @@ fn replayed(config: &Path, extra: &[&str], variable: Option<&str>) -> Replayed {
     let paths = ReplayPaths {
         xdg_config_home: None,
         home: None,
-        home_shown: None,
     };
     let (settings, facts) = replay_start(&args, &setup, paths);
     endpoints::TEST_CHOICE.with(|c| *c.borrow_mut() = None);

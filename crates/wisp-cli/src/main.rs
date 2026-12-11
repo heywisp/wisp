@@ -745,7 +745,6 @@ fn replay(args: &Args, setup: &Setup, path: &Path) -> ExitCode {
     let start = ReplayPaths {
         xdg_config_home: xdg_config_home(),
         home: home_dir(),
-        home_shown: std::env::var("HOME").ok(),
     };
     let (settings, facts) = replay_start(args, setup, start);
     on_runtime(true, || tui::replay(path, settings, facts))
@@ -754,7 +753,6 @@ fn replay(args: &Args, setup: &Setup, path: &Path) -> ExitCode {
 struct ReplayPaths {
     xdg_config_home: Option<PathBuf>,
     home: Option<PathBuf>,
-    home_shown: Option<String>,
 }
 
 fn replay_start(
@@ -771,9 +769,9 @@ fn replay_start(
         wisp_protocol::CONFIG_FILE,
         args.config.as_deref(),
         paths.xdg_config_home,
-        paths.home,
+        paths.home.clone(),
     ) {
-        Some(file) => settings::host::read_with_config(&file, shown, paths.home_shown.as_deref()),
+        Some(file) => settings::host::read_with_config(&file, shown, paths.home.as_deref()),
         None => (
             wisp_core::settings::host::SavedRead {
                 often: Vec::new(),
@@ -871,7 +869,8 @@ fn config_facts(args: &Args, setup: &Setup, keychain: &keychain::Keychain) -> Co
         keychain,
         set: &setup.flags,
     };
-    let sources = endpoints::Sources::load(&flags, xdg_config_home(), home_dir());
+    let home = home_dir();
+    let sources = endpoints::Sources::load(&flags, xdg_config_home(), home.clone());
     let book = sources.book().ok();
     let env = start_env(
         &sources,
@@ -880,7 +879,6 @@ fn config_facts(args: &Args, setup: &Setup, keychain: &keychain::Keychain) -> Co
         keychain_variable().as_deref(),
     );
     let config = sources.config.as_ref().ok().and_then(Option::as_ref);
-    let home = std::env::var("HOME").ok();
     let start = book
         .as_ref()
         .map(|book| endpoints::start_words(book, config, home.as_deref()));
@@ -1056,10 +1054,6 @@ fn flags<'a>(
     }
 }
 
-fn sources(args: &Args, setup: &Setup, keychain: &keychain::Keychain) -> endpoints::Sources {
-    endpoints::Sources::load(&flags(args, setup, keychain), xdg_config_home(), home_dir())
-}
-
 fn doctor(
     args: &Args,
     setup: &Setup,
@@ -1068,15 +1062,19 @@ fn doctor(
 ) -> ExitCode {
     use std::io::Write;
     let mut out = auth::HideLines::new(std::io::stdout().lock());
-    let home = std::env::var("HOME").ok();
-    let mut sources = sources(args, setup, keychain);
+    let home = home_dir();
+    let mut sources = endpoints::Sources::load(
+        &flags(args, setup, keychain),
+        xdg_config_home(),
+        home.clone(),
+    );
     if let Some(path) = &args.mcp_config
         && let Err(err) = sources.add_servers(path)
     {
         eprintln!("wisp: {err}");
         return ExitCode::FAILURE;
     }
-    auth::hold_sources(home_dir().as_deref(), &sources);
+    auth::hold_sources(home.as_deref(), &sources);
     for name in check.iter().flatten().chain(&sources.choice) {
         auth::hold_name(name);
     }
@@ -1120,17 +1118,18 @@ fn doctor(
     let loaded = context::load(sources.config_path.as_deref()).with_flags(&resolved.flags);
     let workspace = wisp_core::plugin::DoctorWorkspace {
         cwd,
-        plugin_data: JsonlStore::default_plugin_data_dir(xdg_data_home(), home_dir()),
+        plugin_data: JsonlStore::default_plugin_data_dir(xdg_data_home(), home.clone()),
     };
+    let home = home.as_deref();
     let mut written = wisp_tui::term::doctor::run(&mut out, &display_of(setup, &sources))
         .and_then(|()| tools_doctor(&mut out, mcp, &held, &workspace))
         .and_then(|()| {
             out.write_all(rows_text("hooks", &hook_rows).as_bytes())?;
-            out.write_all(rows_text("plugins", &plugin_rows(home.as_deref())).as_bytes())?;
+            out.write_all(rows_text("plugins", &plugin_rows(home)).as_bytes())?;
             out.flush()
         })
-        .and_then(|()| store_doctor(&mut out, home.as_deref()))
-        .and_then(|()| instructions_doctor(&mut out, &resolved, &sources, &loaded))
+        .and_then(|()| store_doctor(&mut out, home))
+        .and_then(|()| instructions_doctor(&mut out, &resolved, &sources, &loaded, home))
         .and_then(|()| {
             context_doctor(
                 &mut out,
@@ -1142,7 +1141,7 @@ fn doctor(
             )
         })
         .and_then(|()| search_doctor(&mut out, &resolved, &loaded, search_kinds, &ready))
-        .and_then(|()| agents_doctor(&mut out, &resolved, &sources))
+        .and_then(|()| agents_doctor(&mut out, &resolved, &sources, home))
         .and_then(|()| {
             out.write_all(report.text.as_bytes())?;
             out.flush()
@@ -1196,15 +1195,15 @@ fn doctor(
     }
 }
 
-fn store_doctor(out: &mut impl std::io::Write, home: Option<&str>) -> std::io::Result<()> {
+fn store_doctor(out: &mut impl std::io::Write, home: Option<&Path>) -> std::io::Result<()> {
     let folders = [
         (
             "attachments",
-            JsonlStore::default_attachments_dir(xdg_data_home(), home_dir()),
+            JsonlStore::default_attachments_dir(xdg_data_home(), home.map(Path::to_path_buf)),
         ),
         (
             "images",
-            JsonlStore::default_images_dir(xdg_data_home(), home_dir()),
+            JsonlStore::default_images_dir(xdg_data_home(), home.map(Path::to_path_buf)),
         ),
     ];
     let mut text = String::new();
@@ -1219,14 +1218,14 @@ fn store_doctor(out: &mut impl std::io::Write, home: Option<&str>) -> std::io::R
     out.flush()
 }
 
-fn folder_rows(dir: Option<&Path>, home: Option<&str>) -> [(&'static str, String); 2] {
+fn folder_rows(dir: Option<&Path>, home: Option<&Path>) -> [(&'static str, String); 2] {
     let Some(dir) = dir else {
         return [
             ("folder", "none (set HOME or XDG_DATA_HOME)".to_owned()),
             ("saved", "none yet".to_owned()),
         ];
     };
-    let folder = wisp_render::chrome::home_short(&dir.to_string_lossy(), home);
+    let folder = wisp_protocol::shorten_path(dir, home);
     let saved = match wisp_core::session::images_usage(dir) {
         Ok(None) => "none yet".to_owned(),
         Ok(Some(usage)) => {
@@ -1255,15 +1254,12 @@ fn decimal_size(bytes: u64) -> String {
     }
 }
 
-fn instruction_paths(start: PathBuf) -> wisp_core::instructions::Paths {
-    instructions::paths(start, xdg_config_home(), home_dir())
-}
-
 fn instructions_doctor(
     out: &mut impl std::io::Write,
     resolved: &Run,
     sources: &endpoints::Sources,
     loaded: &context::Loaded,
+    home: Option<&Path>,
 ) -> std::io::Result<()> {
     let settings = &resolved.instructions;
     let model = resolved.model.as_str();
@@ -1284,7 +1280,7 @@ fn instructions_doctor(
             let (registry, _) = tools::registry();
             let rows = doctor_rows(
                 &registry,
-                &instruction_paths(start),
+                &instructions::paths(start, xdg_config_home(), home.map(Path::to_path_buf)),
                 settings,
                 info.as_ref().map(|info| (model, info)),
             )?;
@@ -1368,13 +1364,14 @@ fn agents_doctor(
     out: &mut impl std::io::Write,
     resolved: &Run,
     sources: &endpoints::Sources,
+    home: Option<&Path>,
 ) -> std::io::Result<()> {
     let config = match &sources.config {
         Ok(Some(file)) => agents::Config::Read(file),
         Ok(None) => agents::Config::Missing,
         Err(_) => agents::Config::Broken,
     };
-    let place = preset_place(sources, resolved.instructions.warn_tokens);
+    let place = preset_place(sources, home, resolved.instructions.warn_tokens);
     let view = sources.book().ok().map(|book| {
         let (ready, unavailable) =
             endpoints::connections(&book.entries, models_folder().as_deref());
@@ -1402,7 +1399,7 @@ fn hooks_report(registry: &wisp_core::plugin::Registry) -> (Vec<(String, String)
     (rows, broken)
 }
 
-fn plugin_rows(home: Option<&str>) -> Vec<(String, String)> {
+fn plugin_rows(home: Option<&Path>) -> Vec<(String, String)> {
     let folders = tools::wasm_folders();
     if folders.is_empty() {
         return Vec::new();
@@ -1410,7 +1407,7 @@ fn plugin_rows(home: Option<&str>) -> Vec<(String, String)> {
     let (_, problems) = tools::registry();
     let mut rows = Vec::new();
     for (id, folder) in folders {
-        let shown = wisp_render::chrome::home_short(&folder.to_string_lossy(), home);
+        let shown = wisp_protocol::shorten_path(&folder, home);
         rows.push((id.clone(), shown));
         rows.extend(
             problems

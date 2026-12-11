@@ -422,7 +422,7 @@ impl KeychainInputs {
         available: bool,
         env_path: Option<PathBuf>,
         explicit: bool,
-        home: Option<&str>,
+        home: Option<&Path>,
     ) -> Self {
         let scan = env_path
             .as_deref()

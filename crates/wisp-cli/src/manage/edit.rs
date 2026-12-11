@@ -285,8 +285,7 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
     {
         return held(ctx, fail, e);
     }
-    let home = ctx.home_text();
-    let home = home.as_deref();
+    let home = ctx.home.as_deref();
     let (path, shown) = match ctx.target(true) {
         Ok(target) => target,
         Err(e) => return held(ctx, fail, e),
@@ -511,7 +510,7 @@ struct Job<'a> {
     ctx: &'a Context<'a>,
     path: &'a std::path::Path,
     shown: PathShown,
-    home: Option<&'a str>,
+    home: Option<&'a std::path::Path>,
     config: &'a ConfigFile,
     name: &'a EndpointName,
     endpoint: &'a EndpointConfig,

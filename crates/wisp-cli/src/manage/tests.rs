@@ -162,7 +162,7 @@ fn owners<'a>(default: Option<&Path>, shown: Option<&'a Path>) -> Owners<'a> {
         this: Some(PathBuf::from("/h/copy/config.toml")),
         default: default.map(Path::to_path_buf),
         default_shown: shown,
-        home: Some("/h"),
+        home: Some(Path::new("/h")),
     }
 }
 
@@ -218,7 +218,7 @@ fn a_refused_detach_names_the_file_without_an_absolute_path() {
         credentials: PathBuf::from("/h/.config/wisp/credentials.json"),
         shown: PathShown::Default,
     };
-    let words = change_error(&error, Some("/h"));
+    let words = change_error(&error, Some(Path::new("/h")));
     assert!(
         words.contains(
             "the key of direct can't be read (it isn't in ~/.config/wisp/credentials.json)"
@@ -232,7 +232,7 @@ fn a_refused_detach_names_the_file_without_an_absolute_path() {
         credentials: PathBuf::from("/h/CANARY/credentials.json"),
         shown: PathShown::Given,
     };
-    let words = change_error(&error, Some("/h"));
+    let words = change_error(&error, Some(Path::new("/h")));
     assert!(
         words.contains("the keys of a and b can't be read (they aren't in credentials.json beside the file given with --config)"),
         "{words}"
@@ -260,11 +260,11 @@ fn an_unwritable_target_names_the_link_and_its_target_only_for_the_default_confi
         })
     };
     assert_eq!(
-        change_error(&error(PathShown::Default), Some("/h")),
+        change_error(&error(PathShown::Default), Some(Path::new("/h"))),
         "~/.config/wisp/config.toml \u{2192} ~/CANARY/config.toml: Wisp can't write that folder; nothing was changed"
     );
     assert_eq!(
-        change_error(&error(PathShown::Given), Some("/h")),
+        change_error(&error(PathShown::Given), Some(Path::new("/h"))),
         "the file given with --config (a link) points into a folder Wisp can't write; nothing was changed"
     );
 }

@@ -20,7 +20,7 @@ pub(crate) struct Owners<'a> {
     pub(crate) this: Option<PathBuf>,
     pub(crate) default: Option<PathBuf>,
     pub(crate) default_shown: Option<&'a Path>,
-    pub(crate) home: Option<&'a str>,
+    pub(crate) home: Option<&'a Path>,
 }
 
 impl Owners<'_> {
@@ -68,7 +68,7 @@ fn ownership_warnings(
     sources: &Sources,
     config: &ConfigFile,
     store: &FileStore,
-    home: Option<&str>,
+    home: Option<&Path>,
 ) -> Vec<String> {
     let Ok(every) = store.read_every() else {
         return Vec::new();
@@ -150,7 +150,7 @@ fn ownership_warnings(
     lines
 }
 
-fn credentials_row(sources: &Sources, config: &ConfigFile, home: Option<&str>) -> Option<String> {
+fn credentials_row(sources: &Sources, config: &ConfigFile, home: Option<&Path>) -> Option<String> {
     let store = FileStore::beside(&config.path, config.shown);
     if !config.stores(StoreKind::File) && !store.exists() {
         return None;
@@ -177,7 +177,7 @@ fn credentials_row(sources: &Sources, config: &ConfigFile, home: Option<&str>) -
 pub(crate) fn start_words(
     book: &EndpointBook,
     config: Option<&ConfigFile>,
-    home: Option<&str>,
+    home: Option<&Path>,
 ) -> String {
     let file = match config {
         Some(c) if c.shown == PathShown::Given => GIVEN_CONFIG.to_owned(),
@@ -202,7 +202,7 @@ pub(crate) fn start_words(
     }
 }
 
-fn config_words(path: &Path, shown: PathShown, home: Option<&str>) -> String {
+fn config_words(path: &Path, shown: PathShown, home: Option<&Path>) -> String {
     let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     match (shown, linked) {
         (PathShown::Given, false) => GIVEN_CONFIG.to_owned(),
@@ -229,7 +229,7 @@ pub(crate) fn doctor(
     sources: &Sources,
     keychain: &crate::keychain::Keychain,
     variables: Result<&wisp_core::endpoints::Keychain<'_>, &str>,
-    home: Option<&str>,
+    home: Option<&Path>,
 ) -> Report {
     doctor_with_agy(sources, keychain, variables, home, wisp_core::acp::find_agy)
 }
@@ -238,10 +238,10 @@ fn doctor_with_agy(
     sources: &Sources,
     keychain: &crate::keychain::Keychain,
     variables: Result<&wisp_core::endpoints::Keychain<'_>, &str>,
-    home: Option<&str>,
+    home: Option<&Path>,
     find_agy: impl Fn() -> Option<PathBuf>,
 ) -> Report {
-    let short = |p: &Path| wisp_render::chrome::home_short(&p.display().to_string(), home);
+    let short = |p: &Path| wisp_protocol::shorten_path(p, home);
     let mut text = String::from("\naccounts\n");
     let mut broken = false;
     let mut warnings = vec![];
@@ -364,8 +364,10 @@ fn doctor_with_agy(
         let line = match entry {
             Availability::Ready(r) => {
                 let host = match r.credential {
-                    Credential::App => find_agy()
-                        .map_or_else(|| "agy not found on PATH".to_owned(), |path| short(&path)),
+                    Credential::App => find_agy().map_or_else(
+                        || format!("agy not found {}", wisp_core::acp::AGY_PLACES),
+                        |path| short(&path),
+                    ),
                     _ => r.host().unwrap_or_else(|| "(no host)".to_owned()),
                 };
                 let word = match r.credential {

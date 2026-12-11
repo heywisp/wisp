@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use wisp_core::config_file::ConfigText;
 use wisp_core::endpoints::host::{
@@ -28,7 +28,7 @@ fn already_kept(name: &EndpointName, kind: StoreKind) -> String {
     format!("{name}'s key is already kept in {place}; nothing was changed")
 }
 
-pub(super) fn safe_error(error: &ChangeError, home: Option<&str>) -> String {
+pub(super) fn safe_error(error: &ChangeError, home: Option<&Path>) -> String {
     match error {
         ChangeError::Keychain {
             name,
@@ -247,8 +247,7 @@ impl CliEndpointHost {
         if edit.key_env.is_some() || edit.url_env.is_some() {
             return Err(format!("{name}: {STORED_NOT_VARIABLE}"));
         }
-        let home = self.context().home_text();
-        let home = home.as_deref();
+        let home = self.home.as_deref();
         let from = target.endpoint.store();
         let mut moved = store.and_then(StoreKind::chosen);
         if moved == from {
@@ -414,7 +413,7 @@ impl CliEndpointHost {
         planned: Planned,
         check: CheckResult,
     ) -> Result<EditOutcome, String> {
-        let home = self.context().home_text();
+        let home = self.home.as_deref();
         let keys = self.keychain.budgeted(self.budget);
         let change = Change::Edit {
             name: planned.name.clone(),
@@ -448,12 +447,12 @@ impl CliEndpointHost {
                         let which = inner.which().unwrap_or_else(|| REFUSED_REQUEST.to_owned());
                         after_unconfirmed_words(&which)
                     }
-                    error => safe_error(error, home.as_deref()),
+                    error => safe_error(error, home),
                 };
                 for note in &failed.notes {
                     reason.push_str(&format!(
                         " (note: {})",
-                        crate::endpoints::note_words(note, home.as_deref())
+                        crate::endpoints::note_words(note, home)
                     ));
                 }
                 Err(reason)
@@ -480,8 +479,7 @@ impl CliEndpointHost {
         keep_key: bool,
         chat: Option<EndpointName>,
     ) -> Result<RemoveOutcome, String> {
-        let home = self.context().home_text();
-        let home = home.as_deref();
+        let home = self.home.as_deref();
         let target = self.target(name)?;
         let keys = self.keychain.budgeted(self.budget);
         let change = Change::Remove {
