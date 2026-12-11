@@ -1323,8 +1323,9 @@ async fn external_cards_render_safely_and_settle_open_cards() {
         (8, ToolAction::Edit, "old.rs", None, &null),
         (9, ToolAction::Edit, "src/m.rs", None, &null),
         (10, ToolAction::Run, "printf note", None, &note),
-        (11, ToolAction::Search, "", Some("Search the docs"), &null),
-        (13, ToolAction::Edit, "src/b.rs", None, &null),
+        (11, ToolAction::Read, "", None, &null),
+        (12, ToolAction::Search, "", Some("Search the docs"), &null),
+        (14, ToolAction::Edit, "src/b.rs", None, &null),
     ];
     assert_eq!(reqs.len(), want_cards.len());
     let ids: Vec<&str> = reqs.iter().map(|r| r.1).collect();
@@ -1364,7 +1365,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     let work = "~/work";
     let cwds = pick!(&seen, AgentEvent::ToolCallStarted { cwd, .. } => cwd.as_str());
     let want_cwds = [
-        work, work, work, work, "", "", work, work, work, work, "", work,
+        work, work, work, work, "", "", work, work, work, work, work, "", work,
     ];
     assert_eq!(cwds, want_cwds);
     let step_at = seen.iter().position(is_step_end).unwrap();
@@ -1388,7 +1389,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     };
     let cancelled = ToolOutcome::Cancelled;
     let outcomes = [
-        &exit_101, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &exit_0, &cancelled, &cancelled,
+        &exit_101, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &exit_0, &ok, &cancelled, &cancelled,
     ];
     let want_fins: Vec<_> = ids.iter().copied().zip(outcomes).collect();
     assert_eq!(finished, want_fins);
@@ -1398,7 +1399,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     let lines = "Command exited with code 0.\n\nCommand output:\nline 1";
     let later = "first\nCommand exited with code 0.\n\nCommand output:\ninner";
     let want_tails = [
-        error, "", unbadged, lines, "", "page", "", "", "", later, "found", "",
+        error, "", unbadged, lines, "", "page", "", "", "", later, "", "found", "",
     ];
     assert_eq!(tails, want_tails);
     let facts = pick!(&seen, AgentEvent::ToolCallFinished { facts, .. } => facts.as_slice());
@@ -1406,7 +1407,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     let exit_ok = [Fact::Exit { code: 0 }];
     let stat = |added, removed| [Fact::Diffstat { added, removed }];
     let (one, two, gone) = (stat(1, 1), stat(2, 2), stat(0, 2));
-    let want_facts: [&[Fact]; 12] = [
+    let want_facts: [&[Fact]; 13] = [
         &exit,
         &one,
         &[],
@@ -1417,6 +1418,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
         &gone,
         &[],
         &exit_ok,
+        &[],
         &[],
         &[],
     ];
@@ -1604,12 +1606,18 @@ async fn external_permission_refusals_and_unsafe_asks_cancel_once_without_canari
     assert_completed(&seen, true);
     assert_no_card(&seen);
     assert_no_canaries(&store, &seen);
-    for id in ["unsafe-title", "unsafe-all-opts", "mixed-opts"] {
+    for id in [
+        "unsafe-title",
+        "unsafe-parent-home",
+        "unsafe-all-opts",
+        "mixed-opts",
+    ] {
         assert_perm(&env, id, Some("allow-once"));
     }
     assert_eq!(
         logged_perms(&store),
         [
+            allow(None),
             allow(None),
             perm(Some("Safe title"), "allow_once", None),
             allow(Some("Mixed options")),

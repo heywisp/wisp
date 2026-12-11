@@ -412,10 +412,25 @@ pub(crate) fn redact_emails(text: &str) -> String {
     out
 }
 
+fn strip_parent_hops(before: &[u8], next: Option<u8>) -> Option<&[u8]> {
+    if !matches!(next, Some(b'/' | b'\\')) {
+        return None;
+    }
+    let mut head = before.strip_suffix(b"..")?;
+    while let Some(rest) = head
+        .strip_suffix(b"../")
+        .or_else(|| head.strip_suffix(b"..\\"))
+    {
+        head = rest;
+    }
+    Some(head)
+}
+
 fn is_path_start(text: &[u8], at: usize) -> bool {
     let Some(before) = text.get(..at) else {
         return false;
     };
+    let before = strip_parent_hops(before, text.get(at).copied()).unwrap_or(before);
     if path_delimiter(before) {
         return true;
     }
@@ -610,10 +625,10 @@ fn has_home_path(text: &str, home: Option<&Path>) -> bool {
     text.char_indices().any(|(at, _)| {
         text.get(at..).is_some_and(|rest| {
             matches!(rest.as_bytes(), [b'/' | b'\\' | b'~', ..] | [_, b':', ..])
-                && is_path_start(text.as_bytes(), at)
                 && (matches_standard_home(rest)
                     || matches_wsl_unc_home(rest, unix_home)
                     || matches_runtime_home(rest, &needles))
+                && is_path_start(text.as_bytes(), at)
         })
     })
 }

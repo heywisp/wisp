@@ -358,6 +358,8 @@ fn attached_path_flags_require_a_delimiter_and_find_home_paths_across_platforms(
         r"line\t-isystem/srv/CANARY-checklist-home/inc",
         r"line\r--sysroot/srv/CANARY-checklist-home/sdk",
         r"line\n-iframework/Users/CANARY/Frameworks",
+        "-I../home/CANARY/inc",
+        "--sysroot../../srv/CANARY-checklist-home/sdk",
     ] {
         assert!(detected(text), "{text}");
     }
@@ -376,6 +378,9 @@ fn attached_path_flags_require_a_delimiter_and_find_home_paths_across_platforms(
         r"line\n--/home/CANARY",
         r"line\n-1/Users/CANARY/inc",
         r"line\nhttps://example.invalid/-iframework/Users/CANARY/Frameworks",
+        "foo-I../home/CANARY",
+        "--../home/CANARY",
+        "https://example.invalid/-x/../home/CANARY",
     ] {
         assert!(!detected(text), "{text}");
     }
@@ -405,6 +410,11 @@ fn home_paths_are_refused_across_unix_macos_windows_wsl_unc_tilde_and_runtime_ho
         r"output\n/home/CANARY/path",
         r"output\r/Users/CANARY/path",
         r"output\tD:\Users\CANARY\work",
+        "../home/CANARY/work",
+        "../../../../home/CANARY/work",
+        "see '../../Users/Canary Fixture'",
+        r"..\../home/CANARY/work",
+        r"output\n../../home/CANARY/path",
     ] {
         assert!(contains_secret_or_identity(text, None), "{text}");
     }
@@ -432,6 +442,7 @@ fn home_paths_are_refused_across_unix_macos_windows_wsl_unc_tilde_and_runtime_ho
             r"\\fixture\profiles\CANARY",
             r"\\\\fixture\\profiles\\CANARY\\work",
         ),
+        ("/u/CANARY", "../../u/CANARY/work"),
     ] {
         assert!(
             contains_secret_or_identity(text, Some(Path::new(home))),
@@ -480,6 +491,11 @@ fn portable_paths_prose_dates_model_ids_and_placeholders_stay_safe() {
         "1234567890abcdef1234567890abcdef12345678",
         "mail is available after 4.12.0, filename.ts and ERROR_CODE here",
         "prefix@/home/CANARY /work/Users/CANARY",
+        "./home/CANARY foo/../home/CANARY ../foo/home/CANARY ../../~CANARY-user/work",
+        "https://example.invalid/../home/CANARY file://example.invalid/../home/CANARY",
+        ".../home/CANARY ..../home/CANARY ../.../home/CANARY",
+        "foo../home/CANARY example.com./home/CANARY done./home/CANARY",
+        r"..~CANARY-user/work ..C:\Users\CANARY\work prefix@../home/CANARY",
     ] {
         assert!(!contains_secret_or_identity(text, None), "{text}");
     }
@@ -514,6 +530,7 @@ fn multibyte_boundaries_and_large_adversarial_inputs_never_panic_or_stall() {
         "界🙂“/home/CANARY/🍂".to_owned(),
         "界🙂(D:/Users/CANARY/🍂)".to_owned(),
         "界🙂([a](https://example.invalid:443)[b](http://u:p@localhost))".to_owned(),
+        "界🙂“../../home/CANARY/🍂".to_owned(),
     ] {
         assert!(contains_secret_or_identity(&text, None), "{text}");
     }
@@ -524,6 +541,7 @@ fn multibyte_boundaries_and_large_adversarial_inputs_never_panic_or_stall() {
         "界“/u/CANARYé",
         "🍂à://",
         "🙂:\\wsl$",
+        "界🙂../../home/CANARY",
     ] {
         assert!(
             !contains_secret_or_identity(text, Some(Path::new("/u/CANARY"))),
@@ -546,6 +564,13 @@ fn multibyte_boundaries_and_large_adversarial_inputs_never_panic_or_stall() {
     let mailbox = [prefix.as_str(), "example.invalid"].join("@");
     assert!(contains_secret_or_identity(&mailbox, None));
     assert!(redact_emails(&mailbox) == format!("{mixed}\n{REDACTED}"));
+
+    let hops = "../".repeat(250_000);
+    assert!(!contains_secret_or_identity(&hops, None));
+    let blocked = format!("x{hops}home/CANARY");
+    assert!(!contains_secret_or_identity(&blocked, None));
+    let caught = format!("{hops}home/CANARY");
+    assert!(contains_secret_or_identity(&caught, None));
 }
 
 #[test]
