@@ -1796,7 +1796,12 @@ impl Agent {
         launch: &mut acp::Launch,
         events: &mpsc::Sender<AgentEvent>,
     ) -> WispTools {
-        let listed = bridge::listed(&self.toolbox, &self.sent, self.hooks.registry.as_deref());
+        let listed = bridge::listed(
+            &self.toolbox,
+            &self.sent,
+            self.hooks.registry.as_deref(),
+            |name| self.hidden_mcp_name(name),
+        );
         let relay = launch
             .relay
             .clone()

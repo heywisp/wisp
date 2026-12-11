@@ -319,6 +319,11 @@ async fn the_relay_carries_both_mcp_lifecycles_and_reached_follows_it() {
 
 #[tokio::test]
 async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
+    const TOOL_SECRET: &str = "CANARY-bridge-hidden-tool-0123";
+    const SERVER_SECRET: &str = "CANARY-bridge-hidden-srv-0123";
+    const LATE_SECRET: &str = "CANARY-bridge-late-0123";
+    const SHORT_SECRET: &str = "CANARY-short-99";
+    crate::session::register_secrets([TOOL_SECRET.to_owned(), SERVER_SECRET.to_owned()]);
     let snap = testkit::entry("snap");
     let echo = testkit::entry("echo");
     let fetch = testkit::entry("fetch");
@@ -326,6 +331,12 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
     let sleep = testkit::entry("sleep");
     let web_search = renamed_entry(crate::search::WEB_SEARCH);
     let (ask_secret, keep_secret) = secret_entries();
+    let mcp_visible = renamed_entry("mcp__local__ping");
+    let mcp_late = renamed_entry(&format!("mcp__local__{LATE_SECRET}"));
+    let mcp_hidden_tool = renamed_entry(&format!("mcp__local__read-{TOOL_SECRET}"));
+    let mcp_hidden_server = renamed_entry(&format!("mcp__srv-{SERVER_SECRET}__ping"));
+    let mcp = crate::mcp::Service::default();
+    let hidden = |name: &str| mcp.entry_name_hidden(name);
 
     let mut toolbox = Toolbox::new([
         snap.clone(),
@@ -336,6 +347,10 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
         web_search.clone(),
         keep_secret.clone(),
         ask_secret.clone(),
+        mcp_visible.clone(),
+        mcp_late.clone(),
+        mcp_hidden_tool.clone(),
+        mcp_hidden_server.clone(),
     ]);
     toolbox.set_enabled("confirm", false);
 
@@ -347,29 +362,35 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
         confirm.spec().clone(),
         ask_secret.spec().clone(),
         fetch.spec().clone(),
+        mcp_visible.spec().clone(),
+        mcp_late.spec().clone(),
+        mcp_hidden_tool.spec().clone(),
+        mcp_hidden_server.spec().clone(),
     ];
 
     let config = crate::plugin::PluginConfig::default();
     let (registry, _) = Registry::from_sources(vec![testkit::secret_source()], &config);
-    let pinned = listed(&toolbox, &sent, Some(&registry));
-    assert_eq!(entry_names(&pinned), ["echo", "fetch", "snap"]);
+    let late = mcp_late.spec().name.as_str();
+    let want = ["echo", "fetch", late, "mcp__local__ping", "snap"];
+    let pinned = listed(&toolbox, &sent, Some(&registry), hidden);
+    assert_eq!(entry_names(&pinned), want);
 
     let mut ask_disabled = toolbox.clone();
     ask_disabled.set_enabled(wisp_plugin_secret::NAME, false);
     assert!(ask_disabled.is_enabled(wisp_plugin_secret::keep::NAME));
-    let without_ask = listed(&ask_disabled, &sent, Some(&registry));
-    assert_eq!(entry_names(&without_ask), ["echo", "fetch", "snap"]);
+    let without_ask = listed(&ask_disabled, &sent, Some(&registry), hidden);
+    assert_eq!(entry_names(&without_ask), want);
 
     let mut ask_held = toolbox.clone();
     ask_held.hold(wisp_plugin_secret::NAME);
     ask_held.set_enabled(wisp_plugin_secret::NAME, false);
     assert!(ask_held.get(wisp_plugin_secret::NAME).is_none());
     assert!(ask_held.is_enabled(wisp_plugin_secret::keep::NAME));
-    let with_ask_held = listed(&ask_held, &sent, Some(&registry));
-    assert_eq!(entry_names(&with_ask_held), ["echo", "fetch", "snap"]);
+    let with_ask_held = listed(&ask_held, &sent, Some(&registry), hidden);
+    assert_eq!(entry_names(&with_ask_held), want);
 
     let ask_not_loaded = Toolbox::new([echo.clone(), keep_secret.clone()]);
-    let without_ask_loaded = listed(&ask_not_loaded, &sent, Some(&registry));
+    let without_ask_loaded = listed(&ask_not_loaded, &sent, Some(&registry), hidden);
     assert_eq!(entry_names(&without_ask_loaded), ["echo"]);
 
     let vault = wisp_plugin_testkit::MANIFEST.replace(
@@ -381,13 +402,13 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
         (vault, testkit::make_with(Default::default())),
     ];
     let (two, _) = Registry::from_sources(sources, &config);
-    assert!(listed(&toolbox, &sent, Some(&two)).is_empty());
+    assert!(listed(&toolbox, &sent, Some(&two), hidden).is_empty());
 
     let mut bridge = Bridge::start(pinned, None).await.unwrap();
     let mut client = connect(&bridge).await;
 
     let tools = client.list_all_tools().await.unwrap();
-    let expected = [&echo, &fetch, &snap];
+    let expected = [&echo, &fetch, &mcp_late, &mcp_visible, &snap];
     assert_eq!(tools.len(), expected.len());
     for (tool, entry) in tools.iter().zip(expected) {
         assert_eq!(tool.name.as_ref(), entry.spec().name);
@@ -407,6 +428,12 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
     let after = client.list_all_tools().await.unwrap();
     assert_eq!(after, tools);
 
+    crate::session::register_secrets([LATE_SECRET.to_owned(), SHORT_SECRET.to_owned()]);
+    client.clear_response_cache().await;
+    let after_held = client.list_all_tools().await.unwrap();
+    let names: Vec<&str> = after_held.iter().map(|t| t.name.as_ref()).collect();
+    assert_eq!(names, ["echo", "fetch", "mcp__local__ping", "snap"]);
+
     let unlisted = client
         .call_tool(CallToolRequestParams::new("sleep"))
         .await
@@ -417,6 +444,22 @@ async fn the_list_is_the_enabled_sent_tools_less_three_sorted_and_pinned() {
         unlisted.content[0].as_text().unwrap().text,
         format!("sleep {NOT_LISTED}")
     );
+    for (name, secret) in [
+        (mcp_hidden_tool.spec().name.clone(), TOOL_SECRET),
+        (mcp_hidden_server.spec().name.clone(), SERVER_SECRET),
+        (late.to_owned(), LATE_SECRET),
+        (format!("unlisted-{TOOL_SECRET}"), TOOL_SECRET),
+        (format!("unlisted-{SHORT_SECRET}"), SHORT_SECRET),
+    ] {
+        let refused = client
+            .call_tool(CallToolRequestParams::new(name))
+            .await
+            .unwrap();
+        assert_eq!(refused.is_error, Some(true));
+        assert_eq!(refused.content.len(), 1);
+        let text = &refused.content[0].as_text().unwrap().text;
+        assert!(!text.contains(secret) && text.contains(REDACTED), "{text}");
+    }
     assert_queue_empty(&mut bridge).await;
 
     let _ = client.close().await;

@@ -56,11 +56,13 @@ pub(crate) fn listed(
     toolbox: &Toolbox,
     sent: &[ToolSpec],
     registry: Option<&Registry>,
+    hidden: impl Fn(&str) -> bool,
 ) -> Vec<ToolEntry> {
     let barred = barred(toolbox, registry);
     let mut entries: Vec<ToolEntry> = sent
         .iter()
         .filter(|spec| !barred(&spec.name))
+        .filter(|spec| !hidden(&spec.name))
         .filter(|spec| toolbox.is_enabled(&spec.name))
         .filter_map(|spec| toolbox.get(&spec.name))
         .cloned()
@@ -260,6 +262,15 @@ struct BridgeHandler {
     connection: u64,
 }
 
+impl BridgeHandler {
+    fn visible(&self) -> impl Iterator<Item = &(ToolEntry, Tool)> {
+        self.tools.iter().filter(|(entry, _)| {
+            let mcp = entry.tool().host().mcp();
+            !mcp.entry_name_hidden(&entry.spec().name)
+        })
+    }
+}
+
 impl ServerHandler for BridgeHandler {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -267,8 +278,7 @@ impl ServerHandler for BridgeHandler {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tools
-            .iter()
+        self.visible()
             .find(|(_, tool)| tool.name.as_ref() == name)
             .map(|(_, tool)| tool.clone())
     }
@@ -279,7 +289,7 @@ impl ServerHandler for BridgeHandler {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         self.reached.send_replace(true);
-        let tools = self.tools.iter().map(|(_, tool)| tool.clone()).collect();
+        let tools = self.visible().map(|(_, tool)| tool.clone()).collect();
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -289,7 +299,7 @@ impl ServerHandler for BridgeHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.into_owned();
-        let Some((entry, _)) = self.tools.iter().find(|(t, _)| t.spec().name == name) else {
+        let Some((entry, _)) = self.visible().find(|(t, _)| t.spec().name == name) else {
             let result = CallToolResult::error(vec![McpContentBlock::text(not_listed(&name))]);
             return Ok(CallToolResponse::Complete(result));
         };
@@ -338,6 +348,7 @@ fn mcp_tool(entry: &ToolEntry) -> Tool {
 }
 
 pub(crate) fn not_listed(name: &str) -> String {
+    let name = crate::session::without_registered_secrets(name);
     format!("{name} {NOT_LISTED}")
 }
 
