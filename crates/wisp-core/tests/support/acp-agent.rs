@@ -386,6 +386,16 @@ fn card_frames(sid: &str) -> Vec<Value> {
             sid,
             json!({
                 "sessionUpdate": "tool_call",
+                "toolCallId": "call-m",
+                "title": "Read ../../../../home/CANARY/secret.txt",
+                "kind": "read",
+                "status": "completed",
+            }),
+        ),
+        update(
+            sid,
+            json!({
+                "sessionUpdate": "tool_call",
                 "toolCallId": "call-c",
                 "title": "Search the docs",
                 "kind": "search",
@@ -497,6 +507,10 @@ fn prompt_frames(scenario: &str, sid: &str, prompts: u32) -> Result<Vec<Value>, 
                 ask_titled(
                     json!("unsafe-title"),
                     "Run sk-ant-CANARY0123456789abcdefghijklmn",
+                )?,
+                ask_titled(
+                    json!("unsafe-parent-home"),
+                    "Read ../../../../home/CANARY/secret.txt",
                 )?,
                 all_bad,
                 mixed,

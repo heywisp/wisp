@@ -4801,7 +4801,7 @@ fn with_scrubbed_link_frames_masks_held_names_and_every_frame_decodes() {
             "agent_spawned" => item["config"]["choices"] = json!([{"endpoint":"other"}]),
             "question_asked" => {
                 item["questions"][0]["source"] =
-                    json!({"asked_by": {"kind": "agent", "name": "agent"}});
+                    json!({"asked_by": {"kind": "server", "name": "other"}});
                 item["questions"][1]["source"] =
                     json!({"asked_by": {"kind": "server", "name": "server"}});
             }
