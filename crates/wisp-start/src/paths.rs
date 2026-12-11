@@ -58,6 +58,14 @@ pub fn in_job() -> bool {
     std::env::var_os(wisp_protocol::WISP_JOB).is_some()
 }
 
+pub fn hide_process() {
+    #[cfg(target_os = "linux")]
+    if !in_job() {
+        use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+        let _ = set_dumpable_behavior(DumpableBehavior::NotDumpable);
+    }
+}
+
 pub fn real_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }

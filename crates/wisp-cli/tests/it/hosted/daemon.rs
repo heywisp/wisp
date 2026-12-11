@@ -1,5 +1,5 @@
 use super::*;
-use support::home::{DAEMON_STOPPED as STOPPED, both, err, mode, out, run};
+use support::home::{DAEMON_STOPPED as STOPPED, assert_hidden, both, err, mode, out, run};
 use wisp_protocol::link::{FromDaemon, ToDaemon};
 
 const ERROR: &str = ".local/share/wisp/daemon/daemon.err";
@@ -91,6 +91,8 @@ fn a_chat_starts_the_daemon_without_a_ready_reader_and_stop_holds() {
     assert!(wait_until(PATIENCE, || connects(&home)));
     let daemon = daemon_pid(&home);
     let host = pid(&home);
+    assert_hidden(daemon.as_raw_nonzero());
+    assert_hidden(host.as_raw_nonzero());
     let path = socket(&home).unwrap();
     let id = link::session_of(&path).unwrap().to_owned();
     first.send(b"/leave\r");

@@ -10,6 +10,9 @@ from its previous window; that window returns to the shell with the command
 that brings it back. A newer install can open an older chat without restarting
 it. Use `wisp restart` to restart the chats kept open on the newest version,
 or `wisp restart <id>...` for only those chats.
+On Linux this Wisp hides its own processes, and chats and a daemon started by a
+Wisp from before `wisp daemon chats` then refuse its commands. Before installing
+it, restart them with `wisp restart` on a Wisp that has `wisp daemon chats`.
 A contract this client cannot read offers a restart before opening: No is under Enter, and No or cancel
 leaves it untouched. Yes ends the old process, waits for its log to be released,
 then opens it from that log in a new process. Restarting stops any current turn
@@ -626,9 +629,9 @@ The daemon uses the same uid check before reading a frame. On Linux, both job
 checks read `/proc/<peer pid>/environ` only to check whether `WISP_JOB` is present,
 regardless of its value; no environment text is retained or shown. An
 environment Linux refuses to show counts as unmarked, since a Wisp process
-started in a job keeps its environment readable; any other unreadable one,
-such as a peer that has exited, counts as job-marked.
-The daemon refuses all job-marked peers.
+started outside a job hides its own (`wisp_start::paths::hide_process`) and one
+started in a job keeps it readable; any other unreadable one, such as a peer
+that has exited, counts as job-marked. The daemon refuses all job-marked peers.
 This prevents an agent's commands from listing, starting or opening chats through
 the daemon or stopping it, even from another data folder or an in-window chat.
 Both are seatbelts, not a sandbox: clearing the mark or hiding the environment

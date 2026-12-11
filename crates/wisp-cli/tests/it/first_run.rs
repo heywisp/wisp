@@ -9,11 +9,14 @@ use crate::support;
 
 use std::fs::File;
 use std::io::Write;
+use std::mem::MaybeUninit;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use support::pty::{PATIENCE, Pty, READY, Stdout, usable, wait_until};
 use support::server::{Server, counted, text_reply};
 use support::{
@@ -216,42 +219,23 @@ fn a_keychain_that_is_down_asks_once_in_the_card_and_keeps_the_key_in_the_file()
     assert_eq!(heads, 2, "the resend skips the check");
 }
 
-fn held_lock(home: &Home) -> File {
+fn held_lock(home: &Home) -> (File, OwnedFd) {
     let path = home.0.join(".config/wisp/.wisp.lock");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let file = File::create(path).unwrap();
+    let file = File::create(&path).unwrap();
     file.lock().unwrap();
-    file
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, path, WatchFlags::OPEN).unwrap();
+    (file, watch)
 }
 
-fn opened_elsewhere(path: &Path) -> bool {
-    let own = std::process::id().to_string();
-    let Ok(processes) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    processes.flatten().any(|process| {
-        let name = process.file_name();
-        let pid = name.to_string_lossy();
-        if pid == own || !pid.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        std::fs::read_dir(process.path().join("fd")).is_ok_and(|fds| {
-            fds.flatten()
-                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|link| link == path))
-        })
-    })
-}
-
-fn wait_save_on_lock(home: &Home) {
-    let path = std::fs::canonicalize(home.0.join(".config/wisp/.wisp.lock")).unwrap();
-    let deadline = Instant::now() + PATIENCE;
-    while Instant::now() < deadline {
-        if opened_elsewhere(&path) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the save never reached the lock");
+fn wait_save_on_lock(watch: &OwnedFd) {
+    let mut buf = [MaybeUninit::uninit(); 512];
+    let mut events = inotify::Reader::new(watch, &mut buf);
+    assert!(
+        wait_until(PATIENCE, || events.next().is_ok()),
+        "the save never reached the lock"
+    );
 }
 
 #[test]
@@ -261,12 +245,12 @@ fn quitting_while_a_save_waits_on_the_lock_finishes_the_save_and_exits_saved() {
     }
     let server = serve("REPLY-NEVER");
     let home = Home::new("card-lock");
-    let lock = held_lock(&home);
+    let (lock, watch) = held_lock(&home);
     let mut session = launch(&home.0, &[], &[]);
     key_card(&mut session);
     fill_gateway(&mut session, server.port, "gw");
     session.wait_shown("saving the account");
-    wait_save_on_lock(&home);
+    wait_save_on_lock(&watch);
     session.send(b"\x1b");
     session.wait_shown("Wisp quits when the save ends.");
     std::thread::sleep(Duration::from_millis(300));
@@ -288,12 +272,12 @@ fn a_second_quit_while_the_lock_is_held_exits_at_once() {
     }
     let server = serve("REPLY-NEVER");
     let home = Home::new("card-lock-twice");
-    let lock = held_lock(&home);
+    let (lock, watch) = held_lock(&home);
     let mut session = launch(&home.0, &[], &[]);
     key_card(&mut session);
     fill_gateway(&mut session, server.port, "gw");
     session.wait_shown("saving the account");
-    wait_save_on_lock(&home);
+    wait_save_on_lock(&watch);
     session.send(b"\x03");
     session.wait_shown("Wisp quits when the save ends.");
     let quit = Instant::now();

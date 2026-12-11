@@ -152,6 +152,15 @@ pub(crate) fn assert_clean(output: &Output, canaries: &[&str]) {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn assert_hidden(pid: impl std::fmt::Display) {
+    let environ = format!("/proc/{pid}/environ");
+    assert_eq!(
+        std::fs::read(environ).err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::PermissionDenied)
+    );
+}
+
 pub(crate) fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }

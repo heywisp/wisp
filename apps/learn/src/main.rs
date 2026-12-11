@@ -59,6 +59,7 @@ fn main() -> ExitCode {
         return code;
     }
     wisp_start::paths::use_process_env();
+    wisp_start::paths::hide_process();
     let args = Args::parse();
     let runtime = wisp_core::runtime::build(&mut tokio::runtime::Builder::new_multi_thread());
     let runtime = match runtime {
