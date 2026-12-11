@@ -333,8 +333,8 @@ expression: body
 | › or even if we can study claude code itself                sent while working
   ~ 0..1 bg Rgb(38, 38, 38); 1..2 fg Rgb(130, 130, 130) bg Rgb(38, 38, 38); 2..3 bg Rgb(38, 38, 38); 3..45 fg Rgb(212, 212, 212) bg Rgb(38, 38, 38); 45..61 bg Rgb(38, 38, 38); 61..79 fg Rgb(166, 166, 166) bg Rgb(38, 38, 38); 79..80 bg Rgb(38, 38, 38)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   4s · cost unknown, possibly billed
   ~ 3..8 fg Rgb(117, 117, 117); 8..37 fg Rgb(212, 212, 212)
@@ -381,8 +381,8 @@ expression: body
 | › or even if we can study claude code itself                sent while working
   ~ 0..1 bg Rgb(38, 38, 38); 1..2 fg Rgb(130, 130, 130) bg Rgb(38, 38, 38); 2..3 bg Rgb(38, 38, 38); 3..45 fg Rgb(212, 212, 212) bg Rgb(38, 38, 38); 45..61 bg Rgb(38, 38, 38); 61..79 fg Rgb(166, 166, 166) bg Rgb(38, 38, 38); 79..80 bg Rgb(38, 38, 38)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   4s · cost unknown, possibly billed
   ~ 3..8 fg Rgb(117, 117, 117); 8..37 fg Rgb(212, 212, 212)

@@ -52,8 +52,13 @@ pub fn retrying_on(
     endpoint: &str,
     model: &str,
     effort: Option<&str>,
-) -> [String; 2] {
-    [retrying(step, endpoint), model_at(model, effort)]
+) -> Vec<String> {
+    let mut parts = vec![retrying(step, endpoint)];
+    let detail = model_at(model, effort);
+    if !detail.is_empty() {
+        parts.push(detail);
+    }
+    parts
 }
 
 pub fn model_at(model: &str, effort: Option<&str>) -> String {

@@ -28,7 +28,7 @@ expression: out
 
  [accent|⠶] Hello.
 
- [text.muted|◦] [text.muted|Stopped. Nothing from this turn was kept.]
+ [text.muted|◦] [text.muted|Stopped. Wisp didn't add this turn to the chat's history.]
 
    [text.faint|18s · ][text|cost unknown, possibly billed]
 === cancelled lower bound ===
@@ -39,7 +39,7 @@ expression: out
 
  [accent|⠶] Hello.
 
- [text.muted|◦] [text.muted|Stopped. Nothing from this turn was kept.]
+ [text.muted|◦] [text.muted|Stopped. Wisp didn't add this turn to the chat's history.]
 
    [text.faint|18s · $0.0031+ · cached 92%]
 === failed ===
@@ -50,7 +50,8 @@ expression: out
 
  [accent|⠶] Hello.
 
- [error|⨯] [error|The connection to Anthropic failed.][text| Nothing from this turn was kept.]
+ [error|⨯] [error|The connection to Anthropic failed.][text| Wisp didn't add this turn to the chat's]
+   [text|history.]
    [text.muted|request failed after sending; not retried, since it may already be billed:]
    [text.muted|connection reset]
 
@@ -78,7 +79,7 @@ expression: out
  [accent|⠶] Hello.
 
  [error|⨯] [error|Anthropic could not find the model nova-7.][text| /model lists what this account]
-   [text|offers. Nothing from this turn was kept.]
+   [text|offers. Wisp didn't add this turn to the chat's history.]
    [text.muted|HTTP 404 · not_found_error · before the reply]
    [text.muted|model: nova-7]
 
@@ -91,7 +92,8 @@ expression: out
 
  [accent|⠶] Hello.
 
- [error|⨯] [error|The connection to Anthropic failed.][text| Nothing from this turn was kept.]
+ [error|⨯] [error|The connection to Anthropic failed.][text| Wisp didn't add this turn to the chat's]
+   [text|history.]
    [text.muted|before sending]
    [text.muted|could not connect: connection refused]
 

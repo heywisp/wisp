@@ -126,6 +126,13 @@ impl Presenter {
                     );
                     await_sent(&mut model.status, &model.inputs, inner, at, cx);
                 }
+                if matches!(inner, AgentEvent::TurnEnded { .. }) {
+                    let facts = self.pair_for(Some(&agent)).0.into_owned();
+                    if let Some(model) = self.agent_models.get_mut(&agent) {
+                        model.transcript.endpoint(facts.endpoint_name.as_deref());
+                        model.transcript.set_provider(&facts.provider);
+                    }
+                }
                 self.agent_applied(agent.clone(), applied, at);
                 self.rewind_event(Some(&agent), inner, at);
                 None
@@ -162,7 +169,7 @@ impl Presenter {
         if !self.agent_models.has(agent) {
             return false;
         }
-        let facts = self.pair_for(Some(agent)).0.into_owned();
+        let mut facts = self.pair_for(Some(agent)).0.into_owned();
         let glyphs = self.glyphs;
         let Some(model) = self.agent_models.get_mut(agent) else {
             return false;
@@ -171,8 +178,29 @@ impl Presenter {
         let answer = model.tracker.apply(event, &facts, at, glyphs);
         let started = matches!(event, AgentEvent::TurnStarted { .. });
         let moved = started && *model.tracker.session() != before;
+        let endpoints = match event {
+            AgentEvent::SettingsSnapshot(snapshot) => Some(snapshot.endpoints.as_slice()),
+            AgentEvent::EndpointsChanged { endpoints, .. } => Some(endpoints.as_slice()),
+            _ => None,
+        };
+        if let Some(endpoints) = endpoints {
+            let listed: Vec<_> = endpoints.iter().map(endpoint_facts_of).collect();
+            facts.endpoints.clone_from(&listed);
+            model.listed = Some(listed);
+        }
+        if matches!(
+            event,
+            AgentEvent::TurnStarted { .. }
+                | AgentEvent::SettingsChanged { .. }
+                | AgentEvent::SettingsSnapshot(_)
+                | AgentEvent::EndpointsChanged { .. }
+        ) && !model.transcript.is_running()
+        {
+            model.tracker.show(&mut facts);
+            model.transcript.endpoint(facts.endpoint_name.as_deref());
+            model.transcript.set_provider(&facts.provider);
+        }
         if let AgentEvent::SettingsSnapshot(snapshot) = event {
-            model.listed = Some(snapshot.endpoints.iter().map(endpoint_facts_of).collect());
             if let Some(picker) = &mut self.picker {
                 picker.answered(snapshot.answers);
             }

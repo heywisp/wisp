@@ -283,7 +283,7 @@ impl Agent {
         self.catalog_revision = revision;
         self.publish_entry(Some(self.pending_displacement()));
         if let Some(reason) = rejected.or_else(|| self.binding_fault.clone().filter(|_| faulted)) {
-            super::emit(events, AgentEvent::rejected(reason)).await;
+            super::emit(events, AgentEvent::endpoint_refused(None, reason)).await;
         }
         if active_replaced {
             self.inbox.clear_returned();
@@ -995,7 +995,7 @@ impl Agent {
         )
         .await;
         if let Some(problem) = result.problem {
-            super::emit(events, AgentEvent::rejected(&problem)).await;
+            super::emit(events, AgentEvent::endpoint_refused(None, problem)).await;
             return false;
         }
         true
@@ -1842,6 +1842,40 @@ mod tests {
             )
         );
     }
+
+    #[tokio::test]
+    async fn report_gone_result_marks_departure_problems_as_endpoint_refusals() {
+        let host = AuthHost::new();
+        let connected = host.catalog.connect("/").unwrap();
+        let mut agent = Agent::new(connected.provider, crate::agent::default_session())
+            .with_connections(connected.ready, connected.unavailable, "env");
+        let (events, mut received) = mpsc::channel(16);
+        let ok = agent
+            .report_gone_result(
+                vec!["plan".into()],
+                Departed {
+                    problem: Some("reviewer is working on plan.".into()),
+                    ..Departed::default()
+                },
+                &events,
+            )
+            .await;
+        assert!(!ok);
+        let mut saw = false;
+        while let Ok(event) = received.try_recv() {
+            saw |= matches!(
+                event,
+                AgentEvent::Rejected {
+                    id: None,
+                    request: None,
+                    kind: Some(wisp_protocol::RejectKind::Endpoint),
+                    ref reason,
+                } if reason == "reviewer is working on plan."
+            );
+        }
+        assert!(saw);
+    }
+
     #[tokio::test]
     async fn logout_and_root_selection_cannot_both_claim_the_same_generation() {
         let host = AuthHost::new();
@@ -2195,6 +2229,19 @@ mod tests {
             changing.publish(view);
             let (events, mut received) = mpsc::channel(64);
             agent.sync_catalog(&events).await;
+            let mut sync_notice = false;
+            while let Ok(event) = received.try_recv() {
+                sync_notice |= matches!(
+                    event,
+                    AgentEvent::Rejected {
+                        id: None,
+                        request: None,
+                        kind: Some(wisp_protocol::RejectKind::Endpoint),
+                        ref reason,
+                    } if reason.contains("plan") && reason.contains("/account OTHER")
+                );
+            }
+            assert!(sync_notice);
             assert!(
                 agent
                     .binding_fault

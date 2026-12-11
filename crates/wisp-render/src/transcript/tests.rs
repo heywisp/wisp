@@ -78,6 +78,7 @@ fn stats(ms: u64) -> TurnStats {
         duration_ms: ms,
         retries: 0,
         previous_prompt_tokens: Some(9_000),
+        billing: None,
     }
 }
 
@@ -371,6 +372,10 @@ fn snapshot_notices() {
         AgentEvent::rejected("a turn is already running; cancel it first"),
         ended(completed(StopReason::ToolUse, false), 2_400),
         AgentEvent::rejected("empty message: nothing to send"),
+        AgentEvent::endpoint_refused(
+            None,
+            "account \"plan\" is unavailable; reload it or choose another account (/account OTHER)",
+        ),
     ];
     insta::assert_snapshot!("notices", scene("Read the file", &events));
 }
@@ -5874,6 +5879,67 @@ fn the_turn_footer_reads_the_approved_line() {
     assert_eq!(
         join(&unpriced, plain),
         "14s \u{b7} cost unknown \u{b7} cached 0%"
+    );
+    let join_with = |outcome: &TurnOutcome, stats: &TurnStats| {
+        copy::footer_parts(outcome, stats, false, None, plain)
+            .into_iter()
+            .map(|(fact, tone)| (fact.text(), tone))
+            .collect::<Vec<_>>()
+    };
+    let sub_stats = TurnStats {
+        billing: Some(wisp_protocol::Billing::AntigravityPlan),
+        ..stats(14_000)
+    };
+    for ended in [
+        outcome(End {
+            ending: Ending::Cancelled,
+            ..End::default()
+        }),
+        outcome(End {
+            ending: Ending::Error(ErrorKind::Other),
+            message: "error".into(),
+            ..End::default()
+        }),
+    ] {
+        assert_eq!(
+            join_with(&ended, &sub_stats),
+            vec![("14s".to_owned(), Token::TextFaint)]
+        );
+        for billing in [
+            Some(wisp_protocol::Billing::Metered),
+            Some(wisp_protocol::Billing::Mixed),
+            None,
+        ] {
+            let s = TurnStats {
+                billing,
+                ..stats(14_000)
+            };
+            assert_eq!(
+                join_with(&ended, &s),
+                vec![
+                    ("14s".to_owned(), Token::TextFaint),
+                    (copy::POSSIBLY_BILLED.to_owned(), Token::Text),
+                ],
+                "{billing:?}"
+            );
+        }
+    }
+    let sub_usage = outcome(End {
+        ending: Ending::Cancelled,
+        usage: Some(Usage {
+            input_tokens: 10,
+            billing: wisp_protocol::Billing::AnthropicPlan,
+            ..Usage::default()
+        }),
+        ..End::default()
+    });
+    assert_eq!(
+        join_with(&sub_usage, &stats(14_000)),
+        vec![
+            ("14s".to_owned(), Token::TextFaint),
+            (copy::COST_UNKNOWN.to_owned(), Token::TextFaint),
+            ("cached 0%".to_owned(), Token::TextFaint),
+        ]
     );
 }
 

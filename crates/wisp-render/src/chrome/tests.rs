@@ -1218,11 +1218,11 @@ fn stopped_yields_the_core_for_300_ms_and_says_what_was_kept() {
     assert_eq!(s.state(d(1300), FULL), State::Ready);
     assert_eq!(
         say(&s, 1000, FULL),
-        "Stopped. Nothing from this turn was kept."
+        "Stopped. Wisp didn't add this turn to the chat's history."
     );
     assert_eq!(
         say(&s, 3199, FULL),
-        "Stopped. Nothing from this turn was kept."
+        "Stopped. Wisp didn't add this turn to the chat's history."
     );
     assert_eq!(say(&s, 3200, FULL), "Ready");
     let mut r = answered(REDUCED);
@@ -1604,7 +1604,7 @@ fn typing_during_the_stopped_hold_morphs_into_listening() {
     assert_eq!(quiet.state(d(2000), FULL), State::Ready);
     assert_eq!(
         say(&quiet, 2000, FULL),
-        "Stopped. Nothing from this turn was kept."
+        "Stopped. Wisp didn't add this turn to the chat's history."
     );
     assert_eq!(say(&quiet, 3200, FULL), "Ready");
 }
@@ -1779,8 +1779,18 @@ fn a_narrow_status_row_drops_the_detail_before_cutting_a_word() {
     );
     assert_eq!(
         after_orb(&stopped, 1000, 60),
-        "Stopped. Nothing from this turn was kept."
+        "Stopped.                  Claude API   sonnet-5-5 low"
     );
+    let whole = "Stopped. Wisp didn't add this turn to the chat's history.";
+    assert!(after_orb(&stopped, 1000, 80).starts_with(whole));
+    stopped.keys(&copy::sends_held("\u{2191}"));
+    let hinted = after_orb(&stopped, 1000, 80);
+    assert!(hinted.contains("enter send held \u{b7} \u{2191} edit waiting"));
+    assert!(!hinted.contains("Stopped"));
+    stopped.keys(&[copy::esc(copy::BACK_WORD), copy::send_held()]);
+    let child_hinted = after_orb(&stopped, 1000, 80);
+    assert!(child_hinted.contains("esc back \u{b7} enter send held"));
+    assert!(!child_hinted.contains("Stopped"));
 }
 
 #[test]

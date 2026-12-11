@@ -3070,6 +3070,17 @@ impl Transcript {
                 reason,
                 ..
             } if self.asked_command(*request) => self.command_rejected(*request, reason),
+            AgentEvent::Rejected {
+                id: None,
+                request: None,
+                kind: Some(RejectKind::Endpoint),
+                reason,
+            } => {
+                let text = copy::endpoint_notice(&one_line(reason));
+                if !text.is_empty() {
+                    self.notice(text, Token::Text);
+                }
+            }
             AgentEvent::Rejected { reason, .. } => self.refused(reason),
             AgentEvent::CommandDeferred { request, until } => {
                 self.command_deferred(*request, *until);

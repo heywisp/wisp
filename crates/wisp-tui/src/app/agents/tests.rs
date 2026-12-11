@@ -251,18 +251,49 @@ fn child_refusal_uses_its_turn_endpoint_not_a_later_catalogue_selection() {
         &facts,
     );
     let renderer = Renderer::new(Layout::new(120, GlyphSet::Ascii));
-    let rows = models
-        .get_mut(&first.path)
-        .unwrap()
-        .transcript
-        .rows(&renderer, Detail::Full);
-    let text = rows
-        .iter()
-        .flat_map(|row| &row.spans)
-        .map(|span| span.text.as_str())
-        .collect::<String>();
+    let render = |models: &mut super::Models| -> String {
+        models
+            .get_mut(&first.path)
+            .unwrap()
+            .transcript
+            .rows(&renderer, Detail::Full)
+            .iter()
+            .flat_map(|row| &row.spans)
+            .map(|span| span.text.as_str())
+            .collect()
+    };
+    let text = render(&mut models);
     assert!(text.contains("original reached its usage limit"), "{text}");
     assert!(!text.contains("next reached"), "{text}");
+
+    let later = AgentEntry {
+        provider: Some("anthropic".into()),
+        ..entry("/child", "next")
+    };
+    let network = send(turn_ended(End {
+        ending: Ending::Error(ErrorKind::Network),
+        message: "reset".into(),
+        attempts: 1,
+        ..End::default()
+    }));
+    models.open(&later, &facts);
+    models.apply(&send(AgentEvent::turn_started(2)), Duration::ZERO, &facts);
+    models.open(&first, &facts);
+    models.apply(&network, Duration::ZERO, &facts);
+    let text = render(&mut models);
+    assert!(
+        text.contains("The connection to Anthropic failed."),
+        "{text}"
+    );
+    assert!(
+        !text.contains("The connection to OpenAI failed.") && !text.contains("anthropic"),
+        "{text}"
+    );
+    models.open(&first, &facts);
+    models.apply(&send(AgentEvent::turn_started(3)), Duration::ZERO, &facts);
+    models.apply(&network, Duration::ZERO, &facts);
+    let text = render(&mut models);
+    assert!(text.contains("The connection to OpenAI failed."), "{text}");
 }
 
 #[test]

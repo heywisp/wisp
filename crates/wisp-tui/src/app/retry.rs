@@ -543,8 +543,13 @@ impl Choice {
                         },
                     ));
                 }
+                let effect = [choice.effect.as_str(), price.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(&sep);
                 MenuChoice {
-                    effect: format!("{}{sep}{price}", choice.effect),
+                    effect,
                     enabled: *enabled,
                     ..choice
                 }
@@ -694,9 +699,10 @@ impl Choice {
             &sent.label,
             &model,
             effort.map(Effort::as_str),
-        )
-        .to_vec();
-        parts.push(sent.cost.clone());
+        );
+        if !sent.cost.is_empty() {
+            parts.push(sent.cost.clone());
+        }
         if !sent.account_bound.is_empty() {
             let names: Vec<String> = sent.account_bound.iter().map(|m| model_name(m)).collect();
             parts.push(copy::reasoning_may_not_carry(&names));
@@ -711,7 +717,7 @@ impl Choice {
             (false, true, Some(effort)) => Some(effort.as_str().to_owned()),
             _ => None,
         };
-        if let Some(change) = waiting {
+        if let Some(change) = waiting.filter(|change| !change.is_empty()) {
             parts.push(copy::applies_next(&change));
         }
         Some(parts.join(&sep))

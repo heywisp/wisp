@@ -946,7 +946,7 @@ content!(wisp_protocol::RetryOffer, redactions, {
 });
 
 content!(wisp_protocol::TurnStats, _redactions, {
-    Self { started_at: _, first_byte_ms: _, duration_ms: _, retries: _, previous_prompt_tokens: _ } => [],
+    Self { started_at: _, first_byte_ms: _, duration_ms: _, retries: _, previous_prompt_tokens: _, billing: _ } => [],
 });
 
 content!(wisp_protocol::InputTransformation, redactions, {

@@ -833,7 +833,7 @@ impl Tracker {
             .endpoint_facts(&now.endpoint)
             .map(|endpoint| endpoint.provider.clone())
         {
-            facts.provider = provider_title(&provider).map_or(provider, str::to_owned);
+            facts.provider = shown_provider(&provider);
         }
         facts.next = self.next_turn().filter(|_| self.running).map(|mut next| {
             next.effort = display_effort(
@@ -1348,6 +1348,10 @@ pub fn provider_title(provider: &str) -> Option<&'static str> {
         PROVIDER_ANTIGRAVITY => Some(SubscriptionProvider::Antigravity.title()),
         _ => None,
     }
+}
+
+pub fn shown_provider(provider: &str) -> String {
+    provider_title(provider).map_or_else(|| provider.to_owned(), str::to_owned)
 }
 
 fn is_pair(target: &SettingTarget) -> bool {

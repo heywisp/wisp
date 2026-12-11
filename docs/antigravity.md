@@ -46,6 +46,7 @@ If a chat says Antigravity may not be signed in or can't reach Google, run `agy`
 - **No key.** An Antigravity account holds no key, so `wisp account remove NAME --keep-key` is refused for it.
 - **Your files.** Antigravity's own tools act as your user account. They read any file your account can read, in the folder it works in or anywhere else, without asking, and run the commands Wisp allows. Wisp refuses the requests Antigravity does make to read files in Wisp's config and data folders, such as the keys file (`~/.config/wisp/.env`), but it can't refuse a read Antigravity doesn't ask for, so treat everything your account can read, Wisp's keys included, as readable by an Antigravity chat or helper.
 - **KeePassXC on Linux.** Because Wisp marks its processes non-dumpable (`docs/tools.md`, "How a command runs"), KeePassXC can't read `/proc/<pid>/exe` for a hidden Wisp and may warn "unknown executable", without denying access on that basis alone.
+- **In-turn errors.** A turn the app itself answers with error text ends as a normal reply in Wisp, because the app reports no failure.
 
 ## Google's terms
 

@@ -48,10 +48,10 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was
-  ~ 1..2 fg Rgb(166, 166, 166); 3..38 fg Rgb(166, 166, 166)
-|   kept.
-  ~ 3..8 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn
+  ~ 1..2 fg Rgb(166, 166, 166); 3..37 fg Rgb(166, 166, 166)
+|   to the chat's history.
+  ~ 3..25 fg Rgb(166, 166, 166)
 |
 |   2s - 1 request - 1 tool - cost
   ~ 3..29 fg Rgb(117, 117, 117); 29..33 fg Rgb(212, 212, 212)
@@ -66,10 +66,10 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was
-  ~ 1..2 fg Rgb(166, 166, 166); 3..38 fg Rgb(166, 166, 166)
-|   kept.
-  ~ 3..8 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn
+  ~ 1..2 fg Rgb(166, 166, 166); 3..37 fg Rgb(166, 166, 166)
+|   to the chat's history.
+  ~ 3..25 fg Rgb(166, 166, 166)
 |
 |   2s - 1 request - 1 tool - cost
   ~ 3..29 fg Rgb(117, 117, 117); 29..33 fg Rgb(212, 212, 212)
@@ -84,10 +84,10 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was
-  ~ 1..2 fg Rgb(166, 166, 166); 3..38 fg Rgb(166, 166, 166)
-|   kept.
-  ~ 3..8 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn
+  ~ 1..2 fg Rgb(166, 166, 166); 3..37 fg Rgb(166, 166, 166)
+|   to the chat's history.
+  ~ 3..25 fg Rgb(166, 166, 166)
 |
 |   2s - 1 request - 1 tool - cost
   ~ 3..29 fg Rgb(117, 117, 117); 29..33 fg Rgb(212, 212, 212)
@@ -169,10 +169,10 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was
-  ~ 1..2 fg Rgb(166, 166, 166); 3..38 fg Rgb(166, 166, 166)
-|   kept.
-  ~ 3..8 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn
+  ~ 1..2 fg Rgb(166, 166, 166); 3..37 fg Rgb(166, 166, 166)
+|   to the chat's history.
+  ~ 3..25 fg Rgb(166, 166, 166)
 |
 |   2s - 1 request - 1 tool - cost
   ~ 3..29 fg Rgb(117, 117, 117); 29..33 fg Rgb(212, 212, 212)
@@ -187,10 +187,10 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was
-  ~ 1..2 fg Rgb(166, 166, 166); 3..38 fg Rgb(166, 166, 166)
-|   kept.
-  ~ 3..8 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn
+  ~ 1..2 fg Rgb(166, 166, 166); 3..37 fg Rgb(166, 166, 166)
+|   to the chat's history.
+  ~ 3..25 fg Rgb(166, 166, 166)
 |
 |   2s - 1 request - 1 tool - cost
   ~ 3..29 fg Rgb(117, 117, 117); 29..33 fg Rgb(212, 212, 212)
@@ -205,10 +205,10 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was
-  ~ 1..2 fg Rgb(166, 166, 166); 3..38 fg Rgb(166, 166, 166)
-|   kept.
-  ~ 3..8 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn
+  ~ 1..2 fg Rgb(166, 166, 166); 3..37 fg Rgb(166, 166, 166)
+|   to the chat's history.
+  ~ 3..25 fg Rgb(166, 166, 166)
 |
 |   2s - 1 request - 1 tool - cost
   ~ 3..29 fg Rgb(117, 117, 117); 29..33 fg Rgb(212, 212, 212)
@@ -223,10 +223,10 @@ expression: body
 |     What should the crate be called?
   ~ 5..37 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was
-  ~ 1..2 fg Rgb(166, 166, 166); 3..38 fg Rgb(166, 166, 166)
-|   kept.
-  ~ 3..8 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn
+  ~ 1..2 fg Rgb(166, 166, 166); 3..37 fg Rgb(166, 166, 166)
+|   to the chat's history.
+  ~ 3..25 fg Rgb(166, 166, 166)
 |
 |   2s - cost unknown, possibly billed
   ~ 3..8 fg Rgb(117, 117, 117); 8..37 fg Rgb(212, 212, 212)

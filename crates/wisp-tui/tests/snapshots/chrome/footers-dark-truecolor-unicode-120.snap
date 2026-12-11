@@ -49,8 +49,8 @@ expression: body
 | ⠶ An answer.
   ~ 1..2 fg Rgb(86, 156, 214)
 |
-| ◦ Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| ◦ Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   2.4s · cost unknown, possibly billed
   ~ 3..10 fg Rgb(117, 117, 117); 10..39 fg Rgb(212, 212, 212)
@@ -61,8 +61,8 @@ expression: body
 | ⠶ An answer.
   ~ 1..2 fg Rgb(86, 156, 214)
 |
-| ⨯ Anthropic is overloaded. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(244, 135, 113); 3..27 fg Rgb(244, 135, 113); 27..60 fg Rgb(212, 212, 212)
+| ⨯ Anthropic is overloaded. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(244, 135, 113); 3..27 fg Rgb(244, 135, 113); 27..76 fg Rgb(212, 212, 212)
 |   overloaded_error: try again
   ~ 3..30 fg Rgb(166, 166, 166)
 |

@@ -148,6 +148,16 @@ const FALLBACK_MIN_CACHEABLE: u64 = 4096;
 const NO_ACCOUNT_LEFT: &str = "No account is left; sign in to one first.";
 const OUTPUT_TICK: Duration = Duration::from_millis(50);
 
+fn unpriced_subscription(
+    outcome: &TurnOutcome,
+    billing: wisp_protocol::Billing,
+) -> Option<wisp_protocol::Billing> {
+    let unpriced = !matches!(outcome, TurnOutcome::Completed { .. })
+        && outcome.usage().is_none()
+        && outcome.cost().is_none();
+    (unpriced && billing.is_subscription()).then_some(billing)
+}
+
 fn without_sentences<'a>(system: Option<&'a str>, tail: &str) -> Option<&'a str> {
     let system = system.filter(|s| !s.is_empty())?;
     if tail.is_empty() {
@@ -2839,6 +2849,7 @@ impl Agent {
         let pending_tokens = crate::context::blocks_tokens(&typed)
             .saturating_add(crate::context::blocks_tokens(&self.inbox.steer_blocks()))
             .saturating_add(crate::context::blocks_tokens(&self.inbox.mail_blocks()));
+        let pre_billing = self.account_billing();
         let ready = match &retry {
             Some(r) => {
                 self.retry_pre_turn(turn, r, pending_tokens, commands, events)
@@ -2884,6 +2895,7 @@ impl Agent {
                 }
             }
         };
+        let pre_metered = !pre_billing.is_subscription() && self.track().lower_bound;
         let before = self.meter_figures();
         let opens = retry.as_ref().is_none_or(choice::Continuation::opens) || !inputs.is_empty();
         let selected = match &retry {
@@ -3207,6 +3219,7 @@ impl Agent {
             }
             self.pump(events).await;
         }
+        let turn_billing = self.account_billing();
         let outcome = if cancelled || stopped_early {
             self.cancelled()
         } else if let Some(early) = early {
@@ -3217,6 +3230,8 @@ impl Agent {
             self.close_acp(events).await;
             self.run_steps(pending, fresh, commands, events).await
         };
+        let turn_billing =
+            (!pre_metered && self.account_billing() == turn_billing).then_some(turn_billing);
         self.settle_accepted();
         self.drain(commands, events).await;
         self.drain_deferred(commands, events).await;
@@ -3277,6 +3292,7 @@ impl Agent {
             duration_ms: track.elapsed_ms(),
             retries: track.retries,
             previous_prompt_tokens,
+            billing: turn_billing.and_then(|billing| unpriced_subscription(&outcome, billing)),
         };
         let partial_output = match &outcome {
             TurnOutcome::Completed { .. } => None,

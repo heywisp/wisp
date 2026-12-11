@@ -60,7 +60,7 @@ expression: out
 
  [accent|*] Hello.
 
- [text.muted|-] [text.muted|Stopped. Nothing from this turn was kept.]
+ [text.muted|-] [text.muted|Stopped. Wisp didn't add this turn to the chat's history.]
 
    [text.faint|18s - $0.0031+ - ][text|cache miss]
    [text.muted|x cancelled - 18.0s (first token 0.8s) - in 40 - out 475 - reused 9.2k]
@@ -84,7 +84,8 @@ expression: out
 
  [accent|*] Hello.
 
- [error|x] [error|Anthropic had a server error.][text| Nothing from this turn was kept.]
+ [error|x] [error|Anthropic had a server error.][text| Wisp didn't add this turn to the chat's]
+   [text|history.]
    [text.muted|HTTP 200 - api_error - request req_011Stream - mid-stream]
    [text.muted|Upstream provider stream was interrupted.]
 
@@ -110,7 +111,7 @@ expression: out
  [accent|*] Hello.
 
  [error|x] [error|Usage limit reached - resets time unavailable]
-   [text|Nothing from this turn was kept.]
+   [text|Wisp didn't add this turn to the chat's history.]
 
    [text.faint|18s - ][text|cost unknown, possibly billed][text.faint| - ][text|cache miss]
    [text.muted|x failed - 18.0s (first token 0.8s) - cost unknown - dropped from history]

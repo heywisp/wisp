@@ -219,16 +219,74 @@ async fn two_turns() -> Rig {
     live
 }
 
+fn repaired_billing(again: &[AgentEvent]) -> Option<wisp_protocol::Billing> {
+    again
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::TurnEnded { stats, .. } => Some(stats.billing),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn with_subscription_start(records: &[LogRecord]) -> Vec<LogRecord> {
+    use wisp_protocol::log::CredentialSource;
+    let mut tagged = records.to_vec();
+    for record in &mut tagged {
+        if let LogEvent::SessionStarted {
+            credential_source, ..
+        } = &mut record.event
+        {
+            *credential_source = CredentialSource::Mode {
+                billing: wisp_protocol::Billing::AnthropicPlan,
+                source: Box::new(CredentialSource::Keyring),
+            };
+        }
+    }
+    tagged
+}
+
 #[tokio::test]
 async fn a_second_turn_cut_before_its_reply_is_interrupted_and_retried() {
+    use wisp_protocol::log::CredentialSource;
     let live = two_turns().await;
     let records = before(&records(&live.store), |e| {
         matches!(e, LogEvent::MessageCommitted { turn: 2, .. })
     });
     let mut again = resumed(vec![done("two")], &records);
-    let (message, offered) = repaired_end(&again.idle(Vec::new()).await);
+    let repaired = again.idle(Vec::new()).await;
+    let (message, offered) = repaired_end(&repaired);
     assert_eq!(message, INTERRUPTED_MESSAGE);
     assert!(offered);
+    assert_eq!(repaired_billing(&repaired), None);
+    let mut sub_records = with_subscription_start(&records);
+    let mut rebound = sub_records.last().unwrap().clone();
+    rebound.seq += 1;
+    rebound.event = LogEvent::SettingsChanged {
+        model: default_session().model,
+        effort: wisp_protocol::Effort::Medium,
+        cache: wisp_protocol::CacheEffect::Kept,
+        endpoint_name: Some(A.into()),
+        provider: None,
+        endpoint: None,
+        credential_source: Some(CredentialSource::Mode {
+            billing: wisp_protocol::Billing::Metered,
+            source: Box::new(CredentialSource::Environment),
+        }),
+        account_bound: Vec::new(),
+        tools: Vec::new(),
+        tools_sha256: None,
+        changes: Vec::new(),
+        withdrawn: None,
+        turn: None,
+    };
+    sub_records.push(rebound);
+    let mut sub = resumed(vec![done("two")], &sub_records);
+    let sub_repaired = sub.idle(Vec::new()).await;
+    assert_eq!(
+        repaired_billing(&sub_repaired),
+        Some(wisp_protocol::Billing::AnthropicPlan)
+    );
     let retried = again.run(vec![retry_turn(2, None, 3)], 1).await;
     assert!(matches!(
         outcomes(&retried).as_slice(),
@@ -249,6 +307,8 @@ async fn a_second_turn_cut_after_its_reply_finished_says_so_and_offers_nothing()
     assert_eq!(message, FINISHED_MESSAGE);
     assert!(!offered);
     assert!(again.agent.retry_offer().is_none());
+    let mut sub = resumed(vec![done("three")], &with_subscription_start(&records));
+    assert_eq!(repaired_billing(&sub.idle(Vec::new()).await), None);
     again.assert_rebuilds();
 }
 

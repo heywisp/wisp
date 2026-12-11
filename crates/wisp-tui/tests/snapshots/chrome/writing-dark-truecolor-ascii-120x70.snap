@@ -116,8 +116,8 @@ expression: body
 | - Writing a lint call                                                                                         not sent
   ~ 1..2 fg Rgb(117, 117, 117); 3..22 fg Rgb(166, 166, 166); 111..119 fg Rgb(166, 166, 166)
 |
-| - Stopped. Nothing from this turn was kept.
-  ~ 1..2 fg Rgb(166, 166, 166); 3..44 fg Rgb(166, 166, 166)
+| - Stopped. Wisp didn't add this turn to the chat's history.
+  ~ 1..2 fg Rgb(166, 166, 166); 3..60 fg Rgb(166, 166, 166)
 |
 |   17s - cost unknown, possibly billed
   ~ 3..9 fg Rgb(117, 117, 117); 9..38 fg Rgb(212, 212, 212)

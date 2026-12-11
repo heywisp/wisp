@@ -6,8 +6,8 @@ use wisp_protocol::endpoint::{CheckKind, CheckResult, ConnectionField, StoreKind
 use wisp_protocol::plan_usage::{UsageScope, UsageSource, UsageWindow};
 use wisp_protocol::settings::{CredentialKind, KeyVariable};
 use wisp_protocol::subscription_auth::{
-    AuthCommand, AuthEvent, AuthOutcome, ChallengeKind, Followed, LocalState, PrivateChallenge,
-    Stayed, SubscriptionEndpoint, SubscriptionProvider, Way,
+    ANTIGRAVITY_AUTH_REQUIRED, AuthCommand, AuthEvent, AuthOutcome, ChallengeKind, Followed,
+    LocalState, PrivateChallenge, Stayed, SubscriptionEndpoint, SubscriptionProvider, Way,
 };
 use wisp_protocol::{
     AgentEvent, ClientCommand, CompactionFailure, CompactionTrigger, DeliveryMode, Effort,
@@ -404,6 +404,44 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
             assert_eq!((turn, endpoint), (1, None));
         },
     )
+    .await;
+    let mut agy_facts = on_accounts(
+        facts(),
+        &[
+            ("antigravity", Credential::AntigravityApp),
+            ("direct", Credential::ApiKey),
+        ],
+    );
+    agy_facts.provider = "Antigravity".to_owned();
+    agy_facts.endpoints[0].provider = "antigravity".to_owned();
+    agy_facts.endpoints[0].priced = false;
+    retrying_on(agy_facts, options(Start::Stalled), |mut a| async move {
+        a.start("go", 1).await;
+        a.emit(turn_ended(End {
+            ending: Ending::Error(ErrorKind::Other),
+            message: ANTIGRAVITY_AUTH_REQUIRED.to_owned(),
+            committed_steps: 0,
+            attempts: 1,
+            offer: Some(offer(true, true, RetryFocus::Retry)),
+            stats: wisp_protocol::TurnStats {
+                duration_ms: 18_000,
+                billing: Some(wisp_protocol::Billing::AntigravityPlan),
+                ..wisp_protocol::TurnStats::default()
+            },
+            ..End::default()
+        }))
+        .await;
+        a.describe().await;
+        let lines = a.settle().await;
+        shows_scrubbed(
+            &lines,
+            "⨯ Antigravity reported an error. Wisp didn't add this turn to the chat's history.",
+        );
+        shows_scrubbed(&lines, ANTIGRAVITY_AUTH_REQUIRED);
+        shows_scrubbed(&lines, "› Retry");
+        shows_scrubbed(&lines, "Switch account");
+        assert!(row_with(&lines, "possibly billed").is_none(), "{lines:#?}");
+    })
     .await;
     let keys = [("direct", Credential::ApiKey), ("gw", Credential::ApiKey)];
     failing(

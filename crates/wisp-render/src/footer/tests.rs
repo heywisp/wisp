@@ -1,4 +1,4 @@
-use wisp_protocol::{Cost, ErrorKind, StopReason};
+use wisp_protocol::{Billing, Cost, ErrorKind, StopReason};
 
 use super::*;
 use crate::events::{End, Ending, cost, outcome};
@@ -24,6 +24,7 @@ fn stats() -> TurnStats {
         duration_ms: 2_100,
         retries: 0,
         previous_prompt_tokens: Some(21_900),
+        billing: None,
     }
 }
 
@@ -172,6 +173,26 @@ fn footer_for_cancelled_and_failed_turns() {
     let line = footer(&failed, &s, CacheTtl::OneHour, &UNICODE);
     assert!(line.starts_with("\u{2A2F} failed · 1m 15s"), "{line}");
     assert!(line.contains("$0.0042+ · dropped from history"), "{line}");
+    let sub = TurnStats {
+        billing: Some(Billing::AntigravityPlan),
+        ..s.clone()
+    };
+    assert_eq!(
+        footer(&cancelled, &sub, CacheTtl::OneHour, &UNICODE),
+        "\u{2A2F} cancelled · 1m 15s · 2 retries · dropped from history"
+    );
+    let sub_usage = outcome(End {
+        ending: Ending::Cancelled,
+        usage: Some(Usage {
+            billing: Billing::AnthropicPlan,
+            ..usage()
+        }),
+        ..End::default()
+    });
+    assert!(
+        footer(&sub_usage, &s, CacheTtl::OneHour, &UNICODE)
+            .contains("· cost unknown · dropped from history")
+    );
 }
 
 #[test]
