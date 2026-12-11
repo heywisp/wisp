@@ -46,11 +46,12 @@ async fn a_latest_release_gives_its_canonical_version_and_is_recorded() {
     let saved: Record = record::read(&folder, &alias).unwrap();
     assert_eq!(saved.version, Some(version));
     assert!((before..=now()).contains(&saved.checked));
+    assert!((before..=now()).contains(&saved.found_at.unwrap()));
     let raw = std::fs::read(folder.join("client-openai.json")).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&raw).unwrap(),
         json!({
-            "version": "0.170.0", "checked": saved.checked,
+            "version": "0.170.0", "checked": saved.checked, "found_at": saved.found_at,
         })
     );
     #[cfg(unix)]
@@ -175,6 +176,8 @@ async fn a_malformed_release_answer_fails_and_keeps_the_recorded_version() {
         let saved = Record {
             version: Some(version),
             checked: now() - REFRESH_AFTER,
+            found_at: Some(42),
+            failure: None,
         };
         record::write(dir.path(), &alias, &saved).unwrap();
         assert_eq!(
@@ -184,6 +187,13 @@ async fn a_malformed_release_answer_fails_and_keeps_the_recorded_version() {
         );
         let after: Record = record::read(dir.path(), &alias).unwrap();
         assert_eq!(after.version, saved.version, "{case}");
+        assert_eq!(after.found_at, saved.found_at, "{case}");
+        let failure = match case {
+            "redirect" => Failure::Http(302),
+            "unreachable" => Failure::Connect,
+            _ => case.parse().map_or(Failure::Invalid, Failure::Http),
+        };
+        assert_eq!(after.failure, Some(failure), "{case}");
         assert!(after.checked > saved.checked, "{case}");
     }
     assert!(redirect.requests.lock().unwrap().is_empty());
@@ -223,6 +233,7 @@ async fn the_reported_version_is_the_last_found_then_the_shipped_one() {
             &Record {
                 version,
                 checked: now(),
+                ..Record::default()
             },
         )
         .unwrap();
@@ -237,6 +248,7 @@ async fn the_reported_version_is_the_last_found_then_the_shipped_one() {
     let stale = Record {
         version: Some(newer),
         checked: now() - REFRESH_AFTER,
+        ..Record::default()
     };
     record::write(folder, &alias, &stale).unwrap();
     assert_eq!(resolve(&pinned, Some(folder), KIND).await, pin);
@@ -271,81 +283,80 @@ async fn the_reported_version_is_the_last_found_then_the_shipped_one() {
 }
 
 const ORIGIN_PORT: &str = "WISP_TEST_CLIENT_VERSION_ORIGIN_PORT";
-const PROXY_PORT: &str = "WISP_TEST_CLIENT_VERSION_PROXY_PORT";
-const PROXY_ENV: [&str; 6] = [
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-];
-
-fn canary_proxy(port: u16) -> String {
-    format!("http://CANARY_PROXY_USER:CANARY_PROXY_PASSWORD@127.0.0.1:{port}")
-}
+const PROXY_MODE: &str = "WISP_TEST_CLIENT_VERSION_PROXY_MODE";
 
 #[tokio::test]
-#[ignore = "run by the_lookup_never_uses_a_proxy with a cleared environment and loopback fixtures"]
+#[ignore = "run by the release proxy test with a cleared environment and loopback fixtures"]
 async fn lookup_proxy_test_child() {
-    let port = |name| std::env::var(name).unwrap().parse::<u16>().unwrap();
-    let proxy = canary_proxy(port(PROXY_PORT));
-    assert!(
-        PROXY_ENV
-            .iter()
-            .all(|name| std::env::var(name).is_ok_and(|value| value == proxy))
-    );
-    let url = format!("http://127.0.0.1:{}", port(ORIGIN_PORT));
-    let proxied = reqwest::Client::new()
-        .get(&url)
-        .timeout(LOOKUP_TIMEOUT)
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert_eq!(proxied, "proxy fixture");
-    let latest = client(&url).latest.unwrap();
-    assert_eq!(lookup(&latest).await, ClientVersion::parse("0.170.0"));
+    let port = std::env::var(ORIGIN_PORT).unwrap();
+    let mode = std::env::var(PROXY_MODE).unwrap();
+    let latest = client(&format!("https://127.0.0.1:{port}")).latest.unwrap();
+    let result = lookup(&latest).await;
+    match mode.as_str() {
+        "anonymous" => assert!(result.is_err()),
+        "socks" => assert_eq!(result, Err(Failure::ProxyScheme)),
+        "bypass" => assert_eq!(result, Err(Failure::Connect)),
+        _ => assert_eq!(result, Err(Failure::ProxyCredentials)),
+    }
 }
 
 #[tokio::test]
-async fn the_lookup_never_uses_a_proxy() {
+async fn the_lookup_uses_only_an_anonymous_selected_proxy() {
     const TEST: &str = concat!(module_path!(), "::lookup_proxy_test_child");
-    let origin = http::serve(vec![reply("200 OK", &release(TAG))]).await;
-    let proxy = http::serve(vec![reply("200 OK", "proxy fixture"), http::Reply::Hang]).await;
-    let port = |url: &str| Url::parse(url).unwrap().port().unwrap();
-    let proxy_port = port(&proxy.url);
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-    child
-        .args([
-            "--exact",
-            TEST.strip_prefix("wisp_core::").unwrap(),
-            "--ignored",
-            "--nocapture",
-        ])
-        .kill_on_drop(true)
-        .env_clear()
-        .env(ORIGIN_PORT, port(&origin.url).to_string())
-        .env(PROXY_PORT, proxy_port.to_string());
-    for name in PROXY_ENV {
-        child.env(name, canary_proxy(proxy_port));
+    let (_socket, origin) = refusing_addr();
+    let origin_port = origin.port();
+    let proxy = http::serve(vec![reply("502 Bad Gateway", ""), http::Reply::Hang]).await;
+    let proxy_port = Url::parse(&proxy.url).unwrap().port().unwrap();
+    let authenticated =
+        format!("http://CANARY_PROXY_USER:CANARY_PROXY_PASSWORD@127.0.0.1:{proxy_port}");
+    for (mode, proxy_url) in [
+        ("anonymous", proxy.url.clone()),
+        ("credentials", authenticated.clone()),
+        (
+            "username-only",
+            format!("http://CANARY_PROXY_USER@127.0.0.1:{proxy_port}"),
+        ),
+        ("socks", format!("socks5://127.0.0.1:{proxy_port}")),
+        ("bypass", authenticated),
+    ] {
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                TEST.strip_prefix("wisp_core::").unwrap(),
+                "--ignored",
+                "--nocapture",
+            ])
+            .kill_on_drop(true)
+            .env_clear()
+            .env(ORIGIN_PORT, origin_port.to_string())
+            .env(PROXY_MODE, mode)
+            .env("HTTPS_PROXY", proxy_url);
+        if mode == "bypass" {
+            child.env("NO_PROXY", "127.0.0.1");
+        }
+        let result = within("proxy test child", child.output()).await.unwrap();
+        assert!(
+            result.status.success(),
+            "{mode}: {}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
-    let result = within("proxy test child", child.output()).await.unwrap();
-    assert!(
-        result.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
-    );
     let proxied = proxy.requests.lock().unwrap();
     assert_eq!(proxied.len(), 1);
     assert_eq!(
         proxied[0].lines().next(),
-        Some(format!("GET {}/ HTTP/1.1", origin.url).as_str())
+        Some(format!("CONNECT 127.0.0.1:{origin_port} HTTP/1.1").as_str())
     );
-    assert_eq!(origin.requests.lock().unwrap().len(), 1);
+    assert!(
+        !http::header_lines(&proxied[0])
+            .iter()
+            .any(|(key, _)| matches!(
+                key.as_str(),
+                "authorization" | "proxy-authorization" | "cookie"
+            ))
+    );
 }
 
 #[tokio::test]
@@ -357,6 +368,8 @@ async fn overlapping_resolves_in_one_folder_send_one_lookup_and_keep_its_version
     let saved = Record {
         version: Some(previous),
         checked: now() - REFRESH_AFTER,
+        found_at: Some(42),
+        failure: Some(Failure::Timeout),
     };
     record::write(folder, &alias, &saved).unwrap();
     let (arrived, mut requests) = tokio::sync::mpsc::unbounded_channel();
@@ -391,17 +404,16 @@ async fn overlapping_resolves_in_one_folder_send_one_lookup_and_keep_its_version
     assert_eq!(resolve(&client, Some(folder), KIND).await, previous);
     let during: Record = record::read(folder, &alias).unwrap();
     assert_eq!(during.version, saved.version);
+    assert_eq!(during.found_at, saved.found_at);
+    assert_eq!(during.failure, saved.failure);
     assert!(during.checked > saved.checked);
     respond.notify_one();
     let found = ClientVersion::parse("0.170.0").unwrap();
     assert_eq!(first.await.unwrap(), found);
-    assert_eq!(
-        record::read(folder, &alias),
-        Some(Record {
-            version: Some(found),
-            ..during
-        })
-    );
+    let after: Record = record::read(folder, &alias).unwrap();
+    assert_eq!(after.version, Some(found));
+    assert!(after.found_at.unwrap() >= during.checked);
+    assert_eq!(after.failure, None);
     assert_eq!(resolve(&client, Some(folder), KIND).await, found);
     assert!(requests.try_recv().is_err());
 }
@@ -425,6 +437,7 @@ async fn a_forced_lookup_ignores_the_hour_and_records_like_any_lookup() {
     let mut saved = Record {
         version: Some(account.version),
         checked: now() - 1,
+        ..Record::default()
     };
     record::write(folder, &alias, &saved).unwrap();
     assert_eq!(
@@ -443,16 +456,19 @@ async fn a_forced_lookup_ignores_the_hour_and_records_like_any_lookup() {
     drop(claim);
 
     saved = Record {
-        version: Some(found),
         checked: now() - 1,
+        ..found_record
     };
     record::write(folder, &alias, &saved).unwrap();
     assert_eq!(
         check(&account, Some(folder), KIND).await,
-        Lookup::Kept(found)
+        Lookup::Kept(found, Some(Failure::Http(500)))
     );
     let failed: Record = record::read(folder, &alias).unwrap();
     assert_eq!(failed.version, saved.version);
+    assert_eq!(failed.found_at, saved.found_at);
+    assert_eq!(failed.failure, Some(Failure::Http(500)));
+    assert_eq!(resolve(&account, Some(folder), KIND).await, found);
     assert!(failed.checked > saved.checked);
     let pinned = Client {
         pinned: Some(pin),

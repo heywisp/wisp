@@ -12,11 +12,12 @@ fn basic_search() -> Option<Vec<String>> {
     Some(vec![wisp_protocol::settings::CLAUDE_WEB_SEARCH.to_owned()])
 }
 
-const LISTED: [&str; 15] = [
+const LISTED: [&str; 16] = [
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
     "gpt-6.2-astra",
     "gpt-6.1-sol",
     "gpt-6-astra",
@@ -34,7 +35,7 @@ const LISTED: [&str; 15] = [
 fn listed_models_rank_in_the_shipped_files_row_order() {
     let table = ModelTable::shipped().unwrap();
     let ranks: Vec<Option<u16>> = LISTED.iter().map(|id| table.listed_rank(id)).collect();
-    assert_eq!(ranks, (0..15).map(Some).collect::<Vec<_>>());
+    assert_eq!(ranks, (0..16).map(Some).collect::<Vec<_>>());
     assert_eq!(table.listed_rank("claude-opus-4-8"), None);
     assert_eq!(table.listed_rank("not-a-model"), None);
 }
@@ -94,7 +95,7 @@ fn provider_media_rejects_ill_formed_patterns() {
 #[test]
 fn the_shipped_file_parses() {
     let table = ModelTable::shipped().unwrap();
-    assert_eq!(table.rows().len(), 62);
+    assert_eq!(table.rows().len(), 63);
     assert!(table.find("gemini-4-neon").unwrap().bill_tool_use_prompt);
     assert!(table.find("gemini-4-carbon").unwrap().bill_tool_use_prompt);
     assert!(

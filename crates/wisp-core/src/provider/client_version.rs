@@ -2,7 +2,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
-use reqwest::Url;
+use hyper_util::client::proxy::matcher::Matcher;
+use reqwest::{ClientBuilder, Url};
 use serde::{Deserialize, Serialize};
 use toml::de::DeValue;
 use wisp_protocol::settings::ClientVersion;
@@ -104,8 +105,34 @@ pub enum Lookup {
     NoRelease,
     Busy,
     Unrecorded(Option<ClientVersion>),
-    Kept(ClientVersion),
+    Kept(ClientVersion, Option<Failure>),
     Found(ClientVersion),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Failure {
+    ProxyCredentials,
+    ProxyScheme,
+    Timeout,
+    Connect,
+    Http(u16),
+    Invalid,
+    Unknown,
+}
+
+impl Failure {
+    pub fn detail(self) -> String {
+        let cause = match self {
+            Self::ProxyCredentials => "the selected proxy URL contains credentials",
+            Self::ProxyScheme => "the selected proxy is not HTTP or HTTPS",
+            Self::Timeout => "the request timed out",
+            Self::Connect => "couldn't connect to GitHub",
+            Self::Http(status) => return format!(" (HTTP {status})"),
+            Self::Invalid => "the release response was invalid",
+            Self::Unknown => return String::new(),
+        };
+        format!(" ({cause})")
+    }
 }
 
 pub(super) fn account_client(endpoint: &ResolvedEndpoint) -> Option<Client> {
@@ -129,10 +156,35 @@ pub async fn check_account(endpoint: &ResolvedEndpoint, folder: Option<&Path>) -
     check(&client, folder, endpoint.provider).await
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Record {
     pub(super) version: Option<ClientVersion>,
     pub(super) checked: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) found_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) failure: Option<Failure>,
+}
+
+#[derive(Debug)]
+pub struct Status {
+    pub version: ClientVersion,
+    pub recorded: Option<ClientVersion>,
+    pub found_at: Option<jiff::Timestamp>,
+    pub failure: Option<Failure>,
+}
+
+pub fn account_status(endpoint: &ResolvedEndpoint, folder: Option<&Path>) -> Option<Status> {
+    let client = account_client(endpoint)?;
+    let saved = saved(folder, endpoint.provider)?;
+    Some(Status {
+        version: selected(&client, || saved.version),
+        recorded: saved.version,
+        found_at: saved
+            .found_at
+            .and_then(|at| jiff::Timestamp::from_second(at).ok()),
+        failure: saved.failure,
+    })
 }
 
 pub(super) fn record_alias(kind: ProviderKind) -> String {
@@ -140,14 +192,17 @@ pub(super) fn record_alias(kind: ProviderKind) -> String {
 }
 
 pub(super) fn current(client: &Client, folder: Option<&Path>, kind: ProviderKind) -> ClientVersion {
-    client
-        .pinned
-        .or_else(|| {
-            folder
-                .and_then(|folder| record::read::<Record>(folder, &record_alias(kind)))
-                .and_then(|record| record.version)
-        })
-        .unwrap_or(client.version)
+    selected(client, || {
+        saved(folder, kind).and_then(|saved| saved.version)
+    })
+}
+
+fn saved(folder: Option<&Path>, kind: ProviderKind) -> Option<Record> {
+    record::read(folder?, &record_alias(kind))
+}
+
+fn selected(client: &Client, found: impl FnOnce() -> Option<ClientVersion>) -> ClientVersion {
+    client.pinned.or_else(found).unwrap_or(client.version)
 }
 
 pub(super) async fn resolve(
@@ -159,7 +214,7 @@ pub(super) async fn resolve(
         return version;
     }
     match attempt(client, folder, kind, false).await {
-        Lookup::Found(version) | Lookup::Kept(version) | Lookup::Unrecorded(Some(version)) => {
+        Lookup::Found(version) | Lookup::Kept(version, _) | Lookup::Unrecorded(Some(version)) => {
             version
         }
         _ => current(client, folder, kind),
@@ -192,37 +247,68 @@ async fn attempt(
     let Ok(saved) = record::try_read::<Record>(folder, &alias) else {
         return Lookup::Unrecorded(None);
     };
-    let version = saved.and_then(|saved| saved.version);
-    let fallback = version.unwrap_or(client.version);
+    let fallback = saved
+        .and_then(|saved| saved.version)
+        .unwrap_or(client.version);
     if !force && saved.is_some_and(|saved| now.saturating_sub(saved.checked) < REFRESH_AFTER) {
-        return Lookup::Kept(fallback);
+        return Lookup::Kept(fallback, None);
     }
     let mut attempt = Record {
-        version,
         checked: now,
+        ..saved.unwrap_or_default()
     };
     if record::write(folder, &alias, &attempt).is_err() {
         return Lookup::Unrecorded(None);
     }
     ListWait::reserve_for_release(LOOKUP_TIMEOUT);
-    let Some(found) = lookup(latest).await else {
-        return Lookup::Kept(fallback);
+    let found = match lookup(latest).await {
+        Ok(found) => found,
+        Err(failure) => {
+            attempt.failure = Some(failure);
+            let _ = record::write(folder, &alias, &attempt);
+            return Lookup::Kept(fallback, Some(failure));
+        }
     };
     attempt.version = Some(found);
+    attempt.found_at = Some(jiff::Timestamp::now().as_second());
+    attempt.failure = None;
     match record::write(folder, &alias, &attempt) {
         Ok(()) => Lookup::Found(found),
         Err(_) => Lookup::Unrecorded(Some(found)),
     }
 }
 
-pub(crate) async fn lookup(latest: &Latest) -> Option<ClientVersion> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
+fn release_client(url: &Url) -> Result<ClientBuilder, Failure> {
+    let mut builder = reqwest::Client::builder().no_proxy();
+    #[cfg(test)]
+    if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
+        return Ok(builder);
+    }
+    let target = url.as_str().parse().map_err(|_| Failure::Unknown)?;
+    if let Some(proxy) = Matcher::from_system().intercept(&target) {
+        let uri = proxy.uri();
+        if proxy.basic_auth().is_some()
+            || proxy.raw_auth().is_some()
+            || uri.authority().is_some_and(|a| a.as_str().contains('@'))
+        {
+            return Err(Failure::ProxyCredentials);
+        }
+        if !matches!(uri.scheme_str(), Some("http" | "https")) {
+            return Err(Failure::ProxyScheme);
+        }
+        builder =
+            builder.proxy(reqwest::Proxy::all(uri.to_string()).map_err(|_| Failure::Unknown)?);
+    }
+    Ok(builder)
+}
+
+pub(crate) async fn lookup(latest: &Latest) -> Result<ClientVersion, Failure> {
+    let client = release_client(&latest.url)?
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(LOOKUP_TIMEOUT)
         .build()
-        .ok()?;
+        .map_err(|_| Failure::Unknown)?;
     let response = client
         .get(latest.url.clone())
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -230,18 +316,29 @@ pub(crate) async fn lookup(latest: &Latest) -> Option<ClientVersion> {
         .header(reqwest::header::USER_AGENT, crate::plugin::http::USER_AGENT)
         .send()
         .await
-        .ok()?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                Failure::Timeout
+            } else if error.is_connect() {
+                Failure::Connect
+            } else {
+                Failure::Unknown
+            }
+        })?;
     if response.status() != reqwest::StatusCode::OK {
-        return None;
+        return Err(Failure::Http(response.status().as_u16()));
     }
     let bytes = super::body::read_capped(response, RELEASE_LIMIT)
         .await
-        .ok()?;
+        .map_err(|error| match error {
+            super::body::Unread::TimedOut => Failure::Timeout,
+            _ => Failure::Invalid,
+        })?;
     if bytes.trim_ascii_start().first() != Some(&b'{') {
-        return None;
+        return Err(Failure::Invalid);
     }
-    let release = serde_json::from_slice(&bytes).ok()?;
-    tag_version(&release, &latest.tag_prefix)
+    let release = serde_json::from_slice(&bytes).map_err(|_| Failure::Invalid)?;
+    tag_version(&release, &latest.tag_prefix).ok_or(Failure::Invalid)
 }
 
 #[derive(Deserialize)]

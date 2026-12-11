@@ -2006,7 +2006,7 @@ async fn subscription_cache_routing_matches_the_stable_body_key_only_for_subscri
             &record_alias(ProviderKind::OpenAi),
             &Record {
                 version: ClientVersion::parse(version),
-                checked: 0,
+                ..Record::default()
             },
         )
         .unwrap();

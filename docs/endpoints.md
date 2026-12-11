@@ -1277,14 +1277,21 @@ on another origin do not check. Neither inference nor `wisp doctor --check`
 checks releases.
 
 Each client has a record in `models/client-<provider>.json` with the last version
-found and the last attempt time. The process holding the client's lock saves
-the attempt before it makes the request. Other processes use the record without
+found, when it was found, and the last attempt time. The process holding the
+client's lock saves the attempt before it makes the request and records the
+outcome when it finishes. Other processes use the record without
 waiting. Automatic attempts are at least an hour apart per client and shared
 models folder, even after failure. An idle Wisp may send no list request at all.
 
+For an account with a record, `wisp doctor` shows the version Wisp would use
+and when a release was last found. It warns if the last completed attempt failed,
+unless the account's version is set by hand. Doctor doesn't check for releases.
+
 Both automatic checks and `--latest` time out after three seconds. The request
-goes directly to GitHub, without a proxy, redirect or credentials, and sends
-Wisp's own user agent, not an account's identity. If an automatic check fails,
+uses the machine's HTTP or HTTPS proxy unless `NO_PROXY` bypasses it. If the
+selected proxy URL contains credentials, the lookup fails without a direct retry.
+Wisp uses its own user agent, not an account's identity. It sends no credentials
+and follows no redirects. If an automatic check fails,
 the list uses the last version found, even if older than the shipped fallback.
 If none has been found, or there is no data folder, it uses the shipped version.
 

@@ -491,10 +491,11 @@ mod tests {
     }
 
     #[test]
-    fn gpt_6_2_bills_the_whole_request_at_the_long_tier_only_above_272k() {
+    fn gpt_6_bills_the_whole_request_at_the_long_tier_only_above_272k() {
         for (id, input, read, output) in [
             ("gpt-6.2-sol", 2.0, 0.10, 10.0),
             ("gpt-6.2-astra", 8.0, 0.40, 40.0),
+            ("gpt-6.3-astra", 8.0, 0.40, 40.0),
         ] {
             let info = model_info(id).unwrap();
             for total in [272_000, 272_001] {

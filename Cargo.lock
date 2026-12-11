@@ -6040,6 +6040,7 @@ dependencies = [
  "fancy-regex",
  "futures",
  "hmac-sha256",
+ "hyper-util",
  "image",
  "insta",
  "jiff",
