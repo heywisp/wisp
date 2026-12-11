@@ -1101,6 +1101,7 @@ fn doctor(
         keychain,
         variables.as_ref().map_err(String::as_str),
         home.as_deref(),
+        models_folder().as_deref(),
     );
     let cwd = std::env::current_dir().unwrap_or_default();
     let mcp = match start::mcp_service(&sources, cwd.clone(), keychain, false) {

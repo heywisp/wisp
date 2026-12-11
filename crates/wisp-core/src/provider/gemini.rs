@@ -1898,7 +1898,7 @@ pub(crate) mod tests {
         .await;
         let saved = Record {
             version: ClientVersion::parse("1.5.11"),
-            checked: 0,
+            ..Record::default()
         };
         record::write(dir.path(), &record_alias(ProviderKind::Gemini), &saved).unwrap();
         let outcome = ProviderKind::Gemini

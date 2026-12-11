@@ -74,6 +74,7 @@ impl Home {
             keychain,
             variables.as_ref().map_err(String::as_str),
             Some(&root),
+            Some(&root.join("models")),
             find_agy,
         )
     }
@@ -444,6 +445,51 @@ fn a_readable_default_credentials_file_is_named() {
     assert_warning(
         &text,
         "~/.config/wisp/credentials.json is readable by other users (chmod 600)",
+    );
+}
+
+#[test]
+fn doctor_reports_the_client_record_without_warning_for_a_pin() {
+    let home = Home::new();
+    home.write(".config/wisp/config.toml", &format!(
+        "{}[endpoints.sub]\nauth = \"anthropic_subscription\"\nkey_store = \"file\"\n[endpoints.pinned]\nauth = \"anthropic_subscription\"\nkey_store = \"file\"\nclient_version = \"0.177.1\"\n",
+        config(Some(ID), &["direct"])
+    ));
+    home.write(".config/wisp/credentials.json", &format!(
+        r#"{{"version":1,"stores":{{"{ID}":{{"direct":{{"key":"sk-ant-CANARYKEY1"}},"sub":{{"key":"sk-ant-oat01-CANARYTOKEN2"}},"pinned":{{"key":"sk-ant-oat01-CANARYTOKEN3"}}}}}}}}"#
+    ));
+    assert!(!home.doctor(None).contains("client version"));
+    let record = "models/client-anthropic.json";
+    home.write(record, r#"{"version":"0.177.0","checked":1797019200}"#);
+    let legacy = home.doctor(None);
+    assert!(legacy.contains("client version 0.177.0 · latest release found, time unknown"));
+    assert!(!legacy.contains("last client release lookup failed"));
+    home.write(
+        record,
+        r#"{"version":null,"checked":1797019200,"failure":"ProxyCredentials"}"#,
+    );
+    assert!(
+        home.doctor(None)
+            .contains("(shipped with Wisp) · no release found yet")
+    );
+    home.write(record, r#"{"version":"0.177.0","checked":1797019230,"found_at":1797019200,"failure":"ProxyCredentials"}"#);
+    let text = home.doctor(None);
+    assert!(
+        text.contains("client version 0.177.0 · latest release last found 2026-12-11T20:00:00Z")
+    );
+    assert!(text.contains(
+        "client version 0.177.1 (set by hand) · latest release last found 2026-12-11T20:00:00Z"
+    ));
+    assert!(text.contains(
+        "sub: the last client release lookup failed (the selected proxy URL contains credentials)"
+    ));
+    assert!(!text.contains("pinned: the last client release lookup failed"));
+    assert!(
+        !text
+            .lines()
+            .find(|line| line.starts_with("  direct "))
+            .unwrap()
+            .contains("client version")
     );
 }
 

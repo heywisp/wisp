@@ -262,13 +262,14 @@ fn lookup_words(
             }
             None => format!("Latest client release: {version}"),
         }),
-        Lookup::Kept(version) => {
+        Lookup::Kept(version, failure) => {
+            let detail = failure.map_or_else(String::new, |cause| cause.detail());
             let kept = pinned.map_or_else(
                 || version.to_string(),
                 |pinned| format!("{pinned}, set by hand"),
             );
             Err(format!(
-                "couldn't look up the latest client release; {name} keeps {kept}"
+                "couldn't look up the latest client release{detail}; {name} keeps {kept}"
             ))
         }
         Lookup::Busy => Err(
@@ -293,6 +294,7 @@ fn login_config(path: &Path, explicit: bool) -> Result<Option<ConfigFile>, Strin
 
 #[cfg(test)]
 mod tests {
+    use wisp_core::provider::client_version::Failure;
     use wisp_start::endpoints::startup_recovery;
 
     use super::*;
@@ -318,10 +320,19 @@ mod tests {
                 Ok("Latest client release: 0.170.0 (chatgpt reports 0.168.0, set by hand)"),
             ),
             (
-                Lookup::Kept(version),
+                Lookup::Kept(version, Some(Failure::Unknown)),
                 Err("couldn't look up the latest client release; chatgpt keeps 0.170.0"),
                 Err(
                     "couldn't look up the latest client release; chatgpt keeps 0.168.0, set by hand",
+                ),
+            ),
+            (
+                Lookup::Kept(version, Some(Failure::ProxyCredentials)),
+                Err(
+                    "couldn't look up the latest client release (the selected proxy URL contains credentials); chatgpt keeps 0.170.0",
+                ),
+                Err(
+                    "couldn't look up the latest client release (the selected proxy URL contains credentials); chatgpt keeps 0.168.0, set by hand",
                 ),
             ),
             (

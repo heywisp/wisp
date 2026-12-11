@@ -299,7 +299,7 @@ async fn a_newer_client_version_reaches_only_new_connections() {
     let connect = |version| {
         let record = Record {
             version: ClientVersion::parse(version),
-            checked: 0,
+            ..Record::default()
         };
         record::write(dir.path(), &record_alias(ProviderKind::Anthropic), &record).unwrap();
         local_provider(&base).with_client_version(Some(dir.path()))

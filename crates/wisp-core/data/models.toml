@@ -580,6 +580,22 @@ min_cacheable = 1024
 source = "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
 sources = { web_search = "https://developers.openai.com/api/docs/models/gpt-6.2-sol", efforts = "https://chatgpt.com/backend-api/codex/models: supported_reasoning_levels for this model using the shipped Codex version; https://developers.openai.com/api/docs/api-reference/responses/create (medium request default)", images = "https://developers.openai.com/api/docs/guides/images-vision" }
 
+[models."gpt-6.3-astra"]
+provider = "openai"
+listed = true
+context_window = 1050000
+max_output = 128000
+efforts = ["low", "medium", "high", "xhigh", "max"]
+images = { tier = "high", per_request = 1500 }
+web_search = ["web_search"]
+price_input = 8.0
+price_output = 40.0
+price_cache_read = 0.40
+long_prompt = { over = 272000, price_input = 16.0, price_output = 60.0, price_cache_read = 0.80 }
+min_cacheable = 1024
+source = "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+sources = { web_search = "https://developers.openai.com/api/docs/models/gpt-6.3-astra", efforts = "https://developers.openai.com/api/docs/models/gpt-6.3-astra", images = "https://developers.openai.com/api/docs/guides/images-vision" }
+
 [models."gpt-6.2-astra"]
 provider = "openai"
 listed = true

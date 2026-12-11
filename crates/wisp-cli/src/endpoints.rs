@@ -5,6 +5,7 @@ use wisp_core::endpoints::{
     Availability, CheckRequest, ConfigFile, EndpointBook, EndpointName, GIVEN_CONFIG, PathShown,
     PricingMode, ResolvedEndpoint, StartReason, UrlSource, marks::Mark,
 };
+use wisp_core::provider::client_version::account_status;
 use wisp_core::provider::credential::{Credential, GIVEN_CREDENTIALS, Source};
 use wisp_core::secrets::{
     CREDENTIALS, DetachNote, FileStore, OwnerState, PathNoteKind, StoreKind, VariableName,
@@ -230,8 +231,16 @@ pub(crate) fn doctor(
     keychain: &crate::keychain::Keychain,
     variables: Result<&wisp_core::endpoints::Keychain<'_>, &str>,
     home: Option<&Path>,
+    models: Option<&Path>,
 ) -> Report {
-    doctor_with_agy(sources, keychain, variables, home, wisp_core::acp::find_agy)
+    doctor_with_agy(
+        sources,
+        keychain,
+        variables,
+        home,
+        models,
+        wisp_core::acp::find_agy,
+    )
 }
 
 fn doctor_with_agy(
@@ -239,6 +248,7 @@ fn doctor_with_agy(
     keychain: &crate::keychain::Keychain,
     variables: Result<&wisp_core::endpoints::Keychain<'_>, &str>,
     home: Option<&Path>,
+    models: Option<&Path>,
     find_agy: impl Fn() -> Option<PathBuf>,
 ) -> Report {
     let short = |p: &Path| wisp_protocol::shorten_path(p, home);
@@ -414,6 +424,32 @@ fn doctor_with_agy(
                 }
                 if r.plain_http() {
                     warnings.push(plain_http_risk(name.as_ref(), &host));
+                }
+                if let Some(status) = account_status(r, models) {
+                    let source = if r.client_version.is_some() {
+                        " (set by hand)"
+                    } else if status.recorded.is_none() {
+                        " (shipped with Wisp)"
+                    } else {
+                        ""
+                    };
+                    let found = match (status.recorded, status.found_at) {
+                        (None, _) => "no release found yet".to_owned(),
+                        (_, Some(at)) => format!("latest release last found {at}"),
+                        _ => "latest release found, time unknown".to_owned(),
+                    };
+                    line.push_str(&format!(
+                        " · client version {}{source} · {found}",
+                        status.version
+                    ));
+                    if r.client_version.is_none()
+                        && let Some(failure) = status.failure
+                    {
+                        warnings.push(format!(
+                            "{name}: the last client release lookup failed{}",
+                            failure.detail()
+                        ));
+                    }
                 }
                 line
             }

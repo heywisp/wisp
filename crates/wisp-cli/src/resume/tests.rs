@@ -1669,7 +1669,7 @@ fn a_plain_start_whose_start_account_is_gone_starts_by_the_rule() {
     let (line, _) = picked(&several, "opus-55");
     assert_eq!(
         line,
-        "wisp: no account offers opus-55. Available models: gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-sol, gpt-6-astra, gpt-6.1-terra, gpt-6-luna, opus-5-5, sonnet-5-5, haiku-5-5."
+        "wisp: no account offers opus-55. Available models: gpt-6.2-sol, gpt-6.3-astra, gpt-6.2-astra, gpt-6.1-sol, gpt-6-astra, gpt-6.1-terra, gpt-6-luna, opus-5-5, sonnet-5-5, haiku-5-5."
     );
     let subscription = on("claude-subscription", &[&claude, &openai]);
     let (line, _) = picked(&subscription, "gpt-6.1-sol");
@@ -1680,7 +1680,7 @@ fn a_plain_start_whose_start_account_is_gone_starts_by_the_rule() {
     let (line, pick) = picked(&subscription, "opus-55");
     assert_eq!(
         line,
-        "wisp: no account offers opus-55. Available models: opus-5-5, sonnet-5-5, haiku-5-5, gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-sol, gpt-6-astra, gpt-6.1-terra, gpt-6-luna."
+        "wisp: no account offers opus-55. Available models: opus-5-5, sonnet-5-5, haiku-5-5, gpt-6.2-sol, gpt-6.3-astra, gpt-6.2-astra, gpt-6.1-sol, gpt-6-astra, gpt-6.1-terra, gpt-6-luna."
     );
     assert_eq!(
         pick.head,
