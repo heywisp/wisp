@@ -30,12 +30,11 @@ const AGY_REPLY: &str = "I'll analyze your code for potential issues. Let me exa
 const LONG_CALL: &str = "touch acp-started && sleep 20";
 const HELD_STEP: &str = "CANARY-acp-held-0123456789abcdef";
 
-async fn start_external_spec(
+fn external_kit(
     case: &str,
     scenario: &str,
-    edit: impl FnOnce(&Env, &mut kit::Spec<'_>),
     configure: impl FnOnce(&mut crate::acp::Launch),
-) -> (Env, MemoryStore, Arc<Fake>, Session) {
+) -> (Env, MemoryStore, Arc<Fake>, Kit) {
     let env = Env::new(case);
     fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
     fs::write(env.work().join("acp-scenario"), scenario).unwrap();
@@ -50,6 +49,16 @@ async fn start_external_spec(
     );
     let store = MemoryStore::default();
     let kit = kit_with(fake.clone(), &env, &store);
+    (env, store, fake, kit)
+}
+
+async fn start_external_spec(
+    case: &str,
+    scenario: &str,
+    edit: impl FnOnce(&Env, &mut kit::Spec<'_>),
+    configure: impl FnOnce(&mut crate::acp::Launch),
+) -> (Env, MemoryStore, Arc<Fake>, Session) {
+    let (env, store, fake, kit) = external_kit(case, scenario, configure);
     let mut start = spec(kit::Start::Fresh);
     edit(&env, &mut start);
     let built = kit.build(start).await.unwrap();
@@ -2938,11 +2947,37 @@ fn wisp_runs(seen: &[AgentEvent]) -> Vec<(&str, &ToolOutcome)> {
 
 #[tokio::test]
 async fn external_agy_calls_wisp_tools_with_wisps_card_and_without_secrets() {
+    const HIDDEN: &str = "CANARY-acp-hidden-mcp-srv-0123";
+    let (visible, hide) = ("mcp__local__z_echo", format!("mcp__{HIDDEN}__z_echo"));
     let command = crate::test_guard::secret_probe();
-    let (env, store, _, session) = start_external("ext-wisp-tools", "wisp-tools", None).await;
+    let (env, store, _, mut kit) = external_kit("ext-wisp-tools", "wisp-tools", |_| {});
+    let server = crate::config::McpServer {
+        command: crate::test_guard::mcp_server(),
+        args: vec!["text".into()],
+        keys: Vec::new(),
+    };
+    let mut servers = std::collections::BTreeMap::new();
+    servers.insert("local".to_owned(), server.clone());
+    servers.insert(HIDDEN.to_owned(), server);
+    kit.mcp = crate::mcp::Service::new(servers, env.work(), None);
+    kit.mcp.connect("local").await.unwrap();
+    kit.mcp.connect(HIDDEN).await.unwrap();
+    let reg = registry(Tools::Default);
+    kit.tools = Arc::new(crate::plugin::Tools::new(reg.clone(), reg.default_on()));
+    let mut built = kit.build(spec(kit::Start::Fresh)).await.unwrap();
+    let mut toolbox = built.agent.toolbox().clone();
+    toolbox.turn_on(visible);
+    toolbox.turn_on(&hide);
+    built.agent.set_toolbox(toolbox);
+    let sent_before = built.agent.sent.clone();
+    crate::session::register_secrets([HIDDEN.to_owned()]);
+    let session = Session::start(built.agent);
     let calls = [
         bash(command),
         json!({"name": "keep_secret", "arguments": {"name": "Y_TOKEN", "command": "printf y"}}),
+        json!({"name": visible, "arguments": {}}),
+        json!({"name": &hide, "arguments": {}}),
+        json!({"name": format!("unlisted-{HIDDEN}"), "arguments": {}}),
     ];
     acp_tool_calls(&env.work(), &calls);
     session.send(ClientCommand::send("u1", "run")).await;
@@ -2953,13 +2988,15 @@ async fn external_agy_calls_wisp_tools_with_wisps_card_and_without_secrets() {
     assert_eq!(offered[0]["command"], acp_agent());
     assert_eq!(offered[0]["args"][0], TOOLS_ARG);
     let listed = fs::read_to_string(env.work().join("acp-tools-listed")).unwrap();
+    assert!(!listed.to_ascii_lowercase().contains("canary"), "{listed}");
     let listed: Vec<Value> = serde_json::from_str(&listed).unwrap();
     let names: Vec<&str> = listed
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     assert!(names.contains(&"bash"), "{names:?}");
-    for barred in ["web_search", "keep_secret", "ask_secret"] {
+    assert!(names.contains(&visible), "{names:?}");
+    for barred in ["web_search", "keep_secret", "ask_secret", hide.as_str()] {
         assert!(!names.contains(&barred), "{names:?}");
     }
     let results: Vec<Value> = fs::read_to_string(env.work().join("acp-tool-results.jsonl"))
@@ -2967,7 +3004,7 @@ async fn external_agy_calls_wisp_tools_with_wisps_card_and_without_secrets() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results.len(), 5, "{results:?}");
     let ran = &results[0]["result"];
     assert_eq!(ran["isError"], false, "{ran}");
     let output = ran["content"][0]["text"].as_str().unwrap_or_default();
@@ -2978,22 +3015,33 @@ async fn external_agy_calls_wisp_tools_with_wisps_card_and_without_secrets() {
         refused["content"][0]["text"],
         format!("keep_secret {NOT_LISTED}")
     );
+    let mcp_ran = &results[2]["result"];
+    assert_eq!(mcp_ran["isError"], false, "{mcp_ran}");
+    assert!(mcp_ran.to_string().contains("MCP result"), "{mcp_ran}");
+    for missed in [&results[3]["result"], &results[4]["result"]] {
+        assert_eq!(missed["isError"], true, "{missed}");
+        let text = missed["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(!text.to_ascii_lowercase().contains("canary"), "{missed}");
+        assert!(text.contains(crate::session::REDACTED), "{missed}");
+    }
     let requested = pick!(
         &seen,
         AgentEvent::ToolCallRequested { call_id, tool, refused, .. } => (call_id, tool, *refused)
     );
-    assert_eq!(requested.len(), 1, "{requested:?}");
+    assert_eq!(requested.len(), 2, "{requested:?}");
     assert_eq!((requested[0].1.as_str(), requested[0].2), ("bash", false));
+    assert_eq!((requested[1].1.as_str(), requested[1].2), (visible, false));
     let finished = pick!(&seen, AgentEvent::ToolCallFinished { call_id, .. } => call_id);
-    assert_eq!(finished, [requested[0].0]);
+    assert_eq!(finished, [requested[0].0, requested[1].0]);
     assert!(pick!(&seen, AgentEvent::PluginsChanged { .. } => ()).is_empty());
     assert!(
         matches!(
             turn_ends(&seen)[..],
-            [TurnOutcome::Completed { tool_calls: 1, .. }]
+            [TurnOutcome::Completed { tool_calls: 2, .. }]
         ),
         "{seen:?}"
     );
+    assert_eq!(agent.sent, sent_before);
     assert_eq!(agent.history().len(), 2);
     assert_eq!(agent.history()[1].content, [text("done")]);
     assert_no_canaries(&store, &seen);
