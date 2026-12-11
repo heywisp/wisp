@@ -7862,7 +7862,7 @@ fn visit_sensitive_event<'a>(
                     continue;
                 };
                 match asked_by {
-                    AskedBy::Server { name } | AskedBy::Agent { name } => {
+                    AskedBy::Server { name } => {
                         visit(SensitiveEvent::Shown(name))?;
                     }
                     AskedBy::Unknown => {}

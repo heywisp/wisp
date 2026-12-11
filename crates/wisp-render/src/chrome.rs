@@ -68,8 +68,8 @@ pub use processes::{
 pub use question::{
     CardHit, CardMode, CardPage, CardRows, CardView, Draft, FormAccount, FormField, FormValue,
     FormView, HEADER_MAX, LinkCells, LinkRow, OWN_MAX_ROWS, QUESTION_MIN_ROWS, SECRET_PLACEHOLDER,
-    SecretGoes, SecretView, answer_options, answer_words, cut_header, form_rows, question_rows,
-    secret_rows,
+    SecretGoes, SecretView, answer_options, answer_words, card_row_count, cut_header, form_rows,
+    question_rows, secret_rows,
 };
 pub use rewind::{
     REWIND_LEAD, RewindView, rewind_dock, rewind_loading, rewind_menu, rewind_notes, rewind_panel,

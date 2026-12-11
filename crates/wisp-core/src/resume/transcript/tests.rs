@@ -1081,6 +1081,50 @@ fn an_answered_and_an_interrupted_question_are_rebuilt() {
     let closed =
         at(&|e| matches!(e, AgentEvent::QuestionClosed { call_id, .. } if call_id == "toolu_b"));
     assert!(requested < asked && asked < closed, "{shown:#?}");
+    let mut raw = String::new();
+    for line in [
+        json!({"schema_version": LOG_SCHEMA_VERSION, "seq": 0, "at": "2026-10-26T09:00:00Z",
+            "type": "turn_started", "turn": 1, "text": "run"}),
+        json!({"schema_version": LOG_SCHEMA_VERSION, "seq": 1, "at": "2026-10-26T09:00:01Z",
+        "type": "question_asked", "turn": 1, "call_id": "acp_perm_1", "questions": [{
+            "header": "Permission", "question": "Allow bash?",
+            "options": [{"label": "Allow once", "description": ""}],
+            "source": {"asked_by": {"kind": "agent", "name": "Antigravity"}}
+        }]}),
+        json!({"schema_version": LOG_SCHEMA_VERSION, "seq": 2, "at": "2026-10-26T09:00:02Z",
+            "type": "question_closed", "turn": 1, "call_id": "acp_perm_1",
+            "how": {"type": "answered", "answers": [{"chosen": [0]}]}}),
+    ] {
+        raw.push_str(&line.to_string());
+        raw.push('\n');
+    }
+    let loaded = crate::session::parse_jsonl(&raw).unwrap();
+    assert_eq!(loaded.len(), 3);
+    let replayed = transcript(&loaded, &Toolbox::default(), None);
+    let legacy = replayed
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::QuestionAsked { call_id, questions } if call_id == "acp_perm_1" => {
+                Some(questions.as_slice())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        legacy[0].source,
+        Some(wisp_protocol::QuestionSource {
+            asked_by: wisp_protocol::AskedBy::Unknown,
+            typed: false,
+        })
+    );
+    assert!(legacy[0].kept_from_model());
+    let legacy_closed = AgentEvent::QuestionClosed {
+        call_id: "acp_perm_1".to_owned(),
+        how: wisp_protocol::QuestionEnd::Answered {
+            answers: vec![wisp_protocol::Answer::choose(0)],
+        },
+    };
+    assert!(replayed.contains(&legacy_closed));
 }
 
 fn requested_record(call_id: &str, tool: &str, purpose: Option<&str>) -> LogEvent {

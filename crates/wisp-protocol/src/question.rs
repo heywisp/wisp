@@ -19,9 +19,6 @@ pub enum AskedBy {
     Server {
         name: String,
     },
-    Agent {
-        name: String,
-    },
     #[serde(other)]
     Unknown,
 }
@@ -38,23 +35,8 @@ impl Question {
         self.source.as_ref().is_some_and(|source| source.typed)
     }
 
-    pub fn choice_only(&self) -> bool {
-        self.source
-            .as_ref()
-            .is_some_and(|source| matches!(source.asked_by, AskedBy::Agent { .. }))
-    }
-
-    pub fn is_multi_select(&self) -> bool {
-        self.multi_select && !self.choice_only()
-    }
-
     pub fn kept_from_model(&self) -> bool {
-        self.source.as_ref().is_some_and(|source| {
-            matches!(
-                source.asked_by,
-                AskedBy::Server { .. } | AskedBy::Agent { .. } | AskedBy::Unknown
-            )
-        })
+        self.source.is_some()
     }
 }
 
@@ -93,16 +75,6 @@ impl Answer {
 
     pub fn is_skipped(&self) -> bool {
         self.chosen.is_empty() && self.own.is_none()
-    }
-
-    pub fn single_choice(&self, options: usize) -> Option<usize> {
-        if self.own.is_some() {
-            return None;
-        }
-        match self.chosen.as_slice() {
-            [index] => usize::try_from(*index).ok().filter(|&i| i < options),
-            _ => None,
-        }
     }
 }
 
@@ -151,12 +123,6 @@ pub fn check_answers(questions: &[Question], answers: &[Answer]) -> Result<(), S
     for (n, (question, answer)) in questions.iter().zip(answers).enumerate() {
         let n = n + 1;
         let options = question.options.len();
-        if question.choice_only() {
-            if answer.single_choice(options).is_none() {
-                return Err(format!("question {n} takes exactly one of its options"));
-            }
-            continue;
-        }
         if let Some(index) = answer
             .chosen
             .iter()
@@ -261,34 +227,36 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_question_takes_exactly_one_listed_choice() {
-        let one_option = Err("question 1 takes exactly one of its options".to_owned());
-        for multi_select in [false, true] {
-            let mut asked = question(multi_select);
-            asked.source = Some(QuestionSource {
-                asked_by: AskedBy::Agent {
-                    name: "Antigravity".into(),
-                },
-                typed: false,
-            });
-            assert!(asked.choice_only());
-            assert!(!asked.is_multi_select());
-            assert!(asked.kept_from_model());
-            let check = |answer: Answer| check_answers(std::slice::from_ref(&asked), &[answer]);
-            assert_eq!(check(with(&[0], None)), Ok(()));
-            assert_eq!(check(with(&[2], None)), Ok(()));
-            assert_eq!(check(with(&[], Some("yes"))), one_option);
-            assert_eq!(check(with(&[0], Some("yes"))), one_option);
-            assert_eq!(check(with(&[], None)), one_option);
-            assert_eq!(check(with(&[0, 1], None)), one_option);
-            assert_eq!(check(with(&[0, 0], None)), one_option);
-            assert_eq!(check(with(&[3], None)), one_option);
-            assert_eq!(check(with(&[u32::MAX], None)), one_option);
-            let both = [question(false), asked];
-            assert_eq!(
-                check_answers(&both, &[with(&[0], None), with(&[], None)]),
-                Err("question 2 takes exactly one of its options".to_owned())
-            );
-        }
+    fn a_legacy_agent_source_decodes_as_unknown_and_keeps_ordinary_answer_rules() {
+        let legacy = r#"{"kind":"agent","name":"Antigravity"}"#;
+        let source = QuestionSource {
+            asked_by: serde_json::from_str(legacy).unwrap(),
+            typed: false,
+        };
+        assert_eq!(source.asked_by, AskedBy::Unknown);
+        let mut asked = question(false);
+        asked.source = Some(source);
+        let mut server = question(false);
+        server.source = Some(QuestionSource {
+            asked_by: AskedBy::Server {
+                name: "linear".into(),
+            },
+            typed: false,
+        });
+        assert!(asked.kept_from_model() && server.kept_from_model());
+        assert!(!question(false).kept_from_model());
+        let check = |answer: Answer| check_answers(std::slice::from_ref(&asked), &[answer]);
+        assert_eq!(check(with(&[0], None)), Ok(()));
+        assert_eq!(check(with(&[], Some("yes"))), Ok(()));
+        assert_eq!(check(with(&[], None)), Ok(()));
+        assert_eq!(
+            check(with(&[0, 1], None)),
+            Err("question 1 takes one choice, but answer 1 has 2".to_owned())
+        );
+        asked.multi_select = true;
+        assert_eq!(
+            check_answers(&[asked], &[with(&[0, 1], Some("yes"))]),
+            Ok(())
+        );
     }
 }

@@ -2969,10 +2969,6 @@ pub fn asked_by(asked_by: &wisp_protocol::AskedBy) -> Option<String> {
             "Asked by {}, one of your servers",
             crate::chrome::one_line(name)
         )),
-        wisp_protocol::AskedBy::Agent { name } => {
-            let name = crate::chrome::one_line(name);
-            Some(format!("Asked by {name}"))
-        }
         wisp_protocol::AskedBy::Unknown => None,
     }
 }
