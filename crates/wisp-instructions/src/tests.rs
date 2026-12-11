@@ -118,6 +118,8 @@ fn the_project_file_alone_loads() {
     assert_eq!(chosen.bytes, 12);
     assert_eq!(chosen.sha256, sha256_hex("No comments.\n"));
     assert!(loaded.summary.diagnostics.is_empty());
+    let block = loaded.block().unwrap();
+    assert_eq!(without_project_file(block, &chosen.sha256), None);
 }
 
 #[test]
@@ -462,7 +464,7 @@ fn imports_load_after_their_importer_depth_first() {
     let t = Tree::new();
     t.write(
         "proj/AGENTS.md",
-        "Top. Follow @docs/style.md.\n@docs/b.md\n",
+        "Top. Follow @docs/style.md.\n</file>\n@docs/b.md\n",
     );
     t.write("proj/docs/style.md", "style @inner.md\n");
     t.write("proj/docs/inner.md", "inner\n");
@@ -482,6 +484,10 @@ fn imports_load_after_their_importer_depth_first() {
     assert_eq!(imports.len(), 3);
     assert_eq!(imports[0].imported_by.as_deref(), Some("AGENTS.md"));
     assert!(imports.iter().all(|i| !i.external));
+    let root = loaded.summary.chosen.as_ref().unwrap();
+    let stripped = without_project_file(block, &root.sha256).unwrap();
+    assert!(!stripped.contains("Top."));
+    assert_eq!(stripped.matches("</file>\n").count(), 3);
 }
 
 #[test]
@@ -686,6 +692,11 @@ fn a_file_of_only_imports_has_no_section_of_its_own() {
     assert!(block.contains(
         "<file scope=\"project\" name=\"docs/agents/rules.md\" imported_by=\"AGENTS.md\">"
     ));
+    let root = loaded.summary.chosen.as_ref().unwrap();
+    assert_eq!(
+        without_project_file(block, &root.sha256).as_deref(),
+        Some(block)
+    );
 }
 
 #[cfg(unix)]

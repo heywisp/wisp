@@ -21,6 +21,9 @@ pub const MAX_DEPTH: usize = 4;
 pub const DEFAULT_WARN_TOKENS: u64 = 8_000;
 pub const BYTES_PER_TOKEN: u64 = 4;
 
+const INSTRUCTIONS_OPEN: &str = "<instructions>\n";
+const INSTRUCTIONS_CLOSE: &str = "</instructions>";
+const FILE_CLOSE: &str = "</file>\n";
 const PROJECT_OPENING: &str = "Instructions for this project follow, from its AGENTS.md. File names are relative to the project root. The user's messages take precedence over them.";
 macro_rules! preset_opening {
     () => {
@@ -598,30 +601,74 @@ fn candidate(scope: Scope, path: &Path, home: Option<&Path>, fs: &dyn Files) -> 
     }
 }
 
+fn file_tag(scope: Scope, name: &str, imported_by: Option<&str>, external: bool) -> String {
+    let mut tag = format!("<file scope=\"{}\" name=\"{name}\"", scope_name(scope));
+    if let Some(by) = imported_by {
+        tag.push_str(&format!(" imported_by=\"{by}\""));
+    }
+    if external {
+        tag.push_str(" external=\"true\"");
+    }
+    tag.push_str(">\n");
+    tag
+}
+
 pub fn render(opening: &str, files: &[LoadedFile]) -> Option<String> {
     let sections: Vec<&LoadedFile> = files.iter().filter(|f| f.section).collect();
     if sections.is_empty() {
         return None;
     }
-    let mut block = format!("<instructions>\n{opening}\n");
+    let mut block = format!("{INSTRUCTIONS_OPEN}{opening}\n");
     for file in sections {
-        block.push_str(&format!(
-            "<file scope=\"{}\" name=\"{}\"",
-            scope_name(file.scope),
-            file.name
+        block.push_str(&file_tag(
+            file.scope,
+            &file.name,
+            file.imported_by.as_deref(),
+            file.external,
         ));
-        if let Some(by) = &file.imported_by {
-            block.push_str(&format!(" imported_by=\"{by}\""));
-        }
-        if file.external {
-            block.push_str(" external=\"true\"");
-        }
-        block.push_str(">\n");
         block.push_str(&file.text);
-        block.push_str("</file>\n");
+        block.push_str(FILE_CLOSE);
     }
-    block.push_str("</instructions>");
+    block.push_str(INSTRUCTIONS_CLOSE);
     Some(block)
+}
+
+pub fn without_project_file(block: &str, sha256: &str) -> Option<String> {
+    let tag = file_tag(Scope::Project, FILE_NAME, None, false);
+    let Some(start) = block.find(&tag) else {
+        return Some(block.to_owned());
+    };
+    let from = start + tag.len();
+    let mut hash = hmac_sha256::Hash::new();
+    let mut cursor = from;
+    let Some(end) = block[from..]
+        .match_indices(FILE_CLOSE)
+        .map(|(offset, _)| from + offset)
+        .find(|&end| {
+            hash.update(&block.as_bytes()[cursor..end]);
+            cursor = end;
+            wisp_plugin_api::hex::encode(&hash.finalize()) == sha256
+        })
+    else {
+        return Some(block.to_owned());
+    };
+    let after = end + FILE_CLOSE.len();
+    if block[after..].starts_with(INSTRUCTIONS_CLOSE)
+        && let Some(wrap_start) = block[..start].rfind(INSTRUCTIONS_OPEN)
+        && !block[wrap_start..start].contains(FILE_CLOSE)
+    {
+        let head = &block[..wrap_start];
+        let tail = &block[after + INSTRUCTIONS_CLOSE.len()..];
+        let (head, tail) = match tail.strip_prefix('\n') {
+            Some(tail) => (head, tail),
+            None if tail.is_empty() => (head.strip_suffix('\n').unwrap_or(head), ""),
+            None => (head, tail),
+        };
+        let rest = format!("{head}{tail}");
+        return (!rest.is_empty()).then_some(rest);
+    }
+    let rest = format!("{}{}", &block[..start], &block[after..]);
+    rest.contains(FILE_CLOSE).then_some(rest)
 }
 
 pub fn load(paths: &Paths, options: Options, policy: &dyn SourcePolicy, fs: &dyn Files) -> Loaded {

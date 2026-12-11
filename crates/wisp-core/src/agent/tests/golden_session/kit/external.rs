@@ -30,10 +30,10 @@ const AGY_REPLY: &str = "I'll analyze your code for potential issues. Let me exa
 const LONG_CALL: &str = "touch acp-started && sleep 20";
 const HELD_STEP: &str = "CANARY-acp-held-0123456789abcdef";
 
-async fn start_external_choices(
+async fn start_external_spec(
     case: &str,
     scenario: &str,
-    choices: kit::Choices,
+    edit: impl FnOnce(&Env, &mut kit::Spec<'_>),
     configure: impl FnOnce(&mut crate::acp::Launch),
 ) -> (Env, MemoryStore, Arc<Fake>, Session) {
     let env = Env::new(case);
@@ -50,12 +50,25 @@ async fn start_external_choices(
     );
     let store = MemoryStore::default();
     let kit = kit_with(fake.clone(), &env, &store);
-    let start = kit::Spec {
-        choices,
-        ..spec(kit::Start::Fresh)
-    };
+    let mut start = spec(kit::Start::Fresh);
+    edit(&env, &mut start);
     let built = kit.build(start).await.unwrap();
     (env, store, fake, Session::start(built.agent))
+}
+
+async fn start_external_choices(
+    case: &str,
+    scenario: &str,
+    choices: kit::Choices,
+    configure: impl FnOnce(&mut crate::acp::Launch),
+) -> (Env, MemoryStore, Arc<Fake>, Session) {
+    start_external_spec(
+        case,
+        scenario,
+        |_, start| start.choices = choices,
+        configure,
+    )
+    .await
 }
 
 async fn start_external_with(
@@ -730,13 +743,23 @@ async fn external_unknown_data_and_permissions_stay_tagged_without_canaries() {
 
 #[tokio::test]
 async fn external_followup_survives_esc_error_and_startup_to_run_next_turn() {
-    for (case, scenario, err_case) in [
-        ("ext-b2-esc", "gate-prompt", false),
-        ("ext-b2-err", "prompt-rpc-error", true),
+    for (case, scenario, err_case, reload) in [
+        ("ext-b2-esc", "gate-prompt", false, false),
+        ("ext-b2-err", "prompt-rpc-error", true, false),
+        ("ext-b2-err-reload", "prompt-rpc-error", true, true),
     ] {
-        let (env, _, _, mut session) = start_external_with(case, scenario, |l| {
-            l.cancel_limit = SHORT_CANCEL;
-        })
+        let (env, store, _, mut session) = start_external_spec(
+            case,
+            scenario,
+            |env, _| {
+                if err_case {
+                    let work = env.work();
+                    fs::write(work.join("AGENTS.md"), "@NOTES.md\n").unwrap();
+                    fs::write(work.join("NOTES.md"), "Keep it brief.\n").unwrap();
+                }
+            },
+            |l| l.cancel_limit = SHORT_CANCEL,
+        )
         .await;
         let gate = |name| fs::write(env.work().join(name), "1").unwrap();
         if err_case {
@@ -744,8 +767,10 @@ async fn external_followup_survives_esc_error_and_startup_to_run_next_turn() {
         }
         session.send(ClientCommand::send("u1", "first")).await;
         session.until(is_text_delta).await;
-        session.send(ClientCommand::send("u2", "follow")).await;
-        session.until(accepted_id("u2")).await;
+        if !reload {
+            session.send(ClientCommand::send("u2", "follow")).await;
+            session.until(accepted_id("u2")).await;
+        }
         if err_case {
             gate("acp-release");
         } else {
@@ -758,10 +783,29 @@ async fn external_followup_survives_esc_error_and_startup_to_run_next_turn() {
             assert_cancelled(&first);
             gate("acp-release");
         }
-        assert_held(&first, "u2");
-        session.send(ClientCommand::Release).await;
-        let (agent, next) = finish_turn(session).await;
+        let (agent, next) = if reload {
+            session.finish().await;
+            assert_nothing_committed(&store);
+            let (_, session) = resume_external(&env, &store, "hello").await;
+            session.send(ClientCommand::send("u2", "follow")).await;
+            let result = finish_turn(session).await;
+            assert_eq!(method_frames(&env, "session/load").len(), 1);
+            result
+        } else {
+            assert_held(&first, "u2");
+            session.send(ClientCommand::Release).await;
+            finish_turn(session).await
+        };
         assert_completed(&next, true);
+        if err_case {
+            let prompts = method_frames(&env, "session/prompt");
+            assert_eq!(method_frames(&env, "session/new").len(), 1);
+            assert_eq!(prompts.len(), 2);
+            let first_prompt = &prompts[0]["params"]["prompt"];
+            let sent = first_prompt[0]["text"].as_str().unwrap();
+            assert!(sent.contains("Keep it brief."), "{sent}");
+            assert_eq!(last_prompt(&env), json!([prompt_text("follow")]));
+        }
         assert_eq!(typed(&agent, 0), [text("follow")], "{case}");
     }
 
@@ -1091,6 +1135,83 @@ async fn external_usage_has_no_earlier_request_after_a_switch_or_a_resume() {
     session.turn("u3", "three").await;
     session.finish().await;
     assert_eq!(baselines(&store), [None, None, None]);
+}
+
+#[tokio::test]
+async fn antigravity_gets_the_chats_instructions_once_per_session() {
+    fn edit(env: &Env, start: &mut kit::Spec<'_>) {
+        let work = env.work();
+        fs::write(work.join("AGENTS.md"), "Answer briefly.\n@NOTES.md\n").unwrap();
+        fs::write(work.join("NOTES.md"), format!("Notes {HELD_STEP}\n")).unwrap();
+        let brain = env.root.join("config/BRAIN.md");
+        fs::create_dir_all(env.root.join("config")).unwrap();
+        fs::write(&brain, "Teach gently.\n").unwrap();
+        start.preset = Some(kit::PresetSource {
+            preset: "brain".into(),
+            path: brain,
+        });
+    }
+
+    let (env, store, _, mut session) =
+        start_external_spec("ext-instructions", "compact", edit, |_| {}).await;
+    crate::session::register_secrets([HELD_STEP.to_owned()]);
+
+    session.turn("u1", "one").await;
+    let first = last_prompt(&env);
+    let blocks = first.as_array().unwrap();
+    assert_eq!(blocks.len(), 2, "{first}");
+    assert_eq!(blocks[0]["type"], "text");
+    let body = blocks[0]["text"].as_str().unwrap();
+    assert!(body.contains("Teach gently."), "{body}");
+    assert!(
+        body.contains("name=\"NOTES.md\" imported_by=\"AGENTS.md\""),
+        "{body}"
+    );
+    assert!(!body.contains("Answer briefly."), "{body}");
+    assert!(!body.contains(HELD_STEP), "{body}");
+    assert_eq!(blocks[1], prompt_text("one"));
+
+    session.turn("u2", "two").await;
+    assert_eq!(last_prompt(&env), json!([prompt_text("two")]));
+
+    let compacted = session.compacting(None, 1).await;
+    assert!(
+        matches!(compacted.last(), Some(AgentEvent::Compacted { .. })),
+        "{compacted:?}"
+    );
+    session.turn("u3", "three").await;
+    let want = json!([blocks[0], prompt_text("three")]);
+    assert_eq!(last_prompt(&env), want);
+
+    session.finish().await;
+    fs::write(env.work().join("NOTES.md"), "Edited after opening.\n").unwrap();
+
+    let (_, mut session) = resume_external(&env, &store, "compact").await;
+    session.turn("u4", "four").await;
+    assert_eq!(last_prompt(&env), json!([prompt_text("four")]));
+    let compacted = session.compacting(None, 1).await;
+    assert!(
+        matches!(compacted.last(), Some(AgentEvent::Compacted { .. })),
+        "{compacted:?}"
+    );
+    session.turn("u5", "five").await;
+    let fifth = last_prompt(&env);
+    let body = fifth[0]["text"].as_str().unwrap();
+    assert!(!body.contains("Edited after opening."), "{body}");
+    let want = json!([blocks[0], prompt_text("five")]);
+    assert_eq!(fifth, want);
+    session.finish().await;
+
+    fs::write(env.work().join("acp-session-id"), "sess_fresh_1").unwrap();
+    let (_, mut session) = resume_external(&env, &store, "load-missing").await;
+    session.turn("u6", "six").await;
+    let sixth = last_prompt(&env);
+    let body = sixth[0]["text"].as_str().unwrap();
+    assert_eq!(sixth.as_array().unwrap().len(), 3, "{sixth}");
+    assert!(!body.contains("Edited after opening."), "{body}");
+    assert_eq!(sixth[0], blocks[0]);
+    assert_eq!(sixth[2], prompt_text("six"));
+    session.finish().await;
 }
 
 fn failed_compactions(seen: &[AgentEvent]) -> Vec<(Option<CompactionEngine>, CompactionFailure)> {
@@ -1695,7 +1816,17 @@ async fn external_esc_cancels_gently_and_stops_before_prompt_is_sent() {
     assert_eq!(agent.history().len(), 1);
     assert_eq!(typed(&agent, 0), [text("race")]);
 
-    let (env, store, _, mut session) = start_external("ext-esc-before", "hello", None).await;
+    let (env, store, _, mut session) = start_external_spec(
+        "ext-esc-before",
+        "hello",
+        |env, _| {
+            let work = env.work();
+            fs::write(work.join("AGENTS.md"), "@NOTES.md\n").unwrap();
+            fs::write(work.join("NOTES.md"), "Keep it brief.\n").unwrap();
+        },
+        |_| {},
+    )
+    .await;
     let gate = arm_gate(&BEFORE_PROMPT_GATE, 0);
     session.send(ClientCommand::send("u1", "before")).await;
     gate.wait().await;
@@ -1705,11 +1836,19 @@ async fn external_esc_cancels_gently_and_stops_before_prompt_is_sent() {
     assert_cancelled(&first);
     assert!(method_frames(&env, "session/prompt").is_empty());
     assert_nothing_committed(&store);
+    let (_, resumed) = resume_external_agent(&env, &store, "hello").await;
+    assert!(resumed.acp_needs_instructions);
     let second = session.turn("u2", "after").await;
     let (agent, _) = session.finish().await;
     assert_completed(&second, true);
     assert_eq!(method_frames(&env, "initialize").len(), 2);
+    assert_eq!(method_frames(&env, "session/load").len(), 1);
     assert_eq!(method_frames(&env, "session/prompt").len(), 1);
+    let sent = last_prompt(&env);
+    assert_eq!(sent.as_array().unwrap().len(), 2, "{sent}");
+    let body = sent[0]["text"].as_str().unwrap();
+    assert!(body.contains("Keep it brief."), "{body}");
+    assert_eq!(sent[1], prompt_text("after"));
     assert_eq!(typed(&agent, 0), [text("after")]);
 }
 
