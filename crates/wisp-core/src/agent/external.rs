@@ -16,8 +16,8 @@ use wisp_protocol::settings::PROVIDER_ANTIGRAVITY;
 use wisp_protocol::{
     AgentEvent, ClientCommand, CompactionEngine, CompactionFailure, ContentBlock, DiffView, Effort,
     ErrorKind, ExitStatus, Fact, ImageSource, InputId, Message, NOTHING_TO_COMPACT, OutputKind,
-    Role, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay, ToolOutcome, ToolPurpose,
-    ToolView, TurnOutcome, Usage,
+    Role, Scope, SourceInfo, StopReason, TodoItem, TodoStatus, ToolAction, ToolDisplay,
+    ToolOutcome, ToolPurpose, ToolView, TurnOutcome, Usage,
 };
 use wisp_tool_text::code::{check_side, line_count};
 use wisp_tool_text::output::{command_display, first_line};
@@ -574,6 +574,15 @@ fn carried_text(
     Some(crate::session::read_held().mask(&text))
 }
 
+pub(super) fn unloaded_by_agy(own: &str, root: Option<&SourceInfo>) -> Option<String> {
+    match root {
+        Some(root) if root.scope == Scope::Project => {
+            wisp_instructions::without_project_file(own, &root.sha256)
+        }
+        _ => Some(own.to_owned()),
+    }
+}
+
 impl Agent {
     pub(super) fn close_acp(
         &mut self,
@@ -594,6 +603,7 @@ impl Agent {
     pub(super) async fn drop_acp_session(&mut self, events: &mpsc::Sender<AgentEvent>) {
         self.acp_session_id = None;
         self.acp_held = 0;
+        self.acp_needs_instructions = true;
         self.fill.external = None;
         self.close_acp(events).await;
     }
@@ -671,10 +681,14 @@ impl Agent {
             .await
         {
             Ok((stop_reason, usage)) => {
+                self.acp_needs_instructions = false;
                 self.finish_prompt(stop_reason, usage, pending, &stream.asm, events)
                     .await
             }
             Err(err) => {
+                if self.acp.is_some() {
+                    self.acp_needs_instructions = false;
+                }
                 self.restore(pending);
                 self.keep_partial(&stream.asm);
                 self.end_external_step(None, events).await;
@@ -820,7 +834,10 @@ impl Agent {
                 let model = self.session.model.clone();
                 self.charge(usage, &model, &[], false);
                 match turn_stop(stop) {
-                    Some(StopReason::EndTurn) => Outcome::External,
+                    Some(StopReason::EndTurn) => {
+                        self.acp_needs_instructions = true;
+                        Outcome::External
+                    }
                     Some(other) => no_summary(engine, other, false),
                     None => cancelled(engine),
                 }
@@ -894,6 +911,7 @@ impl Agent {
                                         OpenSource::Resumed | OpenSource::Loaded
                                     ) {
                                         self.acp_held = 0;
+                                        self.acp_needs_instructions = true;
                                     }
                                     return Ok(acp);
                                 }
@@ -1304,6 +1322,15 @@ impl Agent {
         logged
     }
 
+    fn agy_instructions(&self) -> Option<String> {
+        let block = self.session.instructions.as_deref()?;
+        let root = self
+            .instructions
+            .as_ref()
+            .and_then(|s| s.summary.chosen.as_ref());
+        unloaded_by_agy(block, root)
+    }
+
     fn stage_input(
         &mut self,
         pending: &mut Pending,
@@ -1321,6 +1348,11 @@ impl Agent {
             .map(|mark| mark.lead_offsets())
             .unwrap_or_default();
         let carried = carried_text(&self.history, self.acp_held, &self.lead_blocks());
+        let instructions = self
+            .acp_needs_instructions
+            .then(|| self.agy_instructions())
+            .flatten()
+            .map(|text| crate::session::read_held().mask(&text));
         let staged = pending
             .user
             .iter()
@@ -1340,9 +1372,10 @@ impl Agent {
                 }),
                 _ => None,
             });
-        carried
-            .map(|text| wire::PromptBlock::Text { text })
+        instructions
             .into_iter()
+            .chain(carried)
+            .map(|text| wire::PromptBlock::Text { text })
             .chain(staged)
             .collect()
     }
@@ -2070,6 +2103,46 @@ mod tests {
         let carried = carried_text(&worked, 0, &BTreeSet::from([(0, 0)]));
         assert_eq!(carried, Some(frame(&turns.join("\n"))));
         assert!(!carried.unwrap_or_default().contains(secret));
+    }
+
+    #[test]
+    fn agy_gets_every_instruction_file_but_the_project_agents_md_it_loads_itself() {
+        let import = "<file scope=\"project\" name=\"NOTES.md\" imported_by=\"AGENTS.md\">\nNotes.\n</file>\n";
+        let own = format!(
+            "<instructions>\nOpening.\n<file scope=\"project\" name=\"AGENTS.md\">\nRoot.\n</file>\n{import}</instructions>"
+        );
+        let mut root = SourceInfo {
+            scope: Scope::Project,
+            name: "AGENTS.md".to_owned(),
+            display_path: "AGENTS.md".to_owned(),
+            bytes: 6,
+            sha256: wisp_instructions::sha256_hex("Root.\n"),
+            imported_by: None,
+            external: false,
+        };
+        assert_eq!(
+            unloaded_by_agy(&own, Some(&root)),
+            Some(format!("<instructions>\nOpening.\n{import}</instructions>"))
+        );
+        let only = "<instructions>\nOpening.\n<file scope=\"project\" name=\"AGENTS.md\">\nRoot.\n</file>\n</instructions>";
+        let preset = "<instructions>\nPreset.\n<file scope=\"preset\" name=\"BRAIN.md\">\nTeach.\n</file>\n</instructions>";
+        let extra = "<extra_instructions name=\"autonomous\">\nAuto.\n</extra_instructions>";
+        assert_eq!(
+            unloaded_by_agy(&format!("{only}\n{preset}"), Some(&root)),
+            Some(preset.to_owned())
+        );
+        assert_eq!(
+            unloaded_by_agy(&format!("{extra}\n{only}\n{preset}"), Some(&root)),
+            Some(format!("{extra}\n{preset}"))
+        );
+        assert_eq!(
+            unloaded_by_agy(&format!("{extra}\n{only}"), Some(&root)),
+            Some(extra.to_owned())
+        );
+        let whole = Some(own.clone());
+        root.scope = Scope::Default;
+        assert_eq!(unloaded_by_agy(&own, Some(&root)), whole);
+        assert_eq!(unloaded_by_agy(&own, None), whole);
     }
 
     #[test]

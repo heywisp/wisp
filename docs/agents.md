@@ -36,7 +36,7 @@ There is no spending cap: each agent's cost and the tree's total are shown, neve
 
 ## Presets
 
-A preset names the choices a spawn may make, so an agent can start a child with `preset: "reviewer"` instead of spelling them out. Presets are optional. A child's instructions are its task, the project's `AGENTS.md` and, when its preset names them, the preset's `instructions`. On an Antigravity account the model gets the task, in its brief, but neither the project's `AGENTS.md` nor the preset's `instructions` from Wisp (`docs/antigravity.md`).
+A preset names the choices a spawn may make, so an agent can start a child with `preset: "reviewer"` instead of spelling them out. Presets are optional. A child's instructions are its task, the project's `AGENTS.md` and, when its preset names them, the preset's `instructions`. On an Antigravity account, Antigravity reads the project's `AGENTS.md` itself and Wisp sends the rest ahead of the task (`docs/antigravity.md`).
 
 ```toml
 [agents.presets.reviewer]

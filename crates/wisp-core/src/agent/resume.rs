@@ -670,6 +670,7 @@ impl Agent {
         records.iter().for_each(|r| self.naming.see(&r.event));
         let mut reopen = None;
         let (mut turn, mut account, mut agy) = (0, None, None);
+        let (mut delivered, mut stepped) = (false, None);
         for record in records {
             match &record.event {
                 LogEvent::TurnStarted {
@@ -683,17 +684,44 @@ impl Agent {
                 LogEvent::AcpSession { session_id } => {
                     reopen = Some((session_id.as_str(), false, None));
                     agy = account;
+                    delivered = false;
+                    stepped = None;
                 }
-                LogEvent::Rewound { .. } => reopen = None,
+                LogEvent::Rewound { .. } => {
+                    reopen = None;
+                    delivered = false;
+                    stepped = None;
+                }
                 LogEvent::InputCommitted { .. } | LogEvent::MessageCommitted { .. } => {
                     if let Some((_, ran, cut)) = &mut reopen {
                         if account == agy {
                             *ran = true;
+                            delivered = true;
                             *cut = None;
                         } else if *ran && cut.is_none() {
                             *cut = Some(turn);
                         }
                     }
+                }
+                LogEvent::StepEnded { turn: n, .. } if reopen.is_some() && account == agy => {
+                    stepped = Some(*n);
+                }
+                LogEvent::ToolCallRequested { .. } if reopen.is_some() && account == agy => {
+                    delivered = true;
+                }
+                LogEvent::TurnEnded {
+                    turn: n,
+                    outcome,
+                    stats,
+                    partial_output,
+                } if reopen.is_some() && account == agy => {
+                    if let TurnOutcome::Error { kind, .. } = outcome
+                        && stepped == Some(*n)
+                        && *kind == ErrorKind::Server
+                    {
+                        delivered = true;
+                    }
+                    delivered |= stats.first_byte_ms.is_some() || partial_output.is_some();
                 }
                 _ => {}
             }
@@ -709,6 +737,7 @@ impl Agent {
             },
             _ => 0,
         };
+        self.acp_needs_instructions = !delivered;
 
         self.turns = logged.turns_seen;
         self.queue.lane.seed(records);
