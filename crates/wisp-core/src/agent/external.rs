@@ -404,6 +404,15 @@ fn step_text(info: &wire::ToolCallUpdate) -> String {
     texts.join("\n")
 }
 
+fn strip_command_wrapper(text: &str, code: i32) -> &str {
+    let head = format!("Command exited with code {code}.\n\nCommand output:");
+    match text.strip_prefix(&head) {
+        Some("") => "",
+        Some(rest) => rest.strip_prefix('\n').unwrap_or(text),
+        None => text,
+    }
+}
+
 fn shown_path(raw: &str, workspace: &Workspace) -> String {
     let path = wisp_instructions::lexical(&workspace.root.join(raw));
     match path.strip_prefix(&workspace.root) {
@@ -1515,7 +1524,7 @@ impl Agent {
     ) {
         let (block, turn, step) = self.card_slot(stream, events).await;
         stream.opened += 1;
-        let call_id = format!("acp-{turn}-{}", stream.opened);
+        let call_id = format!("acp-{turn}-{step}-{}", stream.opened);
         let Some(card) = stream.cards.get_mut(id) else {
             return;
         };
@@ -1567,7 +1576,15 @@ impl Agent {
         };
         let mut sink = OutputSink::detached(call_id.clone());
         if step_command(&card.frame).is_some() || step_action(&card.frame) != ToolAction::Run {
-            sink.write(step_text(&card.frame).as_bytes()).await;
+            let raw = step_text(&card.frame);
+            let text = match &outcome {
+                ToolOutcome::Completed {
+                    exit: Some(ExitStatus::Code { code }),
+                    ..
+                } => strip_command_wrapper(&raw, *code),
+                _ => raw.as_str(),
+            };
+            sink.write(text.as_bytes()).await;
         }
         let mut output = output_view(&sink.finish().await);
         output.file_problem = None;
@@ -1822,7 +1839,7 @@ impl Agent {
         let (block, turn, step) = self.card_slot(stream, events).await;
         let found = super::FoundCall {
             block,
-            id: format!("acp-{turn}-wisp-{block}"),
+            id: format!("acp-{turn}-{step}-wisp-{block}"),
             name: std::mem::take(&mut call.name),
             input,
             model_visible: true,
@@ -2292,5 +2309,54 @@ mod tests {
         assert_eq!(shown_path("/etc/hosts", &workspace), "/etc/hosts");
         workspace.home = None;
         assert_eq!(shown_path(&str_of(&keys), &workspace), str_of(&keys));
+    }
+
+    #[test]
+    fn strip_command_wrapper_strips_only_the_anchored_exact_form() {
+        let wrapped = "Command exited with code 0.\n\nCommand output:\n";
+        let smoke = format!("{wrapped}smoke-ok");
+        let blank = format!("{wrapped}\nblank");
+        let inner = format!("{wrapped}inner");
+        let double = format!("{wrapped}{inner}");
+        let later = format!("first\n{wrapped}smoke-ok");
+        assert_eq!(strip_command_wrapper(&smoke, 0), "smoke-ok");
+        assert_eq!(strip_command_wrapper(wrapped, 0), "");
+        assert_eq!(
+            strip_command_wrapper("Command exited with code 2.\n\nCommand output:", 2),
+            ""
+        );
+        assert_eq!(strip_command_wrapper(&blank, 0), "\nblank");
+        assert_eq!(strip_command_wrapper(&double, 0), inner.as_str());
+        for raw in [
+            "Command exited with code 0.\nCommand output:\nsmoke-ok",
+            "Command exited with code 0.\n\nCommand output: smoke-ok",
+            "Command exited with code 1.\n\nCommand output:\nsmoke-ok",
+            later.as_str(),
+        ] {
+            assert_eq!(strip_command_wrapper(raw, 0), raw);
+        }
+        for (kind, raw_output) in [
+            ("read", Some(json!({"exit_code": 0}))),
+            ("execute", None),
+            ("execute", Some(json!({}))),
+        ] {
+            let frame = wire::ToolCallUpdate {
+                tool_call_id: "c1".into(),
+                title: None,
+                kind: Some(kind.into()),
+                status: Some("completed".into()),
+                content: None,
+                locations: None,
+                raw_input: Some(json!({"CommandLine": "echo hi"})),
+                raw_output,
+            };
+            assert_eq!(
+                card_outcome(&frame),
+                Some(ToolOutcome::Completed {
+                    is_error: false,
+                    exit: None,
+                })
+            );
+        }
     }
 }

@@ -470,13 +470,35 @@ async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes
         ..Setup::default()
     };
     let report = |prompt, text: &str| agy_call(prompt, REPORT, json!({"text": text}));
+    let native = |prompt, id: &str, status: &str| {
+        json!({
+            "prompt": prompt,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "title": "Run check",
+                "kind": "execute",
+                "status": status,
+                "rawInput": {"CommandLine": "echo check"},
+            },
+        })
+    };
     let mut run = start(
         "guarantee-agy-helper",
         setup(),
         vec![("/", vec![done("noted"); 2])],
     )
     .await;
-    wisp_tools(&run, &[report(2, "first"), report(3, "second")]);
+    wisp_tools(
+        &run,
+        &[
+            report(1, " "),
+            native(1, "step-1", "failed"),
+            report(2, "first"),
+            native(2, "step-2", "completed"),
+            report(3, "second"),
+        ],
+    );
     run.spawn(SpawnRequest {
         endpoint: Some("agy".into()),
         ..spawn_request("agy", "Look.")
@@ -485,6 +507,17 @@ async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes
     run.child_ended("/agy").await;
     let prompts = agy_prompts(&run);
     assert!(prompts[1].contains(NUDGE), "{prompts:?}");
+    let (w1, n1, w2, n2) = ("acp-1-1-wisp-0", "acp-1-1-1", "acp-1-2-wisp-0", "acp-1-2-1");
+    let want_ids = [w1, n1, w2, n2];
+    let live_ids: Vec<&str> = run
+        .seen
+        .iter()
+        .filter_map(|e| match inner(e, "/agy")? {
+            AgentEvent::ToolCallRequested { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(live_ids, want_ids);
     let agents = super::resume::list(&mut run).await;
     assert_eq!(super::resume::entry(&agents, "/agy").model, "model-1");
     run.root_ended().await;
@@ -504,6 +537,56 @@ async fn a_helper_on_antigravity_is_nudged_reports_takes_a_follow_up_and_resumes
     let agy = super::resume::entry(&agents, "/agy");
     assert_eq!(agy.endpoint.as_deref(), Some("agy"));
     let run = run.quit().await;
+    let logged = run.records("/agy");
+    let reqs = pick!(
+        &logged,
+        LogEvent::ToolCallRequested { turn: 1, step, call_id, tool, .. } =>
+            (call_id.as_str(), *step, tool.as_str())
+    );
+    assert_eq!(
+        reqs,
+        [
+            (w1, 1, REPORT),
+            (n1, 1, "acp_step"),
+            (w2, 2, REPORT),
+            (n2, 2, "acp_step"),
+        ]
+    );
+    let starts = pick!(
+        &logged,
+        LogEvent::ToolCallStarted { turn: 1, call_id, .. } => call_id.as_str()
+    );
+    assert_eq!(starts, want_ids);
+    let fins = pick!(
+        &logged,
+        LogEvent::ToolCallFinished {
+            turn: 1,
+            call_id,
+            outcome: wisp_protocol::ToolOutcome::Completed { is_error, .. },
+            ..
+        } => (call_id.as_str(), *is_error)
+    );
+    assert_eq!(fins, [(w1, true), (n1, true), (w2, false), (n2, false)]);
+    let mut legacy = run.store.read(&session_name("/agy")).unwrap();
+    for record in &mut legacy {
+        let call_id = match &mut record.event {
+            LogEvent::ToolCallRequested { call_id, .. }
+            | LogEvent::ToolCallStarted { call_id, .. }
+            | LogEvent::ToolCallFinished { call_id, .. } => call_id,
+            _ => continue,
+        };
+        if let Some(rest) = call_id.strip_prefix("acp-1-1-") {
+            *call_id = format!("acp-1-{rest}");
+        }
+    }
+    assert!(crate::resume::LoggedSession::read(&legacy).is_ok());
+    let replayed = crate::resume::transcript(&legacy, &crate::tool::Toolbox::default(), None);
+    let replayed_ids = pick!(
+        &replayed,
+        AgentEvent::ToolCallFinished { call_id, .. } => call_id.as_str()
+    );
+    assert_eq!(replayed_ids.len(), 6, "{replayed_ids:?}");
+    assert_eq!(&replayed_ids[..4], ["acp-1-wisp-0", "acp-1-1", w2, n2]);
     let reports = reports_to(&run, "/");
     assert_eq!(reports.len(), 3, "{reports:?}");
     for (text, want) in reports.iter().zip(["first", "second", "third"]) {

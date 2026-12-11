@@ -1310,6 +1310,7 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     let cmd = "cargo clippy --workspace";
     let clippy = json!({"command": cmd});
     let printf = json!({"command": "printf ok"});
+    let note = json!({"command": "printf note"});
     let null = Value::Null;
     let want_cards = [
         (1, ToolAction::Run, cmd, None, &clippy),
@@ -1321,8 +1322,9 @@ async fn external_cards_render_safely_and_settle_open_cards() {
         (7, ToolAction::Edit, "", Some("Edit two files"), &null),
         (8, ToolAction::Edit, "old.rs", None, &null),
         (9, ToolAction::Edit, "src/m.rs", None, &null),
-        (10, ToolAction::Search, "", Some("Search the docs"), &null),
-        (12, ToolAction::Edit, "src/b.rs", None, &null),
+        (10, ToolAction::Run, "printf note", None, &note),
+        (11, ToolAction::Search, "", Some("Search the docs"), &null),
+        (13, ToolAction::Edit, "src/b.rs", None, &null),
     ];
     assert_eq!(reqs.len(), want_cards.len());
     let ids: Vec<&str> = reqs.iter().map(|r| r.1).collect();
@@ -1361,7 +1363,9 @@ async fn external_cards_render_safely_and_settle_open_cards() {
     assert_eq!(started, ids);
     let work = "~/work";
     let cwds = pick!(&seen, AgentEvent::ToolCallStarted { cwd, .. } => cwd.as_str());
-    let want_cwds = [work, work, work, work, "", "", work, work, work, "", work];
+    let want_cwds = [
+        work, work, work, work, "", "", work, work, work, work, "", work,
+    ];
     assert_eq!(cwds, want_cwds);
     let step_at = seen.iter().position(is_step_end).unwrap();
     let all_fin = pick!(&seen, AgentEvent::ToolCallFinished { .. } => ());
@@ -1374,26 +1378,48 @@ async fn external_cards_render_safely_and_settle_open_cards() {
         is_error: false,
         exit: None,
     };
+    let exit_0 = ToolOutcome::Completed {
+        is_error: false,
+        exit: Some(ExitStatus::Code { code: 0 }),
+    };
     let exit_101 = ToolOutcome::Completed {
         is_error: false,
         exit: Some(ExitStatus::Code { code: 101 }),
     };
     let cancelled = ToolOutcome::Cancelled;
     let outcomes = [
-        &exit_101, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &cancelled, &cancelled,
+        &exit_101, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &ok, &exit_0, &cancelled, &cancelled,
     ];
     let want_fins: Vec<_> = ids.iter().copied().zip(outcomes).collect();
     assert_eq!(finished, want_fins);
     let tails = pick!(&seen, AgentEvent::ToolCallFinished { output, .. } => output.tail.as_str());
-    let error = "error: one\nerror: [redacted]";
-    let lines = "line 1\nline 2";
-    let want_tails = [error, "", "ok", lines, "", "page", "", "", "", "found", ""];
+    let error = "Command exited with code 101.\n\nCommand output:\nerror: one\nerror: [redacted]";
+    let unbadged = "Command exited with code 0.\n\nCommand output:\nok";
+    let lines = "Command exited with code 0.\n\nCommand output:\nline 1";
+    let later = "first\nCommand exited with code 0.\n\nCommand output:\ninner";
+    let want_tails = [
+        error, "", unbadged, lines, "", "page", "", "", "", later, "found", "",
+    ];
     assert_eq!(tails, want_tails);
     let facts = pick!(&seen, AgentEvent::ToolCallFinished { facts, .. } => facts.as_slice());
     let exit = [Fact::Exit { code: 101 }];
+    let exit_ok = [Fact::Exit { code: 0 }];
     let stat = |added, removed| [Fact::Diffstat { added, removed }];
     let (one, two, gone) = (stat(1, 1), stat(2, 2), stat(0, 2));
-    let want_facts: [&[Fact]; 11] = [&exit, &one, &[], &[], &[], &[], &two, &gone, &[], &[], &[]];
+    let want_facts: [&[Fact]; 12] = [
+        &exit,
+        &one,
+        &[],
+        &[],
+        &[],
+        &[],
+        &two,
+        &gone,
+        &[],
+        &exit_ok,
+        &[],
+        &[],
+    ];
     assert_eq!(facts, want_facts);
     let problems = pick!(
         &seen,
