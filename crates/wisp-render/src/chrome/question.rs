@@ -165,6 +165,10 @@ fn several(view: &CardView<'_>) -> bool {
     view.questions.len() > 1
 }
 
+pub fn card_row_count(question: &Question) -> usize {
+    question.options.len() + 1
+}
+
 fn own_row(view: &CardView<'_>, question: usize) -> usize {
     view.questions.get(question).map_or(0, |q| q.options.len())
 }
@@ -194,16 +198,15 @@ fn hints(view: &CardView<'_>, layout: Layout) -> Vec<KeyHint> {
             .collect();
     };
     let question = view.questions.get(q);
-    let choice_only = question.is_some_and(Question::choice_only);
-    let multi = question.is_some_and(Question::is_multi_select);
-    let on_own = !choice_only && view.row == own_row(view, q);
+    let multi = question.is_some_and(|q| q.multi_select);
+    let on_own = view.row == own_row(view, q);
     let choosing = !on_own && !multi;
     let mut out = if on_own {
         vec![enter, KeyHint::new(copy::NEW_LINE_KEY, copy::KEY_NEW_LINE)]
     } else if multi {
         vec![KeyHint::new(copy::SPACE_KEY, copy::TOGGLE_WORD), enter]
     } else {
-        let rows = own_row(view, q) + usize::from(!choice_only);
+        let rows = question.map_or(1, card_row_count);
         let digits = (1..=9).contains(&rows).then(|| copy::card_pick(rows, set));
         [Some(enter), digits].into_iter().flatten().collect()
     };
@@ -314,7 +317,7 @@ fn question_spans(question: &Question) -> Vec<StyledSpan> {
         sanitize(&question.question).replace('\t', " "),
         Token::Text,
     )];
-    if question.is_multi_select() {
+    if question.multi_select {
         spans.push(StyledSpan::new(
             format!(" {}", copy::CHOOSE_ANY),
             Token::TextMuted,
@@ -388,7 +391,7 @@ pub(super) fn option_rows(
     let index = u32::try_from(i).unwrap_or(u32::MAX);
     let chosen = draft.is_some_and(|d| d.chosen.contains(&index));
     let mut spans = lead(focused, view, layout);
-    if question.is_multi_select() {
+    if question.multi_select {
         let look = if chosen {
             Look::fg(Token::Accent)
         } else {
@@ -407,7 +410,7 @@ pub(super) fn option_rows(
         }
         None => spans.push(StyledSpan::new(label, Token::Text)),
     }
-    if chosen && !question.is_multi_select() {
+    if chosen && !question.multi_select {
         let glyphs = Glyphs::of(layout.glyphs);
         spans.push(StyledSpan::new(format!("  {}", glyphs.done), Token::Ok));
     }
@@ -494,7 +497,7 @@ fn own_rows(view: &CardView<'_>, q: usize, question: &Question, layout: Layout) 
     let text = clean.as_str();
     let typed = !text.is_empty();
     let mut spans = lead(focused, view, layout);
-    if question.is_multi_select() {
+    if question.multi_select {
         let on = !text.trim().is_empty();
         let look = if on {
             Look::fg(Token::Accent)
@@ -542,7 +545,7 @@ fn own_rows(view: &CardView<'_>, q: usize, question: &Question, layout: Layout) 
         };
         line.extend(field(&piece.text, piece.caret, text_look, caret));
         if n == 0
-            && !question.is_multi_select()
+            && !question.multi_select
             && !question.is_typed()
             && draft.is_some_and(|d| d.own_chosen && !d.own.trim().is_empty())
         {
@@ -618,7 +621,7 @@ fn question_page(view: &CardView<'_>, q: usize, room: usize, layout: Layout) -> 
     let lines = question_lines(view, q, layout);
     let mut body = CardRows::default();
     let mut focus = (0, 0);
-    let count = question.options.len() + usize::from(!question.choice_only());
+    let count = card_row_count(question);
     for i in 0..count {
         let rows = if i == question.options.len() {
             own_rows(view, q, question, layout)
@@ -732,12 +735,11 @@ fn compact(view: &CardView<'_>, room: usize, layout: Layout) -> CardRows {
             let Some(question) = view.questions.get(q) else {
                 return out;
             };
-            let total = question.options.len() + usize::from(!question.choice_only());
-            let rows = if !question.choice_only() && view.row >= question.options.len() {
+            let total = card_row_count(question);
+            let rows = if view.row >= question.options.len() {
                 own_rows(view, q, question, layout)
             } else {
-                let row = view.row.min(question.options.len().saturating_sub(1));
-                option_rows(view, q, row, question, None, layout)
+                option_rows(view, q, view.row, question, None, layout)
             };
             let hit = rows.hits.first().copied().flatten();
             let at = caret_row(&rows.lines);

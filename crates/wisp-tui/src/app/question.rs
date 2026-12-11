@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use wisp_protocol::{Answer, Question, check_answers};
-use wisp_render::chrome::{CardHit, CardMode, CardPage, CardView, Draft};
+use wisp_render::chrome::{CardHit, CardMode, CardPage, CardView, Draft, card_row_count};
 
 use crate::app::list::{Pick, Picked};
 use crate::term::{Key, KeyCode};
@@ -95,20 +95,13 @@ impl Card {
         let pages = questions
             .iter()
             .map(|q| {
-                let has_own = !q.choice_only();
-                let rows = q.options.len() + usize::from(has_own);
-                let focus_row = if has_own && q.is_typed() {
-                    q.options.len()
-                } else {
-                    0
-                };
+                let rows = card_row_count(q);
+                let focus_row = if q.is_typed() { q.options.len() } else { 0 };
                 Page {
                     pick: Pick {
                         rows,
-                        held: (0..rows)
-                            .map(|row| has_own && row == q.options.len())
-                            .collect(),
-                        focus: (rows > 0).then_some(focus_row),
+                        held: (0..rows).map(|row| row == q.options.len()).collect(),
+                        focus: Some(focus_row),
                     },
                     chosen: Vec::new(),
                     own_chosen: false,
@@ -180,7 +173,7 @@ impl Card {
             .questions
             .iter()
             .zip(&self.pages)
-            .map(|(q, p)| p.draft(q.is_multi_select()))
+            .map(|(q, p)| p.draft(q.multi_select))
             .collect();
         let cursor = match self.page {
             CardPage::Question(q) => self
@@ -222,7 +215,7 @@ impl Card {
             .map(|(q, p)| {
                 let own = p.own.text();
                 let has_own = !own.trim().is_empty();
-                if q.is_multi_select() {
+                if q.multi_select {
                     let mut chosen = p.chosen.clone();
                     chosen.sort_unstable();
                     chosen.dedup();
@@ -243,8 +236,7 @@ impl Card {
     }
 
     fn multi(&self, q: usize) -> bool {
-        let question = self.questions.get(q);
-        question.is_some_and(Question::is_multi_select)
+        self.questions.get(q).is_some_and(|q| q.multi_select)
     }
 
     fn has_answer(&self, q: usize) -> bool {
@@ -255,10 +247,7 @@ impl Card {
     }
 
     fn own_row(&self, q: usize) -> Option<usize> {
-        self.questions
-            .get(q)
-            .filter(|q| !q.choice_only())
-            .map(|q| q.options.len())
+        self.questions.get(q).map(|q| q.options.len())
     }
 
     fn several(&self) -> bool {

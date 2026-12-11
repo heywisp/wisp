@@ -1080,58 +1080,20 @@ fn the_server_asks_on_each_card_page_and_in_the_secret_box() {
         }
     }
     assert_eq!(copy::asked_by(&wisp_protocol::AskedBy::Unknown), None);
-    for multi_select in [false, true] {
-        let mut agent = question(
-            "Permission",
-            &[("Allow once", ""), ("Allow for session", ""), ("Deny", "")],
-            multi_select,
-        );
-        agent.source = Some(wisp_protocol::QuestionSource {
-            asked_by: wisp_protocol::AskedBy::Agent {
-                name: "Antigravity".into(),
-            },
-            typed: false,
-        });
-        let questions = [agent];
-        let drafts = [Draft::default()];
-        let mut card_view = view(&questions, &drafts, CardPage::Question(0), 0);
-        for glyphs in [GlyphSet::Unicode, GlyphSet::Ascii] {
-            let layout = Layout::new(80, glyphs);
-            card_view.row = 0;
-            let card = question_rows(&card_view, 24, layout);
-            let shown = texts(&card);
-            assert!(
-                shown
-                    .iter()
-                    .any(|line| line.trim() == "Asked by Antigravity"),
-                "{shown:?}"
-            );
-            for forbidden in [copy::OWN_ANSWER, copy::CHOOSE_ANY, "[ ]"] {
-                assert!(
-                    !shown.iter().any(|line| line.contains(forbidden)),
-                    "{shown:?}"
-                );
-            }
-            assert!(!card.hits.contains(&Some(CardHit::Own)), "{:?}", card.hits);
-            let range = if glyphs == GlyphSet::Unicode {
-                "1\u{2013}3"
-            } else {
-                "1-3"
-            };
-            assert!(
-                shown.last().unwrap().contains(&format!("{range} choose")),
-                "{shown:?}"
-            );
-            card_view.row = 2;
-            let compact = question_rows(&card_view, QUESTION_MIN_ROWS - 1, layout);
-            let compact_lines = texts(&compact);
-            assert!(
-                compact_lines.iter().any(|line| line.contains("3/3")),
-                "{compact_lines:?}"
-            );
-            assert!(!compact.hits.contains(&Some(CardHit::Own)));
-        }
-    }
+    let mut unknown = question("Permission", &[("Allow once", ""), ("Deny", "")], false);
+    unknown.source = Some(wisp_protocol::QuestionSource {
+        asked_by: wisp_protocol::AskedBy::Unknown,
+        typed: false,
+    });
+    let card = question_rows(
+        &view(&[unknown], &[Draft::default()], CardPage::Question(0), 0),
+        24,
+        Layout::new(80, GlyphSet::Unicode),
+    );
+    let shown = texts(&card);
+    assert!(!shown.iter().any(|line| line.contains("Asked by")));
+    assert!(shown.iter().any(|line| line.contains(copy::OWN_ANSWER)));
+    assert!(card.hits.contains(&Some(CardHit::Own)));
 }
 
 #[test]
