@@ -314,9 +314,11 @@ fn card_frames(sid: &str) -> Vec<Value> {
     let key_title = "Run sk-ant-CANARY0123456789abcdefghijklmn";
     let run_b = run("call-b", key_title, "cargo clippy --workspace");
     let error = format!("error: one\nerror: {HELD_STEP}");
+    let head_101 = "Command exited with code 101.\n\nCommand output:\n";
+    let wrapped = format!("{head_101}{head_101}{error}");
     let failed = json!({
         "status": "completed",
-        "content": [said(&error)],
+        "content": [said(&wrapped)],
         "rawOutput": {"output": error, "exit_code": 101},
     });
     let edit_e = file("call-e", "edit", "Edit the notes", "src/b.rs");
@@ -324,8 +326,12 @@ fn card_frames(sid: &str) -> Vec<Value> {
         "status": "completed",
         "content": [changed(at("src/a.rs"), &format!("x = {HELD_STEP}\n"), "x = 2\n")],
     });
+    let zero_head = "Command exited with code 0.\n\nCommand output:\n";
     let run_f = run("call-f", "printf ok", "printf ok");
+    let unbadged = done(&format!("{zero_head}ok"));
     let read_g = file("call-g", "read", "Read the log", "build.log");
+    let mut read_done = done(&format!("{zero_head}line 1"));
+    read_done["rawOutput"] = json!({"exit_code": 0});
     let relay = json!({"Arguments": {"text": "hi"}, "ServerName": "wisp", "ToolName": "echo"});
     let relay_h = step("call-h", "execute", "Echo hi", relay);
     let mut relayed = done("CANARY-relay-text");
@@ -341,6 +347,12 @@ fn card_frames(sid: &str) -> Vec<Value> {
     let deleted = json!({"status": "completed", "content": [changed(at("old.rs"), "x\ny\n", "")]});
     let mut move_k = file("call-k", "move", "Move m.rs", "src/m.rs");
     move_k["locations"] = json!([{"path": at("src/m.rs")}, {"path": at("lib/m.rs")}]);
+    let run_l = run("call-l", "printf note", "printf note");
+    let later = json!({
+        "status": "completed",
+        "content": [said("first\nCommand exited with code 0.\n\nCommand output:\ninner")],
+        "rawOutput": {"exit_code": 0},
+    });
     vec![
         chunk(sid, false, "before"),
         agy_step(sid, &edit_a, begun.clone()),
@@ -350,9 +362,9 @@ fn card_frames(sid: &str) -> Vec<Value> {
         agy_step(sid, &edit_a, diff.clone()),
         agy_step(sid, &edit_a, diff),
         agy_step(sid, &run_f, begun.clone()),
-        agy_step(sid, &run_f, done("ok")),
+        agy_step(sid, &run_f, unbadged),
         agy_step(sid, &read_g, begun.clone()),
-        agy_step(sid, &read_g, done("line 1\nline 2")),
+        agy_step(sid, &read_g, read_done),
         agy_step(sid, &relay_h, begun),
         agy_step(sid, &relay_h, relayed),
         update(
@@ -369,6 +381,7 @@ fn card_frames(sid: &str) -> Vec<Value> {
         agy_step(sid, &edit_i, edits),
         agy_step(sid, &delete_j, deleted),
         agy_step(sid, &move_k, json!({"status": "completed"})),
+        agy_step(sid, &run_l, later),
         update(
             sid,
             json!({
@@ -1001,6 +1014,8 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     } else if let Some(call) = step.get("send").cloned() {
                         sent.extend(mcp.as_mut().and_then(|m| m.request("tools/call", call)));
+                    } else if let Some(body) = step.get("update").cloned() {
+                        send(&mut out, &update(&sid, body))?;
                     } else {
                         let answer = mcp.as_mut().and_then(|m| m.ask("tools/call", step));
                         writeln!(results, "{}", answer.unwrap_or_default())?;

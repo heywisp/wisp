@@ -1274,6 +1274,43 @@ fn a_calls_target_is_the_one_its_request_showed() {
     agent.note_event(&AgentEvent::call_finished("agy", outcome), None);
     let ledger = wisp_plugin_compaction::ledger(&agent.history_view().calls);
     assert_eq!(ledger.last().unwrap(), "- turn 0: acp_step  \u{b7} done");
+    let outcome = |is_error| ToolOutcome::Completed {
+        is_error,
+        exit: None,
+    };
+    for (step, id, tool, is_error) in [
+        (1, "acp-1-1-1", "acp_step", true),
+        (1, "acp-1-1-wisp-0", "report", true),
+        (2, "acp-1-2-1", "acp_step", false),
+        (2, "acp-1-2-wisp-0", "report", false),
+    ] {
+        let mut display = crate::tool::fallback_display(tool, &Value::Null);
+        display.target = format!("step-{step}");
+        agent.note_event(
+            &AgentEvent::ToolCallRequested {
+                step,
+                block: 0,
+                call_id: id.into(),
+                tool: tool.into(),
+                input: Value::Null,
+                display,
+                refused: false,
+            },
+            None,
+        );
+        agent.note_event(&AgentEvent::call_started(id, "~/work"), None);
+        agent.note_event(&AgentEvent::call_finished(id, outcome(is_error)), None);
+    }
+    let ledger = wisp_plugin_compaction::ledger(&agent.history_view().calls);
+    assert_eq!(
+        &ledger[ledger.len() - 4..],
+        [
+            "- turn 0: acp_step  \u{b7} failed",
+            "- turn 0: report step-1 \u{b7} failed \u{b7} in ~/work",
+            "- turn 0: acp_step  \u{b7} done",
+            "- turn 0: report step-2 \u{b7} done \u{b7} in ~/work",
+        ]
+    );
 }
 
 #[test]
