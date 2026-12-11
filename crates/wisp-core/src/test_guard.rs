@@ -583,3 +583,30 @@ pub(crate) fn signed_in() -> crate::endpoints::ResolvedEndpoint {
     let endpoint = or_stop(endpoint.ok_or(()), "the account's sign-in");
     endpoint.clone()
 }
+
+pub(crate) fn reply_timeline<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) -> Vec<String> {
+    let (mut out, mut open) = (Vec::new(), None::<(usize, String)>);
+    for event in events {
+        match event {
+            AgentEvent::BlockStarted {
+                index,
+                kind: wisp_protocol::BlockKind::Text,
+            } => open = Some((*index, String::new())),
+            AgentEvent::TextDelta { index, text } => {
+                if let Some((_, buf)) = open.as_mut().filter(|(i, _)| i == index) {
+                    buf.push_str(text);
+                }
+            }
+            AgentEvent::BlockStopped { index } => {
+                if let Some((i, buf)) = open.take().filter(|(i, _)| i == index) {
+                    out.push(format!("text:{i}:{buf}"));
+                }
+            }
+            AgentEvent::ToolCallRequested {
+                step, block, tool, ..
+            } => out.push(format!("card:{step}:{block}:{tool}")),
+            _ => {}
+        }
+    }
+    out
+}

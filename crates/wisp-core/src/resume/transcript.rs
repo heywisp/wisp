@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::Path;
 
 use serde_json::Value;
@@ -218,6 +219,7 @@ struct Replay<'a> {
     home: Option<&'a Path>,
     redactions: Redactions,
     confirmed_prepared: BTreeSet<usize>,
+    placed: PlacedPlan,
     compaction_failures: BTreeMap<u64, Vec<(ErrorKind, &'a str)>>,
 }
 
@@ -283,11 +285,55 @@ impl<'a> Replay<'a> {
             .push(AgentEvent::InputDelivered { ids: fresh, step });
     }
 
-    fn reply(&mut self, message: &LoggedMessage) {
-        if self.step == 0 || self.replied {
-            self.enter_step(self.step.saturating_add(1));
+    fn emit_reply_block(
+        &mut self,
+        index: usize,
+        block: &ContentBlock,
+        beside: Option<&ContentBlock>,
+    ) {
+        let (kind, body) = match block {
+            ContentBlock::Text { text } => (BlockKind::Text, Some(text.clone())),
+            ContentBlock::Thinking { thinking, .. } => {
+                (BlockKind::Thinking, Some(thinking.clone()))
+            }
+            ContentBlock::RedactedThinking { .. } => (BlockKind::RedactedThinking, None),
+            ContentBlock::Opaque { raw, .. }
+                if raw.get("type").and_then(Value::as_str) == Some("text") =>
+            {
+                let text = raw.get("text").and_then(Value::as_str).unwrap_or_default();
+                (BlockKind::Text, Some(text.to_owned()))
+            }
+            _ => return,
+        };
+        let mut deltas = match (body, &kind) {
+            (Some(text), BlockKind::Thinking) => {
+                vec![AgentEvent::ThinkingDelta { index, text }]
+            }
+            (Some(text), _) => self.cited_spans(index, text, beside),
+            (None, _) => Vec::new(),
+        };
+        for delta in &mut deltas {
+            if let AgentEvent::TextDelta { text, .. } | AgentEvent::ThinkingDelta { text, .. } =
+                delta
+            {
+                crate::tool::scrub_held_values_in_place(text, &self.redactions);
+            }
         }
+        self.out.push(AgentEvent::BlockStarted { index, kind });
+        self.out.extend(deltas);
+        self.out.push(AgentEvent::BlockStopped { index });
+    }
+
+    fn start_reply(&mut self, floor: u32) {
+        let next = self
+            .step
+            .saturating_add(u32::from(self.step == 0 || self.replied));
+        self.enter_step(floor.max(next));
         self.replied = true;
+    }
+
+    fn reply(&mut self, message: &LoggedMessage) {
+        self.start_reply(0);
         if quiet_end(message.content.iter().filter_map(LoggedBlock::as_inline)) {
             return;
         }
@@ -300,39 +346,32 @@ impl<'a> Replay<'a> {
             let index = indices.as_ref().and_then(|i| i.get(position).copied());
             let index = index.unwrap_or(position);
             let beside = envelope.replace(block);
-            let (kind, body) = match block {
-                ContentBlock::Text { text } => (BlockKind::Text, Some(text.clone())),
-                ContentBlock::Thinking { thinking, .. } => {
-                    (BlockKind::Thinking, Some(thinking.clone()))
-                }
-                ContentBlock::RedactedThinking { .. } => (BlockKind::RedactedThinking, None),
-                ContentBlock::Opaque { raw, .. }
-                    if raw.get("type").and_then(Value::as_str) == Some("text") =>
-                {
-                    let text = raw.get("text").and_then(Value::as_str).unwrap_or_default();
-                    (BlockKind::Text, Some(text.to_owned()))
-                }
-                _ => continue,
-            };
-            let mut deltas = match (body, &kind) {
-                (Some(text), BlockKind::Thinking) => {
-                    vec![AgentEvent::ThinkingDelta { index, text }]
-                }
-                (Some(text), _) => self.cited_spans(index, text, beside),
-                (None, _) => Vec::new(),
-            };
-            for delta in &mut deltas {
-                if let AgentEvent::TextDelta { text, .. } | AgentEvent::ThinkingDelta { text, .. } =
-                    delta
-                {
-                    crate::tool::scrub_held_values_in_place(text, &self.redactions);
-                }
-            }
-            self.out.push(AgentEvent::BlockStarted { index, kind });
-            self.out.extend(deltas);
-            self.out.push(AgentEvent::BlockStopped { index });
+            self.emit_reply_block(index, block, beside);
         }
         self.out.append(&mut self.citations);
+    }
+
+    fn emit_placed(&mut self, commit: usize, range: Range<usize>) {
+        let records = self.records;
+        let Some(LogEvent::MessageCommitted {
+            message,
+            positions: Some(pos),
+            ..
+        }) = records.get(commit).map(|r| &r.event)
+        else {
+            return;
+        };
+        if range.start == 0 {
+            self.start_reply(pos.step);
+        }
+        self.flush_end();
+        for position in range {
+            if let (Some(&index), Some(LoggedBlock::Inline(block))) =
+                (pos.blocks.get(position), message.content.get(position))
+            {
+                self.emit_reply_block(index, block, None);
+            }
+        }
     }
 
     fn cited_spans(
@@ -556,7 +595,12 @@ impl<'a> Replay<'a> {
                 self.citations.extend(live_event(event));
             }
             LogEvent::MessageCommitted { message, .. } if message.role == Role::Assistant => {
-                self.reply(message);
+                if let Some(range) = self.placed.at_commit.get(&record_index).cloned() {
+                    self.emit_placed(record_index, range);
+                    self.out.append(&mut self.citations);
+                } else {
+                    self.reply(message);
+                }
             }
             LogEvent::ContextCompacted {
                 turn,
@@ -801,6 +845,9 @@ impl<'a> Replay<'a> {
                         self.home,
                         &self.redactions,
                     );
+                    if let Some((commit, range)) = self.placed.before.get(&record_index).cloned() {
+                        self.emit_placed(commit, range);
+                    }
                     self.flush_end();
                     self.out.push(replayed);
                 }
@@ -1006,16 +1053,131 @@ fn outcome_confirms_prepared(outcome: &wisp_protocol::ToolOutcome) -> bool {
     )
 }
 
+fn is_turn_boundary(event: &LogEvent) -> bool {
+    matches!(
+        event,
+        LogEvent::SessionResumed { .. }
+            | LogEvent::SessionEnded { .. }
+            | LogEvent::TurnStarted { .. }
+            | LogEvent::TurnEnded { .. }
+            | LogEvent::Rewound { .. }
+    )
+}
+
+#[derive(Default)]
+struct PlacedPlan {
+    before: BTreeMap<usize, (usize, Range<usize>)>,
+    at_commit: BTreeMap<usize, Range<usize>>,
+}
+
+#[derive(Default)]
+struct StepScan {
+    cards: Vec<(usize, usize)>,
+    commit: Option<usize>,
+    ambiguous: bool,
+    step_end: Option<usize>,
+}
+
+fn placed_commit(records: &[LogRecord], index: usize) -> Option<&[usize]> {
+    let LogEvent::MessageCommitted {
+        message,
+        positions: Some(positions),
+        ..
+    } = &records.get(index)?.event
+    else {
+        return None;
+    };
+    let text_only = message.content.iter().all(|block| {
+        matches!(block, LoggedBlock::Inline(ContentBlock::Text { text }) if !text.is_empty())
+    });
+    let valid = message.role == Role::Assistant
+        && !message.content.is_empty()
+        && !quiet_end(message.content.iter().filter_map(LoggedBlock::as_inline))
+        && text_only
+        && positions.blocks.len() == message.content.len()
+        && positions.blocks.windows(2).all(|w| w[0] < w[1]);
+    valid.then_some(positions.blocks.as_slice())
+}
+
+fn finalize_occurrence(
+    records: &[LogRecord],
+    first: usize,
+    open: &mut BTreeMap<(u64, u32), StepScan>,
+    plan: &mut PlacedPlan,
+) {
+    for scan in std::mem::take(open).into_values() {
+        let Some(commit) = scan.commit.filter(|&c| {
+            !scan.ambiguous
+                && c >= first
+                && !scan.cards.is_empty()
+                && scan.step_end.is_some_and(|end| c < end)
+        }) else {
+            continue;
+        };
+        let Some(blocks) = placed_commit(records, commit) else {
+            continue;
+        };
+        let cards_ok = scan.cards.iter().all(|&(idx, block)| {
+            idx >= first && idx < commit && blocks.binary_search(&block).is_err()
+        }) && scan.cards.windows(2).all(|w| w[0].1 < w[1].1);
+        if !cards_ok {
+            continue;
+        }
+        let mut cursor = 0;
+        for &(req_idx, card_block) in &scan.cards {
+            let next = blocks.partition_point(|&b| b < card_block);
+            if next > cursor {
+                plan.before.insert(req_idx, (commit, cursor..next));
+                cursor = next;
+            }
+        }
+        plan.at_commit.insert(commit, cursor..blocks.len());
+    }
+}
+
+fn placed_plan(records: &[LogRecord], first: usize) -> PlacedPlan {
+    let (mut plan, mut open) = (
+        PlacedPlan::default(),
+        BTreeMap::<(u64, u32), StepScan>::new(),
+    );
+    for (index, record) in records.iter().enumerate() {
+        match &record.event {
+            e if is_turn_boundary(e) => finalize_occurrence(records, first, &mut open, &mut plan),
+            LogEvent::ToolCallRequested {
+                turn, step, block, ..
+            } => {
+                open.entry((*turn, *step))
+                    .or_default()
+                    .cards
+                    .push((index, *block));
+            }
+            LogEvent::MessageCommitted {
+                turn,
+                positions: Some(pos),
+                ..
+            } => {
+                let entry = open.entry((*turn, pos.step)).or_default();
+                entry.ambiguous |= entry.commit.replace(index).is_some();
+            }
+            LogEvent::StepEnded { turn, step, .. } => {
+                open.entry((*turn, *step))
+                    .or_default()
+                    .step_end
+                    .get_or_insert(index);
+            }
+            _ => {}
+        }
+    }
+    finalize_occurrence(records, first, &mut open, &mut plan);
+    plan
+}
+
 pub(crate) fn confirmed_prepared_calls(records: &[LogRecord]) -> BTreeSet<usize> {
     let mut open: BTreeMap<(u64, String), OpenCall> = BTreeMap::new();
     let mut confirmed = BTreeSet::new();
     for (index, record) in records.iter().enumerate() {
         match &record.event {
-            LogEvent::SessionResumed { .. }
-            | LogEvent::SessionEnded { .. }
-            | LogEvent::TurnStarted { .. }
-            | LogEvent::TurnEnded { .. }
-            | LogEvent::Rewound { .. } => {
+            event if is_turn_boundary(event) => {
                 open.clear();
             }
             LogEvent::ToolCallRequested {
@@ -1158,6 +1320,7 @@ pub(crate) fn transcript_with_latest(
         home,
         redactions: held(),
         confirmed_prepared: confirmed_prepared_calls(records),
+        placed: placed_plan(records, first),
         compaction_failures: BTreeMap::new(),
     }
     .run(first, run)

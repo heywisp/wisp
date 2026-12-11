@@ -52,6 +52,7 @@ fn answered(turn: u64, text: &str) -> LogEvent {
         .into(),
         model: None,
         stop_reason: None,
+        positions: None,
     }
 }
 
@@ -490,6 +491,7 @@ fn a_masked_accepted_request_makes_the_kept_user_tail_final() {
         .into(),
         model: None,
         stop_reason: None,
+        positions: None,
     };
     let held = rebuild(vec![started(1, "one"), answered(1, "one"), user.clone()]).unwrap();
     assert_eq!(held.provisional, Some(2));

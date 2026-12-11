@@ -966,6 +966,7 @@ fn screenshot_turn(records: &mut Vec<LogRecord>) {
         message: Message { role, content }.into(),
         model: None,
         stop_reason: None,
+        positions: None,
     };
     let events = vec![
         LogEvent::TurnStarted {

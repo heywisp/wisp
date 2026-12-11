@@ -118,6 +118,12 @@ pub struct WithdrawnBlock {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepBlocks {
+    pub step: u32,
+    pub blocks: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageRef {
     pub sha256: String,
     pub media_type: ImageType,
@@ -1077,6 +1083,8 @@ pub enum LogEvent {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<StopReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        positions: Option<StepBlocks>,
     },
     TurnEnded {
         turn: u64,

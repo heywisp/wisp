@@ -729,7 +729,9 @@ content!(LogEvent, redactions, {
     Self::AgentEnded { turn: _, agent: _, spent_usd: _, plan_usd: _, billing: _ } => [],
     Self::AgentRenamed { turn: _, agent: _, to: _ } => [],
     Self::AgentReported { turn: _, agent: _, outcome: _, report, duration_ms: _ } => [report],
-    Self::MessageCommitted { turn: _, message: _, model, stop_reason: _ } => [] models [model],
+    Self::MessageCommitted {
+        turn: _, message: _, model, stop_reason: _, positions: _,
+    } => [] models [model],
     Self::TurnEnded { turn: _, outcome, stats, partial_output } => [outcome, partial_output, stats],
     Self::ToolCallRequested { turn: _, step: _, block: _, call_id: _, tool, input, display, refused } => [] { call(tool, input, display, *refused, redactions); },
     Self::ToolCallStarted { turn: _, call_id: _, cwd, movable: _, file: _ } => [cwd],

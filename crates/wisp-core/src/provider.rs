@@ -995,8 +995,12 @@ impl Assembler {
         &self.model
     }
 
+    pub fn indexed_blocks(&self) -> impl Iterator<Item = (usize, &ContentBlock)> {
+        self.blocks.iter().map(|(&index, b)| (index, &b.block))
+    }
+
     pub fn blocks(&self) -> impl Iterator<Item = &ContentBlock> {
-        self.blocks.values().map(|b| &b.block)
+        self.indexed_blocks().map(|(_, block)| block)
     }
 
     pub(crate) fn quiet_block(&self, index: usize) -> bool {

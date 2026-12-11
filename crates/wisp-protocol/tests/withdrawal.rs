@@ -108,6 +108,7 @@ fn committed(turn: u64, role: Role, content: Vec<ContentBlock>) -> LogEvent {
         message: Message { role, content }.into(),
         model: None,
         stop_reason: None,
+        positions: None,
     }
 }
 

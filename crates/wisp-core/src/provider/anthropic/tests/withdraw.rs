@@ -410,6 +410,7 @@ fn committed(turn: u64, message: Message) -> LogEvent {
         message: message.into(),
         model: None,
         stop_reason: None,
+        positions: None,
     }
 }
 

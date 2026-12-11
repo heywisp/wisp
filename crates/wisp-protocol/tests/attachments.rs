@@ -170,6 +170,7 @@ that.]"
                 message: LoggedMessage::stored(&results_message(), |s| Some(blob_of(s))),
                 model: None,
                 stop_reason: None,
+                positions: None,
             },
         ),
     );
@@ -417,6 +418,7 @@ fn same_blob_with_two_slices_rebuilds_distinct_slices() {
         message: stored,
         model: None,
         stop_reason: None,
+        positions: None,
     }];
     let events: [LogEvent; 1] =
         serde_json::from_slice(&serde_json::to_vec(&events).unwrap()).unwrap();
@@ -431,6 +433,7 @@ fn the_rebuild_restores_media_from_the_store_and_names_the_turn_it_cannot() {
         message: LoggedMessage::stored(&results_message(), |s| Some(blob_of(s))),
         model: None,
         stop_reason: None,
+        positions: None,
     }];
     let rebuilt = rebuild_history_with(events.iter(), Blobs(Some(PDF.into()))).unwrap();
     assert_eq!(rebuilt.messages, [results_message()]);
@@ -453,6 +456,7 @@ fn a_lost_attachment_reads_as_its_note_in_every_place_it_was_sent() {
         message: LoggedMessage::stored(&results_message(), |s| Some(blob_of(s))),
         model: None,
         stop_reason: None,
+        positions: None,
     };
     let error = rebuild_history_with([&committed], Blobs(None)).unwrap_err();
     assert_eq!(error.kind, wisp_protocol::log::DamageKind::Image);

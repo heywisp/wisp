@@ -1,5 +1,5 @@
 use serde_json::json;
-use wisp_protocol::log::{FeatureState, LOG_SCHEMA_VERSION};
+use wisp_protocol::log::{FeatureState, LOG_SCHEMA_VERSION, StepBlocks};
 use wisp_protocol::{
     CitedSource, ErrorKind, RetryFocus, SearchAction, SearchEnd, TurnStats, UnfinishedReason,
     WithdrawnBy,
@@ -272,6 +272,7 @@ fn assistant(content: Vec<ContentBlock>) -> LogEvent {
         },
         model: None,
         stop_reason: None,
+        positions: None,
     }
 }
 
@@ -2911,5 +2912,149 @@ fn legacy_pre_refusal_schema_replay_classifies_per_occurrence_and_preserves_conf
         assert_eq!(replayed[idx].1.target, "{}", "{idx}: {:?}", replayed[idx]);
         assert_eq!(replayed[idx].1.title, None, "{idx}: {:?}", replayed[idx]);
         assert!(!replayed[idx].1.target.contains("CANARY"));
+    }
+}
+
+fn placed_card(block: usize, id: &str) -> LogEvent {
+    use wisp_protocol::{OutputKind, ToolAction, ToolDisplay, ToolPurpose};
+    LogEvent::ToolCallRequested {
+        turn: 1,
+        step: 1,
+        block,
+        call_id: id.to_owned(),
+        tool: "acp_step".to_owned(),
+        input: Value::Null,
+        display: ToolDisplay {
+            action: ToolAction::Read,
+            verbs: None,
+            target: "src/app.rs".to_owned(),
+            output: OutputKind::Text,
+            view: None,
+            title: None,
+            purpose: ToolPurpose::Run,
+        },
+        refused: false,
+    }
+}
+
+#[test]
+fn placed_reply_validates_atomically_and_isolates_occurrences() {
+    use crate::test_guard::reply_timeline as tl;
+
+    let pos = |step, blocks: &[usize]| {
+        Some(StepBlocks {
+            step,
+            blocks: blocks.to_vec(),
+        })
+    };
+    let go = || started(json!({"turn": 1, "text": "go"}));
+    let commit = |parts: &[&str], pos| {
+        let mut ev = assistant(parts.iter().map(|p| text(p)).collect());
+        if let LogEvent::MessageCommitted { positions, .. } = &mut ev {
+            *positions = pos;
+        }
+        ev
+    };
+    let end = || {
+        logged(json!({
+            "type": "step_ended", "turn": 1, "step": 1, "usage": null,
+            "cost_usd": null, "lower_bound": false, "prompt_tokens": null, "response_id": null,
+        }))
+    };
+    let want_new = [
+        "text:0:a",
+        "card:1:1:acp_step",
+        "text:2:b",
+        "card:1:3:acp_step",
+        "text:4:c",
+    ];
+    let baseline = || {
+        vec![
+            go(),
+            placed_card(1, "c1"),
+            placed_card(3, "c2"),
+            commit(&["a", "b", "c"], pos(1, &[0, 2, 4])),
+            end(),
+        ]
+    };
+    assert_eq!(
+        tl(&transcript(&records(baseline()), &Toolbox::default(), None)),
+        want_new
+    );
+
+    let fallback: &[&str] = &["card:1:1:acp_step", "text:0:a", "text:1:b"];
+    let c1 = || placed_card(1, "c1");
+    let ab = || commit(&["a", "b"], pos(1, &[0, 2]));
+    let cd = commit(&["c", "d"], pos(1, &[0, 2]));
+    let pair = |bad| vec![go(), c1(), commit(&["a", "b"], bad), end()];
+    let mut cases: Vec<(&str, Vec<LogEvent>, &[&str])> = [
+        ("collision", pos(1, &[0, 1])),
+        ("wrong-len", pos(1, &[0])),
+        ("descending", pos(1, &[2, 0])),
+        ("duplicate-slot", pos(1, &[2, 2])),
+        ("wrong-step", pos(2, &[0, 2])),
+    ]
+    .into_iter()
+    .map(|(label, bad)| (label, pair(bad), fallback))
+    .collect();
+    cases.extend([
+        (
+            "duplicate-commit",
+            vec![go(), c1(), ab(), cd, end()],
+            &[
+                "card:1:1:acp_step",
+                "text:0:a",
+                "text:1:b",
+                "text:0:c",
+                "text:1:d",
+            ][..],
+        ),
+        (
+            "late-card",
+            vec![go(), ab(), c1(), end()],
+            &["text:0:a", "text:1:b", "card:1:1:acp_step"][..],
+        ),
+        ("early-end", vec![go(), c1(), end(), ab()], fallback),
+        ("missing-end", vec![go(), c1(), ab()], fallback),
+        ("card-only", vec![go(), c1()], &["card:1:1:acp_step"][..]),
+    ]);
+    for (label, events, want) in cases {
+        let shown = transcript(&records(events), &Toolbox::default(), None);
+        assert_eq!(tl(&shown), want, "{label}");
+        if label != "duplicate-commit" {
+            assert!(
+                !shown.contains(&AgentEvent::StepStarted { step: 2 }),
+                "{label}"
+            );
+        }
+    }
+
+    let resumed = logged(json!({
+        "type": "session_resumed", "wisp_version": "0.1.0", "endpoint": "", "endpoint_name": "agy",
+    }));
+    for boundary in [rewound_to(1, &[1], json!({"type": "kept"})), resumed] {
+        let old = commit(&["oa", "ob"], pos(1, &[0, 2]));
+        let mut events = vec![go(), placed_card(1, "o1"), old, end(), boundary];
+        events.extend(baseline());
+        let recs = records(events);
+        let mut both = vec!["text:0:oa", "card:1:1:acp_step", "text:2:ob"];
+        both.extend(want_new);
+        assert_eq!(tl(&transcript(&recs, &Toolbox::default(), None)), both);
+        let tail = |first| {
+            tl(&transcript_with_latest(
+                &recs,
+                &LatestMail::new(),
+                &Toolbox::default(),
+                None,
+                None,
+                first,
+                None,
+            ))
+        };
+        assert_eq!(tail(5), want_new);
+        assert_eq!(
+            tail(7),
+            ["card:1:3:acp_step", "text:0:a", "text:1:b", "text:2:c"]
+        );
     }
 }

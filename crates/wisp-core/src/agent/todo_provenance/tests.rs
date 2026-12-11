@@ -23,6 +23,7 @@ fn reply(turn: u64, ids: &[&str], input: &Value) -> LogEvent {
         },
         model: None,
         stop_reason: None,
+        positions: None,
     }
 }
 
