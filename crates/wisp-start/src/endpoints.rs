@@ -199,13 +199,12 @@ impl Sources {
             Some(path) => read_config(path, flags.config.is_some()),
             None => Ok(None),
         };
-        let home_text = home.as_ref().map(|h| h.display().to_string());
-        let env_path = self::config_path(KEYS_FILE, flags.env_file, xdg_config_home, home);
+        let env_path = self::config_path(KEYS_FILE, flags.env_file, xdg_config_home, home.clone());
         let inputs = KeychainInputs::load(
             flags.keychain.detected().available(),
             env_path,
             flags.env_file.is_some(),
-            home_text.as_deref(),
+            home.as_deref(),
         );
         let config_shown = if flags.config.is_some() {
             PathShown::Given
@@ -731,7 +730,7 @@ pub fn summaries(
 
 pub const READABLE: &str = "is readable by other users (chmod 600)";
 
-pub fn mode_warnings(paths: &[(Option<&Path>, PathShown)], home: Option<&str>) -> Vec<String> {
+pub fn mode_warnings(paths: &[(Option<&Path>, PathShown)], home: Option<&Path>) -> Vec<String> {
     paths
         .iter()
         .filter_map(|(path, shown)| path.map(|p| (p, *shown)))
@@ -746,11 +745,11 @@ pub fn mode_warnings(paths: &[(Option<&Path>, PathShown)], home: Option<&str>) -
         .collect()
 }
 
-pub fn short(path: &Path, home: Option<&str>) -> String {
-    wisp_render::chrome::home_short(&path.display().to_string(), home)
+pub fn short(path: &Path, home: Option<&Path>) -> String {
+    wisp_protocol::shorten_path(path, home)
 }
 
-pub fn shown_source(source: &Source, home: Option<&str>) -> String {
+pub fn shown_source(source: &Source, home: Option<&Path>) -> String {
     match source {
         Source::Environment => "the environment".to_owned(),
         Source::File(path) => format!("Wisp's keys file ({})", short(path, home)),
@@ -773,7 +772,7 @@ const KEEP_LOCK_OUT: &str = concat!(
     " line to its .gitignore to keep it out of commits"
 );
 
-pub fn note_words(note: &PathNote, home: Option<&str>) -> String {
+pub fn note_words(note: &PathNote, home: Option<&Path>) -> String {
     let path = short(&note.path, home);
     let repo = note
         .repo
@@ -836,7 +835,7 @@ pub fn note_words(note: &PathNote, home: Option<&str>) -> String {
     }
 }
 
-pub fn credential_warnings(sources: &Sources, home: Option<&str>) -> Vec<String> {
+pub fn credential_warnings(sources: &Sources, home: Option<&Path>) -> Vec<String> {
     let Some(path) = &sources.config_path else {
         return Vec::new();
     };

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use wisp_protocol::ExitStatus;
 
-use crate::jobs::{GroupKill, ProcessGroup, private_command};
+use crate::jobs::{GroupKill, ProcessGroup, mark_job, private_command};
 
 use super::link::{self, AskState, Phase, Response};
 use super::{AcpError, Event, Launch, env_allow_list, lock};
@@ -70,7 +70,9 @@ pub(super) struct Peer {
 
 #[cfg(unix)]
 pub fn find_agy() -> Option<PathBuf> {
-    crate::jobs::exec::find_program("agy")
+    let path = super::process_env("PATH");
+    let home = super::process_env("HOME");
+    find_agy_in(path.as_deref(), home.as_deref().map(Path::new))
 }
 
 #[cfg(not(unix))]
@@ -79,12 +81,19 @@ pub fn find_agy() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-pub fn find_agy_in(path: &std::ffi::OsStr) -> Option<PathBuf> {
-    crate::jobs::exec::find_program_in("agy", path)
+pub fn find_agy_in(path: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(found) = path.and_then(|p| crate::jobs::exec::find_program_in("agy", p)) {
+        return Some(found);
+    }
+    let candidate = home
+        .filter(|h| h.is_absolute())?
+        .join(super::AGY_FALLBACK_DIR)
+        .join("agy");
+    crate::jobs::exec::is_executable(&candidate).then_some(candidate)
 }
 
 #[cfg(not(unix))]
-pub fn find_agy_in(_path: &std::ffi::OsStr) -> Option<PathBuf> {
+pub fn find_agy_in(_path: Option<&OsStr>, _home: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
@@ -104,17 +113,29 @@ pub(super) fn spawn(
     events_tx: mpsc::UnboundedSender<Event>,
     asks: Arc<Mutex<AskState>>,
 ) -> Result<(Peer, JoinHandle<()>), AcpError> {
+    let mut path = None;
+    let mut home = None;
+    let mut vars = Vec::new();
+    for name in env_allow_list() {
+        if let Some(value) = env(name) {
+            match name {
+                "PATH" => path = Some(value.clone()),
+                "HOME" => home = Some(PathBuf::from(&value)),
+                _ => {}
+            }
+            vars.push((name, value));
+        }
+    }
     let program = match &launch.program {
-        Some(path) => path.clone(),
-        None => find_agy().ok_or(AcpError::NotFound)?,
+        Some(program) => program.clone(),
+        None => find_agy_in(path.as_deref(), home.as_deref()).ok_or(AcpError::NotFound)?,
     };
     let mut command = private_command(&program, ["acp"], Some(&launch.cwd));
     command.env_clear();
-    for name in env_allow_list() {
-        if let Some(value) = env(name) {
-            command.env(name, value);
-        }
+    for (name, value) in vars {
+        command.env(name, value);
     }
+    mark_job(&mut command);
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

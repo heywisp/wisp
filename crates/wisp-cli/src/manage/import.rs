@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::io::IsTerminal;
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Args;
@@ -49,7 +50,7 @@ struct Chosen {
 fn choose_source(
     args: &ImportArgs,
     ctx: &Context<'_>,
-    home: Option<&str>,
+    home: Option<&Path>,
 ) -> Result<Chosen, ExitCode> {
     if args.from_environment || ctx.env_file.is_some() {
         return match var_source(ctx, args.from_environment) {
@@ -65,7 +66,7 @@ fn choose_source(
     default_source(ctx, home)
 }
 
-fn default_source(ctx: &Context<'_>, home: Option<&str>) -> Result<Chosen, ExitCode> {
+fn default_source(ctx: &Context<'_>, home: Option<&Path>) -> Result<Chosen, ExitCode> {
     let Some(path) = ctx.env_file_path() else {
         return Err(fail(
             "no home directory: set HOME or XDG_CONFIG_HOME, or pass --env-file FILE or --from-environment",
@@ -185,8 +186,7 @@ pub(crate) struct Options {
 }
 
 pub(crate) fn run(args: &ImportArgs, ctx: &Context<'_>) -> ExitCode {
-    let home = ctx.home_text();
-    let chosen = match choose_source(args, ctx, home.as_deref()) {
+    let chosen = match choose_source(args, ctx, ctx.home.as_deref()) {
         Ok(chosen) => chosen,
         Err(code) => return code,
     };
@@ -251,7 +251,6 @@ pub(crate) fn offer(
     from: crate::presence::Place,
     run: &mut ImportRun,
 ) -> ExitCode {
-    let home = ctx.home_text();
     let chosen = match from {
         crate::presence::Place::Environment => Chosen {
             source: VarSource {
@@ -260,7 +259,7 @@ pub(crate) fn offer(
             },
             default_file: false,
         },
-        crate::presence::Place::File => match default_source(ctx, home.as_deref()) {
+        crate::presence::Place::File => match default_source(ctx, ctx.home.as_deref()) {
             Ok(chosen) => chosen,
             Err(code) => return code,
         },
@@ -269,8 +268,7 @@ pub(crate) fn offer(
 }
 
 fn import(args: &Options, ctx: &Context<'_>, chosen: Chosen, run: &mut ImportRun) -> ExitCode {
-    let home = ctx.home_text();
-    let home = home.as_deref();
+    let home = ctx.home.as_deref();
     let (path, shown) = match ctx.target(false) {
         Ok(target) => target,
         Err(e) => return fail(e),

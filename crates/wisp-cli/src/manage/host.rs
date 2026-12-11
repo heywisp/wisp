@@ -279,7 +279,7 @@ impl CliEndpointHost {
 
     fn prepare(&self, spec: &EndpointSpec, name: &EndpointName) -> Result<Prepared, String> {
         let ctx = self.context();
-        let home = ctx.home_text();
+        let home = ctx.home.as_deref();
         let (path, shown) = ctx.target(false)?;
         let config = ConfigText::read(&path, shown)
             .and_then(|t| t.current())
@@ -304,10 +304,10 @@ impl CliEndpointHost {
             });
         }
         let store = FileStore::beside(&path, shown);
-        let file = credentials_words(&store, home.as_deref());
+        let file = credentials_words(&store, home);
         let (picked, note) = pick_store_and_note(Some(spec.store), &self.keychain, &file)
             .map_err(|origin| keychain_off_for_key(&origin))?;
-        early_store_check(&store, home.as_deref())?;
+        early_store_check(&store, home)?;
         Ok(Prepared {
             path,
             shown,
@@ -319,20 +319,20 @@ impl CliEndpointHost {
 
     fn written_notes(&self, applied: &Applied, path: &Path, shown: PathShown) -> Vec<String> {
         let ctx = self.context();
-        let home = ctx.home_text();
+        let home = ctx.home.as_deref();
         let (default, default_shown) = ctx.default_config();
         let owners = Owners {
             this: canonical_config(path),
             default,
             default_shown: default_shown.as_deref(),
-            home: home.as_deref(),
+            home,
         };
         let mut notes = Vec::new();
         if let Some(note) = &applied.detached {
             notes.push(owners.detach_words(note));
         }
         for note in &applied.notes {
-            notes.push(format!("note: {}", note_words(note, home.as_deref())));
+            notes.push(format!("note: {}", note_words(note, home)));
         }
         if let Outcome::Added { created: true, .. } = applied.outcome
             && shown == PathShown::Given
@@ -393,7 +393,7 @@ impl CliEndpointHost {
             (make(kind), kind.into())
         };
         let keys = self.keychain.budgeted(self.budget);
-        let home = self.context().home_text();
+        let home = self.home.as_deref();
         match try_change(&prepared.path, prepared.shown, change, &keys) {
             Ok(applied) => {
                 let mut notes = prepared.notes;
@@ -427,10 +427,10 @@ impl CliEndpointHost {
                         }
                         after_unconfirmed_words(&which)
                     }
-                    (error, _) => change_error(error, home.as_deref()),
+                    (error, _) => change_error(error, home),
                 };
                 for note in &failed.notes {
-                    reason.push_str(&format!(" (note: {})", note_words(note, home.as_deref())));
+                    reason.push_str(&format!(" (note: {})", note_words(note, home)));
                 }
                 Err(reason)
             }

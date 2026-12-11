@@ -20,8 +20,8 @@ use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 use wisp_core::acp::wire::{self, ChunkContent, PromptBlock, SessionUpdate, StopReason, TextBlock};
 use wisp_core::acp::{
-    AUTH_REQUIRED, AcpError, Event, Launch, Link, OpenSource, SLOW_START, START_LIMIT, UnknownKind,
-    extra_fields, process_env, unknown_record, update_of,
+    AGY_NOT_FOUND, AUTH_REQUIRED, AcpError, Event, Launch, Link, OpenSource, SLOW_START,
+    START_LIMIT, UnknownKind, extra_fields, process_env, unknown_record, update_of,
 };
 use wisp_protocol::ExitStatus;
 use wisp_protocol::log::JsonType;
@@ -355,6 +355,12 @@ async fn handshake_argv_cwd_and_env_allow_list() {
             .trim(),
         "0"
     );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("acp-env-job"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
     assert!(link.supports_images());
     assert_eq!(
         unknown_records(&drain(&mut events)),
@@ -399,6 +405,40 @@ async fn handshake_argv_cwd_and_env_allow_list() {
     check_outbound(&frames[2], "session_set_config_option_request", |spec| {
         spec["id"] = json!(3);
     });
+
+    let fake_home = tempfile::tempdir().unwrap();
+    let local_bin = fake_home.path().join(".local/bin");
+    fs::create_dir_all(&local_bin).unwrap();
+    let agy = local_bin.join("agy");
+    std::os::unix::fs::symlink(BIN, &agy).unwrap();
+    let fallback = tempfile::tempdir().unwrap();
+    fs::write(fallback.path().join("acp-scenario"), "hello").unwrap();
+    let home = fake_home.path().as_os_str().to_owned();
+    let env = |name: &str| match name {
+        "PATH" => Some(OsString::new()),
+        "HOME" => Some(home.clone()),
+        _ => None,
+    };
+    let launch = Launch::agy(fallback.path());
+    let (tx, _events) = mpsc::unbounded_channel();
+    let link = Link::start(launch.clone(), env, tx).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(fallback.path().join("acp-env-job"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    link.close().await;
+
+    fs::remove_file(&agy).unwrap();
+    let (tx, _events) = mpsc::unbounded_channel();
+    let err = Link::start(launch, env, tx).await.err().unwrap();
+    assert_eq!(err, AcpError::NotFound);
+    assert_eq!(err.to_string(), AGY_NOT_FOUND);
+    assert_eq!(
+        err.to_string(),
+        "Wisp couldn't find agy on PATH or in ~/.local/bin. Install Antigravity, then send again."
+    );
 }
 
 #[tokio::test]

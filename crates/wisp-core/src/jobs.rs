@@ -54,6 +54,10 @@ pub(crate) fn apply_job_env(command: &mut tokio::process::Command) {
     command.envs(PROMPT_DEFAULTS);
 }
 
+pub(crate) fn mark_job(command: &mut tokio::process::Command) {
+    command.env(wisp_protocol::WISP_JOB, "1");
+}
+
 static INHERITED: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
 
 pub fn set_inherited(vars: Vec<(String, String)>) {
@@ -87,10 +91,8 @@ pub(crate) fn private_command(
 ) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     apply_job_env(&mut command);
-    command
-        .args(args)
-        .env(wisp_protocol::WISP_JOB, "1")
-        .kill_on_drop(true);
+    mark_job(&mut command);
+    command.args(args).kill_on_drop(true);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }

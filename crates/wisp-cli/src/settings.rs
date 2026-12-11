@@ -545,7 +545,7 @@ fn plain_path(target: &Target, cx: &Command<'_>) -> Result<SitePath, Refusal> {
     Ok(path)
 }
 
-fn save_failure(error: &SaveError, home: Option<&str>) -> ExitCode {
+fn save_failure(error: &SaveError, home: Option<&Path>) -> ExitCode {
     match error {
         SaveError::Busy(notes) | SaveError::Lock(_, notes) => {
             for note in notes {
@@ -560,7 +560,7 @@ fn save_failure(error: &SaveError, home: Option<&str>) -> ExitCode {
     }
 }
 
-fn print_notes(outcome: &SaveOutcome, file: &Path, shown: PathShown, home: Option<&str>) {
+fn print_notes(outcome: &SaveOutcome, file: &Path, shown: PathShown, home: Option<&Path>) {
     if outcome.created {
         say(created_words(file, shown, home));
     }
@@ -646,12 +646,10 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
     } else {
         None
     };
-    let home = cx.manage.home.as_ref().map(|h| h.display().to_string());
+    let home = cx.manage.home.as_deref();
     if let Some(name) = before.as_ref().and_then(|c| c.locked_place(&path.place)) {
-        return save_failure(
-            &SaveError::Refused(EditRefused::LockedEndpoint(name)),
-            home.as_deref(),
-        );
+        let error = SaveError::Refused(EditRefused::LockedEndpoint(name));
+        return save_failure(&error, home);
     }
     if crate::tools::saves_as_default(&path, &parsed, before.as_ref()) {
         let was = old_value(before.as_ref(), &path);
@@ -660,8 +658,8 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
             .is_some_and(|c| c.settings.get(&path).is_some())
         {
             match save(&file, shown_as, &[SiteEdit::Unset(path)], LOCK_WAIT) {
-                Ok(outcome) => print_notes(&outcome, &file, shown_as, home.as_deref()),
-                Err(e) => return save_failure(&e, home.as_deref()),
+                Ok(outcome) => print_notes(&outcome, &file, shown_as, home),
+                Err(e) => return save_failure(&e, home),
             }
         }
         say(format!(
@@ -679,14 +677,14 @@ fn save_one(name: &str, value: Option<&str>, cx: &Command<'_>, says_when: bool) 
         LOCK_WAIT,
     ) {
         Ok(outcome) => outcome,
-        Err(e) => return save_failure(&e, home.as_deref()),
+        Err(e) => return save_failure(&e, home),
     };
     say(format!(
         "Saved {shown_path} = {} (was {}).",
         shown(spec, &parsed),
         old_value(before.as_ref(), &path)
     ));
-    print_notes(&outcome, &file, shown_as, home.as_deref());
+    print_notes(&outcome, &file, shown_as, home);
     if says_when {
         say(APPLIES_NEXT);
     }
@@ -744,12 +742,10 @@ fn unset(name: &str, cx: &Command<'_>) -> ExitCode {
         Err(e) => return fail(e),
     };
     let shown_path = path_text(&path);
-    let home = cx.manage.home.as_ref().map(|h| h.display().to_string());
+    let home = cx.manage.home.as_deref();
     if let Some(name) = config.as_ref().and_then(|c| c.locked_place(&path.place)) {
-        return save_failure(
-            &SaveError::Refused(EditRefused::LockedEndpoint(name)),
-            home.as_deref(),
-        );
+        let error = SaveError::Refused(EditRefused::LockedEndpoint(name));
+        return save_failure(&error, home);
     }
     let was = old_value(config.as_ref(), &path);
     if config.is_none() || was == "not set" {
@@ -759,11 +755,11 @@ fn unset(name: &str, cx: &Command<'_>) -> ExitCode {
     match save(&file, shown_as, &[SiteEdit::Unset(path)], LOCK_WAIT) {
         Ok(outcome) => {
             say(format!("Removed {shown_path} (was {was})."));
-            print_notes(&outcome, &file, shown_as, home.as_deref());
+            print_notes(&outcome, &file, shown_as, home);
             say(APPLIES_NEXT);
             ExitCode::SUCCESS
         }
-        Err(e) => save_failure(&e, home.as_deref()),
+        Err(e) => save_failure(&e, home),
     }
 }
 
@@ -776,19 +772,18 @@ fn path(cx: &Command<'_>) -> ExitCode {
         say(GIVEN_CONFIG);
         return ExitCode::SUCCESS;
     }
-    let home = cx.manage.home.as_ref().map(|h| h.display().to_string());
-    say(path_words(&file, home.as_deref()));
+    say(path_words(&file, cx.manage.home.as_deref()));
     ExitCode::SUCCESS
 }
 
-fn created_words(file: &Path, shown: PathShown, home: Option<&str>) -> String {
+fn created_words(file: &Path, shown: PathShown, home: Option<&Path>) -> String {
     match shown {
         PathShown::Given => CREATED_GIVEN.to_owned(),
         PathShown::Default => format!("created {}", endpoints::short(file, home)),
     }
 }
 
-pub(crate) fn path_words(file: &Path, home: Option<&str>) -> String {
+pub(crate) fn path_words(file: &Path, home: Option<&Path>) -> String {
     let short = |p: &Path| endpoints::short(p, home);
     let linked = std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink());
     match (linked, std::fs::canonicalize(file)) {

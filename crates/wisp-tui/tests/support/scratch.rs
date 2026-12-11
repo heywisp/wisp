@@ -48,13 +48,16 @@ impl ScratchDir {
     }
 
     pub(crate) fn write(&self, name: &str, text: &str) -> PathBuf {
-        let path = self.root.join(name);
+        self.write_at(&self.root.join(name), text)
+    }
+
+    pub(crate) fn write_at(&self, path: &Path, text: &str) -> PathBuf {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
         }
-        fs::write(&path, text).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        path
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        path.to_path_buf()
     }
 }
 

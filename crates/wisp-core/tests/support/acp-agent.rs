@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
@@ -636,15 +636,20 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
     }
     fs::write("acp-agent.pid", format!("{}\n", std::process::id()))?;
     let allow: Vec<&str> = env_allow_list().collect();
+    let job = std::env::var_os(wisp_protocol::WISP_JOB);
+    let allowed = |n: &str| n == wisp_protocol::WISP_JOB || allow.contains(&n);
     let extra = std::env::vars_os()
-        .filter(|(k, _)| !k.to_str().is_some_and(|n| allow.contains(&n)))
+        .filter(|(k, _)| !k.to_str().is_some_and(allowed))
         .count();
     fs::write("acp-env-extra", format!("{extra}"))?;
+    let job_text = job.as_deref().and_then(OsStr::to_str).unwrap_or_default();
+    fs::write("acp-env-job", job_text)?;
     let scenario = fs::read_to_string("acp-scenario")
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "hello".into());
     if scenario == "env-markers"
         && (extra > 0
+            || job.as_deref() != Some(OsStr::new("1"))
             || allow
                 .iter()
                 .any(|&n| process_env(n) != Some(OsString::from(format!("marker-{n}")))))

@@ -1000,9 +1000,9 @@ async fn build_loaded(
         }),
         &ready,
     );
+    let home = home_dir();
     let mut mode_warnings = Vec::new();
     if book.configured {
-        let home = std::env::var("HOME").ok();
         let files = [
             (sources.config_path.as_deref(), sources.config_shown),
             (
@@ -1017,7 +1017,6 @@ async fn build_loaded(
                 .map(|w| format!("wisp: {w}")),
         );
     }
-    let home = std::env::var("HOME").ok();
     mode_warnings.extend(client_warnings);
     let lanes = wisp_core::lanes::Lanes::resolve(
         &saved_layers(setup, &sources),
@@ -1096,7 +1095,7 @@ async fn build_loaded(
                 used_path: crate::paths::used_settings(),
                 path,
                 shown: sources.config_shown,
-                home: home.clone(),
+                home,
             }) as Arc<dyn wisp_core::settings::host::SettingsHost>
         }),
         endpoint_host,
@@ -1314,7 +1313,7 @@ pub fn start(built: Built) -> Started {
     });
     let voice = voice.then(|| wisp_core::voice::Voice {
         accounts: kit.connect.clone(),
-        place: preset_place(&sources, 0),
+        place: preset_place(&sources, home_dir().as_deref(), 0),
         legs: Some(wisp_core::voice::legs()),
         records: agent.voice_sender(),
         earlier: view.as_ref().map_or_else(Default::default, |view| {

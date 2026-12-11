@@ -13,17 +13,28 @@ const THIRD_ID: &str = "aaaaaaaaaaaaaaaa";
 
 struct Home {
     dir: crate::scratch::ScratchDir,
+    sub: Option<std::ffi::OsString>,
 }
 
 impl Home {
     fn new() -> Self {
-        let dir = crate::scratch_dir("endpoints");
-        dir.dir(".config/wisp");
-        Self { dir }
+        Self::under(None).unwrap()
+    }
+
+    fn under(sub: Option<&std::ffi::OsStr>) -> std::io::Result<Self> {
+        let home = Self {
+            dir: crate::scratch_dir("endpoints"),
+            sub: sub.map(std::ffi::OsStr::to_os_string),
+        };
+        std::fs::create_dir_all(home.path(".config/wisp"))?;
+        Ok(home)
     }
 
     fn root(&self) -> PathBuf {
-        self.dir.root.clone()
+        match &self.sub {
+            Some(name) => self.dir.root.join(name),
+            None => self.dir.root.clone(),
+        }
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -31,7 +42,7 @@ impl Home {
     }
 
     fn write(&self, relative: &str, text: &str) -> PathBuf {
-        self.dir.write(relative, text)
+        self.dir.write_at(&self.path(relative), text)
     }
 
     fn doctor(&self, config: Option<&str>) -> String {
@@ -55,14 +66,14 @@ impl Home {
             keychain,
             set: &[],
         };
-        let sources = Sources::load(&flags, None, Some(self.root()));
-        let home = self.root().display().to_string();
+        let root = self.root();
+        let sources = Sources::load(&flags, None, Some(root.clone()));
         let variables = crate::keychain::keychain(&sources.inputs);
         super::doctor_with_agy(
             &sources,
             keychain,
             variables.as_ref().map_err(String::as_str),
-            Some(&home),
+            Some(&root),
             find_agy,
         )
     }
@@ -119,7 +130,7 @@ const ORPHAN_HINT: &str =
 
 #[test]
 fn each_path_note_is_worded_for_both_origins() {
-    let home = Some("/home/u");
+    let home = Some(Path::new("/home/u"));
     let note = |kind, shown| PathNote {
         kind,
         path: PathBuf::from("/home/u/dotfiles/wisp"),
@@ -276,42 +287,104 @@ fn a_stored_endpoint_row_names_its_store_and_no_variable() {
     #[cfg(unix)]
     {
         use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::PermissionsExt;
 
-        let app = Home::new();
-        app.write(
-            ".config/wisp/config.toml",
-            "[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
-        );
-        let agy = app.write("bin/agy", "#!/bin/sh\n");
-        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        use wisp_core::acp::find_agy_in;
+
         let off = crate::keychain::Keychain::off();
-        let dir = agy.parent().unwrap().as_os_str();
-        let found = app
-            .doctor_with(&off, None, None, || wisp_core::acp::find_agy_in(dir))
-            .text;
-        let expected_found = "  agy                Antigravity subscription · Antigravity's own sign-in \u{2192} ~/bin/agy · from Antigravity";
-        assert!(
-            found.lines().any(|line| line == expected_found),
-            "missing {expected_found:?} in\n{found}"
-        );
-        assert_eq!(
-            wisp_render::chrome::account::vocabulary_slips(expected_found),
-            Vec::<&str>::new()
-        );
         let empty = OsStr::new("");
-        let missing = app
-            .doctor_with(&off, None, None, || wisp_core::acp::find_agy_in(empty))
-            .text;
-        let expected_missing = "  agy                Antigravity subscription · Antigravity's own sign-in \u{2192} agy not found on PATH · from Antigravity";
-        assert!(
-            missing.lines().any(|line| line == expected_missing),
-            "missing {expected_missing:?} in\n{missing}"
-        );
-        assert_eq!(
-            wisp_render::chrome::account::vocabulary_slips(expected_missing),
-            Vec::<&str>::new()
-        );
+        let write_exe = |fixture: &Home, relative: &str| {
+            let file = fixture.write(relative, "#!/bin/sh\n");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        };
+        let setup_agy = |fixture: &Home| {
+            fixture.write(
+                ".config/wisp/config.toml",
+                "[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
+            );
+            write_exe(fixture, "bin/agy")
+        };
+        let check = |fixture: &Home, path: Option<&OsStr>, home: Option<&Path>, shown: &str| {
+            let text = fixture
+                .doctor_with(&off, None, None, || find_agy_in(path, home))
+                .text;
+            let expected_row = format!(
+                "  agy                Antigravity subscription · Antigravity's own sign-in \u{2192} {shown} · from Antigravity"
+            );
+            assert!(
+                text.lines().any(|line| line == expected_row),
+                "missing {expected_row:?} in\n{text}"
+            );
+            assert_eq!(
+                row_line(&text, "config").as_deref(),
+                Some("~/.config/wisp/config.toml")
+            );
+            assert_eq!(
+                row_line(&text, "keys file").as_deref(),
+                Some("none (~/.config/wisp/.env not found)")
+            );
+            let outer = fixture.dir.root.display().to_string();
+            assert!(
+                !text.contains("CANARYHOME") && !text.contains(outer.as_str()),
+                "{text}"
+            );
+            assert_eq!(
+                wisp_render::chrome::account::vocabulary_slips(&expected_row),
+                Vec::<&str>::new()
+            );
+        };
+
+        let app = Home::new();
+        let agy = setup_agy(&app);
+        let root = app.root();
+        let app_home = Some(root.as_path());
+        let dir = agy.parent().unwrap().as_os_str();
+        let missing = "agy not found on PATH or in ~/.local/bin";
+        check(&app, Some(dir), app_home, "~/bin/agy");
+        check(&app, Some(empty), app_home, missing);
+
+        let local = app.write(".local/bin/agy", "#!/bin/sh\n");
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o644)).unwrap();
+        check(&app, Some(empty), app_home, missing);
+
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).unwrap();
+        check(&app, Some(empty), app_home, "~/.local/bin/agy");
+        check(&app, None, app_home, "~/.local/bin/agy");
+        check(&app, Some(dir), app_home, "~/bin/agy");
+        assert!(find_agy_in(Some(empty), None).is_none());
+        let cwd = std::env::current_dir().unwrap();
+        let base: Vec<_> = cwd.components().collect();
+        let target: Vec<_> = root.components().collect();
+        let common = base
+            .iter()
+            .zip(&target)
+            .take_while(|(left, right)| left == right)
+            .count();
+        let mut relative = PathBuf::new();
+        for _ in common..base.len() {
+            relative.push("..");
+        }
+        for part in &target[common..] {
+            relative.push(part.as_os_str());
+        }
+        assert!(!relative.is_absolute());
+        assert!(relative.join(".local/bin/agy").is_file());
+        assert!(find_agy_in(Some(empty), Some(&relative)).is_none());
+        check(&app, Some(empty), None, missing);
+
+        let odd = Home::under(Some(OsStr::from_bytes(b"CANARYHOME-\xff")));
+        #[cfg(target_os = "linux")]
+        assert!(odd.is_ok(), "{:?}", odd.as_ref().err());
+        if let Ok(odd) = odd {
+            let odd_agy = setup_agy(&odd);
+            write_exe(&odd, ".local/bin/agy");
+            let odd_root = odd.root();
+            let odd_bin = odd_agy.parent().unwrap().as_os_str();
+            check(&odd, Some(empty), Some(&odd_root), "~/.local/bin/agy");
+            check(&odd, Some(odd_bin), Some(&odd_root), "~/bin/agy");
+        }
     }
 }
 

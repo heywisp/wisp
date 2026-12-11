@@ -1,12 +1,12 @@
 # Antigravity
 
-An Antigravity account (`provider = "antigravity"`, `auth = "antigravity_app"`) runs the official, unmodified Antigravity app through its Agent Client Protocol mode (`agy acp`). Antigravity keeps its own Google sign-in and talks to Google itself: Wisp never reads, copies or uses that sign-in, holds no key or URL for the account, and sends only a minimal environment (`PATH`, `HOME`, and the user, shell, locale, terminal, temporary folder, time zone, session bus and proxy variables) to the subprocess. Antigravity accounts work on Linux and macOS only.
+An Antigravity account (`provider = "antigravity"`, `auth = "antigravity_app"`) runs the official, unmodified Antigravity app through its Agent Client Protocol mode (`agy acp`). Antigravity keeps its own Google sign-in and talks to Google itself: Wisp never reads, copies or uses that sign-in, holds no key or URL for the account, and sends only a minimal environment (`PATH`, `HOME`, the user, shell, locale, terminal, temporary folder, time zone, session bus and proxy variables, and `WISP_JOB=1`) to the subprocess. Antigravity accounts work on Linux and macOS only.
 
 ## Setup
 
 Install the Antigravity CLI and sign in with the Antigravity app ([CLI installation](https://antigravity.google/docs/install/?tab=cli), [ACP guide](https://antigravity.google/docs/cli/acp/)).
 
-Add the account in Wisp with `/login`: pick Antigravity, then press Enter to add it under the name shown. Adding doesn't run `agy`, so install it first: without it, the chat's first message says `Wisp couldn't find agy on PATH. Install Antigravity, then send again.` Or from a terminal:
+Add the account in Wisp with `/login`: pick Antigravity, then press Enter to add it under the name shown. Adding doesn't run `agy`, so install it first: without it, the chat's first message says `Wisp couldn't find agy on PATH or in ~/.local/bin. Install Antigravity, then send again.` Or from a terminal:
 
 ```sh
 wisp login antigravity
@@ -22,7 +22,7 @@ auth = "antigravity_app"
 
 Omitting `auth` on a `provider = "antigravity"` account means `antigravity_app`. Adding it asks for no key and saves none, and works without a terminal.
 
-Run `wisp doctor` to confirm that Wisp finds `agy` on `PATH`, then start a chat with `wisp --account antigravity` (or pass `--default` when adding it).
+Run `wisp doctor` to confirm that Wisp finds `agy` on `PATH` or in `~/.local/bin`, then start a chat with `wisp --account antigravity` (or pass `--default` when adding it).
 
 If a chat says Antigravity may not be signed in or can't reach Google, run `agy` in a terminal to check, then send again.
 
@@ -45,6 +45,7 @@ If a chat says Antigravity may not be signed in or can't reach Google, run `agy`
 - **No extra fields.** An Antigravity account accepts only `provider`, `auth` and `mark`. Any other field (`key_env`, `key_store`, `url`, `url_env`, `pricing`, `max_in_flight`, `models`, and so on) is refused.
 - **No key.** An Antigravity account holds no key, so `wisp account remove NAME --keep-key` is refused for it.
 - **Your files.** Antigravity's own tools act as your user account. They read any file your account can read, in the folder it works in or anywhere else, without asking, and run the commands Wisp allows. Wisp refuses the requests Antigravity does make to read files in Wisp's config and data folders, such as the keys file (`~/.config/wisp/.env`), but it can't refuse a read Antigravity doesn't ask for, so treat everything your account can read, Wisp's keys included, as readable by an Antigravity chat or helper.
+- **KeePassXC on Linux.** Because Wisp marks its processes non-dumpable (`docs/tools.md`, "How a command runs"), KeePassXC can't read `/proc/<pid>/exe` for a hidden Wisp and may warn "unknown executable", without denying access on that basis alone.
 
 ## Google's terms
 

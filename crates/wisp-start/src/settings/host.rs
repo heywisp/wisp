@@ -16,7 +16,7 @@ pub struct FileHost {
     pub used_path: Option<PathBuf>,
     pub path: PathBuf,
     pub shown: PathShown,
-    pub home: Option<String>,
+    pub home: Option<PathBuf>,
 }
 
 impl FileHost {
@@ -25,7 +25,7 @@ impl FileHost {
     }
 }
 
-pub fn shown_path(path: &Path, shown: PathShown, home: Option<&str>) -> String {
+pub fn shown_path(path: &Path, shown: PathShown, home: Option<&Path>) -> String {
     match shown {
         PathShown::Given => GIVEN_CONFIG.to_owned(),
         PathShown::Default => endpoints::short(path, home),
@@ -41,7 +41,7 @@ fn line_of(config: Option<&ConfigFile>, edit: &SiteEdit) -> Option<u64> {
 pub fn write(
     path: &Path,
     shown: PathShown,
-    home: Option<&str>,
+    home: Option<&Path>,
     edits: &[SiteEdit],
 ) -> Result<SavedFile, HostError> {
     let outcome = save(path, shown, edits, LOCK_WAIT)
@@ -94,14 +94,14 @@ pub fn saved_values(config: &ConfigFile) -> Vec<SavedValue> {
     saved
 }
 
-pub fn read(path: &Path, shown: PathShown, home: Option<&str>) -> SavedRead {
+pub fn read(path: &Path, shown: PathShown, home: Option<&Path>) -> SavedRead {
     read_with_config(path, shown, home).0
 }
 
 pub fn read_with_config(
     path: &Path,
     shown: PathShown,
-    home: Option<&str>,
+    home: Option<&Path>,
 ) -> (SavedRead, Option<ConfigFile>) {
     let missing = SavedRead {
         often: Vec::new(),

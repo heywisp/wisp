@@ -424,10 +424,6 @@ impl Context<'_> {
         Prompter::new(cancel, self.caps.clone())
     }
 
-    pub(crate) fn home_text(&self) -> Option<String> {
-        self.home.as_ref().map(|h| h.display().to_string())
-    }
-
     pub(crate) fn target(&self, must_exist: bool) -> Result<(PathBuf, PathShown), String> {
         match self.config {
             Some(path) => {
@@ -645,21 +641,21 @@ pub(crate) fn run(command: &EndpointCommand, ctx: &Context<'_>) -> ExitCode {
 }
 
 pub(crate) fn credentials_shown(ctx: &Context<'_>) -> String {
-    let home = ctx.home_text();
+    let home = ctx.home.as_deref();
     match ctx.target(false) {
-        Ok((path, shown)) => credentials_words(&FileStore::beside(&path, shown), home.as_deref()),
+        Ok((path, shown)) => credentials_words(&FileStore::beside(&path, shown), home),
         Err(_) => wisp_core::secrets::CREDENTIALS.to_owned(),
     }
 }
 
-fn credentials_words(store: &FileStore, home: Option<&str>) -> String {
+fn credentials_words(store: &FileStore, home: Option<&Path>) -> String {
     match store.shown() {
         PathShown::Default => short(store.path(), home),
         PathShown::Given => GIVEN_CREDENTIALS.to_owned(),
     }
 }
 
-pub(crate) fn change_error(error: &ChangeError, home: Option<&str>) -> String {
+pub(crate) fn change_error(error: &ChangeError, home: Option<&Path>) -> String {
     match error {
         ChangeError::Config(e) => match &e.problem {
             WriteProblem::TargetNotWritable(note) => match note.shown {
@@ -688,19 +684,19 @@ pub(crate) fn change_error(error: &ChangeError, home: Option<&str>) -> String {
 }
 
 fn report(applied: &Applied, ctx: &Context<'_>, path: &Path) -> ExitCode {
-    let home = ctx.home_text();
+    let home = ctx.home.as_deref();
     let (default, default_shown) = ctx.default_config();
     let owners = Owners {
         this: canonical_config(path),
         default,
         default_shown: default_shown.as_deref(),
-        home: home.as_deref(),
+        home,
     };
     if let Some(note) = &applied.detached {
         println!("{}", owners.detach_words(note));
     }
     for note in &applied.notes {
-        eprintln!("note: {}", note_words(note, home.as_deref()));
+        eprintln!("note: {}", note_words(note, home));
     }
     for left in &applied.left {
         let wisp_core::secrets::StoreError::Keychain(error) = &left.error else {
@@ -1175,7 +1171,7 @@ fn save_on_yes(answer: AddAnswer) -> Asked<Checked> {
     }
 }
 
-fn early_store_check(store: &FileStore, home: Option<&str>) -> Result<(), String> {
+fn early_store_check(store: &FileStore, home: Option<&Path>) -> Result<(), String> {
     match store.read_every() {
         Ok(_) => Ok(()),
         Err(e @ wisp_core::secrets::StoreError::Linked(_)) => Err(e.to_string()),
@@ -1320,8 +1316,7 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
         }
         None
     };
-    let home = ctx.home_text();
-    let home = home.as_deref();
+    let home = ctx.home.as_deref();
     let (path, shown) = match ctx.target(false) {
         Ok(target) => target,
         Err(e) => return fail(e),
@@ -1679,8 +1674,7 @@ fn add_table(
     key_env: Option<VariableName>,
     url_env: Option<VariableName>,
 ) -> ExitCode {
-    let home = ctx.home_text();
-    let home = home.as_deref();
+    let home = ctx.home.as_deref();
     let (path, shown) = match ctx.target(false) {
         Ok(target) => target,
         Err(e) => return fail(e),
@@ -1820,7 +1814,7 @@ fn preflight(
     shown: PathShown,
     config: &ConfigFile,
     change: &Change,
-    home: Option<&str>,
+    home: Option<&Path>,
     keys: &dyn KeyringAccess,
 ) -> Result<(), String> {
     keys.begin_phase();
@@ -1851,10 +1845,10 @@ pub(crate) fn move_start(name: &EndpointName, ctx: &Context<'_>) -> Result<(), S
     let change = Change::SetDefault { name: name.clone() };
     try_change(&path, shown, change, ctx.keychain.access())
         .map(|_| ())
-        .map_err(|failed| change_error(&failed.error, ctx.home_text().as_deref()))
+        .map_err(|failed| change_error(&failed.error, ctx.home.as_deref()))
 }
 
-fn failed_code(failed: &Failed, home: Option<&str>) -> ExitCode {
+fn failed_code(failed: &Failed, home: Option<&Path>) -> ExitCode {
     for note in &failed.notes {
         eprintln!("note: {}", note_words(note, home));
     }
@@ -1865,7 +1859,7 @@ fn apply_change(
     path: &Path,
     shown: PathShown,
     change: Change,
-    home: Option<&str>,
+    home: Option<&Path>,
     keys: &dyn KeyringAccess,
 ) -> Result<Applied, ExitCode> {
     try_change(path, shown, change, keys).map_err(|failed| failed_code(&failed, home))
@@ -1881,7 +1875,7 @@ pub(crate) enum Fallback {
 pub(crate) struct Saving<'a> {
     pub(crate) path: &'a Path,
     pub(crate) shown: PathShown,
-    pub(crate) home: Option<&'a str>,
+    pub(crate) home: Option<&'a Path>,
     pub(crate) keys: &'a dyn KeyringAccess,
     pub(crate) prompter: Option<&'a Prompter>,
     pub(crate) many: bool,
@@ -1998,8 +1992,7 @@ fn owned_record(
 
 fn remove(name: &str, yes: bool, keep_key: bool, ctx: &Context<'_>) -> ExitCode {
     ctx.ignore_env_file("remove");
-    let home = ctx.home_text();
-    let home = home.as_deref();
+    let home = ctx.home.as_deref();
     let (path, shown) = match ctx.target(true) {
         Ok(target) => target,
         Err(e) => return fail(e),
@@ -2157,8 +2150,7 @@ fn remove(name: &str, yes: bool, keep_key: bool, ctx: &Context<'_>) -> ExitCode 
 
 fn set_default(name: &str, ctx: &Context<'_>) -> ExitCode {
     ctx.ignore_env_file("default");
-    let home = ctx.home_text();
-    let home = home.as_deref();
+    let home = ctx.home.as_deref();
     let (path, shown) = match ctx.target(true) {
         Ok(target) => target,
         Err(e) => return fail(e),
