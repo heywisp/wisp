@@ -30,8 +30,9 @@ paths = ["tools/", "clippy.toml"]
 - Every changed name counts: the old and new names of a rename, deletions, mode changes and links. The strictest class among the rules naming a path wins, whatever the rules' order. A path no rule names gets the strictest class, so a new folder is reviewed at the top class until a rule names it, and so does a change with no changed path.
 - A test fails when a tracked file is unnamed, so the table names every tracked path.
 - **Routes** are shorter ways through a class. The class's own requirement is the route `full`. A listed route says how many reviews and whether a sign-off it needs, and who may choose it: `user` (the user, now or by a standing rule) or `main` (the main session, while the user is away). A route needs at least 1 review, and its name is unique in the class and never `full`.
+- **Independence** is the optional `independence` key under `[review]`: `"family"` (the default when absent) or `"none"`; any other value is refused. `"family"` judges reviewers by model family, as the record below says. `"none"` drops only the model-file lookup and the family check: models are free text (not blank), and each review line counts. Wisp's own table sets `"none"`, and its reviewer rule lives in the project's flow instructions.
 - The table is read from `origin/main`. A branch's own edit applies once it merges, and since `.wisp/` is careful, an edit to the table is itself reviewed at the top class.
-- With no table on `origin/main`, the built-in table applies: one class, `careful`, with 2 reviews, a sign-off and no shorter route. A table on `origin/main` that doesn't parse stops every check.
+- With no table on `origin/main`, the built-in table applies: one class, `careful`, with 2 reviews, a sign-off, no shorter route and `"family"` independence. A table on `origin/main` that doesn't parse stops every check.
 
 ## The review record
 
@@ -50,8 +51,8 @@ model = "<model the reviewer ran on>"
 ```
 
 - `route` is `full` or a route the class lists; `chosen_by` (`user` or `main`) is read only for a shorter route, and the route must list it; with `full` it is ignored. `stage` is `review` or `signoff`. Every line is an approval; nothing else is recorded. Unknown keys are refused.
-- A model is named as the agent list shows it, such as `gemini-4-neon-high` or `gpt-6.2-sol`. A record that names a model the shipped model file doesn't list is refused; an alias the file lists counts as its model.
-- Independence is judged by model family, taken from the shipped model file: a model's `effort_variant` family, else its own id. `gemini-4-neon-high` and `gemini-4-neon-xhigh` are one family, `gpt-6.2-sol` and `gpt-6.2-astra` are two. No approval may come from an author's family, and review approvals count once per family. More approvals than the route needs always pass.
+- A model is named as the agent list shows it, such as `gemini-4-neon-high` or `gpt-6.2-sol`. With `"family"`, a record that names a model the shipped model file doesn't list is refused, and an alias the file lists counts as its model; with `"none"` the name is free text, never blank.
+- With `"family"`, independence is judged by model family, taken from the shipped model file: a model's `effort_variant` family, else its own id. `gemini-4-neon-high` and `gemini-4-neon-xhigh` are one family, `gpt-6.2-sol` and `gpt-6.2-astra` are two. No approval may come from an author's family, and review approvals count once per family. With `"none"`, each review line counts. More approvals than the route needs always pass.
 - A change the table calls normal that the coordinator raises to careful by judgment (provider requests, caching, pricing, the protocol, secrets) records route `full` with the extra reviews and the sign-off. A careful change reviewed under a standing user rule, such as the Opus fallback or "astra only", records the table's shorter route with `chosen_by = "user"`, for example `route = "one-review"`.
 
 ## `wisp flow classify`
@@ -62,7 +63,7 @@ wisp flow classify [--base REV] [--head REV] [--reviews FILE]
 
 - `--base` is the commit the change sits on, `git merge-base <head> origin/main` by default, with `HEAD` for the head when `--head` is not given. `--head` is the commit holding the change; without it the change is the working tree, untracked and deleted files included, read through a temporary index so no index, ref or file of the worktree changes. That read writes unreferenced git objects (blobs and trees), which git's gc later prunes.
 - Without `--reviews` it prints the class, the paths that set it, the shorter routes and the tree, and exits 0.
-- With `--reviews` it also checks the record: its base and tree are the ones checked, its route is allowed for the class and chosen by an allowed chooser, its approvals cover the route, and independence holds. A pass prints one line and exits 0; a shortfall, or a record that names a model the model file doesn't list, prints one line and exits 1, for example `the record names claude-opus-5.5, which the model file doesn't list`. The line holds the class, route, counts, models and short ids, never the record's path.
+- With `--reviews` it also checks the record: its base and tree are the ones checked, its route is allowed for the class and chosen by an allowed chooser, its approvals cover the route, and, when the table's `independence` is `"family"`, independence holds. A pass prints one line and exits 0; a shortfall, or under `"family"` a record that names a model the model file doesn't list, prints one line and exits 1, for example `the record names claude-opus-5.5, which the model file doesn't list`. The line holds the class, route, counts, models and short ids, never the record's path.
 - It exits 2, with `wisp: ...` on stderr, when it can't check: git fails, `origin/main` is missing, or the table, the record or the shipped model file doesn't parse.
 - It reads no config, keychain or network, and runs `git` from `PATH`. Only a `wisp` built from main can be trusted to check, since the check is the one on main.
 

@@ -17,10 +17,12 @@ use support::home::{err, out};
 
 const TABLE: &str = include_str!("../../../../.wisp/flow.toml");
 
-const CAREFUL: &str =
+const CAREFUL: &str = "careful: 2 reviews, then a sign-off";
+
+const BUILTIN: &str =
     "careful: 2 reviews on different models, neither the author's, then a sign-off";
 
-const NORMAL: &str = "normal: 1 review on a model other than the author's";
+const NORMAL: &str = "normal: 1 review";
 
 fn repo(name: &str, table: Option<&str>) -> Repo {
     let repo = Repo::new(name);
@@ -94,32 +96,20 @@ fn a_tiny_change_needs_one_review_and_passes_on_its_record() {
         repo.wisp(&["flow", "classify", "--reviews", &file.display().to_string()])
     };
     let author = ["gemini-4-neon-xhigh"];
-    let passed = check(&author, &[("review", "claude-opus-5-5")]);
-    assert_eq!(code(&passed), 0, "{}", err(&passed));
-    assert_eq!(
-        out(&passed).trim(),
-        format!(
-            "normal, route full: 1 review on record for tree {}",
-            &tree[..12]
-        )
+    let line = format!(
+        "normal, route full: 1 review on record for tree {}",
+        &tree[..12]
     );
+    for review in ["claude-opus-5-5", "gemini-4-neon-low", "claude-opus-5.5"] {
+        let passed = check(&author, &[("review", review)]);
+        assert_eq!(code(&passed), 0, "{}", err(&passed));
+        assert_eq!(out(&passed).trim(), line);
+    }
     let none = check(&author, &[]);
     assert_eq!(code(&none), 1);
     assert_eq!(
         out(&none).trim(),
         "docs/a.md needs 1 review (normal, route full); this tree has 0 reviews on record"
-    );
-    let own = check(&author, &[("review", "gemini-4-neon-high")]);
-    assert_eq!(code(&own), 1);
-    assert_eq!(
-        out(&own).trim(),
-        "a review ran on gemini-4-neon-high, the author's model (gemini-4-neon)"
-    );
-    let unlisted = check(&author, &[("review", "claude-opus-5.5")]);
-    assert_eq!(code(&unlisted), 1);
-    assert_eq!(
-        out(&unlisted).trim(),
-        "the record names claude-opus-5.5, which the model file doesn't list"
     );
     let missing = repo.wisp(&["flow", "classify", "--reviews", "missing.toml"]);
     assert_eq!(code(&missing), 2);
@@ -170,11 +160,22 @@ fn without_a_table_on_main_every_change_is_careful_and_a_broken_table_stops_the_
     let text = out(&output);
     assert!(
         text.starts_with(&format!(
-            "{CAREFUL}\n  docs/a.md (no rule names it)\n  tree "
+            "{BUILTIN}\n  docs/a.md (no rule names it)\n  tree "
         )),
         "{text}"
     );
     assert!(!text.contains("shorter routes"), "{text}");
+    let base = bare.git(&["rev-parse", "HEAD"]);
+    let tree = printed_tree(&text);
+    let approvals = [("review", "gemini-4-neon-high")];
+    let held = record(&base, &tree, &["gemini-4-neon-xhigh"], &approvals);
+    let file = bare.home.write("record.toml", &held);
+    let own = bare.wisp(&["flow", "classify", "--reviews", &file.display().to_string()]);
+    assert_eq!(code(&own), 1);
+    assert_eq!(
+        out(&own).trim(),
+        "a review ran on gemini-4-neon-high, the author's model (gemini-4-neon)"
+    );
 
     let broken = repo("broken", Some("[colour]\nname = 1\n"));
     let output = broken.wisp(&["flow", "classify"]);

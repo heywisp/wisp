@@ -17,6 +17,8 @@ struct Spec {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewSpec {
+    #[serde(default)]
+    independence: Independence,
     class: Vec<ClassSpec>,
     #[serde(default)]
     rule: Vec<RuleSpec>,
@@ -48,6 +50,14 @@ struct RouteSpec {
 struct RuleSpec {
     class: String,
     paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Independence {
+    #[default]
+    Family,
+    None,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -109,12 +119,14 @@ impl Record {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
+    independence: Independence,
     classes: Vec<ClassSpec>,
     rules: Vec<RuleSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Need<'a> {
+    independence: Independence,
     class: &'a ClassSpec,
     paths: Vec<(String, bool)>,
 }
@@ -190,6 +202,45 @@ fn short(id: &str) -> String {
     id.chars().take(SHORT).collect()
 }
 
+fn held_by_family(record: &Record, models: &ModelTable) -> Result<(usize, bool), String> {
+    let authors: BTreeSet<&str> = record
+        .authors
+        .iter()
+        .map(|author| models.family(author))
+        .collect();
+    let mut reviewers = BTreeSet::new();
+    let mut signed = false;
+    for approval in &record.approval {
+        let family = models.family(&approval.model);
+        if authors.contains(family) {
+            return Err(format!(
+                "a {} ran on {}, the author's model ({family})",
+                approval.stage.word(),
+                approval.model
+            ));
+        }
+        match approval.stage {
+            Stage::Review => {
+                reviewers.insert(family);
+            }
+            Stage::Signoff => signed = true,
+        }
+    }
+    Ok((reviewers.len(), signed))
+}
+
+fn held_by_line(record: &Record) -> (usize, bool) {
+    let mut reviews = 0;
+    let mut signed = false;
+    for approval in &record.approval {
+        match approval.stage {
+            Stage::Review => reviews += 1,
+            Stage::Signoff => signed = true,
+        }
+    }
+    (reviews, signed)
+}
+
 fn route(class: &ClassSpec, record: &Record) -> Option<(usize, bool)> {
     if record.route == FULL {
         return Some((class.reviews, class.signoff));
@@ -208,7 +259,11 @@ fn route(class: &ClassSpec, record: &Record) -> Option<(usize, bool)> {
 impl Table {
     pub fn parse(text: &str) -> Result<Self, String> {
         let spec: Spec = toml::from_str(text).map_err(|error| error.to_string())?;
-        let ReviewSpec { class, rule } = spec.review;
+        let ReviewSpec {
+            independence,
+            class,
+            rule,
+        } = spec.review;
         ladder(&class)?;
         let mut seen = BTreeSet::new();
         for entry in &rule {
@@ -223,6 +278,7 @@ impl Table {
             }
         }
         Ok(Self {
+            independence,
             classes: class,
             rules: rule,
         })
@@ -230,6 +286,7 @@ impl Table {
 
     pub fn builtin() -> Self {
         Self {
+            independence: Independence::Family,
             classes: vec![ClassSpec {
                 name: "careful".to_owned(),
                 reviews: 2,
@@ -260,6 +317,7 @@ impl Table {
             .collect();
         let top = placed.iter().map(|row| row.0).max().unwrap_or(strictest);
         Need {
+            independence: self.independence,
             class: &self.classes[top],
             paths: placed
                 .into_iter()
@@ -277,13 +335,15 @@ impl Need<'_> {
 
     pub fn describe(&self) -> String {
         let class = self.class;
-        let on = if class.reviews == 1 {
-            "1 review on a model other than the author's".to_owned()
-        } else {
-            format!(
+        let on = match self.independence {
+            Independence::None => needs(class.reviews, false),
+            Independence::Family if class.reviews == 1 => {
+                "1 review on a model other than the author's".to_owned()
+            }
+            Independence::Family => format!(
                 "{} reviews on different models, neither the author's",
                 class.reviews
-            )
+            ),
         };
         let then = if class.signoff {
             ", then a sign-off"
@@ -340,12 +400,17 @@ impl Need<'_> {
             return Err("the record names no author model".to_owned());
         }
         let approved = record.approval.iter().map(|approval| &approval.model);
-        for model in record.authors.iter().chain(approved) {
-            if models.find(model).is_none() {
-                return Err(format!(
-                    "the record names {model}, which the model file doesn't list"
-                ));
+        let mut named = record.authors.iter().chain(approved);
+        if self.independence == Independence::Family {
+            for model in named {
+                if models.find(model).is_none() {
+                    return Err(format!(
+                        "the record names {model}, which the model file doesn't list"
+                    ));
+                }
             }
+        } else if named.any(|model| model.trim().is_empty()) {
+            return Err("the record names a blank model".to_owned());
         }
         let Some((reviews, signoff)) = route(class, record) else {
             return Err(format!(
@@ -355,30 +420,11 @@ impl Need<'_> {
                 record.chosen_by.map_or("no one", Chooser::word)
             ));
         };
-        let authors: BTreeSet<&str> = record
-            .authors
-            .iter()
-            .map(|author| models.family(author))
-            .collect();
-        let mut reviewers = BTreeSet::new();
-        let mut signed = false;
-        for approval in &record.approval {
-            let family = models.family(&approval.model);
-            if authors.contains(family) {
-                return Err(format!(
-                    "a {} ran on {}, the author's model ({family})",
-                    approval.stage.word(),
-                    approval.model
-                ));
-            }
-            match approval.stage {
-                Stage::Review => {
-                    reviewers.insert(family);
-                }
-                Stage::Signoff => signed = true,
-            }
-        }
-        if reviewers.len() < reviews || (signoff && !signed) {
+        let (held, signed) = match self.independence {
+            Independence::Family => held_by_family(record, models)?,
+            Independence::None => held_by_line(record),
+        };
+        if held < reviews || (signoff && !signed) {
             let first = self
                 .paths
                 .first()
@@ -388,7 +434,7 @@ impl Need<'_> {
                 needs(reviews, signoff),
                 class.name,
                 record.route,
-                needs(reviewers.len(), signed)
+                needs(held, signed)
             ));
         }
         Ok(format!(

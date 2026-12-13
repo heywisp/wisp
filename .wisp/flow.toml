@@ -1,3 +1,6 @@
+[review]
+independence = "none"
+
 [[review.class]]
 name = "normal"
 reviews = 1
