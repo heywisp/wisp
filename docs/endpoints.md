@@ -493,9 +493,12 @@ answer` when it failed.
 - **Waiting.** Wisp talks to the keychain on its own thread, over one
   connection, with one deadline for the whole run: 60 seconds on a terminal
   (after 2 seconds it says it is waiting, since the keychain may be asking to
-  be unlocked) and 10 seconds without one. An endpoint other than the one
-  Wisp starts on waits at most 2 seconds. After the first failure (no answer,
-  locked, or not running) the keychain counts as down for the rest of the run,
+  be unlocked) and 10 seconds without one. At interactive Mac chat startup,
+  all accounts share that wait. Running out of time leaves the keychain up;
+  Wisp can wait another 60 seconds for the account the chat needs, including
+  time queued behind an earlier request. Otherwise other accounts wait at
+  most 2 seconds. After a failed wait outside that sweep, a lock or a service
+  failure, the keychain counts as down for the rest of the run,
   and its endpoints are unavailable with that reason; Wisp never falls back to
   a `credentials.json` record of the same name.
 - **Items Wisp can't use.** An item from a newer Wisp (`the keychain item for
@@ -1916,8 +1919,13 @@ any URL. Copy a config from someone else only after reading it, and check
 
 ## Resuming
 
-`wisp --resume` continues a session on the endpoint it last used, or on the
-one `--account` names. If that endpoint is gone or can't be used, one rule
+`wisp --resume` keeps the chat on its saved account (a pending choice first),
+not the default for new chats. `--account` overrides it. Interactive resume
+asks before switching, even for one alternative, and before starting to
+charge the API on the same account. If a keychain wait ran out, unlock it if
+asked, then resume the chat. The choice doesn't change the default.
+
+For scripts, if the saved endpoint is gone or can't be used, one rule
 decides where the chat goes (`endpoints::goes::chat_goes`): it continues by
 itself, with one line, on the endpoint new chats start on when that is the
 same provider and doesn't start charging, or else on the only same-provider
@@ -1930,11 +1938,8 @@ claude-subscription.`, and a session that ran on `env` says `ran on the keys-fil
 account` instead. The endpoint being left never counts as the
 one new chats start on.
 
-When the rule would ask (several fit and none is where new chats start, no
-account of the same provider is left, or the only way on moves the chat from
-a subscription to the API), a full-screen start opens on "Where should this
-chat continue?" before the chat starts, titled with the account it ran on. Each row
-is a usable account but the one being left, with its kind, model and effort,
+The interactive question says "Choose an account for this chat." Each row
+is a usable account, with its kind, model and effort,
 the cache rebuild's estimate, and what changes: earlier reasoning that won't
 carry over, a move from the subscription to the API, and the chat's agents that
 move with it or stay behind. On this card and every other "Where" card, the
@@ -1950,8 +1955,7 @@ start charging follows only when its row named it. After the card, the chat's
 first line says where it continued and what the move cost.
 
 When the chat's own account is still set up and only its sign-in expired, the
-card is titled `NAME's sign-in expired`, `This chat ran on it.`, and `Sign in
-again to NAME` comes first: it opens `/login`'s card, and the chat continues
+card is titled `NAME's sign-in expired` and `Sign in again` comes first: it opens `/login`'s card, and the chat continues
 there once signed in. Scripts and `--account` keep continuing on that account.
 
 Without a terminal, or with `--output jsonl`, one line names the choices and
@@ -2186,6 +2190,7 @@ unindented rows, with explicit scrolling when it exceeds the card viewport.
 An account of an off or removed provider has the cause `ProviderOff`, with the reason `gemini is off` or `gemini is removed`.
 That reason wins over an expired sign-in, and Wisp offers no sign-in for it.
 An account unavailable for its own reason keeps that reason. Its masked values stay masked.
-A start or resume with no other account stops with the reason and the command to turn the provider on or add it back; no setup card opens.
+With no other account, a plain start or scripted resume stops with the reason and the command to turn the provider on or add it back.
+Interactive resume instead says the saved account can't be used. Neither opens setup.
 An explicit `--account` keeps the unavailable-account line with the reason, without sign-in advice.
 See [Provider plugins](plugins.md#provider-plugins) for switching, in-use refusals and idle sub-agents.

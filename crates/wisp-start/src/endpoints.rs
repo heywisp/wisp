@@ -114,6 +114,14 @@ pub struct Flags<'a> {
     pub set: &'a [wisp_core::settings::Given],
 }
 
+#[derive(Clone, Copy)]
+pub enum Load {
+    Ordinary,
+    Start,
+    Setup,
+    Reload,
+}
+
 pub struct Sources {
     pub inputs: KeychainInputs,
     pub config_path: Option<PathBuf>,
@@ -123,6 +131,7 @@ pub struct Sources {
     pub run_servers: BTreeMap<String, McpServer>,
     pub run_config: Option<PathBuf>,
     pub secrets: Prefetched,
+    pub lead: Option<EndpointName>,
     pub choice: Option<String>,
     pub choice_reason: StartReason,
     pub only: Option<String>,
@@ -134,6 +143,22 @@ pub struct Sources {
 pub enum Failure {
     Files(String),
     Resolve(EndpointError),
+}
+
+impl Failure {
+    pub(crate) fn account_choice(&self) -> bool {
+        matches!(
+            self,
+            Self::Resolve(
+                EndpointError::UnknownEndpoint { .. }
+                    | EndpointError::EndpointUnavailable { .. }
+                    | EndpointError::DefaultUnavailable { .. }
+                    | EndpointError::NoEndpointChosen { .. }
+                    | EndpointError::NoEndpointAvailable { .. }
+                    | EndpointError::NoneSetUp
+            )
+        )
+    }
 }
 
 impl std::fmt::Display for Failure {
@@ -179,14 +204,14 @@ impl Sources {
         xdg_config_home: Option<PathBuf>,
         home: Option<PathBuf>,
     ) -> Self {
-        Self::load_with(flags, xdg_config_home, home, false)
+        Self::load_with(flags, xdg_config_home, home, Load::Ordinary)
     }
 
     pub fn load_with(
         flags: &Flags<'_>,
         xdg_config_home: Option<PathBuf>,
         home: Option<PathBuf>,
-        mid_session: bool,
+        load: Load,
     ) -> Self {
         let default_config = config_path(CONFIG_FILE, None, xdg_config_home.clone(), home.clone());
         let config_path = config_path(
@@ -214,16 +239,17 @@ impl Sources {
         let (choice, choice_reason) = choice(flags.endpoint);
         let parsed = config.as_ref().ok().and_then(Option::as_ref);
         let mut secrets = Prefetched::load(parsed);
+        let mut lead = None;
         if let Some(config) = parsed {
             let exported = keychain(&inputs)
                 .ok()
                 .and_then(|k| k.variables().map(wisp_core::endpoints::exported))
                 .unwrap_or(false);
-            let records = if mid_session {
-                flags.keychain.prefetch_short(config)
-            } else {
-                flags.keychain.prefetch(config, choice.as_deref(), exported)
-            };
+            if matches!(load, Load::Ordinary | Load::Start) {
+                lead = crate::keychain::Keychain::lead(config, choice.as_deref(), exported);
+            }
+            let startup = matches!(load, Load::Start | Load::Setup);
+            let records = flags.keychain.prefetch(config, lead.as_ref(), startup);
             secrets = secrets.with_keyring(records);
         }
         Self {
@@ -241,6 +267,7 @@ impl Sources {
             run_servers: BTreeMap::new(),
             run_config: None,
             secrets,
+            lead: lead.filter(|_| flags.keychain.sweep),
             only: crate::paths::in_job().then(|| choice.clone()).flatten(),
             choice,
             choice_reason,
@@ -385,6 +412,15 @@ impl Sources {
             unready.provider.as_str(),
             removed,
         ))
+    }
+
+    pub(crate) fn open_error(&self, failure: &Failure) -> String {
+        let error = self.start_failure(failure);
+        if self.sign_in_helps(failure) {
+            startup_recovery(error)
+        } else {
+            error
+        }
     }
 
     pub fn start_failure(&self, failure: &Failure) -> String {

@@ -25,6 +25,7 @@ pub struct Keychain {
     config_unread: bool,
     store: Option<KeyringStore>,
     fallback: Unreachable,
+    pub(crate) sweep: bool,
     unconfirmed: AtomicBool,
 }
 
@@ -150,6 +151,7 @@ impl Keychain {
             config_unread,
             store,
             fallback,
+            sweep: false,
             unconfirmed: AtomicBool::new(false),
         }
     }
@@ -219,55 +221,76 @@ impl Keychain {
         }
     }
 
-    pub fn prefetch_short(&self, config: &ConfigFile) -> KeyringRecords {
+    pub fn for_chat(mut self, interactive: bool) -> Self {
+        self.sweep = cfg!(target_os = "macos") && interactive && !crate::paths::in_job();
+        self
+    }
+
+    pub(crate) fn retry(
+        &self,
+        sources: &mut crate::endpoints::Sources,
+        demand: Option<&str>,
+        fallback: Option<&EndpointName>,
+    ) {
+        let name = demand.map_or_else(|| fallback.cloned(), EndpointName::parse);
+        if self.sweep
+            && let Some(name) = name
+            && sources.secrets.timed_out(&name)
+            && let Ok(Some(config)) = &sources.config
+            && let Some(id) = &config.store_id
+        {
+            let access = self.budgeted(Budget::Fresh(TERMINAL_DEADLINE));
+            sources.secrets.retry(id, &name, &access);
+        }
+    }
+
+    pub(crate) fn lead(
+        config: &ConfigFile,
+        choice: Option<&str>,
+        exported: bool,
+    ) -> Option<EndpointName> {
+        match choice {
+            Some(text) => EndpointName::parse(text),
+            None if exported => None,
+            None => config.default.clone(),
+        }
+    }
+
+    pub(crate) fn prefetch(
+        &self,
+        config: &ConfigFile,
+        lead: Option<&EndpointName>,
+        startup: bool,
+    ) -> KeyringRecords {
         let mut found = KeyringRecords::new();
         let Some(id) = &config.store_id else {
             return found;
         };
-        for name in keyring_names(config) {
-            let result = match &self.store {
-                Some(store) => store.read(id, &name, Budget::Short),
-                None => Err(self.fallback.0.clone()),
-            };
+        for (name, budget) in self.reads(config, lead, startup) {
+            let result = self.budgeted(budget).read(id, &name);
             found.insert(name, result);
         }
         found
     }
 
-    pub fn prefetch(
+    fn reads(
         &self,
         config: &ConfigFile,
-        start: Option<&str>,
-        exported: bool,
-    ) -> KeyringRecords {
-        let names = keyring_names(config);
-        let mut found = KeyringRecords::new();
-        let Some(id) = &config.store_id else {
-            return found;
-        };
-        let start = match start {
-            Some(text) => EndpointName::parse(text),
-            None if exported => None,
-            None => config.default.clone(),
-        };
-        let mut ordered: Vec<(EndpointName, Budget)> = Vec::new();
-        for name in &names {
-            let budget = if start.as_ref() == Some(name) {
+        lead: Option<&EndpointName>,
+        startup: bool,
+    ) -> impl Iterator<Item = (EndpointName, Budget)> {
+        let mut names = keyring_names(config);
+        names.sort_by_key(|name| Some(name) != lead);
+        names.into_iter().map(move |name| {
+            let budget = if startup && self.sweep {
+                Budget::Sweep
+            } else if Some(&name) == lead {
                 Budget::Start
             } else {
                 Budget::Short
             };
-            ordered.push((name.clone(), budget));
-        }
-        ordered.sort_by_key(|(_, budget)| *budget != Budget::Start);
-        for (name, budget) in ordered {
-            let result = match &self.store {
-                Some(store) => store.read(id, &name, budget),
-                None => Err(self.fallback.0.clone()),
-            };
-            found.insert(name, result);
-        }
-        found
+            (name, budget)
+        })
     }
 
     pub fn row(&self, keys: usize) -> String {

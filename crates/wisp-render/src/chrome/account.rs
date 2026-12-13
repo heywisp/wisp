@@ -950,6 +950,10 @@ pub const KEY_DELETED: &str = "Its key is deleted from Wisp.";
 pub const WHERE_SHOULD_IT_GO: &str = "This chat uses it. Where should it go?";
 pub const WHERE_TITLE: &str = "Where should this chat go?";
 pub const WHERE_START: &str = "Where should this chat start?";
+pub const CHOOSE_ACCOUNT: &str = "Choose an account for this chat.";
+pub const SAVED_UNUSABLE: &str = "The saved account can't be used.";
+pub const KEYCHAIN_TIMEOUT: &str =
+    "The keychain didn't answer. Unlock it if asked, then resume this chat.";
 pub const WHERE_CONTINUE: &str = "Where should this chat continue?";
 pub const RAN_ON_IT: &str = "This chat ran on it.";
 

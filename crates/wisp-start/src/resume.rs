@@ -71,6 +71,22 @@ impl Selected {
         }
     }
 
+    pub fn settle_resume(self, at: Option<&str>, asks: bool) -> Result<Settled, String> {
+        match &self {
+            Self::Continue { name, .. } if at.is_some_and(|a| a != name.as_str()) => {
+                return Err(format!("wisp: {}", account::CHOOSE_ACCOUNT));
+            }
+            Self::Ask(q)
+                if at.is_some_and(|a| !q.choices.iter().any(|n| n == a))
+                    || (q.choices.is_empty() && q.left.state != Some(State::Expired)) =>
+            {
+                return Err(format!("wisp: {}", q.resume_reason()));
+            }
+            _ => {}
+        }
+        self.settle(at, asks)
+    }
+
     pub fn settle(self, at: Option<&str>, asks: bool) -> Result<Settled, String> {
         match (self, at) {
             (Self::Refuse(line), _) => Err(line),
@@ -144,53 +160,47 @@ pub fn select_endpoint(
     name: &str,
     entries: &BTreeMap<EndpointName, Availability>,
     start: Option<&str>,
-    asks: bool,
+    ready: Option<&[Connection]>,
 ) -> Selected {
     let mode = billing_mode(records, name).unwrap_or_default();
-    if let Some(endpoint) = EndpointName::parse(name).and_then(|n| ask::ready(entries, &n)) {
+    let parsed = EndpointName::parse(name);
+    let name = match (ready, &parsed) {
+        (Some(_), Some(n)) => wisp_core::endpoints::account(entries, n).as_str(),
+        _ => name,
+    };
+    let connected = |n: &str| {
+        ready.is_none_or(|rows| !crate::scrub::hidden(n) && rows.iter().any(|c| c.name == n))
+    };
+    let saved = parsed.as_ref().and_then(|n| ask::ready(entries, n));
+    let expired = ready.is_some() && saved.is_some_and(crate::endpoints::expired);
+    let charging = saved.is_some_and(|e| starts_charging(Some(mode), e.credential.billing()));
+    if let Some(endpoint) = saved.filter(|_| connected(name)) {
         let now = endpoint.credential.billing();
-        if asks && crate::endpoints::expired(endpoint) {
-            let leaving = Leaving {
-                name,
-                provider: Some(endpoint.provider),
-                billing: Some(mode),
-            };
-            let left = Left {
-                session: Some(logged.short_id().to_owned()),
-                name: name.to_owned(),
-                why: Why::Unusable(Health::Expired.words(None).unwrap_or_default()),
-                billing: Some(mode),
-                state: Some(State::Expired),
-                keys_file: None,
-            };
-            let names = start_asks(&accounts(entries), &leaving);
-            return placing(
-                Selected::Ask(Question::new(left, &names, entries)),
-                records,
-                entries,
-            );
+        if ready.is_none()
+            && charging
+            && let Err(refusal) = check_billing_mode(Some(mode), now, name)
+        {
+            return Selected::Refuse(format!("wisp: {refusal}"));
         }
-        return match check_billing_mode(Some(mode), now, name) {
-            Err(refusal) if starts_charging(Some(mode), now) => {
-                Selected::Refuse(format!("wisp: {refusal}"))
-            }
-            _ => Selected::Continue {
+        if ready.is_none() || !(expired || charging) {
+            return Selected::Continue {
                 name: name.to_owned(),
                 left: None,
-            },
-        };
+            };
+        }
     }
     let (why, unready) = unusable(entries, name);
     let leaving = Leaving {
         name,
-        provider: unready
-            .map(|u| u.provider)
+        provider: saved
+            .map(|e| e.provider)
+            .or_else(|| unready.map(|u| u.provider))
             .or_else(|| implicit(name))
             .or_else(|| billing_provider(mode))
             .or_else(|| model_provider(&logged.current.model)),
         billing: Some(mode),
     };
-    let left = Left {
+    let mut left = Left {
         session: Some(logged.short_id().to_owned()),
         name: name.to_owned(),
         why,
@@ -198,12 +208,36 @@ pub fn select_endpoint(
         state: None,
         keys_file: None,
     };
-    let goes = goes_to(
-        entries,
-        chat_goes(&accounts(entries), &leaving, start),
-        left,
-    );
-    placing(goes, records, entries)
+    let mut accounts = accounts(entries);
+    let selected = if ready.is_some() {
+        if expired && connected(name) {
+            left.state = Some(State::Expired);
+            left.why = Why::Unusable(Health::Expired.words(None).unwrap_or_default());
+        }
+        accounts.retain(|a| {
+            connected(a.name)
+                && EndpointName::parse(a.name)
+                    .and_then(|n| ask::ready(entries, &n))
+                    .is_some_and(|e| !crate::endpoints::expired(e))
+        });
+        let mut names = start_asks(&accounts, &leaving);
+        if charging && !expired && connected(name) {
+            names.push(name);
+        }
+        Selected::Ask(Question::new(left, &names, entries))
+    } else {
+        goes_to(entries, chat_goes(&accounts, &leaving, start), left)
+    };
+    placing(selected, records, entries)
+}
+
+impl Question {
+    pub fn resume_reason(&self) -> &str {
+        match &self.left.state {
+            Some(State::Unread(note)) => note,
+            _ => account::SAVED_UNUSABLE,
+        }
+    }
 }
 
 fn placing(

@@ -1344,8 +1344,7 @@ impl Agent {
     fn restore_pending(&mut self, logged: &LoggedSession) -> Vec<String> {
         let mut lost = Vec::new();
         let flagged_endpoint = self.flag_value(names::ENDPOINT).is_some();
-        let logged_pending = logged.pending.clone();
-        let endpoint = match logged_pending.as_ref().and_then(|p| p.endpoint.as_deref()) {
+        let endpoint = match logged.pending.as_ref().and_then(|p| p.endpoint.as_deref()) {
             Some(_) if flagged_endpoint => self.endpoint,
             Some(name) => match self.connections.iter().position(|c| c.name == name) {
                 Some(index) => index,
@@ -1356,17 +1355,11 @@ impl Agent {
             },
             None => self.endpoint,
         };
-        let model = self
-            .flag_value(names::MODEL)
-            .map(|v| v.text())
-            .or_else(|| logged_pending.as_ref().map(|p| p.model.clone()))
-            .unwrap_or_else(|| self.session.model.clone());
-        let effort = self
-            .flag_value(names::EFFORT)
-            .and_then(|v| v.text().parse().ok())
-            .or_else(|| logged_pending.as_ref().map(|p| p.effort))
-            .unwrap_or(self.session.effort);
-        let effort = crate::models::ModelTable::shared().own_effort(&model, effort);
+        let (model, effort) = logged.next_pair(
+            self.flag_value(names::MODEL).map(|v| v.text()),
+            self.flag_value(names::EFFORT),
+            (&self.session.model, self.session.effort),
+        );
         let unchanged = endpoint == self.endpoint
             && model == self.session.model
             && effort == self.session.effort;

@@ -9,7 +9,7 @@ use wisp_protocol::ChatRow;
 use wisp_protocol::subscription_auth::{AuthEvent, Way};
 use wisp_protocol::{AgentEvent, Billing, ClientCommand, RequestId};
 use wisp_render::chrome::account::{
-    RAN_ON_IT, Said, SaidWords, WHERE_CONTINUE, WHERE_START, unmarked,
+    CHOOSE_ACCOUNT, RAN_ON_IT, SAVED_UNUSABLE, Said, SaidWords, WHERE_START, unmarked,
 };
 use wisp_render::chrome::endpoint_card::{banner, endpoint_card_rows};
 use wisp_render::chrome::{CardHit, CardRows, ChatsPlace, Rebuild, chats_lines};
@@ -58,6 +58,7 @@ pub struct SessionStart {
 }
 
 pub struct Ask {
+    pub charged_pair: Option<(String, wisp_protocol::Effort)>,
     pub lead: Said,
     pub resumed: bool,
     pub from: Option<Billing>,
@@ -783,7 +784,9 @@ impl Ask {
         let from = self
             .from
             .unwrap_or_else(|| self.facts.billing_on(&tracker.wanted().endpoint));
-        let leaving = if self.resumed {
+        let leaving = if let Some(pair) = &self.charged_pair {
+            Leaving::Charged(from, pair)
+        } else if self.resumed {
             Leaving::Chat(from)
         } else {
             Leaving::Start(from)
@@ -808,6 +811,7 @@ impl Ask {
                 mark: self.facts.mark_of(&name),
                 chat: name,
                 again: true,
+                short_again: self.resumed,
                 ..WayRow::default()
             };
             rows.insert(0, row);
@@ -815,7 +819,7 @@ impl Ask {
         rows
     }
 
-    fn again_route(&self) -> Option<(String, Route)> {
+    pub fn again_route(&self) -> Option<(String, Route)> {
         let name = self.again.as_ref()?;
         let endpoints = login::endpoints(&self.facts.endpoints);
         Some((name.clone(), login::by_name(name, &endpoints).ok()?))
@@ -827,9 +831,24 @@ impl ChooseLoop {
         let lead = ask.lead.marked(&Glyphs::of(options.glyphs));
         let mark = ask.lead.mark();
         let heading = if ask.resumed {
-            match ask.again {
-                Some(_) => (lead, RAN_ON_IT.to_owned(), mark),
-                None => (WHERE_CONTINUE.to_owned(), lead, mark),
+            let choose = CHOOSE_ACCOUNT.to_owned();
+            if ask.again.is_some() {
+                let prompt = if ask.ways.is_empty() {
+                    RAN_ON_IT
+                } else {
+                    CHOOSE_ACCOUNT
+                };
+                (lead, prompt.to_owned(), mark)
+            } else if matches!(ask.lead, Said::Text(_)) {
+                (choose, lead, None)
+            } else if ask
+                .ways
+                .iter()
+                .any(|w| w.charges && w.chat == ask.facts.endpoint_name)
+            {
+                (choose, String::new(), None)
+            } else {
+                (SAVED_UNUSABLE.to_owned(), choose, None)
             }
         } else {
             (lead, WHERE_START.to_owned(), mark)

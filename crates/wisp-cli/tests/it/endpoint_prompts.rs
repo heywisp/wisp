@@ -42,7 +42,7 @@ fn launch_with(home: &Path, args: &[&str], extra: &[(&str, PathBuf)]) -> Pty {
 
 fn launch_in(home: &Path, args: &[&str], extra: &[(&str, PathBuf)], full_screen: bool) -> Pty {
     let mut command = Pty::command(home);
-    if full_screen {
+    if full_screen && !args.contains(&"--resume") {
         command.args(["--model", MODEL]);
     }
     command
@@ -466,11 +466,19 @@ fn gone_subscription(name: &str, server: &Server) -> Home {
 fn resume_gone(home: &Home) -> Pty {
     let session = launch_in(
         &home.0,
-        &["--instructions", "none", "--resume", "01a167d6"],
+        &[
+            "--model",
+            MODEL,
+            "--instructions",
+            "none",
+            "--resume",
+            "01a167d6",
+        ],
         &[("API_TEST_KEY", PathBuf::from("synthetic-api-key"))],
         true,
     );
-    session.wait_for("It ran on");
+    session.wait_for("The saved account can't be used.");
+    session.wait_for("Choose an account for this chat.");
     session.wait_for("This chat moves from your subscription to the API.");
     session.wait_for(ASK_KEYS);
     session.wait_raw();
@@ -508,6 +516,105 @@ fn a_gone_subscription_asks_before_the_api_and_enter_alone_never_picks() {
     assert!(first.contains("x-api-key: synthetic-api-key"), "{first}");
     session.signal(Signal::TERM);
     session.finish();
+}
+
+fn resume_pair(home: &Home, default: &str, flags: &[&str]) -> Pty {
+    let api = home.read(CONFIG);
+    let other = api
+        .replace("endpoints.api", "endpoints.other")
+        .replace("API_TEST_KEY", "OTHER_KEY");
+    home.write(CONFIG, &format!("{default}{api}{other}"));
+    let mut args = vec!["--instructions", "none", "--resume", "01a167d6"];
+    args.extend_from_slice(flags);
+    launch_in(
+        &home.0,
+        &args,
+        &[
+            ("API_TEST_KEY", "CANARY-chosen".into()),
+            ("OTHER_KEY", "CANARY-other".into()),
+        ],
+        true,
+    )
+}
+
+fn uses_api(mut session: Pty, server: &Server, key: &str) -> serde_json::Value {
+    session.wait_for(support::pty::READY);
+    session.send(b"hello\r");
+    let first = || {
+        server
+            .heads()
+            .iter()
+            .position(|h| !support::server::is_count(h))
+    };
+    assert!(wait_until(PATIENCE, || first().is_some()));
+    let index = first().unwrap();
+    assert!(server.heads()[index].contains(key));
+    session.signal(Signal::TERM);
+    session.finish();
+    serde_json::from_str(&server.bodies()[index]).unwrap()
+}
+
+#[test]
+fn resume_keeps_the_saved_account_with_another_default_or_no_default() {
+    if !usable() {
+        return;
+    }
+    for default in ["default = \"other\"\n", ""] {
+        let server = serve();
+        let home = gone_subscription("resume-saved", &server);
+        let log = home
+            .read(SESSION_LOG)
+            .replace("claude-subscription", "api")
+            .replace("anthropic_plan", "metered");
+        home.write(SESSION_LOG, &log);
+        let session = resume_pair(&home, default, &[]);
+        let config = home.read(CONFIG);
+        uses_api(session, &server, "CANARY-chosen");
+        assert_eq!(home.read(CONFIG), config);
+    }
+}
+
+#[test]
+fn resume_answer_supersedes_a_pending_account_that_now_charges() {
+    if !usable() {
+        return;
+    }
+    let incompatible = ["--model", "gpt-6.2-sol"];
+    for (flags, pending, choice, key) in [
+        (&[][..], "claude-opus-5-5", b"1\r", "CANARY-chosen"),
+        (&incompatible[..], MODEL, b"2\r", "CANARY-other"),
+    ] {
+        let server = serve();
+        let home = gone_subscription("resume-pending", &server);
+        let change = serde_json::json!({
+            "schema_version": wisp_protocol::log::LOG_SCHEMA_VERSION, "seq": 1,
+            "at": "2026-10-25T10:01:00Z", "type": "settings_changed", "model": pending,
+            "effort": "low", "cache": {"type":"kept"}, "changes": [], "endpoint_name":"other",
+            "credential_source":{"mode":{"billing":"anthropic_plan","source":"keyring"}}
+        });
+        home.write(
+            SESSION_LOG,
+            &format!("{}{change}\n", home.read(SESSION_LOG)),
+        );
+        let mut session = resume_pair(&home, "", flags);
+        session.wait_for("Choose an account for this chat.");
+        session.wait_for(ASK_KEYS);
+        session.wait_screen("both charged models", |s| {
+            s.matches("opus-5-5 low").count() == 2
+        });
+        session.wait_raw();
+        session.send(choice);
+        let body = uses_api(session, &server, key);
+        assert_eq!(body["model"], "claude-opus-5-5");
+        let effective = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|message| message["output_config"]["effort"].as_str())
+            .unwrap_or_else(|| body["output_config"]["effort"].as_str().unwrap());
+        assert_eq!(effective, "low");
+    }
 }
 
 #[test]

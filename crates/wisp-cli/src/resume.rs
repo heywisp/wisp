@@ -56,10 +56,20 @@ pub(crate) trait Asked {
 impl Asked for Question {
     fn asked(&self, facts: SessionFacts, view: &EndpointView, size: Option<u64>) -> Ask {
         let mut ways = self.ways(|name| (view.ready(name), facts.billing_on(name)));
-        ways.retain(|way| way.chat.as_deref().is_none_or(|name| !scrub::hidden(name)));
+        let resumed = self.left.session.is_some();
+        ways.retain(|way| {
+            way.chat
+                .as_deref()
+                .is_none_or(|name| !scrub::hidden(name) && (!resumed || view.ready(name).is_some()))
+        });
+        let lead = match &self.left.state {
+            Some(State::Unread(_)) if resumed => Said::Text(self.resume_reason().to_owned()),
+            _ => self.left.lead(&|name| facts.mark_of(name)),
+        };
         Ask {
-            lead: scrub::said(self.left.lead(&|name| facts.mark_of(name))),
-            resumed: self.left.session.is_some(),
+            charged_pair: None,
+            lead: scrub::said(lead),
+            resumed,
             from: self.left.billing,
             ways,
             again: (matches!(self.left.state, Some(State::Expired | State::SignedOut))

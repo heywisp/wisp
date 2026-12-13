@@ -38,7 +38,7 @@ impl SourcesWatch {
             &flags,
             self.xdg_config_home.clone(),
             self.home.clone(),
-            true,
+            endpoints::Load::Reload,
         )
     }
 

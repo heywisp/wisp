@@ -626,7 +626,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let shared = Arc::new(keychain);
+    let interactive = args.command.is_none()
+        && output::choose(args.output).is_ok_and(|chosen| asks(&chosen, None));
+    let shared = Arc::new(keychain.for_chat(interactive));
     let keychain = &*shared;
     match &args.command {
         Some(Command::Login {
@@ -730,6 +732,9 @@ fn main() -> ExitCode {
     if keychain.detected().available() && args.env_file.is_some() {
         eprintln!("wisp: {}", endpoints::ENV_FILE_REFUSED);
         return ExitCode::FAILURE;
+    }
+    if interactive && args.resume.is_some() && setup.endpoint.is_none() {
+        return run(args, setup, shared);
     }
     let model = model_of(&args, &setup);
     let ctx = manage_context(&args, &setup, &model, keychain);
@@ -1570,6 +1575,7 @@ impl From<start::Stop> for Stop {
             start::Stop::Failed(text) => Self::Failed(text),
             start::Stop::Ask(asking) => {
                 let start::Asking {
+                    charged_pair,
                     question,
                     book,
                     model,
@@ -1586,9 +1592,15 @@ impl From<start::Stop> for Stop {
                     cache_ttl,
                     on_accounts,
                 );
-                let ask = question.asked(facts, &view, size);
-                if ask.ways.is_empty() && ask.again.is_none() {
-                    Self::Failed(wisp_start::scrub::shown(&question.script()))
+                let mut ask = question.asked(facts, &view, size);
+                ask.charged_pair = charged_pair;
+                if ask.ways.is_empty() && ask.again_route().is_none() {
+                    let line = if ask.resumed {
+                        format!("wisp: {}", question.resume_reason())
+                    } else {
+                        question.script()
+                    };
+                    Self::Failed(wisp_start::scrub::shown(&line))
                 } else {
                     Self::Ask(Box::new(ask))
                 }
@@ -1827,7 +1839,7 @@ impl Chooser {
             &flags(args, setup, keychain),
             xdg_config_home(),
             home_dir(),
-            false,
+            endpoints::Load::Start,
         );
         wisp_core::session::register(&sources.held_redactions(None));
         let resolved = Run::resolve(setup, &sources, None);
@@ -2233,7 +2245,7 @@ async fn setup_session(
         &flags(args, setup, keychain),
         xdg_config_home(),
         home_dir(),
-        true,
+        endpoints::Load::Setup,
     );
     let resolved = Run::resolve(setup, &sources, None);
     let model = model_of(args, setup);

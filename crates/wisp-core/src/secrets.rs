@@ -368,6 +368,14 @@ impl Prefetched {
             })
     }
 
+    pub fn timed_out(&self, name: &EndpointName) -> bool {
+        matches!(self.keyring.get(name), Some(Err(KeyringError::TimedOut)))
+    }
+
+    pub fn retry(&mut self, id: &StoreId, name: &EndpointName, access: &dyn KeyringAccess) {
+        self.keyring.insert(name.clone(), access.read(id, name));
+    }
+
     pub fn keyring_records(&self) -> &KeyringRecords {
         &self.keyring
     }

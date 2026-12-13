@@ -50,6 +50,7 @@ pub struct WayRow {
     pub accept_api: bool,
     pub charges: bool,
     pub again: bool,
+    pub short_again: bool,
 }
 
 impl WayRow {
@@ -232,7 +233,8 @@ pub(crate) struct Mover<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Leaving {
+pub(crate) enum Leaving<'a> {
+    Charged(Billing, &'a (String, wisp_protocol::Effort)),
     Chat(Billing),
     Start(Billing),
 }
@@ -242,7 +244,7 @@ pub(crate) fn way_rows(
     tracker: &Tracker,
     (set, shown): (GlyphSet, fn(&str) -> String),
     ways: &[Way],
-    leaving: Leaving,
+    leaving: Leaving<'_>,
     agents: Option<&[Mover]>,
     at: Duration,
 ) -> Vec<WayRow> {
@@ -252,7 +254,9 @@ pub(crate) fn way_rows(
     let row = |name: &str| rows.iter().find(|a| a.name == name);
     let chat = picker::chat_account(facts, tracker);
     let (ran, billing) = match leaving {
-        Leaving::Chat(billing) => (Some(row(&wanted.endpoint).unwrap_or(&chat)), billing),
+        Leaving::Chat(billing) | Leaving::Charged(billing, _) => {
+            (Some(row(&wanted.endpoint).unwrap_or(&chat)), billing)
+        }
         Leaving::Start(billing) => (None, billing),
     };
     ways.iter()
@@ -266,8 +270,13 @@ pub(crate) fn way_rows(
                 |origin| landed(facts, tracker, &name, origin),
             );
             let (detail, head) = to.head(0, &glyphs);
-            let model = pair.model;
-            let effort = picker::shown_effort(facts, &name, &model, pair.effort);
+            let (model, effort) = match leaving {
+                Leaving::Charged(_, (model, effort)) if name == wanted.endpoint => {
+                    (model.clone(), Some(*effort))
+                }
+                _ => (pair.model, pair.effort),
+            };
+            let effort = picker::shown_effort(facts, &name, &model, effort);
             let rebuild = if live {
                 root.map(|_| {
                     live_quote(
@@ -383,6 +392,7 @@ pub(crate) fn way_rows(
                 chat_moves: root.is_some(),
                 accept_api: state == AccountState::Api,
                 again: false,
+                short_again: false,
                 chat: name,
             })
         })
@@ -702,7 +712,7 @@ impl SignOut {
             .map(|w| {
                 if w.again {
                     let long = account::sign_in_again_to(&marked(&w.chat, w.mark, glyphs));
-                    let fits = width(&long, layout.width_mode) <= room;
+                    let fits = !w.short_again && width(&long, layout.width_mode) <= room;
                     return QuestionOption {
                         label: if fits {
                             long

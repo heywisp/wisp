@@ -28,6 +28,13 @@ const DIRECT: &str = "[endpoints.direct]\nauth = \"api_key\"\nkey_env = \"TEST_K
 fn setup_opens_only_on_a_fresh_full_screen_start() {
     assert_eq!(opening(FRESH), Opening::Setup);
     assert_eq!(nothing_found(&sources_with("")), Some(true));
+    let mut timed = sources_with(&START_ACCOUNTS[0].replace("file", "keyring"));
+    let name = wisp_core::endpoints::EndpointName::parse("claude-work").unwrap();
+    timed.lead = Some(name.clone());
+    assert_eq!(nothing_found(&timed), Some(false));
+    let timeout = Err(wisp_core::secrets::KeyringError::TimedOut);
+    timed.secrets = timed.secrets.with_keyring([(name, timeout)].into());
+    assert_eq!(nothing_found(&timed), None);
     let alone = START_ACCOUNTS.map(|start| crate::resume::nothing_left(&sources_with(start)));
     assert_eq!(
         alone.clone().map(|lead| lead.unwrap_or_default()),

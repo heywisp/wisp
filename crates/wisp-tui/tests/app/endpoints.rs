@@ -492,6 +492,7 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
     };
     for (resumed, quit) in [(false, false), (true, false), (true, true)] {
         let ask = Ask {
+            charged_pair: None,
             lead: account::Said::SignInExpired(account::Who::Account(
                 "claude".to_owned(),
                 crate::mockup_mark("claude"),
@@ -512,7 +513,8 @@ async fn the_first_save_starts_the_session_whichever_comes_first_the_start_or_th
         let screen = Screen::new(30, 100);
         let drive = move |mut s: FirstRun| async move {
             settle().await;
-            assert!(s.shows("Sign in again to ● claude"), "{}", s.visible());
+            assert!(s.shows("Sign in again"), "{}", s.visible());
+            assert_eq!(s.shows("Sign in again to ● claude"), !resumed);
             assert!(s.shows("● claude's sign-in expired"), "{}", s.visible());
             assert_eq!(s.shows(account::RAN_ON_IT), resumed, "{}", s.visible());
             s.key(KeyCode::Enter);
@@ -576,6 +578,7 @@ async fn on_the_start_and_resume_cards_a_digit_or_click_only_marks_a_row_that_st
     ];
     for (resumed, charging, picked) in runs {
         let ask = Ask {
+            charged_pair: None,
             lead: account::Said::SignInExpired(account::Who::Account(
                 "claude".to_owned(),
                 crate::mockup_mark("claude"),
