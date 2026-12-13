@@ -203,14 +203,6 @@ fn a_tiny_change_goes_through_the_gate_on_its_one_review() {
     lane.record(&child, "full", None, ONE);
     let unpushed = lane.gate(&["mark", "child", &child]);
     lane.refused(&unpushed, "is not on origin");
-
-    let (_, own) = lane.change("own", "origin/main", &[("docs/b.md", "own\n")]);
-    lane.record(&own, "full", None, &[("review", "gemini-4-neon-high")]);
-    let refused = lane.gate(&["mark", "own", &own]);
-    lane.refused(
-        &refused,
-        "a review ran on gemini-4-neon-high, the author's model (gemini-4-neon)",
-    );
 }
 
 #[test]

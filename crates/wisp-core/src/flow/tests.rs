@@ -19,6 +19,8 @@ routes = [
 ]
 "#;
 
+const INDEPENDENCE_NONE: &str = "[review]\nindependence = \"none\"\n";
+
 const NORMAL_RULE: &str = r#"
 [[review.rule]]
 class = "normal"
@@ -133,6 +135,7 @@ name = "stricter"
 reviews = 3
 "#;
     let unknown_key = CLASSES.replace("reviews = 1\n", "reviews = 1\ncolour = \"red\"\n");
+    let unknown_independence = format!("[review]\nindependence = \"other\"\n{CLASSES}");
     let refused = |text: &str, wanted: &str| {
         let error = Table::parse(text).unwrap_err();
         assert!(error.contains(wanted), "{error}");
@@ -140,6 +143,7 @@ reviews = 3
     refused(careful_first, "asks for less");
     refused(no_signoff, "asks for less");
     refused(&unknown_key, "colour");
+    refused(&unknown_independence, "unknown variant");
     refused(
         &CLASSES.replace("\"one-review\"", "\"full\""),
         "cannot be named full",
@@ -185,7 +189,14 @@ reviews = 3
 
 #[test]
 fn a_careful_change_needs_its_whole_route() {
+    let explicit = table(&[
+        "[review]\nindependence = \"family\"\n",
+        CLASSES,
+        NORMAL_RULE,
+        CAREFUL_RULE,
+    ]);
     let table = table(&[CLASSES, NORMAL_RULE, CAREFUL_RULE]);
+    assert_eq!(explicit, table);
     let full = [
         (Stage::Review, "gemini-4-neon-high"),
         (Stage::Review, "claude-opus-5-5"),
@@ -356,5 +367,63 @@ fn a_shorter_route_counts_only_when_listed_and_chosen_by_an_allowed_chooser() {
     assert_eq!(
         verdict(&table, &["docs/a.md"], &normal).unwrap(),
         "normal, route full: 1 review on record for tree 222222222222"
+    );
+}
+
+#[test]
+fn independence_none_leaves_models_free_text_and_counts_every_review_line() {
+    let table = table(&[INDEPENDENCE_NONE, CLASSES, NORMAL_RULE, CAREFUL_RULE]);
+    assert_eq!(
+        table.classify(&paths(&["docs/a.md"])).describe(),
+        "normal: 1 review\n  docs/a.md"
+    );
+    assert_eq!(
+        table.classify(&paths(&["tools/x"])).describe(),
+        format!("careful: 2 reviews, then a sign-off\n  tools/x\n{ROUTES_LINE}")
+    );
+    let check = |held: &Record| verdict(&table, &["tools/x"], held);
+    let refused = |held: Record, wanted: &str| assert_eq!(check(&held).unwrap_err(), wanted);
+    let passed = "careful, route full: 2 reviews and a sign-off on record for tree 222222222222";
+    let neon = ["gemini-4-neon-xhigh"];
+    let kin = [
+        (Stage::Review, "gemini-4-neon-high"),
+        (Stage::Review, "gemini-4-neon-high"),
+        (Stage::Signoff, "gemini-4-neon-high"),
+    ];
+    assert_eq!(check(&record(&neon, "full", None, &kin)).unwrap(), passed);
+    let free = [
+        (Stage::Review, "made-up"),
+        (Stage::Review, "made-up"),
+        (Stage::Signoff, "made-up"),
+    ];
+    assert_eq!(
+        check(&record(&["made-up"], "full", None, &free)).unwrap(),
+        passed
+    );
+    refused(
+        record(&neon, "full", None, &kin[..2]),
+        "tools/x needs 2 reviews and a sign-off (careful, route full); this tree has 2 reviews on record",
+    );
+    refused(
+        record(&[], "full", None, &kin),
+        "the record names no author model",
+    );
+    refused(
+        record(&[" "], "full", None, &kin),
+        "the record names a blank model",
+    );
+    refused(
+        record(&neon, "full", None, &[(Stage::Review, "")]),
+        "the record names a blank model",
+    );
+    let mut other = record(&neon, "full", None, &kin);
+    other.tree = BASE.to_owned();
+    refused(
+        other,
+        "the record's tree 111111111111 is not this tree 222222222222",
+    );
+    refused(
+        record(&neon, "made-up", Some(Chooser::User), &kin),
+        "route made-up is not allowed for careful when chosen by user",
     );
 }
