@@ -118,6 +118,7 @@ impl From<String> for Stop {
 }
 
 pub struct Asking {
+    pub charged_pair: Option<(String, Effort)>,
     pub question: Question,
     pub book: EndpointBook,
     pub model: String,
@@ -203,7 +204,7 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
         .as_deref()
         .map(|typed| named_model(&models, typed).map_or(typed, |m| m.id.as_str()));
     let named = setup.with_model(named);
-    let sources = endpoints::Sources::load_with(
+    let mut sources = endpoints::Sources::load_with(
         &endpoints::Flags {
             env_file: inputs.env_file,
             config: inputs.config,
@@ -213,8 +214,16 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
         },
         xdg_config_home(),
         home_dir(),
-        inputs.at.is_some(),
+        if inputs.at.is_some() {
+            endpoints::Load::Setup
+        } else {
+            endpoints::Load::Start
+        },
     );
+    let answer = inputs.at.map(|at| at.account.as_str());
+    let demand = answer.or(named.endpoint.as_deref());
+    let lead = sources.lead.clone().filter(|_| inputs.resume.is_none());
+    inputs.keychain.retry(&mut sources, demand, lead.as_ref());
     wisp_core::session::register(&sources.held_redactions(None));
     let refused = sources.refused_notices();
     match open_loaded(inputs, named, sources, typed).await {
@@ -227,7 +236,7 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
 }
 
 async fn open_loaded(
-    inputs: Inputs<'_>,
+    mut inputs: Inputs<'_>,
     named: Setup,
     mut sources: endpoints::Sources,
     typed: Option<String>,
@@ -278,27 +287,35 @@ async fn open_loaded(
             .is_enabled("search")
     })?;
     let lists = models_folder();
-    let (missing, listed) = match (lists.as_deref(), sources.entries()) {
-        (Some(folder), Ok(entries)) => {
-            let due = endpoints::due(&entries, folder, jiff::Timestamp::now().as_second());
+    let interactive = inputs.resume.is_some() && setup.endpoint.is_none() && (asks || at.is_some());
+    let defer_key = interactive && inputs.keychain.sweep && at.is_none();
+    let mut entries = sources.entries().unwrap_or_default();
+    let list_work = |entries: &BTreeMap<EndpointName, Availability>| match lists.as_deref() {
+        Some(folder) => {
+            let due = endpoints::due(entries, folder, jiff::Timestamp::now().as_second());
             (endpoints::fetches(due.missing, folder), due.listed)
         }
-        _ => Default::default(),
+        None => Default::default(),
     };
-    let deferred_lists = if inputs.resume.is_some() && !sources.run_servers.is_empty() {
+    let (missing, mut listed) = if defer_key {
+        Default::default()
+    } else {
+        list_work(&entries)
+    };
+    let defer_mcp = inputs.resume.is_some() && !sources.run_servers.is_empty();
+    let deferred_lists = if defer_key || defer_mcp {
         Some(missing)
     } else {
         endpoints::fetch_due(missing, endpoints::LIST_WAIT).await;
         None
     };
-    let entries = sources.entries().unwrap_or_default();
     let (mut start_ready, start_unavailable) = endpoints::connections(&entries, lists.as_deref());
     let mut models = models::models(&start_ready);
     let chose = sources.choice.is_some() || at.is_some();
     let gone = resume::start_gone(&sources, (asks || at.is_some()) && inputs.resume.is_none());
     let mut new_chats = sources.book().ok().map(|b| b.start.to_string());
     let at_name = at.map(|at| at.account.as_str());
-    if let Some(name) = at_name {
+    if let Some(name) = at_name.filter(|_| inputs.resume.is_none()) {
         resume::move_to(&mut sources, name);
     }
     let mut start_line = None;
@@ -423,6 +440,7 @@ async fn open_loaded(
     if let Some(question) = asked {
         let book = sources.resolve().map_err(|e| format!("wisp: {e}"))?;
         return Err(Stop::Ask(Box::new(Asking {
+            charged_pair: None,
             question,
             book,
             model: resolved.model,
@@ -467,30 +485,25 @@ async fn open_loaded(
     );
     require_pin_log(&inputs, resolved.log)?;
     let refused = !relaunch_logs(setup, &sources, start.as_deref());
-    let mut book = sources.resolve().map_err(|e| {
-        let error = sources.start_failure(&e);
-        if sources.sign_in_helps(&e) {
-            endpoints::startup_recovery(error)
-        } else {
-            error
-        }
-    })?;
+    let mut book = sources.resolve();
+    if let Err(e) = &book
+        && !(interactive && e.account_choice())
+    {
+        return Err(sources.open_error(e).into());
+    }
     let models = context::load(sources.config_path.as_deref()).with_flags(&resolved.flags);
     if let Some(problem) = &models.refused {
         let problem = problem.trim_end_matches('.');
         return Err(format!("wisp: {problem}; nothing was loaded").into());
     }
-    let resumed = match &inputs.resume {
+    let mut resumed = match &inputs.resume {
         Some(request) if resolved.log => {
-            let (ready, _) = endpoints::connections(&book.entries, lists.as_deref());
             let dir = inputs.sessions.clone();
-            let start = book.start.as_str();
+            let start = book.as_ref().ok().map(|b| b.start.as_str());
             let providers = |name: Option<&str>| {
-                let wanted = name.unwrap_or(start);
-                ready
-                    .iter()
-                    .find(|c| c.name == wanted)
-                    .or_else(|| ready.iter().find(|c| c.name == start))
+                let find = |n: &str| start_ready.iter().find(|c| c.name == n);
+                name.and_then(find)
+                    .or_else(|| start.and_then(find))
                     .map(|c| c.provider.clone())
             };
             let found = resume::open(dir, request, resume::here().as_deref(), &providers);
@@ -503,17 +516,33 @@ async fn open_loaded(
         }
         None => None,
     };
-    if let Some(missing) = deferred_lists {
+    let saved_name = resumed
+        .as_ref()
+        .and_then(|r| r.logged.as_ref())
+        .and_then(|logged| logged.tools_pair().0)
+        .and_then(EndpointName::parse);
+    if defer_key && saved_name.is_some() {
+        inputs
+            .keychain
+            .retry(&mut sources, None, saved_name.as_ref());
+        wisp_core::session::register(&sources.held_redactions(None));
+        entries = sources.entries()?;
+    }
+    if let Some(mut missing) = deferred_lists {
         require_mcp_search(&sources, || {
             let preset = session_preset(resumed.as_ref(), &presets, None);
             selected_tools(&inputs, setup, &sources, &resolved, preset)
                 .tools
                 .is_enabled("search")
         })?;
-        if !missing.is_empty() {
+        if defer_key {
+            (missing, listed) = list_work(&entries);
+        }
+        if defer_key || !missing.is_empty() {
             endpoints::fetch_due(missing, endpoints::LIST_WAIT).await;
-            let (ready, unavailable) = endpoints::connections(&book.entries, lists.as_deref());
-            let view = endpoints::view(&book.entries, &ready, &unavailable);
+            let (ready, unavailable) = endpoints::connections(&entries, lists.as_deref());
+            let view = endpoints::view(&entries, &ready, &unavailable);
+            start_ready = ready;
             presets = start_presets(
                 &sources,
                 &view,
@@ -523,43 +552,89 @@ async fn open_loaded(
         }
     }
     let mut moved_warning = None;
-    if let Some(saved) = resumed.as_ref()
-        && let Some(logged) = saved.logged.as_ref()
+    if let Some(saved) = resumed.as_mut()
+        && let Some(logged) = saved.logged.as_mut()
         && setup.endpoint.is_none()
         && let Some(name) = logged.tools_pair().0
     {
-        let start = (!start_failed).then(|| book.start.to_string());
-        let selected = resume::select_endpoint(
+        let start = book.as_ref().ok().filter(|_| !start_failed);
+        let mut selected = resume::select_endpoint(
             &saved.recovered.records,
             logged,
             name,
-            &book.entries,
-            start.as_deref(),
-            asks,
+            &entries,
+            start.map(|b| b.start.as_str()),
+            interactive.then_some(&start_ready),
         );
-        let (name, left) = match selected.settle(at_name, asks)? {
+        if interactive
+            && let resume::Selected::Ask(q) = &mut selected
+            && let Some(n) = &saved_name
+            && sources.secrets.timed_out(n)
+        {
+            q.left.state = Some(resume::State::Unread(
+                wisp_render::chrome::account::KEYCHAIN_TIMEOUT.to_owned(),
+            ));
+        }
+        let settled = if interactive {
+            selected.settle_resume(at_name, asks)?
+        } else {
+            selected.settle(at_name, asks)?
+        };
+        let (name, left) = match settled {
             resume::Settled::Go { name, left } => (name, left),
             resume::Settled::Ask(question) => {
+                let first = question.choices.first().unwrap_or(&question.left.name);
+                resume::move_to(&mut sources, first);
+                let book = sources.resolve().map_err(|e| format!("wisp: {e}"))?;
                 let step = logged.last_step.as_ref();
+                let current = (logged.current.model.as_str(), logged.current.effort);
+                let pair = |model| logged.next_pair(model, setup.value(names::EFFORT), current);
+                let name = &question.left.name;
+                let flag = model.as_deref().filter(|_| question.choices.contains(name));
+                let charged_pair = flag.map(|flag| {
+                    let models = models::models(&start_ready);
+                    pair(resume::model_on(
+                        &sources,
+                        name,
+                        flag,
+                        &models,
+                        &start_ready,
+                    ))
+                });
+                let (model, effort) = pair(model);
                 let kinds = search_endpoints(&book.entries);
                 let on_accounts = models.settings.account_facts(&kinds);
                 return Err(Stop::Ask(Box::new(Asking {
                     question,
                     book,
-                    model: logged.current.model.clone(),
-                    effort: logged.current.effort,
+                    charged_pair,
+                    effort,
+                    model,
                     cache_ttl: step.map_or(logged.current.cache_ttl, |s| s.ttl),
                     size: step.map(|s| s.prompt_tokens + s.output_tokens),
                     on_accounts,
                 })));
             }
         };
-        if name != book.start.as_str() {
+        if interactive {
+            if left.is_none() {
+                inputs.at = None;
+            }
+            if let Some(pending) = &mut logged.pending
+                && pending.endpoint.as_ref().is_some_and(|n| n != &name)
+            {
+                pending.endpoint = None;
+            }
+        }
+        if interactive || book.as_ref().is_ok_and(|b| name != b.start.as_str()) {
             resume::move_to(&mut sources, &name);
-            book = sources.resolve().map_err(|e| format!("wisp: {e}"))?;
+            book = sources.resolve();
         }
         moved_warning = left.map(|left| (left.continuing(&name), left));
+    } else if interactive && at.is_some() {
+        return Err(format!("wisp: {}", wisp_render::chrome::account::CHOOSE_ACCOUNT).into());
     }
+    let book = book.map_err(|e| sources.open_error(&e))?;
     Ok(Opened {
         setup: setup.clone(),
         inputs,

@@ -1423,7 +1423,7 @@ fn a_window_that_loses_its_chat_says_what_became_of_it() {
         return;
     }
     use wisp_render::transcript::copy;
-    for (window, first_run, missing_log, close) in [
+    for (window, unconfigured, missing_log, close) in [
         (false, false, false, None),
         (true, false, false, None),
         (false, true, false, None),
@@ -1436,18 +1436,15 @@ fn a_window_that_loses_its_chat_says_what_became_of_it() {
         let (windows, opened) = mpsc::channel();
         let (ending, ended) = mpsc::channel();
         let host = fake_chat(&home, 0, Some(true), window, Some((windows, ended)), false);
-        let mut pty = if first_run {
+        let mut pty = if unconfigured {
             let mut command = Pty::command(&home.0);
-            command.env("PATH", wsl(&home));
             command.args(["--model", MODEL, "--time", "off", "--resume", ID]);
-            let mut pty = Pty::start(&mut command, 30, 100, Stdout::Tty);
-            super::first_run::key_card(&mut pty);
-            super::first_run::fill_gateway(&mut pty, server.port, "gw");
-            pty
+            Pty::start(&mut command, 30, 100, Stdout::Tty)
         } else {
             launch(&home, &server, &["--resume", ID])
         };
         pty.wait_for(READY);
+        assert!(!pty.saw("Sign in to start"));
         let first = opened.recv_timeout(PATIENCE).unwrap();
         if close.is_none() {
             ending.send(false).unwrap();
@@ -2424,6 +2421,14 @@ fn an_account_question_starts_its_chosen_chat_in_a_host() {
     let path = socket(&home).unwrap();
     let id = link::session_of(&path).unwrap().to_owned();
     quit(first);
+    let original = home.read(CONFIG);
+    home.write(CONFIG, "");
+    let mut stale = launch(&home, &server, &["--resume", &id]);
+    stale.wait_for("Choose an account for this chat.");
+    home.write(CONFIG, &original);
+    stale.send(b"1\r");
+    assert!(!stale.finish().0.success());
+    assert!(socket(&home).is_none());
     let log = home.file(&format!("{SESSIONS}/{id}.jsonl"));
     let records = fs::read_to_string(&log)
         .unwrap()
@@ -2447,7 +2452,8 @@ fn an_account_question_starts_its_chosen_chat_in_a_host() {
     fs::write(log, records).unwrap();
     home.write(CONFIG, "");
     let mut question = launch(&home, &server, &["--resume", &id]);
-    question.wait_for("Where should this chat continue?");
+    question.wait_for("The saved account can't be used.");
+    question.wait_for("Choose an account for this chat.");
     question.send(b"\x1b[B\r");
     question.wait_for(READY);
     assert!(socket(&home).is_some());

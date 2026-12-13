@@ -64,6 +64,11 @@ pub(crate) fn unconfigured(config: Option<&ConfigFile>) -> bool {
 }
 
 pub(crate) fn nothing_found(sources: &Sources) -> Option<bool> {
+    if let Some(name) = &sources.lead
+        && sources.secrets.timed_out(name)
+    {
+        return None;
+    }
     let entries = sources.entries().ok()?;
     let config = sources.config.as_ref().ok()?;
     Some(unconfigured(config.as_ref()) && entries.is_empty())
@@ -89,7 +94,12 @@ pub(crate) fn start(ctx: &Context<'_>, endpoint: Option<&str>, mode: OutputMode)
         keychain: ctx.keychain,
         set: &[],
     };
-    let sources = Sources::load(&flags, ctx.xdg_config_home.clone(), ctx.home.clone());
+    let sources = Sources::load_with(
+        &flags,
+        ctx.xdg_config_home.clone(),
+        ctx.home.clone(),
+        crate::endpoints::Load::Start,
+    );
     let Some(nothing_found) = nothing_found(&sources) else {
         return Start::Session;
     };

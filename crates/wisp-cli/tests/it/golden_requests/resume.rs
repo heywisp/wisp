@@ -510,6 +510,8 @@ fn a_chat_whose_account_is_gone_gets_the_resume_line_for_a_gone_account() {
     let mut pty = picking(&home, &server, &os(&["--resume"]), &[]);
     pty.wait_shown("on the team account");
     pty.master.write_all(b"\x1b[B\r").unwrap();
+    pty.wait_shown("The saved account can't be used.");
+    pty.master.write_all(b"\r").unwrap();
     pty.wait_shown("Continuing on ● gateway");
     pty.wait_shown("cache rebuild ~$0.00012");
     assert_hosted(&home, &pty);

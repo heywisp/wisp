@@ -66,6 +66,12 @@ fn in_window(args: &Args, mut built: start::Built, reason: String) -> Result<(),
     ready(Ready::Window { reason }).map_err(|e| e.to_string())
 }
 
+pub(super) fn take_answer(input: &mut Start) -> Option<StartAt> {
+    let follow = std::mem::take(&mut input.follow);
+    let account = input.account.take()?;
+    input.terminal.then_some(StartAt { account, follow })
+}
+
 async fn serve(args: Args, setup: Setup) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let running = report(
@@ -103,7 +109,7 @@ async fn serve(args: Args, setup: Setup) -> Result<(), String> {
         })
         .map_err(|e| e.to_string());
     }
-    let keychain = Arc::new(wisp_start::run::load_keychain_on(
+    let keychain = wisp_start::run::load_keychain_on(
         args.config.as_deref(),
         &setup,
         input.terminal,
@@ -112,15 +118,14 @@ async fn serve(args: Args, setup: Setup) -> Result<(), String> {
                 text: wisp_start::keychain::WAITING.to_owned(),
             });
         }),
-    )?);
+    )?;
+    let interactive = input.terminal && (input.asks || input.account.is_some());
+    let keychain = Arc::new(keychain.for_chat(interactive));
     let chosen = Chosen {
         presenter: Presenter::Tui,
         reason: "hosted chat".to_owned(),
     };
-    let at = input.account.as_ref().map(|account| StartAt {
-        account: account.clone(),
-        follow: input.follow.clone(),
-    });
+    let at = take_answer(&mut input);
     let (mut built, _) =
         match crate::build_session(&args, &setup, &keychain, &chosen, at.as_ref(), Some(&input))
             .await

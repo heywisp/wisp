@@ -637,6 +637,21 @@ impl LoggedSession {
         }
     }
 
+    pub fn next_pair(
+        &self,
+        model: Option<String>,
+        effort: Option<&SettingValue>,
+        current: (&str, Effort),
+    ) -> (String, Effort) {
+        let pending = self.pending.as_ref();
+        let model = model.unwrap_or_else(|| pending.map_or(current.0, |p| &p.model).to_owned());
+        let effort = effort
+            .and_then(|v| v.text().parse().ok())
+            .unwrap_or_else(|| pending.map_or(current.1, |p| p.effort));
+        let effort = crate::models::ModelTable::shared().own_effort(&model, effort);
+        (model, effort)
+    }
+
     pub fn tools_pair(&self) -> (Option<&str>, &str) {
         match &self.pending {
             Some(pending) => (

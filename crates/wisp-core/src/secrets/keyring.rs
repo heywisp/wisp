@@ -241,6 +241,7 @@ pub fn decode(text: &str, name: &EndpointName) -> Result<Stored, KeyringError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
     Start,
+    Sweep,
     Short,
     Fresh(Duration),
 }
@@ -248,6 +249,7 @@ pub enum Budget {
 #[derive(Clone, Copy)]
 enum Limit {
     Start,
+    Sweep,
     Short,
     Until(Instant),
 }
@@ -296,6 +298,8 @@ pub const FAKE_SLICE: Duration = Duration::from_millis(2);
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug)]
 pub struct FakeClock {
+    #[cfg(test)]
+    receiving: std::sync::Arc<AtomicBool>,
     base: Instant,
     offset: std::sync::Arc<Mutex<Duration>>,
 }
@@ -304,6 +308,8 @@ pub struct FakeClock {
 impl Default for FakeClock {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            receiving: Default::default(),
             base: Instant::now(),
             offset: std::sync::Arc::default(),
         }
@@ -355,6 +361,8 @@ impl Clock {
             #[cfg(any(test, feature = "test-support"))]
             Self::Fake(fake) => {
                 let started = fake.now();
+                #[cfg(test)]
+                fake.receiving.store(true, Ordering::Release);
                 loop {
                     let spent = fake.now().saturating_duration_since(started);
                     if spent >= wait {
@@ -519,7 +527,7 @@ impl KeyringStore {
 
     fn limit(&self, budget: Budget) -> Limit {
         match budget {
-            Budget::Start => Limit::Start,
+            Budget::Start | Budget::Sweep => Limit::Start,
             Budget::Short => Limit::Short,
             Budget::Fresh(limit) => Limit::Until(self.clock.now() + limit),
         }
@@ -533,7 +541,7 @@ impl KeyringStore {
         let now = self.clock.now();
         let left = deadline.saturating_duration_since(now);
         match limit {
-            Limit::Start => left,
+            Limit::Start | Limit::Sweep => left,
             Limit::Short => left.min(SHORT_BUDGET),
             Limit::Until(end) => end.saturating_duration_since(now),
         }
@@ -592,7 +600,11 @@ impl KeyringStore {
                 Cached::Bad(e) => Err(e),
             };
         }
-        let found = match self.get(&account, self.limit(budget), name)? {
+        let limit = match budget {
+            Budget::Sweep => Limit::Sweep,
+            _ => self.limit(budget),
+        };
+        let found = match self.get(&account, limit, name)? {
             None => Cached::Absent,
             Some(text) => match decode(&text, name) {
                 Ok(stored) => Cached::Present(stored),
@@ -623,18 +635,21 @@ impl KeyringStore {
     fn raw(&self, op: Op, limit: Limit, name: &EndpointName) -> Result<Raw, KeyringError> {
         let sender = self.sender()?;
         let wait = self.wait(limit);
+        let timeout = || match limit {
+            Limit::Sweep => KeyringError::TimedOut,
+            _ => self.mark_down(KeyringError::TimedOut),
+        };
         if wait.is_zero() {
-            return Err(self.mark_down(KeyringError::TimedOut));
+            return Err(timeout());
         }
         let (reply, answer) = mpsc::channel();
         if sender.send(Job { op, reply }).is_err() {
             return Err(self.mark_down(KeyringError::Failed));
         }
         let started = self.clock.now();
-        let notice_due = self
-            .notice
-            .as_ref()
-            .filter(|_| matches!(limit, Limit::Start) && !self.told.load(Ordering::Relaxed));
+        let notice_due = self.notice.as_ref().filter(|_| {
+            matches!(limit, Limit::Start | Limit::Sweep) && !self.told.load(Ordering::Relaxed)
+        });
         let first = match notice_due {
             Some(_) => wait.min(SLOW_NOTICE),
             None => wait,
@@ -661,7 +676,7 @@ impl KeyringStore {
                     Err(mapped)
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(self.mark_down(KeyringError::TimedOut)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(timeout()),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.mark_down(KeyringError::Failed)),
         }
     }

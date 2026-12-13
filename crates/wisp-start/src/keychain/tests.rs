@@ -128,7 +128,7 @@ fn the_start_endpoint_gets_the_deadline_and_the_rest_the_short_budget() {
     put(&memory, "ag-ring", "k-ag");
     let keychain = auto(available(), Some(memory.store(Duration::from_secs(30))));
     let cfg = two_keychain_endpoints();
-    let found = keychain.prefetch(&cfg, None, false);
+    let found = keychain.prefetch(&cfg, cfg.default.as_ref(), true);
     assert_eq!(
         found.len(),
         2,
@@ -136,14 +136,28 @@ fn the_start_endpoint_gets_the_deadline_and_the_rest_the_short_budget() {
     );
     let ag = EndpointName::parse("ag-ring").unwrap();
     assert!(!found.contains_key(&ag));
-    assert_eq!(keychain.prefetch_short(&cfg).len(), 2);
+    assert_eq!(keychain.prefetch(&cfg, None, false).len(), 2);
     assert!(found.values().all(|r| matches!(r, Ok(Some(_)))));
 
+    let side = EndpointName::parse("side").unwrap();
+    let main = cfg.default.clone().unwrap();
+    let mut keychain = keychain;
+    let order = |k: &Keychain| k.reads(&cfg, Some(&side), true).collect::<Vec<_>>();
+    assert_eq!(order(&keychain)[0], (side.clone(), Budget::Start));
+    keychain.sweep = true;
+    assert_eq!(
+        order(&keychain),
+        [(side.clone(), Budget::Sweep), (main.clone(), Budget::Sweep)]
+    );
+    assert_eq!(
+        keychain.reads(&cfg, None, false).collect::<Vec<_>>(),
+        [(main, Budget::Short), (side, Budget::Short)]
+    );
     let memory = MemoryKeyring::new();
     memory.set_mode(MemoryMode::Hanging);
     let keychain = auto(available(), Some(memory.store(Duration::from_secs(30))));
     let started = Instant::now();
-    let found = keychain.prefetch(&two_keychain_endpoints(), Some("file"), false);
+    let found = keychain.prefetch(&cfg, EndpointName::parse("file").as_ref(), true);
     let spent = started.elapsed();
     assert!(spent < Duration::from_secs(4), "{spent:?}");
     assert!(found.values().all(|r| *r == Err(KeyringError::TimedOut)));
@@ -151,8 +165,43 @@ fn the_start_endpoint_gets_the_deadline_and_the_rest_the_short_budget() {
 }
 
 #[test]
+fn a_late_unlock_retries_only_the_demanded_slot() {
+    use crate::endpoints::{Flags, Sources};
+    let memory = MemoryKeyring::new();
+    put(&memory, "side", "CANARY-side");
+    memory.set_mode(MemoryMode::Locked);
+    let mut keychain = auto(available(), Some(memory.store(Duration::ZERO)));
+    keychain.sweep = true;
+    let flags = Flags {
+        keychain: &keychain,
+        env_file: None,
+        config: None,
+        endpoint: None,
+        set: &[],
+    };
+    let mut sources = Sources::load(&flags, None, None);
+    let cfg = two_keychain_endpoints();
+    let found = keychain.prefetch(&cfg, None, true);
+    sources.secrets = sources.secrets.with_keyring(found);
+    sources.config = Ok(Some(cfg));
+    let side = EndpointName::parse("side").unwrap();
+    let main = EndpointName::parse("main").unwrap();
+    sources.lead = Some(main.clone());
+    keychain.retry(&mut sources, None, None);
+    assert_eq!(memory.state().calls, 0);
+    memory.set_mode(MemoryMode::Working);
+    keychain.retry(&mut sources, Some("side"), Some(&main));
+    assert!(matches!(
+        sources.secrets.keyring_records()[&side],
+        Ok(Some(_))
+    ));
+    assert!(sources.secrets.timed_out(&main));
+    assert_eq!(memory.state().calls, 1);
+}
+
+#[test]
 fn under_off_nothing_is_read_and_every_keychain_endpoint_says_why() {
-    let found = Keychain::off().prefetch(&two_keychain_endpoints(), None, false);
+    let found = Keychain::off().prefetch(&two_keychain_endpoints(), None, true);
     assert_eq!(found.len(), 2);
     for result in found.values() {
         assert_eq!(
@@ -203,7 +252,9 @@ fn an_exported_provider_key_takes_the_long_budget_from_the_default() {
     memory.set_mode(MemoryMode::Hanging);
     let keychain = auto(available(), Some(memory.store(Duration::from_secs(30))));
     let started = Instant::now();
-    let found = keychain.prefetch(&two_keychain_endpoints(), None, true);
+    let cfg = two_keychain_endpoints();
+    let lead = Keychain::lead(&cfg, None, true);
+    let found = keychain.prefetch(&cfg, lead.as_ref(), true);
     let spent = started.elapsed();
     assert!(spent < Duration::from_secs(4), "{spent:?}");
     assert!(found.values().all(|r| *r == Err(KeyringError::TimedOut)));

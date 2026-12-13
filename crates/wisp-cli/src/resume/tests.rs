@@ -567,6 +567,7 @@ pub(crate) fn sources_with(config: &str) -> crate::endpoints::Sources {
         run_servers: Default::default(),
         run_config: None,
         secrets: Default::default(),
+        lead: None,
         choice: None,
         choice_reason: StartReason::Flag,
         only: None,
@@ -608,7 +609,7 @@ fn account(name: &str, kind: &str) -> (EndpointName, Availability) {
         }
         "chatgpt" => {
             endpoint.provider = ProviderKind::OpenAi;
-            endpoint.base_url = ProviderKind::OpenAi.default_url().to_owned();
+            endpoint.base_url = SubscriptionKind::ChatGpt.base_url().to_owned();
             endpoint.credential = Credential::Subscription {
                 kind: SubscriptionKind::ChatGpt,
                 secret: "fixture-token".into(),
@@ -684,7 +685,7 @@ fn the_owners_case_continues_on_the_only_subscription_with_one_line() {
         "env",
         &found,
         Some("claude-subscription"),
-        false,
+        None,
     );
     let (name, line) = line_of(selected);
     assert_eq!(name, "claude-subscription");
@@ -695,6 +696,17 @@ fn the_owners_case_continues_on_the_only_subscription_with_one_line() {
     );
     assert!(!line.contains(" env"), "{line}");
 
+    let choose = |entries: &Entries| {
+        let ready = crate::endpoints::connections(entries, None).0;
+        select_endpoint(&records, &logged, "env", entries, None, Some(&ready))
+    };
+    assert_eq!(question_of(choose(&found)).choices, ["claude-subscription"]);
+    assert!(
+        choose(&found)
+            .settle_resume(Some("unknown"), false)
+            .is_err()
+    );
+    assert!(choose(&Entries::new()).settle_resume(None, true).is_err());
     let keys_file = |name: &str| {
         let mut found = entries(&[
             (name, "claude-api"),
@@ -707,13 +719,17 @@ fn the_owners_case_continues_on_the_only_subscription_with_one_line() {
         found
     };
     let found = keys_file("claude-api");
+    assert_eq!(line_of(choose(&found)), ("claude-api".to_owned(), None));
+    let replay = |name| choose(&found).settle_resume(Some(name), false);
+    assert!(replay("claude-subscription").is_err());
+    assert!(replay("claude-api").is_ok());
     let selected = select_endpoint(
         &records,
         &logged,
         "env",
         &found,
         Some("claude-subscription"),
-        false,
+        None,
     );
     assert_eq!(line_of(selected), ("env".to_owned(), None));
 
@@ -732,7 +748,7 @@ fn the_owners_case_continues_on_the_only_subscription_with_one_line() {
         "claude-api",
         &found,
         None,
-        false,
+        None,
     ));
     assert_eq!(name, "gateway");
     assert_eq!(
@@ -761,7 +777,7 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         "chatgpt",
         &entries(&three),
         Some("claude-subscription"),
-        false,
+        None,
     ));
     assert_eq!(
         question.script(),
@@ -806,7 +822,7 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         "claude-subscription",
         &left,
         Some("chatgpt"),
-        false,
+        None,
     ));
     assert_eq!(
         question.choices,
@@ -863,7 +879,7 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         "claude-subscription",
         &only_api,
         Some("claude-api"),
-        false,
+        None,
     ));
     assert_eq!(
         question.script(),
@@ -881,7 +897,7 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
         "claude-subscription",
         &work,
         Some("chatgpt"),
-        false,
+        None,
     ));
     assert_eq!(name, "claude-work");
     assert_eq!(
@@ -903,20 +919,36 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
             profile: Some(profile),
         };
     }
-    let resumed = |asks| {
+    let second = EndpointName::parse("also-expired").unwrap();
+    let first = EndpointName::parse("claude-subscription").unwrap();
+    expired.insert(second, expired[&first].clone());
+    let ready = crate::endpoints::connections(&expired, None).0;
+    let disconnected = select_endpoint(
+        &subscription,
+        &logged,
+        "claude-subscription",
+        &expired,
+        None,
+        Some(&[]),
+    );
+    let stopped = disconnected.settle_resume(Some("claude-work"), false);
+    assert!(stopped.is_err());
+    let resumed = |asks: bool| {
         select_endpoint(
             &subscription,
             &logged,
             "claude-subscription",
             &expired,
             Some("chatgpt"),
-            asks,
+            asks.then_some(&ready),
         )
     };
     assert_eq!(
         line_of(resumed(false)),
         ("claude-subscription".to_owned(), None)
     );
+    let replay = |name| resumed(true).settle_resume(Some(name), false);
+    assert!(replay("also-expired").is_err());
     let question = question_of(resumed(true));
     assert_eq!(question.choices, ["claude-work", "chatgpt", "claude-api"]);
     assert_eq!(
@@ -962,6 +994,7 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
 
     let stop = crate::Stop::from(wisp_start::start::Stop::Ask(Box::new(
         wisp_start::start::Asking {
+            charged_pair: None,
             question: one_way,
             book,
             model: "claude-opus-5-5".into(),
@@ -971,10 +1004,10 @@ fn a_resumed_chat_goes_by_the_one_rule_and_scripts_get_one_line() {
             on_accounts: Vec::new(),
         },
     )));
-    assert!(
-        matches!(stop, crate::Stop::Failed(line) if line == "wisp: session 01a167d6-0000 ran on claude-subscription; rerun with --account NAME")
-    );
+    let why = "wisp: The saved account can't be used.";
+    assert!(matches!(stop, crate::Stop::Failed(line) if line == why));
     wisp_core::session::register_secrets(["claude-subscription".into()]);
+    assert!(replay("claude-work").is_err());
     let shown = question.asked(facts, &view, None);
     assert_eq!(shown.lead.plain(), "[redacted]'s sign-in expired");
     assert!(shown.again.is_none());
@@ -1001,7 +1034,7 @@ fn an_account_that_cant_be_used_now_names_why_and_a_working_one_stays() {
         "work",
         &found,
         Some("claude-subscription"),
-        false,
+        None,
     ));
     assert_eq!(name, "claude-subscription");
     assert_eq!(
@@ -1017,7 +1050,7 @@ fn an_account_that_cant_be_used_now_names_why_and_a_working_one_stays() {
         "work",
         &still,
         Some("direct"),
-        false,
+        None,
     ));
     assert_eq!((name.as_str(), line), ("work", None));
 }
@@ -1039,7 +1072,7 @@ fn a_line_never_shows_the_sessions_model() {
         "work",
         &found,
         Some("direct"),
-        false,
+        None,
     ));
     let mut said = vec![question.script(), question.left.continuing("direct")];
     said.extend(question.choices);
@@ -1071,7 +1104,7 @@ fn legacy_metered_sources_resume_and_move_without_authorization() {
             "work",
             &book.entries,
             Some(book.start.as_str()),
-            false,
+            None,
         ));
         assert_eq!((name.as_str(), line), ("work", None), "{source}");
         let mut sources = resume_sources();
@@ -1090,7 +1123,7 @@ fn legacy_metered_sources_resume_and_move_without_authorization() {
             "work",
             &book.entries,
             Some(book.start.as_str()),
-            false,
+            None,
         ));
         assert_eq!(name, "direct");
         assert_eq!(
@@ -1141,18 +1174,24 @@ fn mode_logs_keep_resolution_and_missing_plan_authentication_guards() {
         );
         assert_eq!(billing_mode(&records, "work"), Some(billing));
         let logged = LoggedSession::read(&records).unwrap();
-        let book = resume_sources()
-            .resolve()
-            .map_err(|e| e.to_string())
-            .unwrap();
-        let selected = select_endpoint(
-            &records,
-            &logged,
-            "work",
-            &book.entries,
-            Some("direct"),
-            false,
-        );
+        let entries = resume_sources().book().unwrap().entries;
+        let ready = crate::endpoints::connections(&entries, None).0;
+        let previous = if billing.is_metered() {
+            "direct"
+        } else {
+            "work"
+        };
+        let mut restart = wisp_protocol::link::Start {
+            account: Some(previous.into()),
+            follow: vec!["coder".into()],
+            ..Default::default()
+        };
+        let at = crate::host::take_answer(&mut restart);
+        assert!(at.is_none());
+        assert_eq!(restart, wisp_protocol::link::Start::default());
+        let connected = at.map(|_| ready.as_slice());
+        let start = Some("direct");
+        let selected = select_endpoint(&records, &logged, "work", &entries, start, connected);
         if billing.is_metered() {
             assert_eq!(line_of(selected), ("work".to_owned(), None));
             continue;
@@ -1160,6 +1199,12 @@ fn mode_logs_keep_resolution_and_missing_plan_authentication_guards() {
         let Selected::Refuse(error) = selected else {
             panic!("{billing:?} wasn't refused");
         };
+        let pick = || select_endpoint(&records, &logged, "work", &entries, None, Some(&ready));
+        let offered = question_of(pick());
+        let ways = offered.ways(|_| (None, Billing::Metered));
+        let same = ways.iter().find(|w| w.chat.as_deref() == Some("work"));
+        assert!(same.unwrap().charges);
+        assert!(pick().settle_resume(Some("work"), false).is_ok());
         assert!(error.contains("rerun with --account work"), "{error}");
         assert!(!error.contains("authentication"), "{error}");
         let Selected::Refuse(error) = select_endpoint(
@@ -1168,7 +1213,7 @@ fn mode_logs_keep_resolution_and_missing_plan_authentication_guards() {
             "work",
             &Entries::new(),
             Some("direct"),
-            false,
+            None,
         ) else {
             panic!("{billing:?} with nothing left wasn't refused");
         };
@@ -1197,7 +1242,7 @@ fn a_legacy_api_session_follows_onto_a_subscription_without_consent() {
         "work",
         &found,
         Some("direct"),
-        false,
+        None,
     ));
     assert_eq!(name, "direct");
     assert_eq!(
@@ -1211,7 +1256,7 @@ fn a_legacy_api_session_follows_onto_a_subscription_without_consent() {
         "work",
         &other,
         Some("direct"),
-        false,
+        None,
     ));
     assert_eq!(question.choices, ["direct"]);
 }
@@ -1233,7 +1278,7 @@ fn a_subscription_session_never_moves_to_the_api_without_asking() {
         "work",
         &found,
         Some("direct"),
-        false,
+        None,
     ));
     assert_eq!(question.choices, ["direct"]);
 }
@@ -1255,7 +1300,7 @@ fn a_gone_account_whose_provider_cant_be_told_asks_before_another_provider() {
             "relay",
             &found,
             Some("claude-subscription"),
-            false,
+            None,
         );
         if asks {
             assert_eq!(
@@ -1280,7 +1325,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
         "work",
         &renamed_in,
         Some("work"),
-        false,
+        None,
     );
     assert_eq!(line_of(selected), ("work".to_owned(), None));
 
@@ -1291,7 +1336,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
         "work",
         &only_agy,
         Some("antigravity"),
-        false,
+        None,
     );
     assert_eq!(question_of(selected).choices, ["antigravity"]);
 
@@ -1309,7 +1354,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
         "work",
         &unready_agy,
         Some("direct"),
-        false,
+        None,
     ));
     assert_eq!(question.choices, ["direct"]);
 
@@ -1322,7 +1367,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
         "antigravity",
         &renamed_out,
         Some("antigravity"),
-        false,
+        None,
     );
     assert_eq!(line_of(selected), ("antigravity".to_owned(), None));
 
@@ -1336,7 +1381,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
         "antigravity",
         &only_ordinary,
         Some("claude-subscription"),
-        false,
+        None,
     );
     assert_eq!(
         question_of(selected).choices,
@@ -1353,7 +1398,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
         "antigravity",
         &renamed_agy,
         Some("claude-subscription"),
-        false,
+        None,
     ));
     assert_eq!(name, "agy-new");
     assert_eq!(
@@ -1368,7 +1413,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
         "antigravity",
         &same_agy,
         Some("antigravity"),
-        false,
+        None,
     );
     assert_eq!(line_of(selected), ("antigravity".to_owned(), None));
 
@@ -1379,7 +1424,7 @@ fn a_resumed_chat_lands_on_its_last_account_across_antigravity() {
     );
     let ext_env = external_session_records("env");
     let ext_env_logged = LoggedSession::read(&ext_env).unwrap();
-    let selected = select_endpoint(&ext_env, &ext_env_logged, "env", &env_keys, None, false);
+    let selected = select_endpoint(&ext_env, &ext_env_logged, "env", &env_keys, None, None);
     let Selected::Refuse(line) = selected else {
         panic!("expected billing refusal");
     };

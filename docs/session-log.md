@@ -1005,13 +1005,9 @@ from the records it replays.
   a tail and always return `provisional` as none.
   `wisp_core::session::rebuild` and `rebuild_checked` supply one that reads and
   checks the session store; resume uses `rebuild_checked`.
-- Resume (`wisp --resume`) continues on the
-  endpoint of the last logged turn (or of the last `session_resumed`, when no
-  turn ran after it). If that endpoint is no longer configured or can't be
-  used, resume continues on the endpoint this run starts on with the
-  session's model and says so, naming both; if
-  it now points to a different origin than the log recorded, resume
-  continues there and the notice names both origins. Either way the cache is
+- [Resume](endpoints.md#resuming) uses the pending account first, then the
+  last logged account. If the account's origin differs from the log, resume
+  continues there and the notice names both origins. The cache is
   cold and binding controls go on. Pair states are restored per (endpoint
   name, model) only when the origin matches. A logged directory that no
   longer exists runs the tools and the instruction loader in the current

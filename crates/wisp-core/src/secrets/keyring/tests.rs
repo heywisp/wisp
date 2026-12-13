@@ -432,6 +432,43 @@ fn fresh_write(store: &std::sync::Arc<KeyringStore>) -> mpsc::Receiver<Result<()
 }
 
 #[test]
+fn a_sweep_shares_the_wait_and_leaves_the_store_up_at_the_cap() {
+    let clock = FakeClock::default();
+    let memory = MemoryKeyring::new();
+    memory.set_mode(MemoryMode::Locked);
+    let (notice, notices) = mpsc::channel();
+    let store = memory
+        .store_on(TERMINAL_DEADLINE, clock.clone())
+        .with_notice(Box::new(move || notice.send(()).unwrap()));
+    let read = |n| store.read(&id(), &name(n), Budget::Sweep);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| read("a"));
+        let waiting =
+            |calls| clock.receiving.load(Ordering::Acquire) && memory.state().calls == calls;
+        until(|| waiting(1));
+        let slow_wait = Duration::from_secs(3);
+        clock.advance(slow_wait);
+        notices.recv_timeout(LONG).unwrap();
+        memory.set_mode(MemoryMode::Working);
+        assert_eq!(slow.join().unwrap(), Ok(None));
+        assert_eq!(read("b"), Ok(None));
+        memory.set_mode(MemoryMode::Locked);
+        clock.receiving.store(false, Ordering::Release);
+        let late = scope.spawn(|| read("c"));
+        until(|| waiting(3));
+        assert_eq!(store.wait(Limit::Sweep), TERMINAL_DEADLINE - slow_wait);
+        clock.advance(TERMINAL_DEADLINE - slow_wait);
+        assert_eq!(late.join().unwrap(), Err(KeyringError::TimedOut));
+    });
+    assert_eq!(read("d"), Err(KeyringError::TimedOut));
+    assert_eq!(store.down(), None);
+    memory.set_mode(MemoryMode::Working);
+    assert_eq!(store.read(&id(), &name("c"), Budget::Fresh(LONG)), Ok(None));
+    assert_eq!(memory.state().calls, 4);
+    assert!(notices.try_recv().is_err());
+}
+
+#[test]
 fn a_fresh_write_to_a_locked_keychain_waits_from_its_own_start_and_saves_once_unlocked() {
     let clock = FakeClock::default();
     let memory = MemoryKeyring::new();
