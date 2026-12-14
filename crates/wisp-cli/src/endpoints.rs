@@ -333,7 +333,12 @@ fn doctor_with_agy(
         .values()
         .filter(|r| matches!(r, Ok(Some(_))))
         .count();
-    let keychain_row = row("keychain", &keychain.row(keys));
+    let trouble = sources
+        .secrets
+        .keyring_records()
+        .values()
+        .find_map(|r| r.as_ref().err().filter(|e| e.keychain_failed()));
+    let keychain_row = row("keychain", &keychain.row(keys, trouble));
     let (Ok(config), Ok(variables)) = (&sources.config, variables) else {
         text.push_str(&keychain_row);
         if let Some(line) = &environment {

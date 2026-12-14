@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use wisp_core::endpoints::{ConfigFile, PathShown};
 use wisp_core::secrets::detect::Backend;
-use wisp_core::secrets::keyring::{MemoryKeyring, MemoryMode, account, encode};
+use wisp_core::secrets::keyring::{BackendError, MemoryKeyring, MemoryMode, account, encode};
 use wisp_core::secrets::{StoreId, Stored, StoredRecord};
 use wisp_protocol::Secret;
 
@@ -63,14 +63,17 @@ fn put(memory: &MemoryKeyring, name: &str, key: &str) {
 
 #[test]
 fn the_doctor_row_for_each_state() {
-    assert_eq!(Keychain::off().row(0), "off (WISP_KEYCHAIN)");
+    assert_eq!(Keychain::off().row(0, None), "off (WISP_KEYCHAIN)");
     let wsl = auto(
         Detected::Absent {
             why: NoKeychain::Wsl,
         },
         None,
     );
-    assert_eq!(wsl.row(0), "none (WSL); variables and keys files are read");
+    assert_eq!(
+        wsl.row(0, None),
+        "none (WSL); variables and keys files are read"
+    );
     let no_service = auto(
         Detected::Absent {
             why: NoKeychain::NoSecretService,
@@ -78,13 +81,23 @@ fn the_doctor_row_for_each_state() {
         None,
     );
     assert_eq!(
-        no_service.row(0),
+        no_service.row(0, None),
         "none (no Secret Service on the session bus); variables and keys files are read"
     );
     let memory = MemoryKeyring::new();
     let working = auto(available(), Some(memory.store(Duration::from_secs(30))));
-    assert_eq!(working.row(1), "Secret Service (keychain = auto), 1 key");
-    assert_eq!(working.row(2), "Secret Service (keychain = auto), 2 keys");
+    assert_eq!(
+        working.row(1, None),
+        "Secret Service (keychain = auto), 1 key"
+    );
+    assert_eq!(
+        working.row(2, None),
+        "Secret Service (keychain = auto), 2 keys"
+    );
+    assert_eq!(
+        working.row(0, Some(&KeyringError::Locked)),
+        "Secret Service (keychain = auto), locked"
+    );
     let silent = auto(
         available(),
         Some(
@@ -94,7 +107,7 @@ fn the_doctor_row_for_each_state() {
         ),
     );
     assert_eq!(
-        silent.row(0),
+        silent.row(0, None),
         "Secret Service (keychain = auto), didn't answer"
     );
     memory.set_mode(MemoryMode::Unopenable);
@@ -102,7 +115,7 @@ fn the_doctor_row_for_each_state() {
     let id = StoreId::parse(ID).unwrap();
     let _ = store.read(&id, &EndpointName::parse("a").unwrap(), Budget::Start);
     assert_eq!(
-        auto(available(), Some(store)).row(0),
+        auto(available(), Some(store)).row(0, None),
         "Secret Service (keychain = auto), not running"
     );
     let unread = Keychain::assemble(
@@ -115,7 +128,7 @@ fn the_doctor_row_for_each_state() {
         None,
     );
     assert_eq!(
-        unread.row(0),
+        unread.row(0, None),
         "Secret Service (keychain = auto; config.toml doesn't parse, so its setting wasn't read)"
     );
 }
@@ -159,9 +172,39 @@ fn the_start_endpoint_gets_the_deadline_and_the_rest_the_short_budget() {
     let started = Instant::now();
     let found = keychain.prefetch(&cfg, EndpointName::parse("file").as_ref(), true);
     let spent = started.elapsed();
-    assert!(spent < Duration::from_secs(4), "{spent:?}");
+    assert!(
+        spent < Duration::from_secs(4),
+        "the rest stop after the first timeout: {spent:?}"
+    );
     assert!(found.values().all(|r| *r == Err(KeyringError::TimedOut)));
-    assert_eq!(memory.state().calls, 1, "down after the first failure");
+    assert_eq!(memory.state().calls, 1);
+    let memory = MemoryKeyring::new();
+    memory.set_mode(MemoryMode::Failing(BackendError::NoStorageAccess));
+    let keychain = auto(available(), Some(memory.store(Duration::from_secs(30))));
+    let found = keychain.prefetch(&cfg, None, true);
+    assert!(found.values().all(|r| *r == Err(KeyringError::Locked)));
+    assert_eq!(memory.state().calls, 1, "a lock isn't asked about twice");
+}
+
+#[test]
+fn a_cached_account_still_answers_after_the_first_failure() {
+    let cfg = two_keychain_endpoints();
+    let id = StoreId::parse(ID).unwrap();
+    let [main, side] = ["main", "side"].map(|n| EndpointName::parse(n).unwrap());
+    for mode in [
+        MemoryMode::Hanging,
+        MemoryMode::Failing(BackendError::NoStorageAccess),
+    ] {
+        let memory = MemoryKeyring::new();
+        put(&memory, "side", "k-side");
+        let keychain = auto(available(), Some(memory.store(Duration::from_secs(30))));
+        assert!(keychain.budgeted(Budget::Short).read(&id, &side).is_ok());
+        memory.set_mode(mode);
+        let found = keychain.prefetch(&cfg, None, false);
+        assert!(found[&main].is_err());
+        assert!(matches!(found[&side], Ok(Some(_))));
+        assert_eq!(memory.state().calls, 2, "side once, then main once");
+    }
 }
 
 #[test]

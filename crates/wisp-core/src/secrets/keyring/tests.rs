@@ -114,50 +114,40 @@ fn a_malformed_item_names_its_problem_and_never_its_text() {
 }
 
 #[test]
-fn each_backend_error_maps_by_kind_and_only_session_faults_take_the_keychain_down() {
+fn each_backend_error_maps_by_kind_and_fails_only_its_own_read() {
     let cases = [
-        (BackendError::NoStorageAccess, KeyringError::Locked, true),
-        (BackendError::PlatformFailure, KeyringError::Failed, true),
-        (BackendError::TooLong, KeyringError::TooLong, false),
+        (BackendError::NoStorageAccess, KeyringError::Locked),
+        (BackendError::PlatformFailure, KeyringError::Failed),
+        (BackendError::TooLong, KeyringError::TooLong),
         (
             BackendError::BadEncoding,
             KeyringError::BadText { name: name("a") },
-            false,
         ),
         (
             BackendError::BadDataFormat,
             KeyringError::BadText { name: name("a") },
-            false,
         ),
-        (BackendError::Invalid, KeyringError::Refused, false),
-        (BackendError::Ambiguous, KeyringError::Refused, false),
-        (BackendError::Unsupported, KeyringError::Refused, false),
-        (BackendError::Other, KeyringError::Refused, false),
+        (BackendError::Invalid, KeyringError::Refused),
+        (BackendError::Ambiguous, KeyringError::Refused),
+        (BackendError::Unsupported, KeyringError::Refused),
+        (BackendError::Other, KeyringError::Refused),
     ];
-    for (backend, mapped, downs) in cases {
+    for (backend, mapped) in cases {
         let memory = MemoryKeyring::new();
         memory.set_mode(MemoryMode::Failing(backend));
         let store = memory.store(LONG);
-        assert_eq!(
-            store.read(&id(), &name("a"), Budget::Start),
-            Err(mapped.clone())
-        );
-        assert_eq!(store.down().is_some(), downs, "{backend:?}");
+        assert_eq!(store.read(&id(), &name("a"), Budget::Start), Err(mapped));
+        assert!(store.down().is_none(), "{backend:?}");
         memory.set_mode(MemoryMode::Working);
         memory.insert(
             &account(&id(), &name("b")),
             &encode(&stored("k", None, None)),
         );
         let next = store.read(&id(), &name("b"), Budget::Start);
-        if downs {
-            assert_eq!(next, Err(mapped), "down after the first failure");
-            assert_eq!(memory.state().calls, 1);
-        } else {
-            assert_eq!(
-                next.map(|s| s.map(|s| key_of(&s).to_owned())),
-                Ok(Some("k".into()))
-            );
-        }
+        assert_eq!(
+            next.map(|s| s.map(|s| key_of(&s).to_owned())),
+            Ok(Some("k".into()))
+        );
     }
 }
 
@@ -188,26 +178,62 @@ fn a_missing_item_is_none_and_every_item_is_read_once() {
 }
 
 #[test]
-fn a_keychain_that_never_answers_costs_one_deadline_in_total() {
+fn a_read_after_the_start_up_wait_asks_the_keychain_for_the_short_budget() {
+    let clock = FakeClock::default();
     let memory = MemoryKeyring::new();
-    memory.set_mode(MemoryMode::Hanging);
-    let store = memory.store(Duration::from_millis(400));
-    let started = Instant::now();
-    assert_eq!(
-        store.read(&id(), &name("a"), Budget::Start),
-        Err(KeyringError::TimedOut)
+    memory.insert(
+        &account(&id(), &name("a")),
+        &encode(&stored("k-a", None, None)),
     );
-    for other in ["b", "c", "d"] {
-        assert_eq!(
-            store.read(&id(), &name(other), Budget::Start),
-            Err(KeyringError::TimedOut)
-        );
-    }
-    let spent = started.elapsed();
-    assert!(spent >= Duration::from_millis(350), "{spent:?}");
-    assert!(spent < Duration::from_millis(1500), "{spent:?}");
-    assert_eq!(memory.state().calls, 1);
-    assert_eq!(store.fixed(), Some(KeyringError::TimedOut));
+    let store = memory.store_on(TERMINAL_DEADLINE, clock.clone());
+    clock.advance(TERMINAL_DEADLINE + Duration::from_secs(1));
+    assert_eq!(store.wait(Limit::Start), SHORT_BUDGET);
+    assert_eq!(store.wait(Limit::Short), SHORT_BUDGET);
+    assert_eq!(store.wait(Limit::Sweep), Duration::ZERO);
+    let a = store
+        .read(&id(), &name("a"), Budget::Start)
+        .unwrap()
+        .unwrap();
+    assert_eq!(key_of(&a), "k-a");
+    assert_eq!(store.read(&id(), &name("gone"), Budget::Short), Ok(None));
+    assert_eq!(memory.state().calls, 2);
+}
+
+#[test]
+fn a_write_that_times_out_stays_queued_and_the_next_requests_follow_it_in_order() {
+    let clock = FakeClock::default();
+    let memory = MemoryKeyring::new();
+    memory.set_mode(MemoryMode::Locked);
+    memory.insert(
+        &account(&id(), &name("b")),
+        &encode(&stored("k-b", None, None)),
+    );
+    let store = memory.store_on(TERMINAL_DEADLINE, clock.clone());
+    clock.advance(TERMINAL_DEADLINE + Duration::from_secs(1));
+    let write = |key| store.write(&id(), &name("a"), &stored(key, None, None), Budget::Start);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| write("k-old"));
+        until(|| memory.state().calls == 1 && clock.receiving.load(Ordering::Acquire));
+        clock.advance(SHORT_BUDGET);
+        assert_eq!(first.join().unwrap(), Err(KeyringError::TimedOut));
+        assert_eq!(store.down(), None);
+        clock.receiving.store(false, Ordering::Release);
+        let second = scope.spawn(|| write("k-new"));
+        until(|| clock.receiving.load(Ordering::Acquire));
+        assert_eq!(memory.state().calls, 1, "one call at a time");
+        memory.set_mode(MemoryMode::Working);
+        assert_eq!(second.join().unwrap(), Ok(()));
+    });
+    let items = memory.items();
+    let text = &items[&account(&id(), &name("a"))];
+    assert_eq!(
+        decode(text, &name("a")).unwrap(),
+        stored("k-new", None, None)
+    );
+    assert_eq!(memory.state().calls, 3, "old set, new set, read-back");
+    let b = store.read(&id(), &name("b"), Budget::Start);
+    assert_eq!(key_of(&b.unwrap().unwrap()), "k-b");
+    assert_eq!(memory.state().opened, 1);
 }
 
 #[test]
@@ -475,7 +501,7 @@ fn a_fresh_write_to_a_locked_keychain_waits_from_its_own_start_and_saves_once_un
     memory.set_mode(MemoryMode::Locked);
     let store = std::sync::Arc::new(memory.store_on(TERMINAL_DEADLINE, clock.clone()));
     clock.advance(TERMINAL_DEADLINE + Duration::from_secs(1));
-    assert_eq!(store.wait(Limit::Start), Duration::ZERO);
+    assert_eq!(store.wait(Limit::Sweep), Duration::ZERO);
     let written = fresh_write(&store);
     until(|| memory.state().calls == 1);
     for _ in 0..5 {
@@ -513,7 +539,7 @@ fn a_fresh_write_that_never_answers_times_out_only_when_its_own_limit_passes() {
         written.recv_timeout(Duration::from_secs(10)).unwrap(),
         Err(KeyringError::TimedOut)
     );
-    assert_eq!(store.down(), Some(KeyringError::TimedOut));
+    assert_eq!(store.down(), None);
 }
 
 #[test]

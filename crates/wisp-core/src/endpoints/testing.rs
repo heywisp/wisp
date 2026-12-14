@@ -155,6 +155,23 @@ impl AuthHost {
         self.write(&view, signed_in);
     }
 
+    pub(crate) fn keychain_failed(&self, alias: &str) {
+        let mut view = self.catalog.view();
+        view.ready.retain(|connection| connection.name != alias);
+        view.unavailable
+            .push(crate::agents::endpoints::Unavailable {
+                name: alias.to_owned(),
+                reason: "keychain".to_owned(),
+                provider: None,
+            });
+        self.write(&view, &[]);
+        self.elsewhere
+            .prints
+            .lock()
+            .unwrap()
+            .insert(alias.to_owned(), Print::keychain());
+    }
+
     pub(crate) fn write(&self, view: &Reconnected, signed_in: &[&str]) {
         let mut stamp = self.elsewhere.stamp.lock().unwrap();
         *stamp += 1;

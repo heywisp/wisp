@@ -459,6 +459,72 @@ fn keychain_profile_keeps_token_material_out_of_local_files() {
 }
 
 #[test]
+fn a_keychain_failure_on_a_profile_is_its_own_error_and_cause_and_a_turn_says_what_to_do() {
+    use crate::endpoints::watch::{Print, prints};
+    use crate::endpoints::{Availability, Cause, ConfigFile, EndpointBook, EndpointName, Keychain};
+    use crate::secrets::{KeyringRecords, Prefetched, Stored, StoredRecord};
+    let folder = private_dir();
+    let config_path = folder.path().join("config.toml");
+    let handle = format!("oauth:{}", uuid::Uuid::new_v4().simple());
+    let path = profile_path(&config_path, &handle).unwrap();
+    let memory = MemoryKeyring::new();
+    memory_store(&path, &memory);
+    persist_profile(
+        &path,
+        SubscriptionKind::ChatGpt,
+        &tokens(0, now() + 3600),
+        StoreKind::Keyring,
+        None,
+    )
+    .unwrap();
+    let config = ConfigFile::parse(
+        &config_path,
+        PathShown::Default,
+        "store_id = \"0123456789abcdef\"\n[endpoints.plan]\nprovider = \"openai\"\nauth = \"chatgpt_subscription\"\nkey_store = \"keyring\"\n",
+    )
+    .unwrap();
+    let plan = EndpointName::parse("plan").unwrap();
+    let record = Stored {
+        record: StoredRecord::Key {
+            key: Secret::new(handle),
+            url: None,
+        },
+        owner: None,
+    };
+    let secrets = Prefetched::default()
+        .with_keyring(KeyringRecords::from([(plan.clone(), Ok(Some(record)))]));
+    let entries = || EndpointBook::entries(Some(&config), &secrets, &Keychain::Available("keys"));
+    assert!(matches!(entries()[&plan], Availability::Ready(_)));
+    memory.set_mode(MemoryMode::Failing(BackendError::NoStorageAccess));
+    let error = read(&path, SubscriptionKind::ChatGpt).unwrap_err();
+    assert!(matches!(error, AuthError::Keychain), "{error}");
+    let turn = provider_error(error);
+    assert_eq!(turn.kind, ErrorKind::Other);
+    assert_eq!(
+        turn.message,
+        "The keychain didn't answer or refused access. Unlock it if asked, then send again."
+    );
+    let book = entries();
+    let Availability::Unavailable(unready) = &book[&plan] else {
+        panic!("{:?}", book[&plan]);
+    };
+    assert_eq!(unready.cause, Cause::Keychain);
+    assert_eq!(
+        unready.reason,
+        "the keychain didn't answer or refused access"
+    );
+    assert_eq!(prints(&book)["plan"], Print::keychain());
+    memory.set_mode(MemoryMode::Working);
+    assert!(read(&path, SubscriptionKind::ChatGpt).is_ok());
+    let file = profile(folder.path());
+    secrets::write_atomic(&file, b"not json", 0o600).unwrap();
+    assert!(matches!(
+        read(&file, SubscriptionKind::ChatGpt),
+        Err(AuthError::Store)
+    ));
+}
+
+#[test]
 fn failed_initial_locator_write_removes_the_new_keychain_profile() {
     let folder = private_dir();
     let path = profile(folder.path());
@@ -1099,7 +1165,7 @@ async fn failed_keychain_rotation_is_recovered_without_reusing_the_old_refresh_t
     .await;
     assert!(matches!(
         access_at(&path, SubscriptionKind::ChatGpt, &url, stamp).await,
-        Err(AuthError::Store)
+        Err(AuthError::Keychain)
     ));
     task.await.unwrap();
     assert!(pending().lock().await.contains_key(&path));

@@ -594,13 +594,16 @@ async fn save_gw(host: &CliEndpointHost) -> Result<SaveOutcome, HostError> {
 }
 
 #[tokio::test]
-async fn a_retry_after_an_unconfirmed_write_is_refused_and_never_offers_the_file() {
+async fn a_retry_after_an_unconfirmed_write_never_offers_the_file() {
     let (place, memory, host) = unconfirming();
     let first = save_gw(&host).await.unwrap_err();
     assert!(first.0.contains("may have been saved there"), "{}", first.0);
     let id = store_id_of(&memory);
     assert!(!first.0.contains(&id), "{}", first.0);
     assert!(!first.0.contains("account"), "{}", first.0);
+    let again = save_gw(&host).await.unwrap_err();
+    assert!(again.0.contains("may have been saved there"), "{}", again.0);
+    memory.set_mode(MemoryMode::Failing(BackendError::NoStorageAccess));
     let session = CliEndpointHost {
         budget: Budget::Short,
         ..host.clone()

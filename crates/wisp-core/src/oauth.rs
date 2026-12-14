@@ -37,6 +37,8 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(60);
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_ACCOUNT: usize = 64;
 const PROFILE_VERSION: u64 = 1;
+const KEYCHAIN_TURN: &str =
+    "The keychain didn't answer or refused access. Unlock it if asked, then send again.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
@@ -60,6 +62,8 @@ pub enum AuthError {
     InvalidResponse,
     #[error("the protected subscription profile could not be read or saved")]
     Store,
+    #[error("the keychain didn't answer or refused access")]
+    Keychain,
     #[error(
         "sign-in could not be saved and keychain cleanup was not confirmed; remove the unused Wisp OAuth profile from your keychain"
     )]
@@ -755,11 +759,14 @@ fn keyring_location(path: &Path) -> Option<KeyringProfile> {
 }
 
 #[cfg(feature = "os-keyring")]
-fn keyring() -> crate::secrets::keyring::KeyringStore {
-    crate::secrets::keyring::KeyringStore::new(
-        crate::secrets::keyring::platform::opener(),
-        crate::secrets::keyring::TERMINAL_DEADLINE,
-    )
+fn keyring() -> &'static crate::secrets::keyring::KeyringStore {
+    static STORE: OnceLock<crate::secrets::keyring::KeyringStore> = OnceLock::new();
+    STORE.get_or_init(|| {
+        crate::secrets::keyring::KeyringStore::new(
+            crate::secrets::keyring::platform::opener(),
+            crate::secrets::keyring::TERMINAL_DEADLINE,
+        )
+    })
 }
 
 fn keyring_read(account: &str) -> Result<Secret, AuthError> {
@@ -767,7 +774,7 @@ fn keyring_read(account: &str) -> Result<Secret, AuthError> {
     if let Some(store) = test_keyring(account) {
         return store
             .read_oauth_profile(account)
-            .map_err(|_| AuthError::Store)?
+            .map_err(|_| AuthError::Keychain)?
             .ok_or(AuthError::LoggedOut);
     }
 
@@ -775,7 +782,7 @@ fn keyring_read(account: &str) -> Result<Secret, AuthError> {
     {
         keyring()
             .read_oauth_profile(account)
-            .map_err(|_| AuthError::Store)?
+            .map_err(|_| AuthError::Keychain)?
             .ok_or(AuthError::LoggedOut)
     }
     #[cfg(not(feature = "os-keyring"))]
@@ -790,14 +797,14 @@ fn keyring_write(account: &str, value: &Secret) -> Result<(), AuthError> {
     if let Some(store) = test_keyring(account) {
         return store
             .write_oauth_profile(account, value)
-            .map_err(|_| AuthError::Store);
+            .map_err(|_| AuthError::Keychain);
     }
 
     #[cfg(feature = "os-keyring")]
     {
         keyring()
             .write_oauth_profile(account, value)
-            .map_err(|_| AuthError::Store)
+            .map_err(|_| AuthError::Keychain)
     }
     #[cfg(not(feature = "os-keyring"))]
     {
@@ -1022,14 +1029,19 @@ fn provider_error(error: AuthError) -> ProviderError {
         AuthError::Refused(429) => (ErrorKind::RateLimit, wisp_protocol::RetryClass::Transient),
         AuthError::Refused(500..=599) => (ErrorKind::Server, wisp_protocol::RetryClass::Transient),
         AuthError::Store
+        | AuthError::Keychain
         | AuthError::StoreUncertain
         | AuthError::CleanupUncertain
         | AuthError::Save(_) => (ErrorKind::Other, wisp_protocol::RetryClass::Never),
         _ => (ErrorKind::Auth, wisp_protocol::RetryClass::Never),
     };
+    let message = match error {
+        AuthError::Keychain => KEYCHAIN_TURN.to_owned(),
+        _ => error.to_string(),
+    };
     ProviderError::classified(
         kind,
-        error.to_string(),
+        message,
         wisp_protocol::ErrorDetail::new(
             wisp_protocol::FailurePhase::Connect,
             wisp_protocol::FailureSource::Local,
@@ -1144,15 +1156,19 @@ async fn refresh_locked(
             rotated: refreshed.clone(),
         },
     );
+    let mut failed = AuthError::Store;
     for _ in 0..3 {
-        if save(path, &refreshed).is_ok() {
-            if read_private(&account_path(path), MAX_ACCOUNT).is_ok_and(|held| held.is_none()) {
-                write_account(path, account.as_ref());
+        match save(path, &refreshed) {
+            Ok(()) => {
+                if read_private(&account_path(path), MAX_ACCOUNT).is_ok_and(|held| held.is_none()) {
+                    write_account(path, account.as_ref());
+                }
+                remove_rotation(path)?;
+                pending.remove(path);
+                drop(locks);
+                return Ok(refreshed.access_token.into_inner());
             }
-            remove_rotation(path)?;
-            pending.remove(path);
-            drop(locks);
-            return Ok(refreshed.access_token.into_inner());
+            Err(error) => failed = error,
         }
     }
     if keyring_location(path).is_none() {
@@ -1161,7 +1177,7 @@ async fn refresh_locked(
         let bytes = serde_json::to_vec(rotation).map_err(|_| AuthError::Store)?;
         secrets::write_atomic(&rotation_path(path), &bytes, 0o600).map_err(|_| AuthError::Store)?;
     }
-    Err(AuthError::Store)
+    Err(failed)
 }
 
 async fn exchange(

@@ -563,7 +563,9 @@ impl Health {
             None => Self::SignedIn,
             Some(Cause::NoKey) => Self::KeyMissing,
             Some(Cause::VariableUnset) => Self::Unset,
-            Some(Cause::Other | Cause::Shadowed | Cause::ProviderOff) => Self::Unreadable,
+            Some(Cause::Other | Cause::Shadowed | Cause::ProviderOff | Cause::Keychain) => {
+                Self::Unreadable
+            }
         }
     }
 
