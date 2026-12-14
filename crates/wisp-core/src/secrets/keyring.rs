@@ -108,7 +108,7 @@ pub enum KeyringError {
 }
 
 impl KeyringError {
-    pub fn downs_session(&self) -> bool {
+    pub fn keychain_failed(&self) -> bool {
         matches!(
             self,
             Self::TimedOut | Self::NotRunning | Self::Locked | Self::Failed | Self::BusSilent
@@ -540,9 +540,11 @@ impl KeyringStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = self.clock.now();
         let left = deadline.saturating_duration_since(now);
+        let asked = if left.is_zero() { SHORT_BUDGET } else { left };
         match limit {
-            Limit::Start | Limit::Sweep => left,
-            Limit::Short => left.min(SHORT_BUDGET),
+            Limit::Start => asked,
+            Limit::Sweep => left,
+            Limit::Short => asked.min(SHORT_BUDGET),
             Limit::Until(end) => end.saturating_duration_since(now),
         }
     }
@@ -635,12 +637,8 @@ impl KeyringStore {
     fn raw(&self, op: Op, limit: Limit, name: &EndpointName) -> Result<Raw, KeyringError> {
         let sender = self.sender()?;
         let wait = self.wait(limit);
-        let timeout = || match limit {
-            Limit::Sweep => KeyringError::TimedOut,
-            _ => self.mark_down(KeyringError::TimedOut),
-        };
         if wait.is_zero() {
-            return Err(timeout());
+            return Err(KeyringError::TimedOut);
         }
         let (reply, answer) = mpsc::channel();
         if sender.send(Job { op, reply }).is_err() {
@@ -668,15 +666,8 @@ impl KeyringStore {
             Ok(Ok(Reply::Done)) => Ok(Raw::Done),
             Ok(Err(Fault::Open)) => Err(self.mark_down(KeyringError::NotRunning)),
             Ok(Err(Fault::Call(BackendError::NoEntry))) => Ok(Raw::Missing),
-            Ok(Err(Fault::Call(error))) => {
-                let mapped = session_error(error, name);
-                if mapped.downs_session() {
-                    Err(self.mark_down(mapped))
-                } else {
-                    Err(mapped)
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(timeout()),
+            Ok(Err(Fault::Call(error))) => Err(session_error(error, name)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(KeyringError::TimedOut),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.mark_down(KeyringError::Failed)),
         }
     }

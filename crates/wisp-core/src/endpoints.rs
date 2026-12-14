@@ -2275,6 +2275,7 @@ pub enum Cause {
     VariableUnset,
     Shadowed,
     ProviderOff,
+    Keychain,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2521,6 +2522,9 @@ fn stored_endpoint(
                     .because(Cause::NoKey),
             );
         }
+        Err(crate::secrets::StoreError::Keychain(e)) if e.keychain_failed() => {
+            return Availability::Unavailable(unready(e.to_string()).because(Cause::Keychain));
+        }
         Err(e) => return Availability::Unavailable(unready(e.to_string())),
     };
     let held = record.redactions();
@@ -2585,7 +2589,11 @@ fn stored_endpoint(
             match crate::oauth::credential(&file_config.path, &key, kind) {
                 Ok(credential) => credential,
                 Err(error) => {
-                    return Availability::Unavailable(unready(error.to_string()).holding(held));
+                    let unready = unready(error.to_string()).holding(held);
+                    return Availability::Unavailable(match error {
+                        crate::oauth::AuthError::Keychain => unready.because(Cause::Keychain),
+                        _ => unready,
+                    });
                 }
             }
         }

@@ -497,10 +497,16 @@ answer` when it failed.
   all accounts share that wait. Running out of time leaves the keychain up;
   Wisp can wait another 60 seconds for the account the chat needs, including
   time queued behind an earlier request. Otherwise other accounts wait at
-  most 2 seconds. After a failed wait outside that sweep, a lock or a service
-  failure, the keychain counts as down for the rest of the run,
-  and its endpoints are unavailable with that reason; Wisp never falls back to
-  a `credentials.json` record of the same name.
+  most 2 seconds, and so does any read after that start-up wait is spent. A
+  wait that runs out, a lock or a failure fails that read only: the next one
+  asks again, queued behind the call still unanswered, so a dialog is answered
+  once. The keychain counts as down for the rest of the run only when it can't
+  be opened or its thread is gone, and its endpoints are unavailable with that
+  reason; Wisp never falls back to a `credentials.json` record of the same
+  name. Subscription sign-in tokens use one connection for the whole run, and a
+  turn that can't read or save them says `The keychain didn't answer or
+  refused access. Unlock it if asked, then send again.`; the account stays
+  usable.
 - **Items Wisp can't use.** An item from a newer Wisp (`the keychain item for
   direct is from a newer Wisp`) or one that isn't a valid record (`… isn't a
   valid Wisp record (a record needs a key)`) makes its endpoint unavailable.
@@ -961,8 +967,8 @@ not imported, the card says so and names `wisp account import`. While the save
 runs, the card shows `saving the endpoint…`; anything else you try before the
 first save is refused with `set up an account first`. The card's keychain
 write gets its own 60 seconds, counted from when the write starts however long
-the card was open, so an unlock dialog can be answered; only when they pass
-does the keychain count as down.
+the card was open, so an unlock dialog can be answered; when they pass the
+write fails and the keychain stays up for the next try.
 
 The assistant's secret box uses the start and end counts from its request
 rather than the known-prefix table; a paste is followed by its length whenever
@@ -2156,7 +2162,8 @@ config folder's lock, and compares a fingerprint of each account: its
 provider, key variable, pricing, URL and key, or its sign-in profile. A token
 refresh rewrites only the profile, so it is never a change. A file it can't
 read or parse, or one being written, changes nothing: the last good view stays
-and it reads again next time. An edited account or a sign-in again reconnects
+and it reads again next time. So does an account whose key or sign-in profile
+the keychain can't read just now. An edited account or a sign-in again reconnects
 with its one rebuild mark; a new one appears. A removed one is closed at once:
 no new request or step starts on its key, and a request already in flight
 finishes. The chat moves by itself when one account fits, as after `/logout`,

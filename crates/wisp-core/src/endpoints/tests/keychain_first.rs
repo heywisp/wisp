@@ -244,6 +244,10 @@ fn a_failing_keychain_never_makes_variables_a_source() {
                 .all(|a| !matches!(a, Availability::Ready(_)))
         );
         assert_no_canary(&format!("{entries:?}"));
+        let Availability::Unavailable(direct) = &entries[&name("direct")] else {
+            panic!("direct is not unavailable");
+        };
+        assert_eq!(direct.cause, Cause::Keychain);
     }
 }
 

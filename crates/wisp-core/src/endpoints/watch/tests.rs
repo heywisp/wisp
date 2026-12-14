@@ -83,6 +83,31 @@ async fn a_colour_change_elsewhere_reconnects_nothing_and_sends_the_new_marks() 
     assert_eq!(marks, [Some(5)]);
 }
 
+#[tokio::test]
+async fn a_keychain_failure_in_a_look_keeps_the_account_and_the_next_check_looks_again() {
+    let host = AuthHost::new();
+    host.load("b");
+    host.catalog.check().await;
+    let b = generation(&host, "b");
+    let revision = host.catalog.revision();
+    let looks = || host.elsewhere.looks.load(Ordering::SeqCst);
+    let before = looks();
+    host.keychain_failed("b");
+    host.catalog.check().await;
+    host.catalog.check().await;
+    assert_eq!(looks(), before + 2, "no stamp is kept");
+    assert!(b.admit().is_ok());
+    let view = host.catalog.view();
+    assert!(view.ready.iter().any(|c| c.name == "b"));
+    assert!(view.unavailable.is_empty());
+    assert_eq!(host.catalog.revision(), revision);
+    host.elsewhere(&[], &["b"]);
+    host.catalog.check().await;
+    assert!(b.admit().is_err(), "a later good look replaces it");
+    host.catalog.check().await;
+    assert_eq!(looks(), before + 3, "then the stamp is kept");
+}
+
 fn listed(ids: &[&str]) -> Arc<ModelList> {
     let entries: Vec<_> = ids
         .iter()
@@ -260,4 +285,11 @@ async fn off_or_removed_providers_stop_new_admissions_and_refresh_account_reason
         super::prints(&entries("gemini is off")),
         super::prints(&entries("gemini is removed"))
     );
+}
+
+#[test]
+fn the_keychain_print_is_no_other_accounts_print() {
+    let twin = crate::endpoints::Availability::SameAs(crate::test_guard::name("keychain"));
+    let entries = std::collections::BTreeMap::from([(crate::test_guard::name("twin"), twin)]);
+    assert_ne!(super::prints(&entries)["twin"], super::Print::keychain());
 }

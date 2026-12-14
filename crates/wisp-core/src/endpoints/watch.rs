@@ -53,6 +53,10 @@ impl Print {
         }
         Self(hasher.finalize().into())
     }
+
+    pub(crate) fn keychain() -> Self {
+        Self::of([&b"keychain"[..], &b"unread"[..]])
+    }
 }
 
 impl fmt::Debug for Print {
@@ -78,6 +82,11 @@ pub fn prints(entries: &BTreeMap<super::EndpointName, super::Availability>) -> P
                     };
                     let shape = format!("{:?}{:?}{:?}", r.provider, r.key_env, r.pricing);
                     Print::of([shape.as_bytes(), r.base_url.as_bytes(), secret])
+                }
+                super::Availability::Unavailable(unready)
+                    if unready.cause == super::Cause::Keychain =>
+                {
+                    Print::keychain()
                 }
                 super::Availability::Unavailable(unready) => {
                     let cause = format!("{:?}", unready.cause);
@@ -136,12 +145,19 @@ impl Watch {
         let mut kept = look.prints.clone();
         let mut again = false;
         for (name, print) in &look.prints {
-            if last.1.get(name) == Some(print)
-                || (here.contains(name) && !catalog.provider_off(name))
+            let unread = *print == Print::keychain();
+            if !unread
+                && (last.1.get(name) == Some(print)
+                    || (here.contains(name) && !catalog.provider_off(name)))
             {
                 continue;
             }
-            if let Err(Unavailable::Busy) = catalog.changed_elsewhere(name, look.view.clone()) {
+            if unread
+                || matches!(
+                    catalog.changed_elsewhere(name, look.view.clone()),
+                    Err(Unavailable::Busy)
+                )
+            {
                 again = true;
                 match last.1.get(name) {
                     Some(old) => kept.insert(name.clone(), old.clone()),

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use wisp_core::config::McpServer;
 use wisp_core::endpoints::{ConfigFile, EndpointName, Variables};
@@ -266,8 +267,19 @@ impl Keychain {
         let Some(id) = &config.store_id else {
             return found;
         };
+        let mut first: Option<KeyringError> = None;
         for (name, budget) in self.reads(config, lead, startup) {
-            let result = self.budgeted(budget).read(id, &name);
+            let asked = if first.is_some() {
+                Budget::Fresh(Duration::ZERO)
+            } else {
+                budget
+            };
+            let mut result = self.budgeted(asked).read(id, &name);
+            match (&first, &result) {
+                (None, Err(error)) if error.keychain_failed() => first = Some(error.clone()),
+                (Some(error), Err(KeyringError::TimedOut)) => result = Err(error.clone()),
+                _ => {}
+            }
             found.insert(name, result);
         }
         found
@@ -293,7 +305,7 @@ impl Keychain {
         })
     }
 
-    pub fn row(&self, keys: usize) -> String {
+    pub fn row(&self, keys: usize, trouble: Option<&KeyringError>) -> String {
         let unread = if self.config_unread {
             concat!(
                 "; ",
@@ -325,7 +337,8 @@ impl Keychain {
                     let noun = if keys == 1 { "key" } else { "keys" };
                     line.push_str(&format!(", {keys} {noun}"));
                 }
-                match self.store.as_ref().and_then(KeyringStore::down) {
+                let down = self.store.as_ref().and_then(KeyringStore::down);
+                match down.as_ref().or(trouble) {
                     Some(KeyringError::TimedOut | KeyringError::BusSilent) => {
                         line.push_str(", didn't answer");
                     }
