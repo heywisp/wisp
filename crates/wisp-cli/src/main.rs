@@ -1377,13 +1377,22 @@ fn agents_doctor(
         Ok(None) => agents::Config::Missing,
         Err(_) => agents::Config::Broken,
     };
-    let place = preset_place(sources, home, resolved.instructions.warn_tokens);
+    let mut place = preset_place(sources, home, resolved.instructions.warn_tokens);
+    let here = std::env::current_dir().unwrap_or_default();
+    let roles = match wisp_start::flow::project(&here, &resolved.instructions.source) {
+        Ok(Some((_, roles, flow))) => {
+            place.flow = Some(flow);
+            Ok(roles)
+        }
+        Ok(None) => Ok(wisp_core::agents::Presets::default()),
+        Err(off) => Err(off.reason),
+    };
     let view = sources.book().ok().map(|book| {
         let (ready, unavailable) =
             endpoints::connections(&book.entries, models_folder().as_deref());
         endpoints::view(&book.entries, &ready, &unavailable)
     });
-    let rows = agents::doctor_rows(config, &resolved.flags, &place, view.as_ref());
+    let rows = agents::doctor_rows(config, &resolved.flags, &place, view.as_ref(), roles);
     out.write_all(agents::doctor_text(&rows).as_bytes())?;
     out.flush()
 }

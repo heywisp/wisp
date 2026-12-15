@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 use crate::models::ModelTable;
 
+pub mod git;
+
 const FULL: &str = "full";
 
 const SHORT: usize = 12;
@@ -11,7 +13,8 @@ const SHORT: usize = 12;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Spec {
-    review: ReviewSpec,
+    flow: Option<String>,
+    review: Option<ReviewSpec>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +118,32 @@ impl Record {
     pub fn parse(text: &str) -> Result<Self, String> {
         toml::from_str(text).map_err(|error| error.message().to_owned())
     }
+}
+
+pub fn project_flow(text: &str) -> Result<Option<String>, String> {
+    let spec: Spec = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+    let Some(flow) = spec.flow else {
+        return Ok(None);
+    };
+    valid_path(&flow)?;
+    Ok(Some(flow.trim_end_matches('/').to_owned()))
+}
+
+pub fn only_roles(text: &str) -> Result<(), String> {
+    let table = toml::from_str::<toml::Table>(text).unwrap_or_default();
+    let roles_only = |agents: &toml::Value| {
+        agents
+            .as_table()
+            .is_some_and(|inner| inner.keys().all(|key| key == "presets"))
+    };
+    if table
+        .keys()
+        .all(|key| matches!(key.as_str(), "preset" | "agents"))
+        && table.get("agents").is_none_or(roles_only)
+    {
+        return Ok(());
+    }
+    Err("the flow's settings may hold only preset and [agents.presets]".to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,11 +288,14 @@ fn route(class: &ClassSpec, record: &Record) -> Option<(usize, bool)> {
 impl Table {
     pub fn parse(text: &str) -> Result<Self, String> {
         let spec: Spec = toml::from_str(text).map_err(|error| error.to_string())?;
+        let Some(review) = spec.review else {
+            return Ok(Self::builtin());
+        };
         let ReviewSpec {
             independence,
             class,
             rule,
-        } = spec.review;
+        } = review;
         ladder(&class)?;
         let mut seen = BTreeSet::new();
         for entry in &rule {

@@ -899,8 +899,9 @@ impl Agent {
             && let Some(flow) = &preset.flow
             && let Some(dir) = preset.path.parent()
         {
+            let held = entries.iter().any(|e| e.name == PRIVATE_PREFERENCES);
             for entry in &mut entries {
-                if flow.replaced(&dir.join(&entry.name)) {
+                if !held && flow.replaced(&dir.join(&entry.name)) {
                     entry.name = PRIVATE_PREFERENCES.to_owned();
                 }
             }

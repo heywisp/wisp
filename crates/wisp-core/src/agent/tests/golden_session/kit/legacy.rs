@@ -21,6 +21,10 @@ async fn logged_with(
     flow: Option<&[&str]>,
 ) -> Logged {
     let env = Env::new(case);
+    let root = match flow {
+        Some(_) => env.root.canonicalize().unwrap(),
+        None => env.root.clone(),
+    };
     for (rel, text) in files {
         let path = env.root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -32,17 +36,17 @@ async fn logged_with(
     kit.models = native_off();
     kit.instructions.flow = flow.map(|tracked| {
         Arc::new(crate::instructions::flow::FlowPlace {
-            folder: env.root.join("flow"),
+            folder: root.join("flow"),
             label: "flows/sample".into(),
             tracked: Some(tracked.iter().copied().map(PathBuf::from).collect()),
-            private: Some(env.root.join("private")),
+            private: Some(root.join("private")),
             voice: None,
         })
     });
     let preset = preset.map(|rel| kit::PresetSource {
         package: flow.is_some(),
         preset: "brain".into(),
-        path: env.root.join(rel),
+        path: root.join(rel),
     });
     let mut fresh = spec(kit::Start::Fresh);
     fresh.preset.clone_from(&preset);
@@ -76,6 +80,16 @@ impl Logged {
             writer.append("s1", &record).unwrap();
         }
         self.store = writer;
+    }
+
+    fn rewrite_preset(&mut self, edit: impl Fn(&str) -> String) {
+        self.rewrite(|event| {
+            if let LogEvent::SessionStarted { sections, .. } = event {
+                for section in sections.iter_mut().filter(|s| s.name == "core/preset") {
+                    section.snapshot = edit(&section.snapshot);
+                }
+            }
+        });
     }
 
     async fn built(&self) -> Agent {
@@ -383,6 +397,8 @@ async fn a_preset_logged_before_its_snapshot_sends_an_update_only_once_edited() 
 
 const ROLE: &str = "flow/roles/main.md";
 const PRIVATE: &str = "private/preferences.md";
+const NEW_NAME: &str = "<private>/preferences.md";
+const OLD_NAME: &str = "../preferences.md";
 
 #[tokio::test]
 async fn an_old_preferences_name_stands_for_the_private_preferences() {
@@ -401,15 +417,8 @@ async fn an_old_preferences_name_stands_for_the_private_preferences() {
     ];
     let tracked = ["roles/main.md", "extra.md"];
     let mut logged = logged_with("kit-old-prefs", &files, script, Some(ROLE), Some(&tracked)).await;
-    logged.rewrite(|event| {
-        if let LogEvent::SessionStarted { sections, .. } = event {
-            for section in sections.iter_mut().filter(|s| s.name == "core/preset") {
-                section.snapshot = section
-                    .snapshot
-                    .replace("<private>/preferences.md", "../preferences.md");
-            }
-        }
-    });
+    let system = system_of(&logged.last_body());
+    logged.rewrite_preset(|text| text.replace(NEW_NAME, OLD_NAME));
     let mut live = logged.resumed().await;
     live.completed("u2", "two").await;
     live.completed("u3", "three").await;
@@ -419,7 +428,8 @@ async fn an_old_preferences_name_stands_for_the_private_preferences() {
         "{}",
         logged.last_body()
     );
-    let root = logged.env.root.clone();
+    assert_eq!(system_of(&logged.last_body()), system);
+    let root = logged.env.root.canonicalize().unwrap();
     fs::write(root.join(PRIVATE), "Private v2").unwrap();
     fs::write(root.join(ROLE), "Teach gently.\n").unwrap();
     let mut live = logged.resumed().await;
@@ -427,6 +437,7 @@ async fn an_old_preferences_name_stands_for_the_private_preferences() {
     live.completed("u4", "four").await;
     let (_, seen) = live.close().await;
     let head = logged.last_body();
+    assert_eq!(system_of(&head), system);
     let private = quoted("path=\"<private>/preferences.md\"");
     assert_eq!(head.matches(&private).count(), 1, "{head}");
     let removed = quoted("<removed scope=\"preset\" path=\"flows/sample/extra.md\"/>");
@@ -455,4 +466,17 @@ async fn an_old_preferences_name_stands_for_the_private_preferences() {
     let sha = |text: &str| Some(wisp_instructions::sha256_hex(text));
     assert_eq!(change.old_sha256, sha("Private v1\n"));
     assert_eq!(change.new_sha256, sha("Private v2\n"));
+    let script = says_n(2);
+    let mut both = logged_with("kit-both-prefs", &files, script, Some(ROLE), Some(&tracked)).await;
+    both.rewrite_preset(|text| {
+        let line = text.lines().find(|l| l.ends_with(NEW_NAME)).unwrap();
+        format!("{text}{}\n", line.replace(NEW_NAME, OLD_NAME))
+    });
+    let mut live = both.resumed().await;
+    live.completed("u2", "two").await;
+    live.close().await;
+    let body = both.last_body();
+    let gone = quoted("<removed scope=\"preset\" path=\"flows/sample/preferences.md\"/>");
+    assert_eq!(body.matches(&gone).count(), 1, "{body}");
+    assert!(!body.contains(&private), "{body}");
 }

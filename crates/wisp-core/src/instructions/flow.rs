@@ -90,6 +90,10 @@ impl FlowFiles<'_> {
             .ok_or_else(|| refused("not a regular file"))?;
         String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
+
+    pub fn preferences_set(&self) -> bool {
+        self.added().is_some_and(|added| added.read.is_ok())
+    }
 }
 
 fn outside() -> io::Error {

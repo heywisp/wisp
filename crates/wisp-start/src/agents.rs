@@ -3,6 +3,7 @@ use wisp_core::agents::{
     CheckedPresets, EndpointNote, Limit, Limits, PresetInstructions, PresetPlace, Presets,
 };
 use wisp_core::endpoints::ConfigFile;
+use wisp_core::instructions::flow::FlowFiles;
 use wisp_core::settings::{Current, Given, Layers};
 use wisp_protocol::agents::Preset;
 use wisp_protocol::settings::DEFAULT_MODEL;
@@ -128,6 +129,7 @@ pub fn doctor_rows(
     flags: &[Given],
     place: &PresetPlace,
     view: Option<&EndpointView>,
+    roles: Result<Presets, String>,
 ) -> Vec<(String, String)> {
     let layers = Layers {
         flags: flags.to_vec(),
@@ -145,14 +147,30 @@ pub fn doctor_rows(
         .iter()
         .map(limit_row)
         .collect();
-    let presets = match config {
+    let roles = roles.unwrap_or_else(|reason| {
+        rows.push(("flow".to_owned(), format!("off: {reason}")));
+        Presets::default()
+    });
+    if let Some(flow) = &place.flow {
+        let state = if FlowFiles(flow).preferences_set() {
+            "set"
+        } else {
+            "missing"
+        };
+        rows.push((
+            "flow".to_owned(),
+            format!("{}{SEP}preferences {state}", flow.label.display()),
+        ));
+    }
+    let own = match config {
         Config::Broken => {
             rows.push(("presets".to_owned(), NOT_LOADED.to_owned()));
             return rows;
         }
-        Config::Missing => CheckedPresets::default(),
-        Config::Read(file) => checked(file.presets.clone(), view, place),
+        Config::Missing => Presets::default(),
+        Config::Read(file) => file.presets.clone(),
     };
+    let presets = checked(own.joined(roles), view, place);
     if presets.is_empty() {
         rows.push(("presets".to_owned(), "none".to_owned()));
         return rows;
@@ -178,9 +196,13 @@ pub fn doctor_rows(
         }
     }
     for off in presets.off() {
+        let file = match &place.flow {
+            Some(flow) if off.package => flow.settings_label().display().to_string(),
+            _ => CONFIG_FILE.to_owned(),
+        };
         rows.push((
             format!("preset {}", off.shown_name()),
-            format!("off ({CONFIG_FILE} line {}): {}", off.line, off.problem),
+            format!("off ({file} line {}): {}", off.line, off.problem),
         ));
     }
     rows

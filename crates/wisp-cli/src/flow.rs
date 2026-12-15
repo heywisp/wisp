@@ -1,11 +1,10 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 
 use clap::Subcommand;
+use wisp_core::flow::git::{TABLE, run as git_in};
 use wisp_core::flow::{Record, Table};
 use wisp_core::models::ModelTable;
-
-const MAIN_TABLE: &str = ".wisp/flow.toml";
 
 const MAIN: &str = "refs/remotes/origin/main";
 
@@ -85,24 +84,7 @@ fn classify(
 }
 
 fn git(args: &[&str], index: Option<&Path>) -> Result<String, String> {
-    let mut command = Command::new("git");
-    command.args(args).stdin(Stdio::null());
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
-    let output = command
-        .output()
-        .map_err(|error| format!("git did not run: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|_| format!("git {} printed text that is not UTF-8", args.join(" ")))?;
-    Ok(text.trim_end_matches('\n').to_owned())
+    git_in(None, args, index)
 }
 
 fn tree_of(head: Option<&str>) -> Result<String, String> {
@@ -142,21 +124,14 @@ fn policy() -> Result<Table, String> {
         None,
     )?;
     let listed = git(
-        &[
-            "ls-tree",
-            "--full-tree",
-            "--name-only",
-            MAIN,
-            "--",
-            MAIN_TABLE,
-        ],
+        &["ls-tree", "--full-tree", "--name-only", MAIN, "--", TABLE],
         None,
     )?;
     if listed.is_empty() {
         return Ok(Table::builtin());
     }
-    let text = git(&["show", &format!("{MAIN}:{MAIN_TABLE}")], None)?;
-    Table::parse(&text).map_err(|error| format!("main's {MAIN_TABLE} does not parse: {error}"))
+    let text = git(&["show", &format!("{MAIN}:{TABLE}")], None)?;
+    Table::parse(&text).map_err(|error| format!("main's {TABLE} does not parse: {error}"))
 }
 
 fn record(file: &Path) -> Result<Record, String> {

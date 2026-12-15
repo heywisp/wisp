@@ -261,6 +261,7 @@ pub(super) fn ended_facts(
 
 fn preset_changed(now: &Preset, spawned: &SpawnedRecord) -> bool {
     match &spawned.config.preset_values {
+        Some(_) if now.package && spawned.config.instructions.is_some() => true,
         Some(then) => {
             let tools = |p: &Preset| p.tools_off.iter().cloned().collect::<BTreeSet<_>>();
             (

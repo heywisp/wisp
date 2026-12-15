@@ -709,6 +709,8 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
         ("package-removed-intact", true, false),
         ("package-removed-damaged", true, true),
         ("package-disagreement", true, true),
+        ("package-moved", true, true),
+        ("ordinary-became-package", false, false),
     ] {
         let project = case == "package-removed-damaged";
         let setup = |is_package: bool, native_cli| Setup {
@@ -766,11 +768,7 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
         round_trip_role_records(
             &run,
             (!package).then_some(FILE),
-            if package {
-                file.to_str().unwrap()
-            } else {
-                initial
-            },
+            if package { LABEL } else { initial },
         );
         fs::write(&file, FRESH).unwrap();
         let child = session_name("/p");
@@ -785,24 +783,29 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
                 };
                 *instructions_sha256 = Some("damaged".into());
             });
-            if case == "package-disagreement" {
-                run.store.edit(&session_name("/"), |records| {
-                    let spawned = records
-                        .iter_mut()
-                        .find(|record| match &record.event {
-                            LogEvent::AgentSpawned { session_id, .. } => *session_id == child,
-                            _ => false,
-                        })
-                        .unwrap();
-                    let LogEvent::AgentSpawned { config, .. } = &mut spawned.event else {
-                        unreachable!()
-                    };
-                    config.preset_values.as_mut().unwrap().instructions =
-                        Some(dir.display().to_string());
-                });
-            }
         }
-        let next_is_package = package && case != "package-became-ordinary";
+        let logged = match case {
+            "package-disagreement" => Some(dir.display().to_string()),
+            "ordinary-became-package" => Some(LABEL.to_owned()),
+            _ => None,
+        };
+        if let Some(logged) = logged {
+            run.store.edit(&session_name("/"), |records| {
+                let spawned = records
+                    .iter_mut()
+                    .find(|record| match &record.event {
+                        LogEvent::AgentSpawned { session_id, .. } => *session_id == child,
+                        _ => false,
+                    })
+                    .unwrap();
+                let LogEvent::AgentSpawned { config, .. } = &mut spawned.event else {
+                    unreachable!()
+                };
+                config.preset_values.as_mut().unwrap().instructions = Some(logged);
+            });
+        }
+        let next_is_package =
+            (package && case != "package-became-ordinary") || case == "ordinary-became-package";
         let mut next = setup(
             next_is_package,
             !next_is_package && case != "ordinary-unknown",
@@ -820,6 +823,14 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
                 symlink(outside, &file).unwrap();
                 Some(file.to_str().unwrap())
             }
+            "package-moved" => {
+                let moved = run.env.root.join("moved/flow/planner");
+                fs::create_dir_all(&moved).unwrap();
+                fs::write(moved.join("AGENTS.md"), FRESH).unwrap();
+                next.flow_folder = "moved/flow";
+                Some(initial)
+            }
+            "ordinary-became-package" => Some("planner"),
             "ordinary-changed-spelling" => Some("~/work/flow/planner"),
             "ordinary-changed-resolved-file" => {
                 fs::remove_file(&file).unwrap();
@@ -834,7 +845,7 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
             next.presets = presets_at(&run.env, &config(written), &kit);
             assert!(next.presets.source("planner").is_some(), "{case}");
         }
-        let repair = matches!(case, "ordinary-repair" | "package-repair");
+        let repair = case.ends_with("repair") || case == "package-moved";
         let display = if package {
             (!damaged || repair).then_some(LABEL)
         } else {
@@ -842,6 +853,11 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
         };
         let back = resume(run, next, vec![("/p", vec![done("again")])]).await;
         assert_eq!(back.live, ["/p"], "{case}");
+        match case {
+            "package-moved" => assert!(back.changed.is_empty(), "{:?}", back.warnings),
+            "ordinary-became-package" => assert_eq!(back.changed.len(), 1, "{:?}", back.warnings),
+            _ => (),
+        }
         assert_eq!(
             back.child_presets["/p"],
             (repair, display.map(str::to_owned)),

@@ -544,7 +544,7 @@ stopped turn still gives `turn_stopped`.
 
 ### Child role files on resume
 
-A resumed child keeps its logged instructions if intact. To rebuild damaged instructions, Wisp uses only a matching role checked at startup. Wisp can recover an ordinary role this way only in its own CLI session store. Old Learn logs can look identical there if copied by hand. Learn and other stores do not recover roles from old filenames. A new flow child omits `config.instructions`; the preset snapshot names the selected file and `instructions_loaded` for the current block supplies its display label. If that summary is missing, Wisp omits the label. An older Wisp cannot reload that role.
+A resumed child keeps its logged instructions if intact. To rebuild damaged instructions, Wisp uses only a matching role checked at startup. Wisp can recover an ordinary role this way only in its own CLI session store. Old Learn logs can look identical there if copied by hand. Learn and other stores do not recover roles from old filenames. A new flow child omits `config.instructions`; its logged preset names the selected file by its package label (`flows/projects/roles/coder.md`), never a folder path, and `instructions_loaded` for the current block supplies its display label. If that summary is missing, Wisp omits the label. An older Wisp cannot reload that role.
 
 ## What is never logged
 

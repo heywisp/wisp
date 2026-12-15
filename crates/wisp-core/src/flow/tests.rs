@@ -185,6 +185,38 @@ reviews = 3
         );
     }
     assert!(Table::parse("[review]\nclass = []\n").is_err());
+    let flow = project_flow;
+    assert_eq!(table(&["flow = \"flows/p\"\n"]), Table::builtin());
+    assert_eq!(flow(CLASSES), Ok(None));
+    let trailing = flow("flow = \"flows/p/\"\n");
+    assert_eq!(trailing, Ok(Some("flows/p".to_owned())));
+    let both = ["flow = \"flows/p\"\n", CLASSES].concat();
+    assert_eq!(flow(&both), trailing);
+    assert_eq!(Table::parse(&both), Ok(table(&[CLASSES])));
+    let malformed = ["flow = \"x\"\n[review]\nclass = 3\n", "[review]\nx = 1\n"];
+    for text in malformed {
+        assert!(flow(text).is_err(), "{text}");
+    }
+    assert!(Table::parse("flow = \"x\"\n[review]\nclass = []\n").is_err());
+    for path in ["", "/x", "a/../b", "a//b", "./a", "a\\b", "*"] {
+        let error = flow(&format!("flow = {path:?}\n")).unwrap_err();
+        assert!(
+            error.contains("is not a file or a folder"),
+            "{path}: {error}"
+        );
+    }
+    let roles = "preset = \"coder\"\n[agents.presets.coder]\ndescription = \"C\"\n";
+    let refusal = "the flow's settings may hold only preset and [agents.presets]";
+    assert_eq!(only_roles(""), Ok(()));
+    assert_eq!(only_roles(roles), Ok(()));
+    for other in [
+        "tools = [\"bash\"]\n",
+        "[instructions]\nsource = \"none\"\n",
+        "preset = \"coder\"\n[agents]\nmax_agents = 3\n",
+        "[mcp_servers.x]\ncommand = \"y\"\n",
+    ] {
+        assert_eq!(only_roles(other), Err(refusal.to_owned()), "{other}");
+    }
 }
 
 #[test]

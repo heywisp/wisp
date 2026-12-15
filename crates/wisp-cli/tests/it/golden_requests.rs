@@ -16,15 +16,17 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use support::git::Repo;
 use support::prefix::{Rebuilt, assert_prefix_stable};
 use support::pty::{
     PATIENCE, Pty, READY, Stdout, usable, wait_for_exit, wait_per_step, wait_until,
 };
-use support::server::{Server, is_child, is_count, json, sse_reply, tool_reply};
+use support::server::{Server, is_child, is_count, json, sse_reply, summary_reply, tool_reply};
 use support::{
     WISP,
-    home::{CONFIG, Home, both, command_in},
+    home::{CONFIG, DAEMON_STOPPED, Home, both, command_in},
 };
+use wisp_tool_text::compaction::CREDENTIALS_LINE;
 
 const TZ: &str = "IST-5:30";
 const API_KEY: &str = "golden-api-key-0001";
@@ -1326,18 +1328,40 @@ fn turn(pty: &mut Pty, server: &Server, text: &str) {
     pty.wait_idle();
 }
 
+fn system_text(body: &serde_json::Value) -> String {
+    let blocks = body["system"].as_array().unwrap();
+    blocks
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect()
+}
+
+fn added_since(bodies: &[serde_json::Value], at: usize) -> String {
+    let kept = bodies[at - 1]["messages"].as_array().unwrap().len();
+    format!("{:?}", &bodies[at]["messages"].as_array().unwrap()[kept..])
+}
+
+fn update_of(name: &str, path: &str, text: &str) -> String {
+    format!(
+        "<instructions-update>\nThese files changed since they were loaded. Each version below replaces the earlier one.\n<file scope=\"preset\" name=\"{name}\" path=\"{path}\">\n{text}</file>\n</instructions-update>\n"
+    )
+}
+
+fn sent(server: &Server) -> Vec<serde_json::Value> {
+    let requests = server.requests();
+    let asked = requests
+        .iter()
+        .filter(|(head, body)| !is_count(head) && !support::server::is_naming(body));
+    asked
+        .map(|(_, body)| serde_json::from_str(body).unwrap())
+        .collect()
+}
+
 #[test]
 fn a_main_preset_keeps_its_prefix_and_tools_across_turns_and_resumes() {
     if !usable() {
         return;
     }
-    let sent = |server: &Server| -> Vec<serde_json::Value> {
-        let requests = server.requests();
-        let asked = requests.iter().filter(|(head, _)| !is_count(head));
-        asked
-            .map(|(_, body)| serde_json::from_str(body).unwrap())
-            .collect()
-    };
     let server = serve();
     let home = Home::new("main-preset");
     home.write(CONFIG, BRAIN);
@@ -1369,12 +1393,7 @@ fn a_main_preset_keeps_its_prefix_and_tools_across_turns_and_resumes() {
     assert_eq!(bodies.len(), 5);
     assert_eq!(bodies[0]["tools"].as_array().unwrap().len(), 1);
     assert_eq!(bodies[0]["tools"][0]["name"], "view_file");
-    let system: String = bodies[0]["system"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|block| block["text"].as_str())
-        .collect();
+    let system = system_text(&bodies[0]);
     assert!(
         system.contains(
             "that file's directory.\n<file scope=\"preset\" name=\"BRAIN.md\">\nTeach gently.\n"
@@ -1387,18 +1406,11 @@ fn a_main_preset_keeps_its_prefix_and_tools_across_turns_and_resumes() {
         opened.contains("Preset instructions: ~/.config/wisp/BRAIN.md"),
         "{opened}"
     );
-    let added = |at: usize| {
-        let kept = bodies[at - 1]["messages"].as_array().unwrap().len();
-        format!("{:?}", &bodies[at]["messages"].as_array().unwrap()[kept..])
-    };
+    let added = |at: usize| added_since(&bodies, at);
     assert!(!added(2).contains("<environment>"), "{}", added(2));
     assert!(!added(2).contains("show_diff"), "{}", added(2));
     assert!(added(4).contains("show_diff"), "{}", added(4));
-    let update = |text: &str| {
-        format!(
-            "<instructions-update>\nThese files changed since they were loaded. Each version below replaces the earlier one.\n<file scope=\"preset\" name=\"BRAIN.md\" path=\"~/.config/wisp/BRAIN.md\">\n{text}</file>\n</instructions-update>\n"
-        )
-    };
+    let update = |text: &str| update_of("BRAIN.md", "~/.config/wisp/BRAIN.md", text);
     let updates = |at: usize| added(at).matches("<instructions-update>").count();
     assert_eq!(
         [updates(1), updates(2), updates(3), updates(4)],
@@ -1550,4 +1562,301 @@ fn a_changed_preset_shows_one_line_at_resume_and_nothing_on_stderr() {
         .find("Resumed session")
         .unwrap_or_else(|| panic!("{stderr}"));
     assert!(stderr.find(sentence).unwrap() < resumed, "{stderr}");
+}
+
+const FLOW_SELECTOR: &str = "flow = \"flows/p\"\n";
+
+const FLOW_SETTINGS: &str = "preset = \"main\"\n\n[agents.presets.main]\ndescription = \"Runs the project\"\ninstructions = \"roles/main.md\"\n";
+
+fn flow_repo(name: &str, role: &str, flow: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.home.write(DAEMON_STOPPED, "");
+    repo.write("flows/p/roles/main.md", role);
+    repo.write("flows/p/FLOW.md", flow);
+    repo
+}
+
+fn private_files(repo: &Repo, preferences: &str) -> PathBuf {
+    let dir = repo.work.join(".git/wisp");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("preferences.md"), preferences).unwrap();
+    std::fs::write(dir.join("privacy-terms.txt"), "TERMS-SENTINEL\n").unwrap();
+    dir
+}
+
+fn quit(mut pty: Pty) {
+    pty.master.write_all(b"\x04").unwrap();
+    wait_for_exit(&mut pty.child);
+}
+
+fn assert_no_leaks(home: &Home, server: &Server) {
+    let root = home.0.to_str().unwrap();
+    for (_, body) in server.requests() {
+        for leaked in ["TERMS-SENTINEL", root, ".git/wisp", "the project's flow"] {
+            assert!(!body.contains(leaked), "{leaked}: {body}");
+        }
+    }
+}
+
+fn once(home: &Home, dir: &Path, args: &[&str]) -> (String, Vec<serde_json::Value>) {
+    let server = serve();
+    let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    let mut pty = full_screen_sized(home, dir, &server, &args, &[], 160);
+    turn(&mut pty, &server, "hello");
+    let screen = pty.shown();
+    quit(pty);
+    assert_no_leaks(home, &server);
+    (screen, sent(&server))
+}
+
+#[test]
+fn a_project_flow_keeps_its_prefix_across_the_move_edits_compaction_and_a_fresh_start() {
+    if !usable() {
+        return;
+    }
+    let server = serve_by(Arc::new(|body| {
+        let request: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let last = request["messages"].as_array().and_then(|all| all.last());
+        if last.is_some_and(|last| last.to_string().contains(CREDENTIALS_LINE)) {
+            summary_reply("claude-opus-5-5", "")
+        } else {
+            reply()
+        }
+    }));
+    let repo = flow_repo(
+        "project-flow",
+        "Role text.\n@../FLOW.md\n",
+        concat!("Flow text one.\n", "@preferences.md\n"),
+    );
+    repo.write(
+        ".gitignore",
+        "flows/p/preferences.md\nflows/p/privacy-terms.txt\n",
+    );
+    repo.write("flows/p/preferences.md", "Preferences one.\n");
+    repo.write("flows/p/privacy-terms.txt", "TERMS-SENTINEL\n");
+    let role = repo.work.join("flows/p/roles/main.md");
+    let preset = "[agents.presets.main]\ndescription = \"Runs the project\"\n";
+    repo.home.write(
+        CONFIG,
+        &format!(
+            "preset = \"main\"\n\n{preset}instructions = \"{}\"\n",
+            role.display()
+        ),
+    );
+    repo.commit("the flow before the move");
+    let mut pty = full_screen_in(&repo.home, &repo.work, &server, &[], &[]);
+    turn(&mut pty, &server, "one");
+    quit(pty);
+    let private = private_files(&repo, "Preferences one.\n");
+    std::fs::remove_file(repo.work.join("flows/p/preferences.md")).unwrap();
+    std::fs::remove_file(repo.work.join("flows/p/privacy-terms.txt")).unwrap();
+    repo.write("flows/p/FLOW.md", "Flow text two.\n");
+    repo.write("flows/p/settings.toml", FLOW_SETTINGS);
+    repo.write(".wisp/flow.toml", FLOW_SELECTOR);
+    repo.home.write(CONFIG, "");
+    repo.commit("the flow moves");
+    let resume: [&std::ffi::OsStr; 1] = ["--resume".as_ref()];
+    let mut pty = full_screen_in(&repo.home, &repo.work, &server, &resume, &[]);
+    pty.wait_shown("\u{203a} one");
+    turn(&mut pty, &server, "two");
+    std::fs::write(private.join("preferences.md"), "Preferences two.\n").unwrap();
+    turn(&mut pty, &server, "three");
+    turn(&mut pty, &server, "four");
+    repo.write("flows/p/FLOW.md", "Flow text three.\n");
+    turn(&mut pty, &server, "five");
+    pty.send(b"/compact\r");
+    pty.wait_shown("context compacted");
+    pty.wait_idle();
+    turn(&mut pty, &server, "six");
+    turn(&mut pty, &server, "seven");
+    quit(pty);
+    let bodies = sent(&server);
+    assert_eq!(bodies.len(), 9);
+    let (before, rest) = bodies.split_at(5);
+    let after = &rest[2..];
+    let instructed = |body: &serde_json::Value| body.to_string().contains(CREDENTIALS_LINE);
+    assert!(instructed(&rest[0]["compaction"]), "{}", rest[0]);
+    assert!(!instructed(&rest[1]["compaction"]) && instructed(&rest[1]));
+    assert_prefix_stable(before, None);
+    assert_prefix_stable(after, None);
+    assert_eq!(after[0]["system"], bodies[0]["system"]);
+    assert_eq!(after[0]["tools"], bodies[0]["tools"]);
+    let added = |at: usize| added_since(&bodies, at);
+    let updates = |at: usize| added(at).matches("<instructions-update>").count();
+    assert_eq!(
+        [updates(1), updates(2), updates(3), updates(4)],
+        [1, 1, 0, 1]
+    );
+    let flow = |text: &str| update_of("../FLOW.md", "flows/p/FLOW.md", text);
+    let preferences = update_of(
+        "<private>/preferences.md",
+        "<private>/preferences.md",
+        "Preferences two.\n",
+    );
+    for (at, update) in [
+        (1, flow("Flow text two.\n")),
+        (2, preferences),
+        (4, flow("Flow text three.\n")),
+    ] {
+        assert!(added(at).contains(&format!("{update:?}")), "{}", added(at));
+    }
+    for at in [1, 4] {
+        assert!(!added(at).contains("Preferences"), "{}", added(at));
+    }
+    assert!(!added(1).contains("<removed"), "{}", added(1));
+    let head = after[0].to_string();
+    assert_eq!(head.matches("Flow text three.").count(), 1, "{head}");
+    assert_eq!(head.matches("Preferences two.").count(), 1, "{head}");
+    assert!(!head.contains("Flow text two."), "{head}");
+    let (_, third) = once(&repo.home, &repo.work, &[]);
+    let system = system_text(&third[0]);
+    let private_name = "name=\"<private>/preferences.md\"";
+    assert_eq!(system.matches(private_name).count(), 1, "{system}");
+    assert!(system.contains("Flow text three.") && system.contains("Preferences two."));
+    let opened = third[0]["messages"][0].to_string();
+    let label = "Preset instructions: flows/p/roles/main.md";
+    assert!(opened.contains(label), "{opened}");
+    repo.commit("the flow edit");
+    let linked = repo.home.file("linked");
+    let path = linked.to_str().unwrap();
+    repo.git(&["worktree", "add", "-b", "linked", path]);
+    let (_, fourth) = once(&repo.home, &linked, &[]);
+    assert_eq!(fourth[0]["system"], third[0]["system"]);
+    assert_eq!(fourth[0]["tools"], third[0]["tools"]);
+    assert_no_leaks(&repo.home, &server);
+}
+
+#[test]
+fn a_project_flow_comes_from_the_commit_and_the_effective_folder() {
+    if !usable() {
+        return;
+    }
+    let repo = flow_repo(
+        "project-commit",
+        "Role sentinel.\n@../FLOW.md\n",
+        "Flow sentinel.\n",
+    );
+    let private = private_files(&repo, "Private sentinel.\n");
+    repo.write("flows/p/settings.toml", FLOW_SETTINGS);
+    repo.commit("the flow");
+    repo.write(".wisp/flow.toml", FLOW_SELECTOR);
+    let chat = |args: &[&str]| {
+        let (screen, bodies) = once(&repo.home, &repo.work, args);
+        (screen, bodies[0].to_string())
+    };
+    let (_, plain) = chat(&[]);
+    assert!(!plain.contains("Role sentinel."), "{plain}");
+    repo.commit("the selector");
+    let line = "this chat runs without the project's flow flows/p; a new chat here starts with it";
+    let (screen, resumed) = once(&repo.home, &repo.work, &["--resume"]);
+    assert!(screen.contains(line), "{screen}");
+    assert!(!resumed[0].to_string().contains("Role sentinel."));
+    let (_, flowed) = chat(&[]);
+    for found in [
+        "Role sentinel.",
+        "Flow sentinel.",
+        "Private sentinel.",
+        "Preset instructions: flows/p/roles/main.md",
+    ] {
+        assert!(flowed.contains(found), "{found}: {flowed}");
+    }
+    repo.write(".wisp/flow.toml", "flow = \"elsewhere\"\n");
+    assert!(chat(&[]).1.contains("Role sentinel."));
+    std::fs::remove_file(repo.work.join(".wisp/flow.toml")).unwrap();
+    assert!(chat(&[]).1.contains("Role sentinel."));
+    repo.git(&["checkout", "--", ".wisp/flow.toml"]);
+    let none = chat(&["--instructions", "none"]).1;
+    assert!(!none.contains("Role sentinel."), "{none}");
+    repo.home.write(".config/wisp/MINE.md", "Mine sentinel.\n");
+    let mine = "[agents.presets.mine]\ndescription = \"Mine\"\ninstructions = \"MINE.md\"\n";
+    repo.home.write(CONFIG, mine);
+    let flagged = chat(&["--set", "preset=mine"]).1;
+    repo.home
+        .write(CONFIG, &format!("preset = \"mine\"\n\n{mine}"));
+    let configured = chat(&[]).1;
+    repo.home.write(CONFIG, "");
+    for body in [flagged, configured] {
+        assert!(body.contains("Mine sentinel."), "{body}");
+        assert!(!body.contains("Role sentinel."), "{body}");
+    }
+    let other = repo.home.dir("other");
+    repo.git_in(&other, &["init", "--initial-branch=main"]);
+    repo.home
+        .write("other/flows/p/settings.toml", FLOW_SETTINGS);
+    repo.home
+        .write("other/flows/p/roles/main.md", "Other sentinel.\n");
+    repo.home.write("other/.wisp/flow.toml", FLOW_SELECTOR);
+    repo.git_in(&other, &["add", "-A"]);
+    repo.git_in(&other, &["commit", "-m", "its own flow"]);
+    let before = resume::ids(&repo.home);
+    let server = serve();
+    let mut pty = full_screen_sized(&repo.home, &repo.work, &server, &[], &[], 160);
+    turn(&mut pty, &server, "one");
+    quit(pty);
+    let mut ids = resume::ids(&repo.home);
+    ids.retain(|id| !before.contains(id));
+    let id = ids.first().unwrap();
+    let args: [&std::ffi::OsStr; 2] = ["--resume".as_ref(), id.as_ref()];
+    let mut pty = full_screen_sized(&repo.home, &other, &server, &args, &[], 160);
+    pty.wait_shown("\u{203a} one");
+    turn(&mut pty, &server, "two");
+    quit(pty);
+    for body in sent(&server) {
+        let text = body.to_string();
+        assert!(text.contains("Role sentinel."), "{text}");
+        assert!(!text.contains("Other sentinel."), "{text}");
+    }
+    assert_no_leaks(&repo.home, &server);
+    let doctor = || {
+        let mut command = repo.home.golden_command(WISP);
+        command
+            .current_dir(&repo.work)
+            .env("WISP_JOB", "1")
+            .arg("doctor");
+        with_env_endpoint(&repo.home, &server, &mut command);
+        let shown = both(&command.output().unwrap());
+        for leaked in [".git/wisp", repo.work.to_str().unwrap()] {
+            assert!(!shown.contains(leaked), "{shown}");
+        }
+        shown
+    };
+    let shown = doctor();
+    assert!(shown.contains("flows/p \u{b7} preferences set"), "{shown}");
+    assert!(shown.contains("flows/p/roles/main.md"), "{shown}");
+    repo.write("flows/p/roles/missing.md", "Role sentinel.\n");
+    let refused = [
+        (
+            format!("{FLOW_SETTINGS}\n[instructions]\nsource = \"none\"\n"),
+            "flows/p is off: the flow's settings may hold only preset and [agents.presets]",
+            "off: the flow's settings may hold only preset and [agents.presets]",
+        ),
+        (
+            FLOW_SETTINGS.replace("preset = \"main\"", "preset = \"ghost\""),
+            "flows/p is off: its preset names no role",
+            "off: its preset names no role",
+        ),
+        (
+            FLOW_SETTINGS.replace("roles/main.md", "roles/missing.md"),
+            "flows/p has 1 role off: ",
+            "off (flows/p/settings.toml line ",
+        ),
+    ];
+    for (text, line, row) in refused {
+        repo.write("flows/p/settings.toml", &text);
+        repo.git(&["commit", "-qam", "a refused settings file"]);
+        let (screen, body) = chat(&[]);
+        assert!(screen.contains(line), "{screen}");
+        assert!(!body.contains("Role sentinel."), "{body}");
+        let shown = doctor();
+        assert!(shown.contains(row), "{shown}");
+    }
+    let missing = "flows/p \u{b7} preferences missing";
+    let prefs = private.join("preferences.md");
+    std::fs::remove_file(&prefs).unwrap();
+    std::os::unix::fs::symlink(&private, &prefs).unwrap();
+    let shown = doctor();
+    assert!(shown.contains(missing), "{shown}");
+    std::fs::remove_file(&prefs).unwrap();
+    let shown = doctor();
+    assert!(shown.contains(missing), "{shown}");
 }
