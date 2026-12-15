@@ -376,13 +376,35 @@ fn the_keyword_table() {
         route(Some("status"), Some("claude-work"), None, None, &one),
         Goal::Status(Some("claude-work".to_owned()))
     );
-    for name in ["claude-work", "saved-key", "work-env", "env"] {
-        assert_eq!(
-            route(Some(name), None, None, None, &mixed),
-            Goal::Again(mixed.get(name).unwrap().clone()),
-            "{name}"
-        );
+    let mut with_refused = mixed.clone();
+    with_refused.refused.push("old-demo".to_owned());
+    let again = |name: &str| Goal::Again(mixed.get(name).unwrap().clone());
+    let home = wisp_core::endpoints::EndpointName::parse("home").unwrap();
+    let pick = Goal::Pick {
+        name: Some(home.to_string()),
+    };
+    let refused = Goal::Refuse(wisp_core::endpoints::refused_notice("old-demo"));
+    let invalid = Goal::Refuse(wisp_protocol::ACCOUNT_NAME_RULE.to_owned());
+    for (given, want) in [
+        ("claude-work", again("claude-work")),
+        (" Claude-Work ", again("claude-work")),
+        ("saved-key", again("saved-key")),
+        (" Saved-Key ", again("saved-key")),
+        ("work-env", again("work-env")),
+        ("env", again("env")),
+        (" Home ", pick),
+        (" Old-Demo ", refused),
+        ("Bad!", invalid),
+    ] {
+        for (word, name) in [(Some(given), None), (None, Some(given))] {
+            let got = route(word, None, name, None, &with_refused);
+            assert_eq!(got, want, "{given}");
+        }
     }
+    assert_eq!(
+        route(Some("ENV"), None, None, None, &one),
+        Goal::Refuse(account_name_problem("ENV"))
+    );
     assert!(matches!(
         route(Some("claude"), Some("extra"), None, None, &one),
         Goal::Refuse(_)
@@ -497,7 +519,7 @@ fn a_provider_word_with_accounts_of_it_and_no_terminal_refuses_naming_the_name_f
 
 #[test]
 fn naming_an_existing_account_signs_in_to_it_again() {
-    let one = accounts(vec![
+    let mut one = accounts(vec![
         claude("claude-subscription"),
         account("saved-key", Held::Stored, Health::SignedIn),
     ]);
@@ -550,12 +572,16 @@ fn naming_an_existing_account_signs_in_to_it_again() {
         ),
         Err(Stop::Failed(_))
     ));
+    one.refused.push("old-demo".to_owned());
+    let reserved = "old-demo is reserved by an account Wisp no longer loads; choose another name.";
     for (given, said) in [
         (
             "env",
             "That name is reserved for the keys-file account; choose another.",
         ),
         (&"a".repeat(33), wisp_protocol::ACCOUNT_NAME_RULE.as_str()),
+        ("old-demo", reserved),
+        ("Old-Demo", reserved),
     ] {
         assert_eq!(
             plan_subscription(
@@ -588,10 +614,40 @@ fn a_taken_suggested_name_asks_for_one_and_is_never_numbered() {
         ]
     );
     let mut front = Script::new(&[]);
-    assert!(matches!(
-        plan_subscription(&mut front, &taken, SubscriptionProvider::Claude, None, false),
-        Err(Stop::Failed(line)) if line.contains("--name")
-    ));
+    let expected = "claude is taken; give a name: wisp login claude --name NAME";
+    assert_eq!(
+        plan_subscription(
+            &mut front,
+            &taken,
+            SubscriptionProvider::Claude,
+            None,
+            false
+        ),
+        Err(Stop::Failed(expected.to_owned()))
+    );
+    let mut reserved = accounts(vec![]);
+    reserved.refused = vec!["claude".to_owned(), "old-demo".to_owned()];
+    let plan = |front: &mut Script, interactive| {
+        plan_subscription(
+            front,
+            &reserved,
+            SubscriptionProvider::Claude,
+            None,
+            interactive,
+        )
+    };
+    let mut front = Script::new(&["old-demo", "claude-home"]);
+    assert_eq!(plan(&mut front, true).unwrap().name, "claude-home");
+    assert_eq!(
+        front.said,
+        [reserved_words("claude"), reserved_words("old-demo")]
+    );
+    let mut front = Script::new(&[]);
+    let expected = "claude is reserved by an account Wisp no longer loads; give a name: wisp login claude --name NAME";
+    assert_eq!(
+        plan(&mut front, false),
+        Err(Stop::Failed(expected.to_owned()))
+    );
 }
 
 #[test]
@@ -757,37 +813,72 @@ fn a_refused_code_ends_the_login_and_enter_opens_a_new_page() {
 }
 
 #[test]
-fn a_name_taken_by_the_time_the_sign_in_finishes_asks_again_with_the_login_kept() {
-    let auth = Recorder::new(vec![
-        challenge(SubscriptionProvider::Claude, "claude", true),
-        failed(AuthFailureKind::AliasConflict, None),
-        ready("claude-home", SubscriptionProvider::Claude),
-    ]);
-    let mut front = Script::new(&[CODE, "claude-home"]);
-    let done = run(subscribe(
-        &auth,
-        &mut front,
-        &accounts(vec![]),
-        want("claude"),
-        Prefs::default(),
-    ))
-    .unwrap();
-    assert_eq!(done.name, "claude-home");
-    let sent = auth.sent();
-    let AuthCommand::Finish {
-        login,
-        alias,
-        response,
-        ..
-    } = &sent[2]
-    else {
-        panic!("{sent:?}")
-    };
-    assert_eq!(*login, RequestId(1));
-    assert_eq!(alias.as_deref(), Some("claude-home"));
-    assert_eq!(response.as_ref().map(Secret::expose), Some(CODE));
-    assert_eq!(front.asked[1], "Name for this account: ");
-    assert!(front.said.contains(&"claude is taken.".to_owned()));
+fn a_host_conflict_shows_its_reason_and_retries_with_another_name() {
+    use SubscriptionProvider::{ChatGpt, Claude};
+    let reserved = "claude is reserved by an account Wisp no longer loads; choose another name.";
+    for (provider, at_start, message) in [
+        (Claude, false, "claude is taken."),
+        (Claude, true, reserved),
+        (Claude, false, reserved),
+        (ChatGpt, false, reserved),
+    ] {
+        let rename = "claude-home";
+        let conflict = AuthOutcome::Failed {
+            kind: AuthFailureKind::AliasConflict,
+            message: message.to_owned(),
+            problem: None,
+            same_account: None,
+        };
+        let page = challenge(provider, "claude", true);
+        let mut replies = vec![page, conflict, ready(rename, provider)];
+        if at_start {
+            replies.swap(0, 1);
+        }
+        let auth = Recorder::new(replies);
+        let answers = match (provider, at_start) {
+            (Claude, false) => vec![CODE, rename],
+            (Claude, true) => vec![rename, CODE],
+            _ => vec![rename],
+        };
+        let mut front = Script::new(&answers);
+        let done = run(subscribe(
+            &auth,
+            &mut front,
+            &accounts(vec![]),
+            Want {
+                provider,
+                ..want("claude")
+            },
+            Prefs::default(),
+        ))
+        .unwrap();
+        assert_eq!(done.name, rename);
+        assert!(front.said.contains(&message.to_owned()), "{:?}", front.said);
+        assert!(front.asked.contains(&"Name for this account: ".to_owned()));
+        let sent = auth.sent();
+        if at_start {
+            let AuthCommand::Start { alias, .. } = &sent[1] else {
+                panic!("{sent:?}");
+            };
+            assert_eq!(alias.as_deref(), Some(rename));
+        } else {
+            let AuthCommand::Finish {
+                login,
+                alias,
+                response,
+                ..
+            } = &sent[2]
+            else {
+                panic!("{sent:?}");
+            };
+            assert_eq!(*login, RequestId(1));
+            assert_eq!(alias.as_deref(), Some(rename));
+            assert_eq!(
+                response.as_ref().map(Secret::expose),
+                (provider == Claude).then_some(CODE)
+            );
+        }
+    }
 }
 
 #[test]
@@ -1522,7 +1613,8 @@ fn every_sign_in_line_says_none_of_the_banned_words() {
         }
     }
     let mut front = Script::new(&["NOT A NAME", "saved-key", "fresh"]);
-    name_step(&mut front, &|name| mixed.taken(name), "claude").unwrap();
+    let taken_by = |name: &str| occupied_words(&mixed, name);
+    name_step(&mut front, &taken_by, "claude").unwrap();
     lines.extend(front.asked);
     lines.extend(front.said);
     let mut front = Script::new(&["3"]);
@@ -1620,15 +1712,19 @@ fn the_key_path_gets_the_same_name_step() {
     let mut front = Script::new(&[""]);
     let taken = std::collections::BTreeSet::new();
     let suggested = wisp_core::endpoints::EndpointName::parse("claude-api").unwrap();
-    let name = crate::manage::signing_in_name(&mut front, &taken, &suggested).unwrap();
+    let name = crate::manage::signing_in_name(&mut front, &taken, &[], &suggested).unwrap();
     assert_eq!(name.as_str(), "claude-api");
     assert_eq!(front.asked, ["Name for this account: claude-api"]);
-    let taken = std::collections::BTreeSet::from([suggested.clone()]);
-    let mut front = Script::new(&["Work-Api"]);
-    let name = crate::manage::signing_in_name(&mut front, &taken, &suggested).unwrap();
+    let live = wisp_core::endpoints::EndpointName::parse("live-api").unwrap();
+    let taken = std::collections::BTreeSet::from([suggested.clone(), live]);
+    let mut front = Script::new(&["Claude-API", "live-api", "Work-Api"]);
+    let refused = [suggested.clone()];
+    let name = crate::manage::signing_in_name(&mut front, &taken, &refused, &suggested).unwrap();
     assert_eq!(name.as_str(), "work-api");
-    assert_eq!(front.asked, ["Name for this account: "]);
-    assert_eq!(front.said, ["claude-api is taken."]);
+    assert_eq!(front.asked, ["Name for this account: "; 3]);
+    let reserved =
+        "claude-api is reserved by an account Wisp no longer loads; choose another name.";
+    assert_eq!(front.said, [reserved, reserved, "live-api is taken."]);
 }
 
 #[test]

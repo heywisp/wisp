@@ -158,6 +158,11 @@ async fn list_accounts_reads_the_summaries_models_and_cached_limits_and_never_a_
         done("listed after hold"),
     ]);
     let (mut agent, _cache) = listing(scripted.clone(), &env);
+    agent
+        .settings
+        .layers
+        .endpoints
+        .push(summary("agy", "antigravity", "antigravity_app", true));
     let (outcome, events) = turn(&mut agent, "which accounts do I have").await;
     assert!(
         matches!(outcome, TurnOutcome::Completed { .. }),
@@ -179,7 +184,7 @@ async fn list_accounts_reads_the_summaries_models_and_cached_limits_and_never_a_
     let model = wisp_protocol::shown_model(&pair.model);
     assert!(
         found[0].starts_with(&format!(
-            "You run on claude-work, model {model}, effort {}. New chats start on claude-api.\n4 accounts:\n",
+            "You run on claude-work, model {model}, effort {}. New chats start on claude-api.\n5 accounts:\n",
             pair.effort.as_str()
         )),
         "{}",
@@ -211,7 +216,7 @@ async fn list_accounts_reads_the_summaries_models_and_cached_limits_and_never_a_
         ),
     ];
     let listed = rows(&found[0]);
-    assert_eq!(listed.len(), 4, "{}", found[0]);
+    assert_eq!(listed.len(), 5, "{}", found[0]);
     for ((row, summary), (provider, billing, gateway)) in listed.iter().zip(summaries()).zip(kinds)
     {
         let name = crate::agents::endpoints::plain(&summary.name);
@@ -255,6 +260,21 @@ async fn list_accounts_reads_the_summaries_models_and_cached_limits_and_never_a_
         "limits: Claude usage is off (claude_usage in /config)"
     );
     assert_eq!(disabled[2][2], "limits: limit reached");
+    assert!(
+        listed[4][0] == "agy · Antigravity subscription"
+            && !listed[4].iter().any(|l| l.starts_with("limits")),
+        "{:?}",
+        listed[4]
+    );
+    let basics = agent.account_basics();
+    assert!(
+        basics
+            .iter()
+            .find(|(s, ..)| s.name == "agy")
+            .unwrap()
+            .2
+            .is_none()
+    );
     assert_eq!(model, wisp_protocol::NOT_SHOWN);
     assert!(listed[0][1].contains(model), "{:?}", listed[0]);
     for text in &found {

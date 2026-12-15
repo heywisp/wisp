@@ -387,6 +387,56 @@ fn names_are_checked_again_under_the_locks() {
         ChangeError::NoSuchEndpoint(name("nope"))
     );
     assert_eq!(key_of(&config, "direct").as_deref(), Some("k"));
+    #[cfg(unix)]
+    {
+        let table = "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n";
+        let before = format!("{}\n{table}", read(&config));
+        std::fs::write(&config, &before).unwrap();
+        let mut a = add("third", "k3");
+        if let Change::Add { endpoint, .. } = &mut a {
+            endpoint.provider = ProviderKind::Antigravity;
+            endpoint.auth = AuthKind::AntigravityApp;
+        }
+        let t = Change::AddTable {
+            name: name("second"),
+            table: NewTable {
+                provider: ProviderKind::Antigravity,
+                auth: AuthKind::AntigravityApp,
+                key_env: None,
+                url: None,
+                url_env: None,
+                pricing: PricingMode::default(),
+            },
+            make_default: false,
+        };
+        let c = edit(
+            "direct",
+            Edit {
+                provider: Some(ProviderKind::Antigravity),
+                auth: Some(AuthKind::AntigravityApp),
+                ..Edit::default()
+            },
+        );
+        for (change, second) in [(t, "second"), (a, "third"), (c, "direct")] {
+            let msg = format!(
+                "Only one Antigravity account is allowed: ag and {second} are both Antigravity."
+            );
+            assert_eq!(
+                run(&config, change),
+                Err(ChangeError::SecondAntigravity(msg))
+            );
+            assert_eq!(read(&config), before);
+        }
+        let rename = Edit {
+            provider: Some(ProviderKind::Antigravity),
+            rename: Some(name("ag2")),
+            ..Edit::default()
+        };
+        run(&config, edit("ag", rename)).unwrap();
+        let after = read(&config);
+        assert!(after.contains("[endpoints.ag2]"));
+        assert!(!after.contains("[endpoints.ag]"));
+    }
 }
 
 #[test]

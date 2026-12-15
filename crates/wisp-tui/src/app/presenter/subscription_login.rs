@@ -150,11 +150,14 @@ impl Presenter {
         self.authentication.then = Some((account, then));
     }
 
-    pub(super) fn signed_in_again(&mut self, alias: &str, at: Duration) {
+    pub(super) fn mark_signed_in(&mut self, alias: &str) {
         self.authentication.none_left = false;
         if let Some(facts) = self.facts.endpoints.iter_mut().find(|e| e.name == alias) {
             facts.expired = false;
         }
+    }
+
+    pub(super) fn follow_sign_in(&mut self, alias: &str, at: Duration) {
         match self.authentication.then.take() {
             Some((account, then)) if account.as_deref().is_none_or(|a| a == alias) => match then {
                 Then::Pick(picked) => self.picked(picked, at),
@@ -712,7 +715,8 @@ impl Presenter {
             self.ask_described(at);
         }
         self.settings_endpoints_changed();
-        self.signed_in_again(alias, at);
+        self.mark_signed_in(alias);
+        self.follow_sign_in(alias, at);
     }
 
     pub(super) fn auth_copy<C: Console>(

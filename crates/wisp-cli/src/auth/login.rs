@@ -34,7 +34,7 @@ use wisp_tui::term::prompt::{EnterWatch, ListRow, PromptError, Prompter, lead_wi
 
 use super::accounts::{Account, Accounts, Health, Held};
 use super::{hide, hold, hold_name, is_masked, typed};
-use crate::manage::{Context, label_rows};
+use crate::manage::{Context, label_rows, reserved_reason, reserved_words};
 
 const WATCH_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -113,8 +113,16 @@ pub(crate) fn route(
     accounts: &Accounts,
 ) -> Goal {
     let provider = provider.map(super::session::wire_provider);
-    let name = name.map(|given| account_name(given).unwrap_or_else(|| given.to_owned()));
+    let normalize = |given: &str| account_name(given).unwrap_or_else(|| given.to_owned());
+    let name = name.map(normalize);
     let unusable = |name: &str| !accounts.taken(name) && account_name(name).is_none();
+    let by_name = |name: &str| {
+        if unusable(name) {
+            Goal::Refuse(account_name_problem(name))
+        } else {
+            named(name, accounts)
+        }
+    };
     match (what, more) {
         (Some("status"), more) => Goal::Status(more.map(str::to_owned)),
         (Some(_), Some(extra)) => {
@@ -140,12 +148,11 @@ pub(crate) fn route(
         },
         (Some(word), None) => match keyword(word) {
             Some(provider) => Goal::Subscription { provider, name },
-            None => named(word, accounts),
+            None => by_name(&normalize(word)),
         },
         (None, _) => match (provider, name) {
             (Some(provider), name) => Goal::Subscription { provider, name },
-            (None, Some(name)) if unusable(&name) => Goal::Refuse(account_name_problem(&name)),
-            (None, Some(name)) => named(&name, accounts),
+            (None, Some(name)) => by_name(&name),
             (None, None) => Goal::Pick { name: None },
         },
     }
@@ -515,15 +522,22 @@ pub(crate) struct Prefs {
     pub(crate) make_default: bool,
 }
 
+fn occupied_words(accounts: &Accounts, name: &str) -> Option<String> {
+    accounts
+        .is_refused(name)
+        .then(|| reserved_words(name))
+        .or_else(|| accounts.taken(name).then(|| account_name_taken(name)))
+}
+
 pub(crate) fn name_step(
     front: &mut dyn Front,
-    taken_by: &dyn Fn(&str) -> bool,
+    taken_by: &dyn Fn(&str) -> Option<String>,
     suggested: &str,
 ) -> Result<String, Stop> {
     let question = format!("{ACCOUNT_NAME_LABEL}: ");
     let mut start = suggested;
-    if taken_by(suggested) {
-        front.say(&account_name_taken(suggested));
+    if let Some(reason) = taken_by(suggested) {
+        front.say(&reason);
         start = "";
     }
     loop {
@@ -531,14 +545,26 @@ pub(crate) fn name_step(
         start = "";
         match account_name(&answer) {
             None => front.say(&account_name_problem(&answer)),
-            Some(name) if taken_by(&name) => front.say(&account_name_taken(&name)),
-            Some(name) => return Ok(name),
+            Some(name) => match taken_by(&name) {
+                Some(reason) => front.say(&reason),
+                None => return Ok(name),
+            },
         }
     }
 }
 
-fn another_name(front: &mut dyn Front, accounts: &Accounts, taken: &str) -> Result<String, Stop> {
-    name_step(front, &|name| accounts.taken(name) || name == taken, taken)
+fn another_name(
+    front: &mut dyn Front,
+    accounts: &Accounts,
+    taken: &str,
+    reason: &str,
+) -> Result<String, Stop> {
+    let by = |name: &str| {
+        (name == taken)
+            .then(|| reason.to_owned())
+            .or_else(|| occupied_words(accounts, name))
+    };
+    name_step(front, &by, taken)
 }
 
 struct Ids(u64);
@@ -625,13 +651,18 @@ fn failure(
     outcome: AuthOutcome,
     provider: SubscriptionProvider,
     accounts: &Accounts,
-) -> Result<(AuthFailureKind, Option<CodeProblem>), Stop> {
+) -> Result<(AuthFailureKind, Option<CodeProblem>, String), Stop> {
     match outcome {
         AuthOutcome::Failed {
             same_account: Some(name),
             ..
         } => Err(refused(provider, name, accounts)),
-        AuthOutcome::Failed { kind, problem, .. } => Ok((kind, problem)),
+        AuthOutcome::Failed {
+            kind,
+            problem,
+            message,
+            ..
+        } => Ok((kind, problem, message)),
         _ => Err(Stop::Cancelled),
     }
 }
@@ -717,10 +748,10 @@ async fn paste<A: Auth>(
         if let Some(done) = finished(&event.outcome) {
             return Ok(Turn::Done(done));
         }
-        let (kind, problem) = failure(event.outcome, want.provider, accounts)?;
+        let (kind, problem, message) = failure(event.outcome, want.provider, accounts)?;
         match kind {
             AuthFailureKind::AliasConflict if !want.again => {
-                let name = another_name(front, accounts, &want.name)?;
+                let name = another_name(front, accounts, &want.name, &message)?;
                 want.name.clone_from(&name);
                 rename = Some(name);
                 queued = Some(code);
@@ -779,10 +810,10 @@ async fn loopback<A: Auth>(
         if let Some(done) = finished(&event.outcome) {
             return Ok(Turn::Done(done));
         }
-        let (kind, problem) = failure(event.outcome, want.provider, accounts)?;
+        let (kind, problem, message) = failure(event.outcome, want.provider, accounts)?;
         match kind {
             AuthFailureKind::AliasConflict if !want.again => {
-                let name = another_name(front, accounts, &want.name)?;
+                let name = another_name(front, accounts, &want.name, &message)?;
                 want.name.clone_from(&name);
                 rename = Some(name);
             }
@@ -827,9 +858,10 @@ pub(crate) async fn subscribe<A: Auth>(
             AuthOutcome::Challenge { challenge } => challenge,
             AuthOutcome::Failed {
                 kind: AuthFailureKind::AliasConflict,
+                message,
                 ..
             } if !want.again => {
-                want.name = another_name(front, accounts, &want.name)?;
+                want.name = another_name(front, accounts, &want.name, &message)?;
                 continue;
             }
             AuthOutcome::Failed { message, .. } => return Err(Stop::Failed(message)),
@@ -939,7 +971,7 @@ pub(crate) fn plan_subscription(
             return Err(Stop::Failed(account_name_problem(&given)));
         };
         if accounts.is_refused(&name) {
-            return Err(Stop::Failed(account_name_taken(&name)));
+            return Err(Stop::Failed(reserved_words(&name)));
         }
         return match accounts.get(&name) {
             Some(account) if account.held == Held::Subscription(provider) => Ok(Want {
@@ -962,11 +994,15 @@ pub(crate) fn plan_subscription(
     }
     if existing.is_empty() {
         let name = if terminal {
-            name_step(front, &|name| accounts.taken(name), suggested)?
+            name_step(front, &|name| occupied_words(accounts, name), suggested)?
         } else if accounts.taken(suggested) {
+            let why = if accounts.is_refused(suggested) {
+                reserved_reason(suggested)
+            } else {
+                format!("{suggested} is taken")
+            };
             return Err(Stop::Failed(format!(
-                "{suggested} is taken; give a name: wisp login {} --name NAME",
-                provider.default_name()
+                "{why}; give a name: wisp login {suggested} --name NAME"
             )));
         } else {
             suggested.to_owned()
@@ -1023,7 +1059,7 @@ pub(crate) fn plan_subscription(
     }
     Ok(Want {
         provider,
-        name: name_step(front, &|name| accounts.taken(name), suggested)?,
+        name: name_step(front, &|name| occupied_words(accounts, name), suggested)?,
         again: false,
         another: true,
     })
@@ -1315,7 +1351,7 @@ fn added_name(
     terminal: bool,
     save: &dyn Fn(&str) -> Result<Vec<String>, String>,
 ) -> Result<(String, Vec<String>), Stop> {
-    let loaded = |name: &str| accounts.get(name).is_some();
+    let loaded = |name: &str| accounts.get(name).map(|_| account_name_taken(name));
     let suggested = SubscriptionProvider::Antigravity.default_name();
     let asking = terminal && given.is_none();
     let mut name = match given {

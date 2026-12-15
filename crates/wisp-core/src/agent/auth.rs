@@ -283,13 +283,15 @@ impl Agent {
         self.catalog_revision = revision;
         self.publish_entry(Some(self.pending_displacement()));
         if let Some(reason) = rejected.or_else(|| self.binding_fault.clone().filter(|_| faulted)) {
-            super::emit(events, AgentEvent::endpoint_refused(None, reason)).await;
+            self.emit(events, AgentEvent::endpoint_refused(None, reason))
+                .await;
         }
         if active_replaced {
             self.inbox.clear_returned();
             self.connection_replaced(events).await;
         }
-        super::emit(events, self.endpoints_now()).await;
+        let changed = self.endpoints_now();
+        self.emit(events, changed).await;
     }
 }
 
@@ -2210,38 +2212,46 @@ mod tests {
     }
     #[tokio::test]
     async fn active_saved_not_ready_rejects_new_input_until_reload_or_switch() {
+        let placeholder = "synthetic-not-ready-1196";
+        let plan = format!("plan-{placeholder}");
+        crate::session::register_secrets([placeholder.to_owned()]);
         for switch in [false, true] {
             let host = AuthHost::new();
-            host.load("plan");
+            host.load(&plan);
             let connected = host.catalog.connect("/").unwrap();
             let mut agent = Agent::new(connected.provider, crate::agent::default_session())
-                .with_connections(connected.ready, connected.unavailable, "plan")
+                .with_connections(connected.ready, connected.unavailable, &plan)
                 .with_endpoint_host(host.clone());
-            let changing = host.catalog.begin("plan").unwrap();
+            let changing = host.catalog.begin(&plan).unwrap();
             let mut view = host.catalog.view();
-            view.ready.retain(|connection| connection.name != "plan");
+            view.ready.retain(|connection| connection.name != plan);
             view.unavailable
                 .push(crate::agents::endpoints::Unavailable {
-                    name: "plan".to_owned(),
+                    name: plan.clone(),
                     reason: "saved, not usable yet".to_owned(),
                     provider: Some(crate::endpoints::ProviderKind::Anthropic),
                 });
             changing.publish(view);
             let (events, mut received) = mpsc::channel(64);
             agent.sync_catalog(&events).await;
-            let mut sync_notice = false;
-            while let Ok(event) = received.try_recv() {
-                sync_notice |= matches!(
-                    event,
-                    AgentEvent::Rejected {
-                        id: None,
-                        request: None,
-                        kind: Some(wisp_protocol::RejectKind::Endpoint),
-                        ref reason,
-                    } if reason.contains("plan") && reason.contains("/account OTHER")
-                );
-            }
-            assert!(sync_notice);
+            let synced: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+            let [
+                AgentEvent::Rejected {
+                    id: None,
+                    request: None,
+                    kind: Some(wisp_protocol::RejectKind::Endpoint),
+                    reason,
+                },
+                AgentEvent::EndpointsChanged { endpoints, .. },
+            ] = synced.as_slice()
+            else {
+                panic!("expected refusal then catalog: {synced:?}");
+            };
+            assert!(reason.contains("plan") && reason.contains("/account OTHER"));
+            let redacted = crate::session::REDACTED;
+            assert!(reason.contains(redacted) && !reason.contains(placeholder));
+            assert!(!endpoints.iter().any(|e| e.name.contains(placeholder)));
+            assert!(endpoints.iter().any(|e| e.name.contains(redacted)));
             assert!(
                 agent
                     .binding_fault
@@ -2249,8 +2259,8 @@ mod tests {
                     .is_some_and(|reason| reason.contains("/account OTHER"))
             );
             assert_eq!(
-                agent.find_endpoint("plan").unwrap_err(),
-                "account \"plan\" is unavailable: saved, not usable yet"
+                agent.find_endpoint(&plan).unwrap_err(),
+                format!("account \"{plan}\" is unavailable: saved, not usable yet")
             );
             assert!(
                 agent
@@ -2273,7 +2283,7 @@ mod tests {
                     .change_settings(Some("env".to_owned()), None, None, &events)
                     .await;
             } else {
-                host.load("plan");
+                host.load(&plan);
                 agent.sync_catalog(&events).await;
                 assert!(agent.binding_fault.is_none());
             }

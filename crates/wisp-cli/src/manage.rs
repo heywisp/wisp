@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt;
 use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -950,9 +951,21 @@ fn taken_names(ctx: &Context<'_>, config: &ConfigFile) -> BTreeSet<EndpointName>
 pub(crate) fn signing_in_name(
     front: &mut dyn crate::auth::login::Front,
     taken: &BTreeSet<EndpointName>,
+    refused: &[EndpointName],
     suggested: &EndpointName,
 ) -> Result<EndpointName, crate::auth::login::Stop> {
-    let taken_by = |answer: &str| taken.iter().any(|name| name.as_str() == answer);
+    let taken_by = |alias: &str| {
+        taken
+            .iter()
+            .find(|name| name.as_str() == alias)
+            .map(|name| {
+                if refused.contains(name) {
+                    reserved_words(name)
+                } else {
+                    wisp_protocol::account_name_taken(alias)
+                }
+            })
+    };
     let answer = crate::auth::login::name_step(front, &taken_by, suggested.as_str())?;
     EndpointName::parse(&answer).ok_or(crate::auth::login::Stop::Said)
 }
@@ -1186,8 +1199,12 @@ pub(crate) fn read_stored_record(
     }
 }
 
-fn reserved_words(name: &EndpointName) -> String {
-    format!("{name} is reserved by an account Wisp no longer loads; choose another name.")
+pub(crate) fn reserved_reason(name: impl fmt::Display) -> String {
+    format!("{name} is reserved by an account Wisp no longer loads")
+}
+
+pub(crate) fn reserved_words(name: impl fmt::Display) -> String {
+    format!("{}; choose another name.", reserved_reason(name))
 }
 
 fn name_occupied_words(config: &ConfigFile, name: &EndpointName) -> String {
@@ -1516,6 +1533,7 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
             match signing_in_name(
                 &mut crate::auth::login::Asking(prompter),
                 &taken,
+                &config.refused,
                 &suggested,
             ) {
                 Ok(name) => name,

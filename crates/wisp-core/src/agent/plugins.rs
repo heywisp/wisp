@@ -63,14 +63,25 @@ impl Agent {
             usage_accounts: self
                 .account_basics()
                 .into_iter()
-                .map(
-                    |(summary, yours, usage)| crate::plugin::host::AccountBasis {
+                .map(|(summary, yours, usage)| {
+                    let subscription = crate::agents::endpoints::summary_inputs(&summary)
+                        .is_some_and(|(_, billing, _)| !billing.is_metered());
+                    let usage = usage.or_else(|| {
+                        subscription.then(|| crate::plugin::host::UsageAccount {
+                            name: summary.name.clone(),
+                            yours,
+                            off: true,
+                            expired: false,
+                            unavailable: false,
+                        })
+                    });
+                    crate::plugin::host::AccountBasis {
                         name: summary.name,
                         yours,
                         priced: summary.priced,
                         usage,
-                    },
-                )
+                    }
+                })
                 .collect(),
             usage_cache: self.plan_usage.clone(),
             root_spend: (!self.is_child()).then(|| (self.own_spend(), self.accounts.clone())),

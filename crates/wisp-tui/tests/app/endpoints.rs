@@ -1261,52 +1261,48 @@ async fn account_add_opens_the_card_and_a_save_updates_the_picker() {
 
 #[tokio::test(start_paused = true)]
 async fn closing_the_card_during_a_save_keeps_its_answer_as_a_note() {
-    let screen = Screen::new(30, 100);
-    let exit = adding(screen.clone(), facts(), |mut s| async move {
+    async fn submit_and_close(s: &mut Adding) -> RequestId {
         s.say("/endpoint add");
         settle().await;
         s.key(KeyCode::Enter);
         s.input(Input::Paste(KEY.to_owned()));
         s.key(KeyCode::Enter).key(KeyCode::Enter);
-        let first = save_of(s.next().await);
+        let request = save_of(s.next().await).request;
         s.key(KeyCode::Esc);
         settle().await;
         assert!(!s.shows(words::ADD_TITLE), "{}", s.visible());
-        s.emit(keychain_failed(first.request, "anthropic")).await;
+        request
+    }
+
+    let screen = Screen::new(30, 100);
+    let exit = adding(screen.clone(), on(&["only"]), |mut s| async move {
+        s.say("/logout only");
+        let ClientCommand::SubscriptionAuth {
+            command: AuthCommand::Logout { request, .. },
+        } = s.next().await
+        else {
+            panic!("expected logout");
+        };
+        s.emit(AgentEvent::SubscriptionAuth {
+            event: AuthEvent {
+                request,
+                outcome: super::subscription_login::logged_out("only", &[]),
+            },
+        })
+        .await;
+        let first = submit_and_close(&mut s).await;
+        s.emit(keychain_failed(first, "anthropic")).await;
         assert!(
             s.shows("\"anthropic\" wasn't saved: The keychain didn't answer"),
             "{}",
             s.visible()
         );
-        s.say("/endpoint add");
-        settle().await;
-        s.key(KeyCode::Enter);
-        s.input(Input::Paste(KEY.to_owned()));
-        s.key(KeyCode::Enter).key(KeyCode::Enter);
-        let second = save_of(s.next().await);
-        assert_ne!(second.request, first.request);
-        s.key(KeyCode::Esc);
-        settle().await;
-        s.emit(saved(second.request, "anthropic", StoreKind::Keyring))
-            .await;
-        assert!(
-            s.shows("Saved \"anthropic\" in the keychain."),
-            "{}",
-            s.visible()
-        );
-        s.say("/endpoint add");
-        settle().await;
-        s.key(KeyCode::Enter);
-        s.input(Input::Paste(KEY.to_owned()));
-        s.key(KeyCode::Enter).key(KeyCode::Enter);
-        let third = save_of(s.next().await);
-        s.key(KeyCode::Esc);
-        settle().await;
+        let third = submit_and_close(&mut s).await;
         s.emit(AgentEvent::Rejected {
             reason: "the name is taken".to_owned(),
             id: None,
             kind: Some(RejectKind::Endpoint),
-            request: Some(third.request),
+            request: Some(third),
         })
         .await;
         assert!(
@@ -1315,10 +1311,33 @@ async fn closing_the_card_during_a_save_keeps_its_answer_as_a_note() {
             s.visible()
         );
         assert!(!s.shows("This message wasn't sent"), "{}", s.visible());
-        s.input(Input::Key(Key::ctrl('d')));
+        s.emit(saved(RequestId(999), "stale", StoreKind::Keyring))
+            .await;
+        assert!(!s.shows("Saved \"stale\""), "{}", s.visible());
+        s.say("hi");
+        settle().await;
+        assert!(
+            s.shows(" ? Sign in") && s.commands.try_recv().is_err(),
+            "{}",
+            s.visible()
+        );
+        s.key(KeyCode::Esc)
+            .key(KeyCode::Backspace)
+            .key(KeyCode::Backspace);
+        settle().await;
+        let second = submit_and_close(&mut s).await;
+        assert_ne!(second, first);
+        s.emit(saved(second, "anthropic", StoreKind::Keyring)).await;
+        assert!(
+            s.shows("Saved \"anthropic\" in the keychain."),
+            "{}",
+            s.visible()
+        );
+        s.say("hi");
+        assert!(matches!(s.next().await, ClientCommand::Send { .. }));
     })
     .await;
-    assert_eq!(exit, Exit::Quit);
+    assert_eq!(exit, Exit::Ended);
     canary_free(&screen);
 }
 
