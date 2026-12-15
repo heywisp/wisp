@@ -150,6 +150,16 @@ fn oauth_only_subscriptions_are_refused_in_check_spec_with_their_login_hint() {
         ),
         Err("ChatGPT subscription sign-in uses wisp login chatgpt".to_owned())
     );
+    use wisp_protocol::settings::{endpoint_allows_field as allows, find, listed};
+    let clause = |p: ProviderKind| {
+        let ok = |a: &AuthKind| auth_for(p, a.as_str()).ok().map(AuthKind::as_str);
+        let xs: Vec<_> = p.auths().iter().filter_map(ok).collect();
+        allows(p.as_str(), names::AUTH).then(|| format!("{} for {}", listed(&xs, "or"), p.title()))
+    };
+    let mut cs: Vec<_> = ProviderKind::ALL.into_iter().filter_map(clause).collect();
+    let last = cs.pop().unwrap();
+    let want = format!("How the account signs in: {}, and {last},", cs.join(", "));
+    assert!(find(names::AUTH).unwrap().help.starts_with(&want));
 }
 
 #[cfg(unix)]
@@ -194,6 +204,7 @@ fn antigravity_spec_and_edit_refuse_extra_fields_and_wrong_auth_before_key_check
     let ag = |set: &dyn Fn(&mut EndpointEdit)| {
         let mut edit = EndpointEdit {
             provider: Some("antigravity".to_owned()),
+            auth: Some("antigravity_app".to_owned()),
             ..EndpointEdit::default()
         };
         set(&mut edit);
@@ -255,4 +266,18 @@ fn antigravity_spec_and_edit_refuse_extra_fields_and_wrong_auth_before_key_check
         check_edit("work", &wrong, None),
         Err("OpenAI takes its key as one of: api_key, chatgpt_subscription".to_owned())
     );
+    let (mut one, chk) = (wrong, |e: &EndpointEdit| check_edit("work", e, None));
+    (one.provider, one.url_env) = (None, var("AG_URL"));
+    one.url = Some(UrlEdit::Set(Secret::new("ftp://bad")));
+    assert!(chk(&one).is_ok());
+    one.auth = None;
+    assert_eq!(chk(&one), Err(NOT_HTTP.to_owned()));
+    one.url = Some(UrlEdit::ProviderDefault);
+    assert!(!chk(&one).unwrap_err().contains("url_env"));
+    one.key = None;
+    assert!(chk(&one).unwrap_err().contains("two sources"));
+    one.provider = Some("antigravity".into());
+    assert!(chk(&one).is_ok());
+    let sub = "antigravity_subscription";
+    assert!(auth_for(ProviderKind::Anthropic, sub).is_err_and(|e| e.contains("Anthropic")));
 }

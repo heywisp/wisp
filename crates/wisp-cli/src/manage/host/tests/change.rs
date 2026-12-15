@@ -1,4 +1,4 @@
-use wisp_core::endpoints::host::{EditOutcome, RemoveOutcome};
+use wisp_core::endpoints::host::{EditOutcome, NOT_HTTP, RemoveOutcome};
 use wisp_protocol::VariableName;
 use wisp_protocol::endpoint::{ConnectionField, EndpointEdit, UrlEdit, VariableEdit};
 
@@ -371,13 +371,25 @@ async fn invalid_edits_are_refused_without_echoing_them() {
         no_canary(&refused.0);
     }
     assert_eq!(place.read("config.toml"), before);
+    let anthro = "Anthropic takes its key as one of: api_key, bearer, anthropic_subscription";
+    let ag_auth = "Antigravity takes its key as one of: antigravity_app";
+    let fail = async |n: &str, e, s| host.edit(n.into(), e, s, false).await.unwrap_err().0;
+    let mut e = key_edit();
+    (e.auth, e.key) = (
+        Some("antigravity_app".into()),
+        Some(Secret::new("bad CANARY key")),
+    );
+    e.url = Some(UrlEdit::Set(Secret::new("ftp://CANARYHOST/x")));
+    e.url_env = VariableName::parse("GW_URL").map(VariableEdit::Set);
+    assert_eq!(fail("gw", e.clone(), None).await, anthro);
+    (e.url_env, e.key, e.auth) = (None, None, Some("bearer".into()));
+    assert_eq!(fail("gw", e.clone(), None).await, NOT_HTTP);
+    (e.url, e.auth, e.provider) = (None, None, Some("antigravity".into()));
+    assert_eq!(fail("gw", e, None).await, ag_auth);
     #[cfg(unix)]
     {
-        std::fs::write(
-            place.config(),
-            "[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n",
-        )
-        .unwrap();
+        let agy = "[endpoints.agy]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n";
+        std::fs::write(place.config(), agy).unwrap();
         let url_edit = EndpointEdit {
             url: Some(UrlEdit::Set(Secret::new("https://example.invalid"))),
             ..EndpointEdit::default()
@@ -385,9 +397,19 @@ async fn invalid_edits_are_refused_without_echoing_them() {
         const PREFIX: &str =
             "agy: an Antigravity account takes only provider, auth and mark; remove ";
         for (edit, field) in [(url_edit, "url"), (key_edit(), "key_store")] {
-            let err = host.edit("agy".into(), edit, None, false).await;
-            assert_eq!(err.unwrap_err().0, format!("{PREFIX}{field}."));
+            assert_eq!(fail("agy", edit, None).await, format!("{PREFIX}{field}."));
         }
+        let mut e = key_edit();
+        (e.provider, e.auth) = (Some("anthropic".into()), Some("api_key".into()));
+        e.key_env = VariableName::parse("WORK_KEY").map(VariableEdit::Set);
+        let stored = format!("agy: {}", super::super::change::STORED_NOT_VARIABLE);
+        assert_eq!(
+            fail("agy", e.clone(), Some(StoreChoice::File)).await,
+            stored
+        );
+        (e.provider, e.key_env, e.key) = (None, None, Some(Secret::new("bad CANARY key")));
+        assert_eq!(fail("agy", e, None).await, ag_auth);
+        assert_eq!(place.read("config.toml"), agy);
     }
 }
 

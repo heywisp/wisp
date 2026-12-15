@@ -365,12 +365,11 @@ fn edit_view(row: &Row, edit: &Edit, context: Context) -> EditView {
             label: CHOOSE_LABEL.to_owned(),
             choices: row
                 .spec
-                .kind
                 .choices()
-                .iter()
+                .into_iter()
                 .map(|c| {
                     row.spec.parse(c).map_or_else(
-                        |_| (*c).to_owned(),
+                        |_| c.to_owned(),
                         |value| super::rows::shown(row.spec, &value),
                     )
                 })

@@ -258,9 +258,7 @@ pub(crate) fn given_variable(text: &str, flag: &str) -> Result<VariableName, Str
 pub(crate) fn named_variable(text: &str, flag: &str) -> Result<VariableName, String> {
     let name = given_variable(text, flag)?;
     if name.looks_like_key() {
-        return Err(format!(
-            "{flag} needs a variable name such as WORK_API_KEY; what was given looks like a key, so it wasn't saved or shown"
-        ));
+        return Err(wisp_core::endpoints::host::key_shaped_variable(flag));
     }
     Ok(name)
 }
@@ -1267,12 +1265,9 @@ fn add(args: &AddArgs, ctx: &Context<'_>, flow: &Flow) -> ExitCode {
     if args.key.is_some() || args.api_key.is_some() || args.token.is_some() {
         return usage_fail(KEY_ON_COMMAND_LINE);
     }
-    if let Some(reason) = args.auth.and_then(AuthKind::refusal) {
-        return fail(reason);
-    }
     let provider = args.provider.unwrap_or_default();
     if let Some(auth) = args.auth
-        && let Err(e) = wisp_core::endpoints::auth_for_provider(provider, auth.as_str())
+        && let Err(e) = wisp_core::endpoints::host::auth_for(provider, auth.as_str())
     {
         return fail(e);
     }

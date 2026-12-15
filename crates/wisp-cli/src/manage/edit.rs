@@ -4,7 +4,8 @@ use std::process::ExitCode;
 use clap::Args;
 use wisp_core::config_file::ConfigText;
 use wisp_core::endpoints::{
-    AuthKind, ConfigFile, EndpointConfig, EndpointName, PathShown, PricingMode, ProviderKind, host,
+    AuthKind, ConfigFile, EndpointConfig, EndpointName, PathShown, PricingMode, ProviderKind,
+    host::{self, rejects_env_edit, rejects_stored_edit},
     http_url,
 };
 use wisp_core::secrets::{
@@ -246,26 +247,6 @@ pub(crate) fn key_args(name: &str) -> Result<EditArgs, String> {
     EditArgs::from_arg_matches(&matches).map_err(|e| e.to_string())
 }
 
-fn check_antigravity_wanted(
-    name: &EndpointName,
-    wanted: &Wanted,
-    existing: Option<&EndpointConfig>,
-) -> Result<(), String> {
-    wisp_core::endpoints::check_antigravity_unix()?;
-    let extra = [
-        wanted.key_env.is_some().then_some(names::KEY_ENV),
-        (wanted.store.is_some() || wanted.key != NewKey::Keep).then_some(names::KEY_STORE),
-        (wanted.url != NewUrl::Keep).then_some(names::URL),
-        wanted.url_env.is_some().then_some(names::URL_ENV),
-        wanted.pricing.is_some().then_some(names::PRICING),
-    ];
-    let existing = existing.map_or_else(Vec::new, EndpointConfig::extra_fields);
-    wisp_core::endpoints::check_antigravity_fields(
-        name,
-        extra.into_iter().flatten().chain(existing),
-    )
-}
-
 fn held<T>(ctx: &Context<'_>, f: impl FnOnce(T) -> ExitCode, message: T) -> ExitCode {
     hold(ctx);
     f(message)
@@ -279,12 +260,6 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
         Ok(wanted) => wanted,
         Err(e) => return held(ctx, usage_fail, e),
     };
-    if wanted.provider.is_some_and(ProviderKind::external)
-        && let Ok(name) = parse_name_for(&args.name, &host::no_table("edit"))
-        && let Err(e) = check_antigravity_wanted(&name, &wanted, None)
-    {
-        return held(ctx, fail, e);
-    }
     let home = ctx.home.as_deref();
     let (path, shown) = match ctx.target(true) {
         Ok(target) => target,
@@ -334,21 +309,24 @@ pub(crate) fn run(args: &EditArgs, ctx: &Context<'_>) -> ExitCode {
     {
         return fail(ChangeError::NameTaken(new.clone()));
     }
-    if let Some(reason) = wanted.auth.and_then(AuthKind::refusal) {
-        return fail(reason);
-    }
     let effective_auth = wanted.auth.unwrap_or(endpoint.auth);
     if (wanted.provider.is_some() || wanted.auth.is_some())
-        && let Err(e) =
-            wisp_core::endpoints::auth_for_provider(effective_provider, effective_auth.as_str())
+        && let Err(e) = host::auth_for(effective_provider, effective_auth.as_str())
     {
         return fail(e);
     }
-    if effective_provider.external()
-        && let Err(e) = wisp_core::endpoints::check_one_antigravity(&config, &name)
-            .and_then(|()| check_antigravity_wanted(&name, &wanted, Some(&endpoint)))
-    {
-        return fail(e);
+    if effective_provider.external() {
+        let extra = [
+            wanted.key_env.is_some().then_some(names::KEY_ENV),
+            (wanted.store.is_some() || wanted.key != NewKey::Keep).then_some(names::KEY_STORE),
+            (wanted.url != NewUrl::Keep).then_some(names::URL),
+            wanted.url_env.is_some().then_some(names::URL_ENV),
+            wanted.pricing.is_some().then_some(names::PRICING),
+        ];
+        let (ep, cfg, fields) = (Some(&endpoint), Some(&config), extra.into_iter().flatten());
+        if let Err(e) = host::check_antigravity_applicable(&name, fields, ep, cfg) {
+            return fail(e);
+        }
     }
     let source = if staying_external {
         None
@@ -588,10 +566,11 @@ impl Job<'_> {
     }
 
     fn table(&self, wanted: Wanted) -> ExitCode {
-        if wanted.key != NewKey::Keep
-            || matches!(wanted.url, NewUrl::Var(_))
-            || wanted.store.is_some()
-        {
+        let (key, url_var) = (
+            wanted.key != NewKey::Keep,
+            matches!(wanted.url, NewUrl::Var(_)),
+        );
+        if rejects_stored_edit(self.endpoint, key, url_var, wanted.store.is_some()) {
             return fail(format!(
                 "{} names its key as a variable; store it first with wisp account import, or change the variable with --key-env",
                 self.name
@@ -634,7 +613,11 @@ impl Job<'_> {
     }
 
     fn stored(&self, mut wanted: Wanted) -> ExitCode {
-        if wanted.key_env.is_some() || wanted.url_env.is_some() {
+        if rejects_env_edit(
+            self.endpoint,
+            wanted.key_env.is_some(),
+            wanted.url_env.is_some(),
+        ) {
             return fail(format!(
                 "{}'s key is stored; to read a variable instead, remove it and add it again with --key-env",
                 self.name

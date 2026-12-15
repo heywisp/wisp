@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use super::{ConfigFile, EndpointName};
 
 pub const COLOURS: u8 = 6;
-pub const FIELD: &str = "mark";
+pub const FIELD: &str = wisp_protocol::settings::MARK_FIELD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {

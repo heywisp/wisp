@@ -103,6 +103,14 @@ fn on_subscription(request: RequestId) -> SettingsSnapshot {
     }
     out.saved
         .push(at_endpoint("manifest", "max_in_flight", "4", 15));
+    let mut ag = endpoint("agy", "", true, false);
+    (ag.provider, ag.host, ag.priced) = ("antigravity".into(), None, false);
+    ag.credential = Some(CredentialKind::Other("antigravity_app".into()));
+    out.endpoints.push(ag);
+    out.saved
+        .push(at_endpoint("agy", "provider", "antigravity", 18));
+    out.saved
+        .push(at_endpoint("agy", "auth", "antigravity_app", 19));
     out
 }
 
@@ -232,6 +240,29 @@ async fn a_subscription_account_shows_its_own_requests_in_flight() {
             selected(&rows).contains("Requests in flight  4"),
             "{rows:#?}"
         );
+        let check = |rows: &[String]| {
+            assert!(
+                shows(rows, "Provider") && shows(rows, "Sign-in"),
+                "{rows:#?}"
+            );
+            let hide = [
+                "Pricing",
+                "Requests in flight",
+                "Client version",
+                "Key",
+                "URL",
+            ];
+            assert!(hide.into_iter().all(|h| !shows(rows, h)), "{rows:#?}");
+        };
+        stage.key(KeyCode::Left);
+        stage.char('/').ctrl('u').typed("agy").key(KeyCode::Enter);
+        stage.until(|r| selected(r).contains("agy")).await;
+        check(&stage.char('?').until(|r| shows(r, "antigravity_app")).await);
+        stage.char('?').key(KeyCode::Right);
+        check(&stage.until(|r| shows(r, "Account agy")).await);
+        stage.key(KeyCode::Down).key(KeyCode::Enter);
+        let rows = stage.until(|r| footer(r).contains("esc cancel")).await;
+        assert!(!shows(&rows, "antigravity_subscription") && shows(&rows, "antigravity_app"));
     })
     .await;
 }

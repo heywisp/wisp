@@ -452,7 +452,12 @@ pub const PROVIDERS: &[&str] = &[
 pub fn provider_plugin(id: &str) -> bool {
     PROVIDERS.contains(&id)
 }
-
+pub const MARK_FIELD: &str = "mark";
+pub const MODELS_FIELD: &str = "models";
+pub const ANTIGRAVITY_FIELDS: [&str; 3] = [names::PROVIDER, names::AUTH, MARK_FIELD];
+pub fn endpoint_allows_field(provider: &str, field: &str) -> bool {
+    provider != PROVIDER_ANTIGRAVITY || ANTIGRAVITY_FIELDS.contains(&field)
+}
 pub const AUTHS: &[&str] = &[
     AUTH_API_KEY,
     AUTH_BEARER,
@@ -603,7 +608,7 @@ pub static SETTINGS: &[SettingSpec] = &[
         names::AUTH,
         Section::Endpoints,
         "Sign-in",
-        "How the account takes its key: api_key, bearer or anthropic_subscription for Anthropic, api_key or chatgpt_subscription for OpenAI, api_key, bearer or antigravity_subscription for Gemini.",
+        "How the account signs in: api_key, bearer or anthropic_subscription for Anthropic, api_key or chatgpt_subscription for OpenAI, api_key or bearer for Gemini, and antigravity_app for Antigravity, which uses the app's own sign-in and takes no key.",
         Kind::Choice(AUTHS),
     )
     .connection(),
@@ -1542,6 +1547,17 @@ impl SettingSpec {
 
     pub fn has_site(&self, site: Site) -> bool {
         self.sites.contains(&site)
+    }
+
+    pub fn choices(&self) -> Vec<&'static str> {
+        let locked = self.name == names::AUTH
+            && !crate::subscription_auth::SubscriptionProvider::Antigravity.available();
+        self.kind
+            .choices()
+            .iter()
+            .copied()
+            .filter(|c| !locked || *c != AUTH_ANTIGRAVITY_SUBSCRIPTION)
+            .collect()
     }
 
     pub fn defers(&self, value: Option<&SettingValue>) -> bool {
