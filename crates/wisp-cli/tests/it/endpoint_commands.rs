@@ -1265,6 +1265,10 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
             extra_err("url"),
         ),
         (
+            &["account", "edit", "ag", "--pricing", "none"][..],
+            extra_err("pricing"),
+        ),
+        (
             &["account", "edit", "ag", "--key-env", "AG_KEY"][..],
             extra_err("key_env"),
         ),
@@ -1304,7 +1308,7 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
         }
         argv.extend_from_slice(args);
         let output = home.endpoint_run(&argv, "");
-        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
         assert_eq!(err(&output), expected, "{args:?}");
     }
 
@@ -1326,6 +1330,39 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
     assert!(!both(&removed).contains("key"), "{}", both(&removed));
     assert!(!home.read(CONFIG).contains("[endpoints.ag]"));
     assert_eq!(home.read(CREDENTIALS), "{corrupt json");
+    let cfg = format!("{table}[endpoints.work]\nauth = \"api_key\"\nkey_env = \"WORK_KEY\"\n");
+    home.write(CONFIG, &cfg);
+    let bad_url = "--url must be an http or https URL (what was given isn't shown)";
+    let anthro = "Anthropic takes its key as one of: api_key, bearer, anthropic_subscription";
+    let ag_auth = "Antigravity takes its key as one of: antigravity_app";
+    let stored =
+        "ag's key is stored; to read a variable instead, remove it and add it again with --key-env";
+    let ag_var = "ag --provider anthropic --auth api_key --key-env WORK_KEY --store file --key-stdin --no-url --no-check";
+    for (args, code, want) in [
+        ("missing --url ftp://bad", 2, bad_url),
+        ("work --auth antigravity_app --url ftp://bad", 2, bad_url),
+        (
+            "work --auth antigravity_app --url https://x.invalid",
+            1,
+            anthro,
+        ),
+        (
+            "work --auth antigravity_subscription --key-stdin",
+            1,
+            anthro,
+        ),
+        ("ag --auth api_key --url https://x.invalid", 1, ag_auth),
+        (ag_var, 1, stored),
+    ] {
+        let mut argv = vec!["account", "edit"];
+        argv.extend(args.split_whitespace());
+        let out = home.endpoint_run(&argv, "");
+        assert_eq!(
+            (out.status.code(), err(&out)),
+            (Some(code), format!("wisp: {want}\n"))
+        );
+    }
+    assert_eq!(home.read(CONFIG), cfg);
 
     let fresh = Home::new("ag-refused");
     fresh.write(CREDENTIALS, "{corrupt json");
@@ -1366,6 +1403,11 @@ fn antigravity_account_add_writes_only_provider_and_auth_and_refuses_credential_
             Some("gemini"),
             "antigravity_app",
             "wisp: Gemini takes its key as one of: api_key, bearer, antigravity_subscription\n",
+        ),
+        (
+            Some("anthropic"),
+            "antigravity_subscription",
+            "wisp: Anthropic takes its key as one of: api_key, bearer, anthropic_subscription\n",
         ),
         (
             Some("antigravity"),

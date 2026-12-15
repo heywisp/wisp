@@ -14,7 +14,9 @@ use crate::secrets::LOCK_WAIT;
 use crate::secrets::keyring::SHORT_BUDGET;
 pub use crate::settings::host::HostError;
 
-use super::{CHECK_TIMEOUT, EndpointName, ProviderKind, http_url};
+use super::{
+    AuthKind, CHECK_TIMEOUT, ConfigFile, EndpointConfig, EndpointName, ProviderKind, http_url,
+};
 
 pub const SAVE_WORST: Duration = CHECK_TIMEOUT
     .saturating_add(LOCK_WAIT)
@@ -210,10 +212,38 @@ pub fn unknown_provider() -> String {
     )
 }
 
+pub fn auth_for(provider: ProviderKind, text: &str) -> Result<AuthKind, String> {
+    let auth = super::auth_for_provider(provider, text)?;
+    auth.refusal().map_or(Ok(auth), |r| Err(r.to_owned()))
+}
+
+pub fn rejects_stored_edit(ep: &EndpointConfig, key: bool, url_var: bool, store: bool) -> bool {
+    ep.key_env().is_some() && (key || url_var || store)
+}
+
+pub fn rejects_env_edit(ep: &EndpointConfig, key_env: bool, url_env: bool) -> bool {
+    ep.key_env().is_none() && (key_env || url_env)
+}
+
+pub fn check_antigravity_applicable<'a>(
+    name: &EndpointName,
+    fields: impl IntoIterator<Item = &'a str>,
+    existing: Option<&EndpointConfig>,
+    config: Option<&ConfigFile>,
+) -> Result<(), String> {
+    super::check_antigravity_unix()?;
+    config.map_or(Ok(()), |c| super::check_one_antigravity(c, name))?;
+    let extra = existing.into_iter().flat_map(EndpointConfig::extra_fields);
+    let present = fields.into_iter().chain(extra.map(|f| -> &'a str { f }));
+    super::check_antigravity_fields(name, present)
+}
+
 pub fn check_antigravity_edit(
     name: &EndpointName,
     edit: &EndpointEdit,
     store: Option<StoreChoice>,
+    existing: Option<&EndpointConfig>,
+    config: Option<&ConfigFile>,
 ) -> Result<(), String> {
     let fields = edit.fields();
     let edit_fields = fields.iter().map(|field| match field {
@@ -228,33 +258,10 @@ pub fn check_antigravity_edit(
     let store_field = store
         .and_then(crate::secrets::StoreKind::chosen)
         .map(|_| names::KEY_STORE);
-    super::check_antigravity_fields(name, edit_fields.chain(store_field))
+    check_antigravity_applicable(name, edit_fields.chain(store_field), existing, config)
 }
 
-pub fn check_edit(
-    name: &str,
-    edit: &EndpointEdit,
-    store: Option<StoreChoice>,
-) -> Result<EndpointName, String> {
-    let name = check_name(name)?;
-    let moves = store.and_then(crate::secrets::StoreKind::chosen).is_some();
-    if edit.is_empty() && !moves {
-        return Err(NOTHING_TO_CHANGE.to_owned());
-    }
-    let provider = match &edit.provider {
-        Some(text) => Some(ProviderKind::parse(text).ok_or_else(unknown_provider)?),
-        None => None,
-    };
-    if let (Some(provider), Some(auth)) = (provider, edit.auth.as_deref()) {
-        super::auth_for_provider(provider, auth)?;
-    }
-    if provider.is_some_and(ProviderKind::external)
-        || (provider.is_none()
-            && edit.auth.as_deref() == Some(wisp_protocol::settings::AUTH_ANTIGRAVITY_APP))
-    {
-        super::check_antigravity_unix()?;
-        check_antigravity_edit(&name, edit, store)?;
-    }
+pub fn check_edit_fields(edit: &EndpointEdit) -> Result<(), String> {
     if let Some(UrlEdit::Set(url)) = &edit.url
         && http_url(url.expose()).is_none()
     {
@@ -272,6 +279,35 @@ pub fn check_edit(
     }
     if edit.url.is_some() && matches!(edit.url_env, Some(VariableEdit::Set(_))) {
         return Err("url and url_env are two sources for the URL; give one".to_owned());
+    }
+    Ok(())
+}
+
+pub fn check_edit(
+    name: &str,
+    edit: &EndpointEdit,
+    store: Option<StoreChoice>,
+) -> Result<EndpointName, String> {
+    let name = check_name(name)?;
+    let moves = store.and_then(crate::secrets::StoreKind::chosen).is_some();
+    if edit.is_empty() && !moves {
+        return Err(NOTHING_TO_CHANGE.to_owned());
+    }
+    let provider = match &edit.provider {
+        Some(text) => Some(ProviderKind::parse(text).ok_or_else(unknown_provider)?),
+        None => None,
+    };
+    match (provider, edit.auth.as_deref()) {
+        (Some(provider), Some(auth)) => {
+            auth_for(provider, auth)?;
+            if provider.external() {
+                check_antigravity_edit(&name, edit, store, None, None)?;
+            } else {
+                check_edit_fields(edit)?;
+            }
+        }
+        (None, None) => check_edit_fields(edit)?,
+        (Some(_), None) | (None, Some(_)) => {}
     }
     Ok(name)
 }
@@ -300,16 +336,12 @@ fn checked_spec<'a>(
     let Some(provider) = ProviderKind::parse(&spec.provider) else {
         return Err(unknown_provider());
     };
-    let auth = super::auth_for_provider(provider, &spec.auth)?;
-    if let Some(reason) = auth.refusal() {
-        return Err(reason.to_owned());
-    }
+    let auth = auth_for(provider, &spec.auth)?;
     if provider.external() {
-        super::check_antigravity_unix()?;
         let stored = (!key.expose().is_empty() || spec.store != StoreChoice::Auto)
             .then_some(names::KEY_STORE);
         let url = spec.url.is_some().then_some(names::URL);
-        super::check_antigravity_fields(&name, stored.into_iter().chain(url))?;
+        check_antigravity_applicable(&name, stored.into_iter().chain(url), None, None)?;
         return Ok((provider, ""));
     }
     if auth.subscription().is_some() && spec.url.is_some() {

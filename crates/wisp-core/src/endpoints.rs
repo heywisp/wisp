@@ -11,12 +11,12 @@ use wisp_protocol::agents::{preset_table, shown_preset_name};
 use wisp_protocol::endpoint::loopback_host;
 pub use wisp_protocol::is_variable_name;
 use wisp_protocol::settings::{
-    A_STRING, AGENTS_GROUP, AUTH_ANTHROPIC_SUBSCRIPTION, AUTH_ANTIGRAVITY_APP,
+    A_STRING, AGENTS_GROUP, ANTIGRAVITY_FIELDS, AUTH_ANTHROPIC_SUBSCRIPTION, AUTH_ANTIGRAVITY_APP,
     AUTH_ANTIGRAVITY_SUBSCRIPTION, AUTH_API_KEY, AUTH_BEARER, AUTH_CHATGPT_SUBSCRIPTION,
-    ClientVersion, Form, HOOKS_TABLE, PLUGIN_HOOK, PLUGIN_SLOT, PLUGINS_GROUP, PRESETS_GROUP,
-    PRESETS_TABLE, PRICING_LIST, PRICING_NONE, PROVIDER_ANTHROPIC, PROVIDER_ANTIGRAVITY,
-    PROVIDER_GEMINI, PROVIDER_OPENAI, Place, SLOTS_TABLE, SettingSpec, SettingValue, Site,
-    SitePath, account_serves, names, quoted_or,
+    ClientVersion, Form, HOOKS_TABLE, MODELS_FIELD, PLUGIN_HOOK, PLUGIN_SLOT, PLUGINS_GROUP,
+    PRESETS_GROUP, PRESETS_TABLE, PRICING_LIST, PRICING_NONE, PROVIDER_ANTHROPIC,
+    PROVIDER_ANTIGRAVITY, PROVIDER_GEMINI, PROVIDER_OPENAI, Place, SLOTS_TABLE, SettingSpec,
+    SettingValue, Site, SitePath, account_serves, names, quoted_or,
 };
 use wisp_protocol::subscription_auth::{
     ANTIGRAVITY_NOT_UNIX, ANTIGRAVITY_UNIX, SubscriptionProvider, antigravity_second_account,
@@ -1747,7 +1747,7 @@ impl Walk<'_> {
                 recorded.push((spec.name, text.to_owned(), self.line(at.clone())));
             }
             match field_name {
-                "models" => models_table = Some((at, value)),
+                MODELS_FIELD => models_table = Some((at, value)),
                 marks::FIELD => mark = marks::Mark::parse(config::integer(value)),
                 "provider" => {
                     let text = self.string("provider", &at, value)?;
@@ -1970,7 +1970,8 @@ impl Walk<'_> {
 
 pub fn antigravity_extra_field(endpoint: &EndpointName, field: &str) -> String {
     format!(
-        "{endpoint}: an Antigravity account takes only provider, auth and mark; remove {field}."
+        "{endpoint}: an Antigravity account takes only {}; remove {field}.",
+        wisp_protocol::settings::listed(&ANTIGRAVITY_FIELDS, "and")
     )
 }
 
@@ -1985,8 +1986,6 @@ fn check_antigravity_platform() -> Result<(), Problem> {
         Err(Problem::AntigravityNotUnix)
     }
 }
-
-const ANTIGRAVITY_FIELDS: [&str; 3] = [names::PROVIDER, names::AUTH, marks::FIELD];
 
 pub fn check_antigravity_fields<'a>(
     endpoint: &EndpointName,

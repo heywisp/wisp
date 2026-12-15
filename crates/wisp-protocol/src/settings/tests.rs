@@ -972,6 +972,22 @@ mod registry {
             saved, rendered,
             "run with WISP_BLESS=1 to regenerate docs/settings.md"
         );
+        let (ag, ok) = (PROVIDER_ANTIGRAVITY, endpoint_allows_field);
+        assert_eq!(
+            ANTIGRAVITY_FIELDS,
+            [names::PROVIDER, names::AUTH, MARK_FIELD]
+        );
+        assert!(ANTIGRAVITY_FIELDS.iter().all(|f| ok(ag, f)) && !ok(ag, MODELS_FIELD));
+        assert!(!ok(ag, names::PRICING) && ok(PROVIDER_ANTHROPIC, names::PRICING));
+        let (auth, sub) = (find(names::AUTH).unwrap(), AUTH_ANTIGRAVITY_SUBSCRIPTION);
+        let ok_ag = crate::subscription_auth::SubscriptionProvider::Antigravity.available();
+        let keep = |a: &&str| ok_ag || *a != sub;
+        assert_eq!(
+            auth.choices(),
+            AUTHS.iter().copied().filter(keep).collect::<Vec<_>>()
+        );
+        assert!(auth.kind.choices() == AUTHS && auth.parse(sub).is_ok());
+        assert_eq!(auth.help.contains(sub), ok_ag);
     }
 }
 

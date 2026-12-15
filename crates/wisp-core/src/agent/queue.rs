@@ -678,8 +678,10 @@ impl Agent {
                     check,
                     ..
                 } => {
-                    if let Some(key) = &edit.key {
-                        crate::session::register_secrets([key.expose().trim().to_owned()]);
+                    if let Some(key) = &edit.key
+                        && let Ok(checked) = wisp_protocol::check_key(key.expose())
+                    {
+                        crate::session::register_secrets([checked.to_owned()]);
                     }
                     let result = host.edit(name, edit, store, check).await;
                     let reconnected = match &result {

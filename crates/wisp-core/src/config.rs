@@ -5,8 +5,8 @@ use std::fmt;
 use toml::de::{DeTable, DeValue};
 use wisp_protocol::SECRET_FIELDS;
 use wisp_protocol::settings::{
-    AGENTS_GROUP, Kind, PRESETS_TABLE, Place, SETTINGS, SavedEntry, SavedValue, Secrecy,
-    SettingSpec, SettingValue, Site, SitePath, TokensOrPercent, find, names, parse_tokens,
+    AGENTS_GROUP, Kind, MODELS_FIELD, PRESETS_TABLE, Place, SETTINGS, SavedEntry, SavedValue,
+    Secrecy, SettingSpec, SettingValue, Site, SitePath, TokensOrPercent, find, names, parse_tokens,
     parse_usd,
 };
 
@@ -344,7 +344,7 @@ pub fn top_fields() -> String {
 }
 
 pub fn endpoint_keys() -> Vec<&'static str> {
-    let mut keys: BTreeSet<&'static str> = BTreeSet::from([marks::FIELD, "models"]);
+    let mut keys: BTreeSet<&'static str> = BTreeSet::from([marks::FIELD, MODELS_FIELD]);
     for spec in SETTINGS
         .iter()
         .filter(|s| s.is_built() && s.has_site(Site::Endpoint))

@@ -1,11 +1,11 @@
 use wisp_protocol::VariableName;
-use wisp_protocol::endpoint::{ConnectionField, EndpointEdit, VariableEdit};
+use wisp_protocol::endpoint::{ConnectionField, EndpointEdit, UrlEdit, VariableEdit};
 use wisp_protocol::settings::{SettingChange, SettingValue};
 
 use super::*;
 use crate::agent::queue::{EndpointOp, NEXT_TURN, SWITCH_FIRST, WAITING_RETRY};
 use crate::endpoints::host::{
-    EditOutcome, Edited, NOTHING_TO_CHANGE, RemoveOutcome, Removed, key_shaped_variable,
+    EditOutcome, Edited, NOT_HTTP, NOTHING_TO_CHANGE, RemoveOutcome, Removed, key_shaped_variable,
 };
 
 type Edit = (String, EndpointEdit, Option<StoreChoice>, bool);
@@ -402,6 +402,12 @@ async fn invalid_edits_are_refused_at_the_head_without_reaching_the_host() {
         rejected_key
     );
     assert_eq!(refusal(&events).0, RequestId(3));
+    let mut bad = key_edit();
+    bad.url = Some(UrlEdit::Set(Secret::new(format!(
+        "ftp://x.invalid/{URL_SECRET}"
+    ))));
+    let ev = run(&mut agent, vec![edit(4, "work", bad)], &host).await;
+    assert_eq!(refusal(&ev), (RequestId(4), NOT_HTTP.to_owned()));
     assert_eq!(host.calls(), 0);
     let log = serde_json::to_string(&store.read("s1").unwrap_or_default()).unwrap();
     no_canary(&log);
@@ -420,6 +426,7 @@ async fn outcomes_to_act_on_and_host_errors_answer_the_command() {
                 why: why.clone(),
             })),
             Err(HostError("config.toml is locked".into())),
+            Err(HostError("host refused".into())),
         ],
         vec![Ok(RemoveOutcome::NotSaved(NotSaved {
             name: "work".into(),
@@ -456,6 +463,14 @@ async fn outcomes_to_act_on_and_host_errors_answer_the_command() {
         }]
     );
     assert_eq!(agent.connections.len(), 2);
+    let (mut e, phrase) = (key_edit(), "not a key CANARYDEFER05");
+    (e.auth, e.key) = (Some("antigravity_app".into()), Some(Secret::new(phrase)));
+    e.url = Some(UrlEdit::Set(Secret::new(format!(
+        "ftp://x.invalid/{URL_SECRET}"
+    ))));
+    let ev = run(&mut agent, vec![edit(4, "work", e)], &host).await;
+    assert_eq!(refusal(&ev), (RequestId(4), "host refused".to_owned()));
+    assert_eq!(crate::session::without_registered_secrets(phrase), phrase);
 }
 
 #[tokio::test]

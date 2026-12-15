@@ -1,14 +1,15 @@
 use wisp_protocol::context::{CompactPoint, PointSource, compact_at, window_for};
 use wisp_protocol::settings::{
-    Dynamic, Kind, Layer, Place, SettingSpec, SettingValue, SettingsSnapshot, Site, SitePath,
-    TokensOrPercent, TtlPicks, WindowRoom, find, names, share_point, thousands, usd_shown,
+    Dynamic, Kind, Layer, MODELS_FIELD, Place, SettingSpec, SettingValue, SettingsSnapshot, Site,
+    SitePath, TokensOrPercent, TtlPicks, WindowRoom, find, names, share_point, thousands,
+    usd_shown,
 };
 use wisp_protocol::{CONFIG_FILE, looks_like_key};
 use wisp_render::chrome::config_screen::Check;
 use wisp_render::chrome::{Told, Wins};
 
 use super::detail::{chat_only, reset_value, winner_words};
-use super::entries::{CHILD_AGENTS_ONLY, SEARCH_LEAD, TURNED_OFF_NOTE};
+use super::entries::{CHILD_AGENTS_ONLY, SEARCH_LEAD, TURNED_OFF_NOTE, endpoint_allows};
 use super::rows::{Found, Row, Set, saved_value};
 use wisp_render::text::sanitize;
 use wisp_render::transcript::copy::{LAYER_ENDPOINT, LAYER_ENDPOINT_MODEL, LAYER_MODEL};
@@ -330,10 +331,9 @@ impl Edit {
                 let now = current.map(SettingValue::text);
                 let at = row
                     .spec
-                    .kind
                     .choices()
-                    .iter()
-                    .position(|c| now.as_deref() == Some(*c))
+                    .into_iter()
+                    .position(|c| now.as_deref() == Some(c))
                     .unwrap_or(0);
                 Field::Choice { at }
             }
@@ -445,7 +445,7 @@ impl Edit {
 
     pub fn shift(&mut self, by: isize, spec: &SettingSpec) {
         let (at, count) = match &mut self.field {
-            Field::Choice { at } => (at, spec.kind.choices().len()),
+            Field::Choice { at } => (at, spec.choices().len()),
             Field::Checklist { items, at, .. } => (at, items.len()),
             Field::Text { .. } => return,
         };
@@ -527,11 +527,7 @@ impl Edit {
 
     pub fn value(&self, spec: &SettingSpec) -> Option<SettingValue> {
         match &self.field {
-            Field::Choice { at } => spec
-                .kind
-                .choices()
-                .get(*at)
-                .and_then(|c| spec.parse(c).ok()),
+            Field::Choice { at } => spec.choices().get(*at).and_then(|c| spec.parse(c).ok()),
             Field::Text { text, .. } => spec.parse(text).ok(),
             Field::Checklist { items, marks, .. } => {
                 let names: Vec<String> = items
@@ -557,6 +553,7 @@ fn site_words(site: Site, model: &str, snapshot: &SettingsSnapshot) -> Option<(P
         {
             None
         }
+        Site::EndpointModel if !endpoint_allows(snapshot, &context.endpoint, MODELS_FIELD) => None,
         Site::Model | Site::EndpointModel if wisp_protocol::model_hidden(model) => None,
         Site::Global => Some((Place::Global, ALL_MODELS.to_owned())),
         Site::Endpoint => None,

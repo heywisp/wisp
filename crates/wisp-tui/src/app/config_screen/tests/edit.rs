@@ -1838,6 +1838,37 @@ fn on_the_implicit_endpoint_no_endpoint_place_is_offered() {
         press(&mut screen, KeyCode::Enter);
         assert!(screen.edit().unwrap().sites.is_empty());
     }
+    let mut ag = snap;
+    (ag.context.endpoint, ag.endpoints[0].name) = ("ag".into(), "ag".into());
+    (ag.endpoints[0].provider, ag.endpoints[0].keys_file) = ("antigravity".into(), false);
+    let (spec, only, d) = (
+        find(names::COMPACT_AT).unwrap(),
+        "ag-only-model",
+        Display::default(),
+    );
+    let model = Place::Model(MODEL.into());
+    let pair = |m: &str| Place::EndpointModel {
+        endpoint: "ag".into(),
+        model: m.into(),
+    };
+    let at = |p| SavedValue::of(SitePath::new(p, spec), spec.parse("80%").unwrap(), Some(3));
+    ag.saved = vec![at(model.clone()), at(pair(MODEL)), at(pair(only))];
+    let seen = entries::items(&ag, &d);
+    assert!(!seen.iter().any(|i| i.spot == Spot::Model(only.into())));
+    assert!(!entries::configured(&ag, only) && entries::configured(&ag, MODEL));
+    assert!(entries::model_saved_paths(&ag, only).is_empty());
+    let places = sites(row_of(&rows(&ag, &d), names::COMPACT_AT), &ag);
+    assert!(places.iter().any(|s| s.path.place == model));
+    assert!(places.iter().all(|s| s.path.place.endpoint().is_none()));
+    let auth = &entries::endpoint_rows(&ag, "ag")[1];
+    let mut ed = Edit::open(auth, Some(&text("antigravity_app")), None).unwrap();
+    ed.shift(1, auth.spec);
+    assert_eq!(ed.value(auth.spec), Some(text("antigravity_app")));
+    ed.shift(-1, auth.spec);
+    assert_eq!(
+        ed.value(auth.spec),
+        auth.spec.choices().into_iter().rev().nth(1).map(text)
+    );
 }
 
 #[test]

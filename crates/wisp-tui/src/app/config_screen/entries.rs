@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use wisp_protocol::endpoint::{EndpointEdit, StoreChoice, UrlEdit, VariableEdit};
 use wisp_protocol::plugin::{HookDisabled, HookEntry, SectionPlace, ToolEntry};
 use wisp_protocol::settings::{
-    Applies, Default, EndpointSummary, Kind, Layer, ModelEntry, Place, PlacedValue, SETTINGS,
-    SavedEntry, Secrecy, Section, SettingSpec, SettingValue, SettingsSnapshot, Site, SitePath,
-    Status, names, thousands,
+    Applies, Default, EndpointSummary, Kind, Layer, MODELS_FIELD, ModelEntry, Place, PlacedValue,
+    SETTINGS, SavedEntry, Secrecy, Section, SettingSpec, SettingValue, SettingsSnapshot, Site,
+    SitePath, Status, endpoint_allows_field, names, thousands,
 };
 use wisp_protocol::{
     ALWAYS_ON, NOT_A_MODEL_ID, NOT_SHOWN, NoSearch, PluginEntry, VariableName, model_hidden,
@@ -218,6 +218,10 @@ pub(super) fn keys_file(snapshot: &SettingsSnapshot, name: &str) -> bool {
     summary_of(snapshot, name).is_some_and(|summary| summary.keys_file)
 }
 
+pub(super) fn endpoint_allows(snapshot: &SettingsSnapshot, name: &str, field: &str) -> bool {
+    summary_of(snapshot, name).is_none_or(|summary| endpoint_allows_field(&summary.provider, field))
+}
+
 fn kind_words(summary: &EndpointSummary) -> String {
     endpoint_facts_of(summary).kind().map_or_else(
         || sanitize(&summary.provider),
@@ -247,11 +251,16 @@ fn endpoint_item(summary: &EndpointSummary, current: &str) -> Item {
     }
 }
 
+fn saved_model_id<'a>(snapshot: &SettingsSnapshot, place: &'a Place) -> Option<&'a str> {
+    let ok = |e| endpoint_allows(snapshot, e, MODELS_FIELD);
+    place.model().filter(|_| place.endpoint().is_none_or(ok))
+}
+
 fn model_ids(snapshot: &SettingsSnapshot) -> Vec<String> {
     let mut ids: BTreeSet<String> = snapshot.models.iter().map(|m| m.id.clone()).collect();
     for saved in &snapshot.saved {
-        if let Place::Model(id) | Place::EndpointModel { model: id, .. } = &saved.path.place {
-            ids.insert(id.clone());
+        if let Some(id) = saved_model_id(snapshot, &saved.path.place) {
+            ids.insert(id.to_owned());
         }
     }
     ids.into_iter()
@@ -260,15 +269,10 @@ fn model_ids(snapshot: &SettingsSnapshot) -> Vec<String> {
 }
 
 pub(super) fn configured(snapshot: &SettingsSnapshot, id: &str) -> bool {
-    snapshot.saved.iter().any(|s| match &s.path.place {
-        Place::Model(m) | Place::EndpointModel { model: m, .. } => m == id,
-        Place::Global
-        | Place::Endpoint(_)
-        | Place::Agent(_)
-        | Place::PluginHook { .. }
-        | Place::PluginSlot { .. }
-        | Place::Plugin(_) => false,
-    })
+    snapshot
+        .saved
+        .iter()
+        .any(|s| saved_model_id(snapshot, &s.path.place) == Some(id))
 }
 
 fn entry_of<'a>(snapshot: &'a SettingsSnapshot, id: &str) -> Option<&'a ModelEntry> {
@@ -786,7 +790,7 @@ pub(super) fn prompts(spec: &SettingSpec) -> bool {
 fn choices_of(spec: &SettingSpec) -> Vec<String> {
     match spec.kind {
         Kind::Bool => vec!["on".to_owned(), "off".to_owned()],
-        kind => kind.choices().iter().map(|c| (*c).to_owned()).collect(),
+        _ => spec.choices().into_iter().map(str::to_owned).collect(),
     }
 }
 
@@ -898,6 +902,7 @@ pub fn endpoint_rows(snapshot: &SettingsSnapshot, name: &str) -> Vec<Row> {
     let summary = summary_of(snapshot, name);
     let stored = store_of(snapshot, name).is_some();
     endpoint_specs()
+        .filter(|spec| endpoint_allows(snapshot, name, spec.name))
         .filter(|spec| match spec.name {
             names::CLIENT_VERSION => summary
                 .and_then(|summary| summary.credential.as_ref())
@@ -1004,15 +1009,7 @@ pub(super) fn model_saved_paths(snapshot: &SettingsSnapshot, id: &str) -> Vec<Si
     snapshot
         .saved
         .iter()
-        .filter(|s| match &s.path.place {
-            Place::Model(m) | Place::EndpointModel { model: m, .. } => m == id,
-            Place::Global
-            | Place::Endpoint(_)
-            | Place::Agent(_)
-            | Place::PluginHook { .. }
-            | Place::PluginSlot { .. }
-            | Place::Plugin(_) => false,
-        })
+        .filter(|s| saved_model_id(snapshot, &s.path.place) == Some(id))
         .map(|s| s.path.clone())
         .collect()
 }

@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use wisp_core::config_file::ConfigText;
 use wisp_core::endpoints::host::{
-    EditOutcome, Edited, HostError, NotSaved, RemoveOutcome, Removed, check_edit, check_name,
+    EditOutcome, Edited, HostError, NotSaved, RemoveOutcome, Removed, auth_for,
+    check_antigravity_edit, check_edit, check_edit_fields, check_name, rejects_env_edit,
+    rejects_stored_edit,
 };
 use wisp_core::endpoints::{
     AuthKind, CHECK_TIMEOUT, ConfigFile, EndpointConfig, EndpointName, PathShown, ProviderKind,
@@ -106,14 +108,6 @@ pub(super) struct Planned {
     pub(super) probe: Option<Probe>,
 }
 
-fn auth_for(provider: ProviderKind, text: &str) -> Result<AuthKind, String> {
-    let auth = wisp_core::endpoints::auth_for_provider(provider, text)?;
-    if let Some(reason) = auth.refusal() {
-        return Err(reason.to_owned());
-    }
-    Ok(auth)
-}
-
 impl CliEndpointHost {
     fn target(&self, name: &EndpointName) -> Result<Target, String> {
         let (path, shown) = self.context().target(true)?;
@@ -156,10 +150,8 @@ impl CliEndpointHost {
         let auth = edit.auth.as_ref().map(|_| effective_auth);
         let provider_change = edit.provider.as_ref().map(|_| provider);
         if provider.external() {
-            wisp_core::endpoints::check_antigravity_unix()?;
-            wisp_core::endpoints::check_one_antigravity(&target.config, name)?;
-            wisp_core::endpoints::host::check_antigravity_edit(name, edit, store)?;
-            wisp_core::endpoints::check_antigravity_fields(name, target.endpoint.extra_fields())?;
+            let (ep, cfg) = (Some(&target.endpoint), Some(&target.config));
+            check_antigravity_edit(name, edit, store, ep, cfg)?;
             return Ok(Plan::Ready(Box::new(Planned {
                 name: name.clone(),
                 path: target.path,
@@ -176,6 +168,7 @@ impl CliEndpointHost {
                 probe: None,
             })));
         }
+        check_edit_fields(edit)?;
         if target.endpoint.key_env().is_some() {
             self.plan_table(name, target, edit, store, provider_change, auth)
                 .map(|planned| Plan::Ready(Box::new(planned)))
@@ -193,7 +186,8 @@ impl CliEndpointHost {
         provider: Option<ProviderKind>,
         auth: Option<AuthKind>,
     ) -> Result<Planned, String> {
-        if edit.key.is_some() || store.and_then(StoreKind::chosen).is_some() {
+        let moves = store.and_then(StoreKind::chosen).is_some();
+        if rejects_stored_edit(&target.endpoint, edit.key.is_some(), false, moves) {
             return Err(variable_words(name));
         }
         let key_env = match &edit.key_env {
@@ -249,7 +243,11 @@ impl CliEndpointHost {
         auth: Option<AuthKind>,
         check: bool,
     ) -> Result<Plan, String> {
-        if edit.key_env.is_some() || edit.url_env.is_some() {
+        if rejects_env_edit(
+            &target.endpoint,
+            edit.key_env.is_some(),
+            edit.url_env.is_some(),
+        ) {
             return Err(format!("{name}: {STORED_NOT_VARIABLE}"));
         }
         let home = self.home.as_deref();
