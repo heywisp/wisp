@@ -15,6 +15,7 @@ use crate::endpoints::EndpointName;
 
 #[cfg(feature = "os-keyring")]
 pub mod platform;
+pub mod sealed;
 
 pub const SERVICE: &str = "wisp";
 pub const ITEM_VERSION: u64 = 1;
@@ -866,6 +867,56 @@ impl MemoryKeyring {
 
     pub fn store_on(&self, deadline: Duration, clock: FakeClock) -> KeyringStore {
         KeyringStore::with_clock(self.opener(), deadline, clock)
+    }
+
+    pub fn sealed_opener(&self, root: PathBuf, key: sealed::KeyCell, wait: Duration) -> Opener {
+        let open = self.opener();
+        Box::new(move || {
+            Ok(Box::new(sealed::Sealed::new(open()?, root, key, wait)) as Box<dyn KeyringBackend>)
+        })
+    }
+
+    pub fn sealed_store(&self, root: PathBuf, deadline: Duration) -> KeyringStore {
+        let opener = self.sealed_opener(root, sealed::KeyCell::default(), deadline);
+        KeyringStore::new(opener, deadline)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub struct GuardedBackend {
+    pub inner: Box<dyn KeyringBackend>,
+    pub folder: PathBuf,
+    pub held: std::sync::Arc<AtomicBool>,
+    pub reject_delete: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl KeyringBackend for GuardedBackend {
+    fn get(&mut self, account: &str) -> Result<String, BackendError> {
+        self.inner.get(account)
+    }
+
+    fn set(&mut self, account: &str, secret: &str) -> Result<(), BackendError> {
+        self.held.store(
+            matches!(
+                super::lock(
+                    &[(&self.folder, super::LockKind::Credentials)],
+                    crate::endpoints::PathShown::Given,
+                    Duration::ZERO,
+                ),
+                Err(super::StoreError::Busy)
+            ),
+            Ordering::SeqCst,
+        );
+        self.inner.set(account, secret)
+    }
+
+    fn delete(&mut self, account: &str) -> Result<(), BackendError> {
+        if self.reject_delete {
+            Err(BackendError::Other)
+        } else {
+            self.inner.delete(account)
+        }
     }
 }
 

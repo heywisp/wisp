@@ -217,6 +217,11 @@ pub fn cant_detach_words(unreadable: &[EndpointName], file: &str) -> String {
 pub fn cant_detach_keychain_words(unreadable: &[EndpointName], error: &KeyringError) -> String {
     let keys = if unreadable.len() == 1 { "key" } else { "keys" };
     let names = and_words(unreadable);
+    let remove = match unreadable {
+        [only] => format!("Run wisp account remove {only} --keep-key, then add it again"),
+        _ => "Run wisp account remove with --keep-key for each of them, then add them again"
+            .to_owned(),
+    };
     let (reason, next) = match (error, error.which()) {
         (KeyringError::Off { origin }, _) => (
             format!("the keychain is off: {origin}"),
@@ -226,7 +231,7 @@ pub fn cant_detach_keychain_words(unreadable: &[EndpointName], error: &KeyringEr
             format!("the keychain {which}"),
             "Unlock the keychain and try again",
         ),
-        (error, None) => (error.to_string(), "Fix or remove that keychain item first"),
+        (error, None) => (error.to_string(), remove.as_str()),
     };
     format!(
         "nothing was changed: this {CONFIG_FILE} must get its own copy of its keys first, and the {keys} of {names} can't be read ({reason}). {next}; or, for a config copied from another folder, copy that folder's {CREDENTIALS} here first."

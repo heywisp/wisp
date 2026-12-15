@@ -131,7 +131,7 @@ fn legacy_image(media_type: &Mime) -> Option<ImageType> {
         .find(|t| t.as_str() == media_type.as_str())
 }
 
-fn valid_sha256(sha256: &str) -> bool {
+pub(crate) fn valid_sha256(sha256: &str) -> bool {
     sha256.len() == 64
         && sha256
             .chars()

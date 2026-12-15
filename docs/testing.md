@@ -69,9 +69,9 @@ Run the cases with `heavy cargo nextest run -p wisp-core golden_session`. A fail
 
 ## Keychain tests
 
-No test touches this machine's keychain. Kernel tests use `MemoryKeyring`, an in-memory backend that can work, fail with any error kind, refuse to open or never answer, and fake detection inputs (a fake session bus and a fake `/proc` under a temporary folder). Binary tests set `WISP_KEYCHAIN=off` in every command builder (`command_in` sets it for the builders on it), since a cleared environment could otherwise let the bus check reach a real session bus; the tests of a keychain that isn't running set `WISP_KEYCHAIN=on` with `DBUS_SESSION_BUS_ADDRESS` pointing at a socket that doesn't exist.
+No test touches this machine's keychain. Kernel tests use `MemoryKeyring`, an in-memory backend that can work, fail with any error kind, refuse to open or never answer (`sealed_opener` and `sealed_store` put the sealed backend over it, on a temporary folder), and fake detection inputs (a fake session bus and a fake `/proc` under a temporary folder). Binary tests set `WISP_KEYCHAIN=off` in every command builder (`command_in` sets it for the builders on it), since a cleared environment could otherwise let the bus check reach a real session bus; the tests of a keychain that isn't running set `WISP_KEYCHAIN=on` with `DBUS_SESSION_BUS_ADDRESS` pointing at a socket that doesn't exist.
 
-One test, `a_real_secret_service_round_trips_an_item`, talks to a real Secret Service. It is ignored, and does nothing unless `WISP_CONTAINER_KEYCHAIN` is set, so it never runs against a desktop keychain by accident. Run it in a throwaway container with its own session bus and keyring:
+One test, `a_real_secret_service_round_trips_an_item`, talks to a real Secret Service, through the sealed backend, so it also makes `master-key` and a `keychain/` folder under the config home. It is ignored, and does nothing unless `WISP_CONTAINER_KEYCHAIN` is set, so it never runs against a desktop keychain by accident. Run it in a throwaway container with its own session bus and keyring:
 
 ```sh
 heavy docker run --rm --cpus=12 --memory=16g --memory-swap=16g -e CARGO_BUILD_JOBS=12 -v "$PWD":/src:ro -w /src rust:1.99.1 bash -c '

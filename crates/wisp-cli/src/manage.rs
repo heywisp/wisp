@@ -699,28 +699,8 @@ fn report(applied: &Applied, ctx: &Context<'_>, path: &Path) -> ExitCode {
         eprintln!("note: {}", note_words(note, home));
     }
     for left in &applied.left {
-        let wisp_core::secrets::StoreError::Keychain(error) = &left.error else {
-            eprintln!(
-                "{}",
-                hide(&format!(
-                    "wisp: the old file-store record for {} wasn't deleted: {}; it still holds the key in {}",
-                    left.name,
-                    left.error,
-                    wisp_core::secrets::CREDENTIALS
-                ))
-            );
-            continue;
-        };
-        let which = error
-            .which()
-            .unwrap_or_else(|| host::REFUSED_REQUEST.to_owned());
-        eprintln!(
-            "{}",
-            hide(&format!(
-                "wisp: the keychain {which}, so the old keychain item for {} wasn't deleted (account {}); it still holds the key, so delete that item with your keychain app",
-                left.name, left.account
-            ))
-        );
+        let words = host::change::left_words(&left.name, &left.error, Some(&left.account));
+        eprintln!("{}", hide(&format!("wisp: {words}")));
     }
     if applied.left.is_empty() {
         ExitCode::SUCCESS

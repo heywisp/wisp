@@ -332,6 +332,39 @@ fn a_write_is_read_back_and_a_delete_reports_whether_the_item_was_there() {
 }
 
 #[test]
+fn a_store_over_sealed_items_reads_writes_and_deletes_as_before() {
+    let memory = MemoryKeyring::new();
+    let (_folder, root) = private_folder();
+    let record = stored("k-new", Some("https://gw.example"), Some("/c/config.toml"));
+    memory.insert(
+        &account(&id(), &name("old")),
+        &encode(&stored("k-old", None, None)),
+    );
+    let store = memory.sealed_store(root.clone(), LONG);
+    store
+        .write(&id(), &name("a"), &record, Budget::Start)
+        .unwrap();
+    assert_eq!(
+        store.read(&id(), &name("a"), Budget::Start),
+        Ok(Some(record.clone()))
+    );
+    let old = store.read(&id(), &name("old"), Budget::Start);
+    assert_eq!(key_of(&old.unwrap().unwrap()), "k-old");
+    let fresh = memory.sealed_store(root, LONG);
+    assert_eq!(
+        fresh.read(&id(), &name("a"), Budget::Start),
+        Ok(Some(record))
+    );
+    assert_eq!(fresh.delete(&id(), &name("a"), Budget::Start), Ok(true));
+    assert_eq!(fresh.delete(&id(), &name("a"), Budget::Start), Ok(false));
+    assert_eq!(fresh.read(&id(), &name("a"), Budget::Start), Ok(None));
+    let old = fresh.read(&id(), &name("old"), Budget::Start);
+    assert_eq!(key_of(&old.unwrap().unwrap()), "k-old");
+    let items = memory.items();
+    assert_eq!(items.keys().collect::<Vec<_>>(), [sealed::MASTER]);
+}
+
+#[test]
 fn a_write_that_is_too_long_is_refused_and_keeps_the_session_up() {
     let memory = MemoryKeyring::new();
     memory.set_mode(MemoryMode::Failing(BackendError::TooLong));
@@ -431,7 +464,13 @@ fn a_read_back_that_fails_says_the_key_may_have_been_saved_and_names_the_account
     );
 }
 
-fn until(done: impl Fn() -> bool) {
+pub(super) fn private_folder() -> (tempfile::TempDir, PathBuf) {
+    let folder = crate::oauth::private_dir();
+    let root = std::fs::canonicalize(folder.path()).unwrap();
+    (folder, root)
+}
+
+pub(super) fn until(done: impl Fn() -> bool) {
     let started = Instant::now();
     while !done() {
         assert!(

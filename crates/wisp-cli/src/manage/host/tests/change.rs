@@ -527,7 +527,7 @@ fn an_unconfirmed_keychain_write_on_edit_or_remove_names_no_account() {
 fn file_cleanup_failures_are_reported_without_calling_them_keychain_failures() {
     let name = wisp_core::endpoints::EndpointName::parse("plan").unwrap();
     let error = wisp_core::secrets::StoreError::Write(std::io::ErrorKind::PermissionDenied);
-    let text = crate::manage::host::change::left_words(&name, &error);
+    let text = crate::manage::host::change::left_words(&name, &error, None);
     assert!(
         text.contains("plan")
             && text.contains("wasn't deleted")
@@ -535,6 +535,36 @@ fn file_cleanup_failures_are_reported_without_calling_them_keychain_failures() {
         "{text}"
     );
     assert!(!text.contains("keychain"), "{text}");
+}
+
+#[test]
+fn a_keychain_leftover_never_points_at_the_key_item() {
+    use wisp_core::endpoints::EndpointName;
+    use wisp_core::secrets::{KeyringError, StoreError, cant_detach_keychain_words};
+
+    let name = EndpointName::parse("plan").unwrap();
+    let left = StoreError::Keychain(KeyringError::Locked);
+    let chat = crate::manage::host::change::left_words(&name, &left, None);
+    let cli = crate::manage::host::change::left_words(&name, &left, Some("store1234/plan"));
+    assert!(chat.ends_with("never the master-key item"), "{chat}");
+    assert_eq!(
+        cli,
+        chat.replacen("deleted", "deleted (account store1234/plan)", 1)
+    );
+    assert!(!cli.contains("with your keychain app"), "{cli}");
+    let broken = KeyringError::Newer { name: name.clone() };
+    let one = cant_detach_keychain_words(std::slice::from_ref(&name), &broken);
+    assert!(
+        one.contains("Run wisp account remove plan --keep-key, then add it again;"),
+        "{one}"
+    );
+    let two = cant_detach_keychain_words(&[name.clone(), name], &broken);
+    assert!(
+        two.contains(
+            "Run wisp account remove with --keep-key for each of them, then add them again;"
+        ),
+        "{two}"
+    );
 }
 
 #[tokio::test]

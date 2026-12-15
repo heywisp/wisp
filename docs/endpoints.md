@@ -456,18 +456,31 @@ the canonical config directory holds the token bundle for file storage, or a
 locator for keychain storage. Each config has its own profile namespace: a
 copied config needs its own login and cannot delete the original's profile.
 The keychain
-backend holds the complete bundle when selected; tokens never fall back to
-plaintext after a keychain failure. Profile files and their containing folder
+backend keeps the complete bundle as a sealed file in the keychain folder (see
+Keychain) when selected; tokens never fall back to plaintext after a keychain
+failure. Profile files and their containing folder
 must belong to the current user, be private, and have no symbolic-link path.
 
 ## Keychain
 
-An endpoint with `key_store = "keyring"` keeps its key (and URL) in the system
-keychain: the Secret Service on Linux and the BSDs (GNOME Keyring, KeePassXC,
-KWallet's Secret Service), the macOS Keychain, or the Windows Credential
-Manager. Each item is under the service `wisp` and the account
-`<store_id>/<name>`, and holds the same fields as a `credentials.json` record
-plus a version, so a copied config reads it the way it reads the file.
+An endpoint with `key_store = "keyring"` keeps its key (and URL) sealed under
+a key that the system keychain holds: the Secret Service on Linux and the BSDs
+(GNOME Keyring, KeePassXC, KWallet's Secret Service), the macOS Keychain, or
+the Windows Credential Manager. The keychain holds one item, under the service
+`wisp` and the account `master-key`. Wisp creates it once and never rewrites
+it, and reads it once per run. Everything else is a file in the keychain
+folder, `~/.config/wisp/keychain/` (under `XDG_CONFIG_HOME` when it is set),
+the same for every config of one user, as keychain items are: one file per
+key, named by the SHA-256 of
+`<store_id>/<name>` (`oauth/…` for a subscription profile or an MCP sign-in or
+key), holding the text the keychain item used to hold, sealed with
+XChaCha20-Poly1305 and bound to its name, so a copied config reads it the way
+it reads the file and a file copied to another name opens as nothing. The
+folder is `0700` and each file `0600`, owned by you, and a sealed file may not
+be a symbolic link; Wisp resolves the folder's own path once, when it starts,
+so a linked config folder works. A folder or file that isn't private, or any
+failed write or read-back, is "the keychain failed", and Wisp never repairs it.
+Refreshing a sign-in rewrites its file and makes no keychain call.
 
 The `keychain` setting says whether Wisp uses it:
 
@@ -475,12 +488,12 @@ The `keychain` setting says whether Wisp uses it:
 |---|---|
 | `auto` (the default) | Use the keychain where this machine has one: on macOS and Windows always; on Linux and the BSDs when a Secret Service owns (or can start) `org.freedesktop.secrets` on the session bus, asked with a 2-second limit; never under WSL, where Windows' keychain isn't reachable and a Linux one rarely runs. |
 | `on` | Always use it, even under WSL. |
-| `off` | Never touch the keychain: keys live in variables and `credentials.json`. |
+| `off` | Never touch the keychain: keys live in variables and `credentials.json`. The one exception: a subscription profile, MCP sign-in or MCP key that is already kept in the keychain is still read, and moved as below. |
 
 It is set, highest first, by `--keychain auto|on|off`, the `WISP_KEYCHAIN`
 variable, or `keychain = "…"` at the top of `config.toml` (`wisp config set
 keychain off` writes it). `wisp doctor` shows it on its `keychain` row: the
-backend and how many keys it holds, or `none (WSL)`, `none (no Secret Service
+backend and how many keys it protects, or `none (WSL)`, `none (no Secret Service
 on the session bus)` or `off (WISP_KEYCHAIN)`, and `not running` or `didn't
 answer` when it failed.
 
@@ -507,10 +520,33 @@ answer` when it failed.
   turn that can't read or save them says `The keychain didn't answer or
   refused access. Unlock it if asked, then send again.`; the account stays
   usable.
-- **Items Wisp can't use.** An item from a newer Wisp (`the keychain item for
+- **Moving.** Keys and profiles that an older Wisp kept in the keychain as
+  items of their own are moved by the first read of each: sealed into a file,
+  read back and compared, then deleted from the keychain (a delete that is
+  refused leaves a leftover Wisp ignores, which is safe to delete by hand;
+  `master-key` never). The Mac asks once more for each old item, the last time.
+  To get that over with, install in this order: (1) at a quiet point, since
+  chats on the older build lose their keychain accounts as soon as the new
+  build first runs and say "run login again", so restart them instead; (2)
+  `wisp restart`; (3) `wisp status`, which reads every subscription: answer
+  every prompt with Always Allow (an old item may ask twice); (4) connect each
+  MCP server whose sign-in or keys are in the keychain once.
+- **If `master-key` is lost** (deleted, or the keychain was reset), Wisp says
+  the keychain failed and creates no new key while sealed files exist: delete
+  `~/.config/wisp/keychain/`, sign in again, give each key that was kept in the
+  keychain again (`wisp account edit NAME --replace-key`) and restart running
+  chats (`wisp restart`), which still hold the old key.
+- **Going back to an older Wisp.** It finds no items. Run `wisp account edit
+  NAME --store file` for each account with the new build (the move removes the
+  sealed file), then downgrade. Whoever downgrades without that deletes
+  `~/.config/wisp/keychain/` before signing in on the older build, or a later
+  upgrade reads the stale sealed copy. Re-add MCP servers that were kept in the
+  keychain.
+- **Items Wisp can't use.** A record from a newer Wisp (`the keychain item for
   direct is from a newer Wisp`) or one that isn't a valid record (`… isn't a
   valid Wisp record (a record needs a key)`) makes its endpoint unavailable.
-  Wisp never rewrites or deletes it; replace it with your keychain app.
+  Wisp never rewrites or deletes it; run `wisp account remove NAME --keep-key`
+  and add the endpoint again.
 - **Under `off`**, `--store keyring` is refused, and so is any change that
   would read, rewrite, move or delete a keychain item of an existing endpoint
   (`remove` without `--keep-key`, `edit` with `--store file`, `--name`,
@@ -530,11 +566,12 @@ Platform notes:
   (`dbus-run-session -- sh -c 'echo pw | gnome-keyring-daemon --unlock; …'`).
 - **WSL:** `auto` never uses a keychain; `--keychain on` uses a Secret Service
   running inside WSL if you start one.
-- **macOS:** the Keychain asks whether `wisp` may read each item, and it asks
-  again after every new build of `wisp` (a rebuilt binary is a new program to
-  the Keychain). Choose "Always Allow" to stop the questions for that build.
-- **Windows:** items appear in Credential Manager under "Windows
-  Credentials" with the target `<store_id>/<name>.wisp`.
+- **macOS:** the Keychain asks once whether `wisp` may read its one item, and
+  once more after each new build of `wisp` (a rebuilt binary is a new program
+  to the Keychain). Choose "Always Allow". Refreshing a sign-in never writes the
+  Keychain, so several builds can run side by side.
+- **Windows:** the one item appears in Credential Manager under "Windows
+  Credentials" with the target `master-key.wisp`.
 
 **zbus stays on 5.** zbus 6 removes the blocking API that the session-bus check uses, and the Secret Service keyring stores (`zbus-secret-service-keyring-store`, `secret-service`) still require zbus 5. Move to zbus 6 once those stores do, porting the check off `zbus::blocking` at the same time.
 

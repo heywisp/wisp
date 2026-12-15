@@ -228,7 +228,7 @@ uses only its own sign-in for that MCP file, working directory and server defini
 Access/refresh tokens and the returned client registration, including any client secret, use
 the existing keychain-or-0600-file choice and Credentials lock. Refresh holds
 that lock across load, exchange and save; removing a server deletes its profile
-and any keychain item and cancels its pending loopback listener.
+and any sealed keychain file and cancels its pending loopback listener.
 Access/refresh tokens and a client secret of 20 characters or more are masked in tool results from the chat's first turn, and new ones once received.
 The chat starts once they are read; a locked keychain may ask to be unlocked first.
 Tokens go only to their exact server address, over HTTPS or loopback HTTP;
