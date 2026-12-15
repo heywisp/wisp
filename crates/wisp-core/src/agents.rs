@@ -1,6 +1,7 @@
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use toml::de::{DeTable, DeValue};
 use wisp_protocol::agents::{
@@ -16,9 +17,12 @@ use wisp_protocol::settings::{
     find, is_tool_name, listed, nearest_in, nearest_name, preload_names, quotable,
 };
 use wisp_protocol::{
-    CacheTtl, Effort, MODEL_ID_CHARS, check_model_id, model_looks_like_key, shown_model, shown_text,
+    CacheTtl, Effort, MODEL_ID_CHARS, SpawnChoices, check_model_id, model_looks_like_key,
+    shown_model, shown_text,
 };
 
+use crate::instructions::flow::FlowPlace;
+use crate::kit::PresetSource;
 use crate::models::in_order;
 use crate::settings::{Current, Layer, Layers, resolve_one};
 use endpoints::{EndpointView, plain};
@@ -350,6 +354,7 @@ impl fmt::Display for PresetOff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetInstructions {
     pub path: PathBuf,
+    pub label: Option<String>,
     pub files: usize,
     pub bytes: u64,
     pub large: Option<String>,
@@ -357,6 +362,7 @@ pub struct PresetInstructions {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PresetPlace {
+    pub flow: Option<Arc<FlowPlace>>,
     pub config_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub warn_tokens: u64,
@@ -370,6 +376,7 @@ impl PresetPlace {
                 .and_then(|c| c.parent().map(Path::to_owned)),
             home,
             warn_tokens,
+            flow: None,
         }
     }
 }
@@ -395,8 +402,11 @@ fn check_instructions(
         }
     };
     let home = place.home.as_deref();
-    let path = crate::instructions::resolve_preset(written, place.config_dir.as_deref(), home)
-        .map_err(worded)?;
+    let flow = crate::instructions::preset_place(preset.package, place.flow.as_deref())
+        .map_err(|reason| worded(reason.to_owned()))?;
+    let path =
+        crate::instructions::resolve_preset(written, place.config_dir.as_deref(), home, flow)
+            .map_err(worded)?;
     let files = crate::instructions::load_preset(
         &path,
         home,
@@ -404,9 +414,11 @@ fn check_instructions(
         place.warn_tokens,
         None,
         crate::instructions::Holder::Child,
+        flow,
     )
     .map_err(worded)?;
     Ok(Some(PresetInstructions {
+        label: flow.map(|flow| flow.label(&path)),
         files: files.sources.len(),
         bytes: files.bytes(),
         large: files.large.map(|d| d.message),
@@ -474,6 +486,7 @@ impl Presets {
 
     pub fn rooted(mut self, folder: &std::path::Path) -> Self {
         for listed in &mut self.listed {
+            listed.preset.package = true;
             if let Some(file) = listed.preset.instructions.as_mut() {
                 *file = folder.join(&*file).display().to_string();
             }
@@ -564,6 +577,11 @@ impl Presets {
                 Some(problem) => Some(problem),
                 None => match check_instructions(&listed.preset, place) {
                     Ok(instructions) => {
+                        if listed.preset.package
+                            && let Some(found) = &instructions
+                        {
+                            listed.preset.instructions = found.path.to_str().map(str::to_owned);
+                        }
                         listed.instructions = instructions;
                         listed.note = reached.ok().flatten();
                         listed.fallback_notes = fallbacks.unwrap_or_default();
@@ -601,6 +619,16 @@ impl Presets {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckedPresets(Presets);
 
+fn recorded_source(config: &SpawnChoices) -> Option<(&str, Option<&str>, &str)> {
+    let name = config.preset.as_deref()?;
+    let preset = config.preset_values.as_deref()?;
+    (preset.name == name).then_some((
+        name,
+        config.instructions.as_deref(),
+        preset.instructions.as_deref()?,
+    ))
+}
+
 impl CheckedPresets {
     pub fn usable(&self) -> Vec<&Preset> {
         self.0.usable()
@@ -612,6 +640,37 @@ impl CheckedPresets {
             .iter()
             .map(|l| &l.preset)
             .find(|p| p.name == name)
+    }
+
+    pub fn source(&self, name: &str) -> Option<PresetSource> {
+        Some(PresetSource {
+            package: self.find(name)?.package,
+            preset: name.to_owned(),
+            path: self.instructions(name)?.path.clone(),
+        })
+    }
+
+    pub(crate) fn resume_source(
+        &self,
+        parent: &SpawnChoices,
+        child: &SpawnChoices,
+        home: Option<&Path>,
+        native_cli: bool,
+    ) -> Option<PresetSource> {
+        let (name, logged, written) = recorded_source(child)?;
+        if recorded_source(parent)? != (name, logged, written) {
+            return None;
+        }
+        let source = self.source(name)?;
+        match logged {
+            Some(path) if native_cli && !source.package => {
+                (self.find(name)?.instructions.as_deref() == Some(written)
+                    && source.logged_instructions(home).as_deref() == Some(path))
+                .then_some(source)
+            }
+            None if source.package => (source.path.to_str() == Some(written)).then_some(source),
+            _ => None,
+        }
     }
 
     pub fn worker(&self, name: Option<&str>) -> bool {
@@ -912,6 +971,7 @@ fn preset(name: &str, value: &DeValue<'_>) -> Result<Preset, PresetProblem> {
         return Err(PresetProblem::NotATable);
     };
     let mut out = Preset {
+        package: false,
         name: name.to_owned(),
         description: String::new(),
         model: None,

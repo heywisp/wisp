@@ -27,7 +27,10 @@ fn limit_row(limit: &Limit) -> (String, String) {
 }
 
 fn instructions_words(found: &PresetInstructions, home: Option<&std::path::Path>) -> String {
-    let file = wisp_protocol::shorten_path(&found.path, home);
+    let file = found
+        .label
+        .clone()
+        .unwrap_or_else(|| wisp_protocol::shorten_path(&found.path, home));
     let file = shown_text(&file);
     let files = if found.files == 1 { "file" } else { "files" };
     format!(

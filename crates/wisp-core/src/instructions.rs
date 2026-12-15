@@ -11,6 +11,10 @@ use wisp_protocol::{
 
 use crate::pricing::{self, ModelInfo};
 
+use flow::{FlowFiles, FlowPlace};
+
+pub mod flow;
+
 pub use wisp_instructions::{
     BYTES_PER_TOKEN, DEFAULT_WARN_TOKENS, FILE_NAME, GITFILE, Holder, MAX_DEPTH, Paths,
     config_home, estimate_tokens, is_git_dir, is_repository, pointed, repository,
@@ -263,12 +267,32 @@ impl PresetFiles {
     }
 }
 
+pub(crate) fn preset_place(
+    package: bool,
+    flow: Option<&FlowPlace>,
+) -> Result<Option<&FlowPlace>, &'static str> {
+    if package {
+        flow.map(Some).ok_or("the flow folder is missing")
+    } else {
+        Ok(None)
+    }
+}
+
+fn files_for<'a>(flow: Option<&'a FlowFiles<'_>>) -> &'a dyn Files {
+    match flow {
+        Some(files) => files,
+        None => &Disk,
+    }
+}
+
 pub fn resolve_preset(
     written: &str,
     config_dir: Option<&Path>,
     home: Option<&Path>,
+    flow: Option<&FlowPlace>,
 ) -> Result<PathBuf, String> {
-    wisp_instructions::resolve_preset(written, config_dir, home, &Disk)
+    let flow = flow.map(FlowFiles);
+    wisp_instructions::resolve_preset(written, config_dir, home, files_for(flow.as_ref()))
 }
 
 pub fn load_preset(
@@ -278,8 +302,11 @@ pub fn load_preset(
     warn_tokens: u64,
     priced: Option<(&str, &ModelInfo)>,
     holder: Holder,
+    flow: Option<&FlowPlace>,
 ) -> Result<PresetFiles, String> {
-    let files = wisp_instructions::load_preset(file, home, warn_tokens, holder, &Disk)?;
+    let flow = flow.map(FlowFiles);
+    let files =
+        wisp_instructions::load_preset(file, home, warn_tokens, holder, files_for(flow.as_ref()))?;
     Ok(PresetFiles {
         name: preset.to_owned(),
         path: files.path,

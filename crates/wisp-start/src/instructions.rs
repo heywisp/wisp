@@ -100,6 +100,8 @@ pub fn paths(start: PathBuf, xdg_config_home: Option<PathBuf>, home: Option<Path
 pub fn dirs(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> InstructionsDirs {
     let home = home.filter(|h| h.is_absolute());
     InstructionsDirs {
+        native_cli: false,
+        flow: None,
         config_dir: Paths::config_dir_from(xdg_config_home, home.as_deref()),
         home,
     }

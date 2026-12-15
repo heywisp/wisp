@@ -1686,6 +1686,7 @@ async fn build_session(
     use wisp_tui::present::choose::Presenter;
     let on_tui = chosen.presenter == Presenter::Tui;
     let inputs = start::Inputs {
+        flow: None,
         config: args.config.as_deref(),
         mcp_config: args.mcp_config.as_deref(),
         env_file: args.env_file.as_deref(),
@@ -1707,7 +1708,7 @@ async fn build_session(
             wisp_tui::term::Streams::current(),
         ),
         voice: false,
-        sessions: JsonlStore::default_dir(xdg_data_home(), home_dir()),
+        sessions: start::Sessions::cli(xdg_data_home(), home_dir()),
         presets: wisp_core::agents::Presets::default(),
         picked: start::Picked::default(),
     };
@@ -2518,6 +2519,7 @@ mod tests {
         let saved = dir.join("saved.toml");
         std::fs::write(&saved, "effort = \"high\"\n").unwrap();
         let preset = Preset {
+            package: false,
             name: "brain".into(),
             description: "Teaches".into(),
             model: Some("claude-sonnet-5-5".into()),

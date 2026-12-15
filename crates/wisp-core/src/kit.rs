@@ -22,6 +22,7 @@ use crate::call::remove_old_outputs;
 use crate::clock::Clock;
 use crate::context::ModelSettings;
 use crate::endpoints::host::EndpointHost;
+use crate::instructions::flow::FlowPlace;
 use crate::instructions::{self, Extra, Holder, PresetFiles};
 use crate::lanes::Lanes;
 use crate::plugin::{KernelHost, PluginSwitches, Problem, Started};
@@ -263,6 +264,8 @@ pub(crate) fn output_max_age(layers: &StartLayers) -> Option<Duration> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstructionsDirs {
+    pub native_cli: bool,
+    pub flow: Option<Arc<FlowPlace>>,
     pub config_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
 }
@@ -481,8 +484,15 @@ pub struct ChildSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetSource {
+    pub package: bool,
     pub preset: String,
     pub path: PathBuf,
+}
+
+impl PresetSource {
+    pub(crate) fn logged_instructions(&self, home: Option<&Path>) -> Option<String> {
+        (!self.package).then(|| crate::workspace::shorten_path(&self.path, home))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -842,6 +852,30 @@ impl Kit {
         fresh: bool,
         connected: Option<(Connected, ChildResume)>,
     ) -> ChildAgent {
+        let mut spec = spec;
+        let package = spec.preset_instructions.as_ref().is_some_and(|s| s.package)
+            || (fresh
+                && spec
+                    .parent
+                    .config
+                    .preset_values
+                    .as_ref()
+                    .is_some_and(|p| p.package));
+        if package {
+            let main = self
+                .workspace
+                .as_ref()
+                .ok()
+                .and_then(|w| crate::workspace::common_git_dir(&w.root));
+            if main.is_none() || main != crate::workspace::common_git_dir(&spec.cwd) {
+                if fresh {
+                    return Err(KitError::Preset(
+                        "a flow role must work in the main agent's Git repository".into(),
+                    ));
+                }
+                spec.preset_instructions = None;
+            }
+        }
         let path = spec.path.as_str();
         let (mut connected, placement) = match connected {
             Some(checked) => checked,
@@ -1019,6 +1053,12 @@ impl Kit {
         let Some(source) = source else {
             return Ok(None);
         };
+        let flow =
+            match instructions::preset_place(source.package, self.instructions.flow.as_deref()) {
+                Ok(flow) => flow,
+                Err(reason) if fresh => return Err(KitError::Preset(reason.into())),
+                Err(_) => return Ok(None),
+            };
         match instructions::load_preset(
             &source.path,
             self.instructions.home.as_deref(),
@@ -1026,6 +1066,7 @@ impl Kit {
             warn_tokens,
             priced,
             holder,
+            flow,
         ) {
             Ok(files) => Ok(Some(files)),
             Err(problem) if fresh => Err(KitError::Preset(format!(

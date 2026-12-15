@@ -583,6 +583,8 @@ struct Setup {
     redactions: Vec<&'static str>,
     home_files: Vec<(&'static str, &'static str)>,
     preset_config: Option<&'static str>,
+    flow_label: Option<&'static str>,
+    native_cli: bool,
     flags: Vec<crate::settings::Given>,
     hooks: Vec<(String, crate::plugin::Make)>,
     prompt_sections: bool,
@@ -671,6 +673,8 @@ impl Default for Setup {
             redactions: Vec::new(),
             home_files: Vec::new(),
             preset_config: None,
+            flow_label: None,
+            native_cli: true,
             flags: Vec::new(),
             hooks: Vec::new(),
             prompt_sections: true,
@@ -874,6 +878,15 @@ fn kit_for(
         }),
     }
     .kit();
+    kit.instructions.native_cli = setup.native_cli;
+    kit.instructions.flow = setup.flow_label.map(|label| {
+        Arc::new(crate::instructions::flow::FlowPlace {
+            folder: env.root.join("work/flow"),
+            label: label.into(),
+            tracked: None,
+            voice: None,
+        })
+    });
     kit.endpoint_host = setup.endpoint_host.clone();
     kit.plan_usage = setup.plan_usage.clone();
     kit.lanes = setup.lanes.clone();
@@ -896,26 +909,29 @@ fn tree_instructions(project: bool) -> InstructionsChoice {
     }
 }
 
-fn presets_at(env: &ScratchDir, text: &str, view: &EndpointView) -> CheckedPresets {
+fn presets_at(env: &ScratchDir, text: &str, kit: &Kit) -> CheckedPresets {
     let config = env.root.join(".config/wisp/config.toml");
     let file =
         crate::endpoints::ConfigFile::parse(&config, crate::endpoints::PathShown::Default, text)
             .unwrap();
-    file.presets.checked(
-        Some(view),
-        &catalog_names(),
-        &crate::agents::PresetPlace::of_config(Some(&config), Some(env.root.clone()), 8_000),
-    )
+    let mut place =
+        crate::agents::PresetPlace::of_config(Some(&config), Some(env.root.clone()), 8_000);
+    place.flow = kit.instructions.flow.clone();
+    let presets = match &place.flow {
+        Some(flow) => file.presets.rooted(&flow.folder),
+        None => file.presets,
+    };
+    presets.checked(Some(&kit_view(kit)), &catalog_names(), &place)
 }
 
-fn setup_presets(env: &ScratchDir, setup: &mut Setup, view: &EndpointView) {
+fn setup_presets(env: &ScratchDir, setup: &mut Setup, kit: &Kit) {
     for (file, text) in &setup.home_files {
         let path = env.root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
     if let Some(text) = setup.preset_config {
-        setup.presets = presets_at(env, text, view);
+        setup.presets = presets_at(env, text, kit);
     }
 }
 
@@ -972,7 +988,7 @@ async fn rooted(name: &str, mut setup: Setup, scripts: Vec<(&str, Vec<Step>)>) -
     }
     let store = MemoryStore::default();
     let kit = kit_for(&env, &providers, &store, &setup);
-    setup_presets(&env, &mut setup, &kit_view(&kit));
+    setup_presets(&env, &mut setup, &kit);
     let instructions = tree_instructions(setup.project_instructions);
     let mut spec = Spec {
         extra: setup.extra,

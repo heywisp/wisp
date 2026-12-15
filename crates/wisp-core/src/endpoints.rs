@@ -31,6 +31,7 @@ use crate::acp::AcpProvider;
 use crate::agent::LogContext;
 use crate::agents::Presets;
 use crate::config::{self, SavedSettings};
+use crate::instructions::flow::FlowPlace;
 use crate::models::{ConfigModels, ModelRow, RowError, RowProblem, Site as RowSite, in_order};
 use crate::provider::Provider;
 use crate::provider::anthropic::{self, AnthropicProvider};
@@ -939,6 +940,8 @@ pub struct Near {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     Syntax,
+    FlowRoleAccount,
+    FlowRoleOutside,
     UnknownField {
         table: Option<EndpointName>,
         near: Option<Near>,
@@ -1023,6 +1026,10 @@ impl fmt::Display for FileError {
         }
         match &self.problem {
             Problem::Syntax => Ok(()),
+            Problem::FlowRoleAccount => {
+                f.write_str("flow roles can't name endpoint, model or fallback")
+            }
+            Problem::FlowRoleOutside => f.write_str("role instructions are outside the flow folder"),
             Problem::UnknownField {
                 table: Some(name),
                 near: Some(near),
@@ -1151,6 +1158,7 @@ struct Walk<'a> {
     path: &'a Path,
     shown: PathShown,
     text: &'a str,
+    flow: Option<&'a FlowPlace>,
 }
 
 impl Walk<'_> {
@@ -1377,6 +1385,31 @@ impl Walk<'_> {
         Ok(())
     }
 
+    fn flow_roles(&self, flow: &FlowPlace, presets: &DeTable<'_>) -> Result<(), EndpointError> {
+        for (_, role) in in_order(presets) {
+            let Some(role) = role.get_ref().as_table() else {
+                continue;
+            };
+            for (field, value) in in_order(role) {
+                let name: &str = field.get_ref();
+                let problem = match name {
+                    "endpoint" | "model" | "fallback" => Problem::FlowRoleAccount,
+                    "instructions"
+                        if value
+                            .get_ref()
+                            .as_str()
+                            .is_some_and(|file| flow.path(file.trim()).is_err()) =>
+                    {
+                        Problem::FlowRoleOutside
+                    }
+                    _ => continue,
+                };
+                return Err(self.fail(Some(field.span()), problem));
+            }
+        }
+        Ok(())
+    }
+
     fn agents(
         &self,
         at: Range<usize>,
@@ -1408,6 +1441,9 @@ impl Walk<'_> {
                         },
                     ));
                 };
+                if let Some(flow) = self.flow {
+                    self.flow_roles(flow, table)?;
+                }
                 *presets = Presets::parse(table, &|span| self.line(span));
             } else if value.as_table().is_some() {
                 return Err(self.fail(
@@ -2008,7 +2044,25 @@ pub(crate) fn is_refused_table(table: &DeTable<'_>) -> bool {
 
 impl ConfigFile {
     pub fn parse(path: &Path, shown: PathShown, text: &str) -> Result<Self, EndpointError> {
-        let walk = Walk { path, shown, text };
+        Self::parse_at(path, shown, text, None)
+    }
+
+    pub fn parse_flow(flow: &FlowPlace, text: &str) -> Result<Self, EndpointError> {
+        Self::parse_at(&flow.settings_label(), PathShown::Default, text, Some(flow))
+    }
+
+    fn parse_at(
+        path: &Path,
+        shown: PathShown,
+        text: &str,
+        flow: Option<&FlowPlace>,
+    ) -> Result<Self, EndpointError> {
+        let walk = Walk {
+            path,
+            shown,
+            text,
+            flow,
+        };
         let root = DeTable::parse(text).map_err(|e| walk.fail(e.span(), Problem::Syntax))?;
         let file = walk.root(root.get_ref())?;
         match ConfigModels::walk(text) {

@@ -191,6 +191,8 @@ impl Rig {
                 temp: self.scratch.root.join("tmp"),
             }),
             instructions: kit::InstructionsDirs {
+                native_cli: false,
+                flow: None,
                 config_dir: None,
                 home: None,
             },

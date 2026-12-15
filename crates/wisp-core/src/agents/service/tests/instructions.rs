@@ -1,4 +1,6 @@
-use super::resume::{child_send, environment_of, list, reported, resume, without_clocks};
+use super::resume::{
+    child_send, cut_before_last, environment_of, idle, list, reported, resume, without_clocks,
+};
 use super::*;
 
 const OPENING: &str = "Instructions for your preset follow, from the file named by Preset instructions in <environment>. File names are relative to that file's directory. Your parent's messages take precedence over them.";
@@ -246,6 +248,7 @@ async fn a_resumed_preset_child_keeps_its_logged_block_and_environment_after_an_
     reported(&mut run, "/p").await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     let run = run.quit().await;
+    round_trip_role_records(&run, Some("~/roles/planner/AGENTS.md"), "~/roles/planner");
     let before = run.requests("/p")[0].clone();
     let env_before = before.first_user_texts()[0].clone();
     fs::write(
@@ -445,21 +448,88 @@ async fn a_version_29_tree_with_typed_reports_resumes_with_their_summaries_and_o
     );
 }
 
-fn with_report_keys(record: &mut wisp_protocol::log::LogRecord) {
-    let mut value = serde_json::to_value(&*record).unwrap();
+fn visit_spawn_configs(
+    value: &mut Value,
+    mut visit: impl FnMut(&mut serde_json::Map<String, Value>),
+) -> bool {
     let mut found = false;
     for pointer in ["/config", "/parent/config"] {
         if let Some(Value::Object(config)) = value.pointer_mut(pointer) {
-            config.insert("report".into(), json!("plan"));
-            let values = config
-                .get_mut("preset_values")
-                .and_then(Value::as_object_mut);
-            values.unwrap().insert("report".into(), json!("plan"));
+            visit(config);
             found = true;
         }
     }
-    if found {
+    found
+}
+
+fn with_report_keys(record: &mut wisp_protocol::log::LogRecord) {
+    let mut value = serde_json::to_value(&*record).unwrap();
+    if visit_spawn_configs(&mut value, |config| {
+        config.insert("report".into(), json!("plan"));
+        config
+            .get_mut("preset_values")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("report".into(), json!("plan"));
+    }) {
         *record = serde_json::from_value(value).unwrap();
+    }
+}
+
+fn role_record<T: serde::Serialize + serde::de::DeserializeOwned>(
+    record: &T,
+    resolved: Option<&str>,
+    written: &str,
+) -> T {
+    let check = |config: &serde_json::Map<String, Value>| {
+        assert_eq!(
+            config.get("instructions"),
+            resolved.map(Value::from).as_ref()
+        );
+        assert_eq!(config["preset_values"]["instructions"], written);
+        assert!(
+            !config["preset_values"]
+                .as_object()
+                .unwrap()
+                .contains_key("package")
+        );
+    };
+    let mut value = serde_json::to_value(record).unwrap();
+    assert!(visit_spawn_configs(&mut value, |config| {
+        check(config);
+        config.insert("unrecognized".into(), json!(true));
+    }));
+    let decoded = serde_json::from_value(value).unwrap();
+    let mut round_trip = serde_json::to_value(&decoded).unwrap();
+    assert!(visit_spawn_configs(&mut round_trip, |config| {
+        check(config);
+        assert!(!config.contains_key("unrecognized"));
+    }));
+    decoded
+}
+
+fn round_trip_role_records(run: &Run, resolved: Option<&str>, written: &str) {
+    let event = run
+        .seen
+        .iter()
+        .find(|event| matches!(event, AgentEvent::AgentSpawned { .. }))
+        .unwrap();
+    let _ = role_record(event, resolved, written);
+    let child = session_name("/p");
+    for (name, is_parent) in [(session_name("/"), true), (child.clone(), false)] {
+        assert!(!run.store.read(&name).unwrap().is_empty());
+        run.store.edit(&name, |records| {
+            let record = records
+                .iter_mut()
+                .find(|record| match &record.event {
+                    LogEvent::AgentSpawned { session_id, .. } => is_parent && *session_id == child,
+                    LogEvent::SessionStarted { parent, .. } => !is_parent && parent.is_some(),
+                    _ => false,
+                })
+                .unwrap();
+            *record = role_record(record, resolved, written);
+        });
     }
 }
 
@@ -607,6 +677,231 @@ async fn list_agents_opens_with_the_callers_own_row_and_every_session_id() {
         "{a}"
     );
     let _ = run.quit().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore() {
+    use std::os::unix::fs::symlink;
+
+    const OLD: &str = "Synthetic old role.\n";
+    const FRESH: &str = "Synthetic fresh role.\n";
+    const PROJECT: &str = "Synthetic project instructions.\n";
+    const SENTINEL: &str = "Synthetic outside sentinel.\n";
+    const LABEL: &str = "flows/sample/planner/AGENTS.md";
+    const FILE: &str = "~/work/flow/planner/AGENTS.md";
+    let config = |written: &str| {
+        format!("[agents.presets.planner]\ndescription = 'Plans'\ninstructions = '{written}'\n")
+    };
+    for (case, package, damaged) in [
+        ("ordinary-intact", false, false),
+        ("ordinary-repair", false, true),
+        ("ordinary-unknown", false, true),
+        ("ordinary-changed-spelling", false, true),
+        ("ordinary-changed-resolved-file", false, true),
+        ("ordinary-relative", false, false),
+        ("package-intact", true, false),
+        ("package-repair", true, true),
+        ("package-changed-file", true, true),
+        ("package-became-ordinary", true, true),
+        ("package-removed-intact", true, false),
+        ("package-removed-damaged", true, true),
+        ("package-disagreement", true, true),
+    ] {
+        let project = case == "package-removed-damaged";
+        let setup = |is_package: bool, native_cli| Setup {
+            flow_label: is_package.then_some("flows/sample"),
+            project_instructions: project,
+            native_cli,
+            ..Setup::default()
+        };
+        let mut first = rooted(
+            case,
+            setup(package, !package),
+            vec![("/", vec![done("ok"); 3]), ("/p", reporting("p done"))],
+        )
+        .await;
+        let work = first.env.root.join("work");
+        crate::instructions::make_repository(&work).unwrap();
+        if project {
+            fs::write(work.join("AGENTS.md"), PROJECT).unwrap();
+        }
+        let dir = work.join("flow/planner");
+        let file = dir.join("AGENTS.md");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&file, OLD).unwrap();
+        let relative = "../../work/flow/planner";
+        let initial = if package {
+            "planner"
+        } else if case == "ordinary-relative" {
+            relative
+        } else {
+            dir.to_str().unwrap()
+        };
+        first.tree.presets = presets_at(&first.env, &config(initial), &first.kit);
+        let mut run = serve(first);
+        run.spawn(preset_spawn("p", "planner", "~/work")).await;
+        reported(&mut run, "/p").await;
+        idle(&mut run, "/p").await;
+        let run = run.quit().await;
+        let before = run.requests("/p")[0].clone();
+        let expected = if package { LABEL } else { FILE };
+        assert!(
+            before.first_user_texts()[0].contains(&format!("Preset instructions: {expected}")),
+            "{case}"
+        );
+        round_trip_role_records(
+            &run,
+            (!package).then_some(FILE),
+            if package {
+                file.to_str().unwrap()
+            } else {
+                initial
+            },
+        );
+        fs::write(&file, FRESH).unwrap();
+        let child = session_name("/p");
+        if damaged {
+            run.store.edit(&child, |records| {
+                let LogEvent::SessionStarted {
+                    instructions_sha256,
+                    ..
+                } = &mut records[0].event
+                else {
+                    unreachable!()
+                };
+                *instructions_sha256 = Some("damaged".into());
+            });
+            if case == "package-disagreement" {
+                run.store.edit(&session_name("/"), |records| {
+                    let spawned = records
+                        .iter_mut()
+                        .find(|record| match &record.event {
+                            LogEvent::AgentSpawned { session_id, .. } => *session_id == child,
+                            _ => false,
+                        })
+                        .unwrap();
+                    let LogEvent::AgentSpawned { config, .. } = &mut spawned.event else {
+                        unreachable!()
+                    };
+                    config.preset_values.as_mut().unwrap().instructions =
+                        Some(dir.display().to_string());
+                });
+            }
+        }
+        let next_is_package = package && case != "package-became-ordinary";
+        let mut next = setup(
+            next_is_package,
+            !next_is_package && case != "ordinary-unknown",
+        );
+        let written = match case {
+            "package-removed-intact" | "package-removed-damaged" => None,
+            "package-changed-file" => {
+                fs::write(work.join("flow/other.md"), SENTINEL).unwrap();
+                Some("other.md")
+            }
+            "package-became-ordinary" => {
+                let outside = work.join("outside.md");
+                fs::write(&outside, SENTINEL).unwrap();
+                fs::remove_file(&file).unwrap();
+                symlink(outside, &file).unwrap();
+                Some(file.to_str().unwrap())
+            }
+            "ordinary-changed-spelling" => Some("~/work/flow/planner"),
+            "ordinary-changed-resolved-file" => {
+                fs::remove_file(&file).unwrap();
+                fs::remove_dir(&dir).unwrap();
+                fs::write(&dir, SENTINEL).unwrap();
+                Some(initial)
+            }
+            _ => Some(initial),
+        };
+        if let Some(written) = written {
+            let kit = kit_for(&run.env, &run.providers, &run.store, &next);
+            next.presets = presets_at(&run.env, &config(written), &kit);
+            assert!(next.presets.source("planner").is_some(), "{case}");
+        }
+        let repair = matches!(case, "ordinary-repair" | "package-repair");
+        let display = if package {
+            (!damaged || repair).then_some(LABEL)
+        } else {
+            next.native_cli.then_some(FILE)
+        };
+        let back = resume(run, next, vec![("/p", vec![done("again")])]).await;
+        assert_eq!(back.live, ["/p"], "{case}");
+        assert_eq!(
+            back.child_presets["/p"],
+            (repair, display.map(str::to_owned)),
+            "{case}"
+        );
+        let mut run = back.run;
+        run.send(child_send("/p", "you-1", "Once more.")).await;
+        run.child_ended("/p").await;
+        let after = run.requests("/p").last().cloned().unwrap();
+        let mut expected_prefix = before.prefix();
+        if damaged {
+            expected_prefix.1 = if repair {
+                Some(section(FRESH))
+            } else if project {
+                after.session.instructions.clone().filter(|block| {
+                    block.contains(PROJECT) && !block.contains(OLD) && !block.contains(FRESH)
+                })
+            } else {
+                None
+            };
+            if project {
+                assert!(expected_prefix.1.is_some(), "{case}");
+            }
+        }
+        assert_eq!(after.prefix(), expected_prefix, "{case}");
+        assert!(after.messages.starts_with(&before.messages), "{case}");
+        let text = after.all_text();
+        assert!(
+            !text.contains(SENTINEL) && !text.contains(file.to_str().unwrap()),
+            "{case}: {text}"
+        );
+        let run = run.quit().await;
+        if project || case == "package-repair" {
+            let mut again = setup(true, false);
+            if project {
+                cut_before_last(&run, "/p", |event| {
+                    matches!(event, LogEvent::InstructionsLoaded { .. })
+                });
+                let records = run.store.read(&child).unwrap();
+                assert!(matches!(
+                    records.last().unwrap().event,
+                    LogEvent::SessionResumed {
+                        instructions: Some(_),
+                        ..
+                    }
+                ));
+            } else {
+                let kit = kit_for(&run.env, &run.providers, &run.store, &again);
+                again.presets = presets_at(&run.env, &config("planner"), &kit);
+            }
+            let back = resume(run, again, vec![("/p", vec![done("still")])]).await;
+            assert_eq!(
+                back.child_presets["/p"],
+                (false, (!project).then(|| LABEL.to_owned())),
+                "{case}"
+            );
+            let mut run = back.run;
+            run.send(child_send("/p", "you-2", "And again.")).await;
+            run.child_ended("/p").await;
+            let last = run.requests("/p").last().cloned().unwrap();
+            assert_eq!(last.prefix(), after.prefix(), "{case}");
+            let environment = environment_of(&last);
+            if project {
+                assert!(
+                    !environment.unwrap().contains("Preset instructions:"),
+                    "{case}"
+                );
+            } else if let Some(environment) = environment {
+                assert!(environment.contains(LABEL), "{case}: {environment}");
+            }
+            let _ = run.quit().await;
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

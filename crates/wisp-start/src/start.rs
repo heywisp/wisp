@@ -51,6 +51,28 @@ pub struct StartAt {
     pub follow: Vec<String>,
 }
 
+pub struct Sessions {
+    dir: Option<PathBuf>,
+    native_cli: bool,
+}
+
+impl Sessions {
+    pub fn cli(xdg_data_home: Option<PathBuf>, home: Option<PathBuf>) -> Self {
+        let dir = JsonlStore::default_dir(xdg_data_home, home);
+        Self {
+            native_cli: dir.is_some(),
+            dir,
+        }
+    }
+
+    pub fn other(dir: Option<PathBuf>) -> Self {
+        Self {
+            dir,
+            native_cli: false,
+        }
+    }
+}
+
 pub struct Inputs<'a> {
     pub config: Option<&'a Path>,
     pub mcp_config: Option<&'a Path>,
@@ -66,8 +88,9 @@ pub struct Inputs<'a> {
     pub restarted: bool,
     pub forced: Vec<Given>,
     pub voice: bool,
-    pub sessions: Option<PathBuf>,
+    pub sessions: Sessions,
     pub presets: wisp_core::agents::Presets,
+    pub flow: Option<Arc<wisp_core::instructions::flow::FlowPlace>>,
     pub picked: Picked,
 }
 
@@ -455,6 +478,7 @@ async fn open_loaded(
         &start_view,
         resolved.instructions.warn_tokens,
         inputs.presets.clone(),
+        inputs.flow.clone(),
     );
     let mut preset = match inputs.resume {
         None => named_preset(&presets, resolved.preset.as_deref())?.cloned(),
@@ -498,7 +522,7 @@ async fn open_loaded(
     }
     let mut resumed = match &inputs.resume {
         Some(request) if resolved.log => {
-            let dir = inputs.sessions.clone();
+            let dir = inputs.sessions.dir.clone();
             let start = book.as_ref().ok().map(|b| b.start.as_str());
             let providers = |name: Option<&str>| {
                 let find = |n: &str| start_ready.iter().find(|c| c.name == n);
@@ -548,6 +572,7 @@ async fn open_loaded(
                 &view,
                 resolved.instructions.warn_tokens,
                 inputs.presets.clone(),
+                inputs.flow.clone(),
             );
         }
     }
@@ -982,13 +1007,7 @@ async fn build_loaded(
         instructions_flag: instructions_flag(&setup.flags),
         extra: resolved.instructions_extra,
         extra_flag: extra_flag(&setup.flags),
-        preset: main_preset.and_then(|p| {
-            let found = presets.instructions(&p.name)?;
-            Some(kit::PresetSource {
-                path: found.path.clone(),
-                preset: p.name,
-            })
-        }),
+        preset: main_preset.and_then(|p| presets.source(&p.name)),
         start,
     };
     let session = spec.session();
@@ -1145,12 +1164,12 @@ async fn build_loaded(
         );
     let endpoint_host = host.map(|host| host(catalog.clone()));
     let rounds = on_tui.then(|| catalog.clone());
-    let kit = Kit {
+    let mut kit = Kit {
         connect: Arc::new(catalog),
         tools: Arc::new(Prestarted::new(started, tools)),
         logs: Arc::new(kit::JsonlLogs {
             on: resolved.log,
-            dir: inputs.sessions.clone(),
+            dir: inputs.sessions.dir.clone(),
             root_id: inputs.session_id.map(str::to_owned),
         }),
         log_context,
@@ -1162,7 +1181,11 @@ async fn build_loaded(
         user_input: on_tui,
         naming: on_tui,
         workspace,
-        instructions: instructions::dirs(xdg_config_home(), home_dir()),
+        instructions: kit::InstructionsDirs {
+            native_cli: inputs.sessions.native_cli,
+            flow: inputs.flow.clone(),
+            ..instructions::dirs(xdg_config_home(), home_dir())
+        },
         plugin_data: JsonlStore::default_plugin_data_dir(xdg_data_home(), home_dir()),
         start_layers,
         settings_host: sources.config_path.clone().map(|path| {
@@ -1254,6 +1277,12 @@ async fn build_loaded(
     }
     warnings.extend(mode_warnings);
     let mut agent = built.agent.with_preset_off(preset_off);
+    if kit.instructions.flow.is_some()
+        && let Some(root) = agent.caller().cwd
+        && let Ok(workspace) = &mut kit.workspace
+    {
+        workspace.root = root;
+    }
     let mut view = None;
     let (moved_line, continuing) = moved_warning.unzip();
     if let Some(r) = reopened.as_mut() {
@@ -1388,7 +1417,10 @@ pub fn start(built: Built) -> Started {
     });
     let voice = voice.then(|| wisp_core::voice::Voice {
         accounts: kit.connect.clone(),
-        place: preset_place(&sources, home_dir().as_deref(), 0),
+        place: wisp_core::agents::PresetPlace {
+            flow: kit.instructions.flow.clone(),
+            ..preset_place(&sources, home_dir().as_deref(), 0)
+        },
         legs: Some(wisp_core::voice::legs()),
         records: agent.voice_sender(),
         earlier: view.as_ref().map_or_else(Default::default, |view| {
@@ -1510,4 +1542,27 @@ pub fn extra_flag(
 ) -> Option<Option<wisp_core::instructions::Extra>> {
     settings::flag_value(flags, names::INSTRUCTIONS_EXTRA)
         .map(|v| wisp_core::instructions::Extra::named(&v.text()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_native_cli_store_opts_into_legacy_role_recovery() {
+        let scratch = crate::scratch_dir("session-origin");
+        let xdg = Some(scratch.root.clone());
+        let cli = Sessions::cli(xdg.clone(), None);
+        assert_eq!(cli.dir, JsonlStore::default_dir(xdg.clone(), None));
+        assert!(cli.native_cli);
+        let same_path = Sessions::other(cli.dir);
+        assert!(!same_path.native_cli);
+        let learn_dir = JsonlStore::app_dir("learn", xdg, None);
+        let learn = Sessions::other(learn_dir.clone());
+        assert_eq!(learn.dir, learn_dir);
+        assert_ne!(learn.dir, same_path.dir);
+        assert!(!learn.native_cli);
+        let none = Sessions::cli(None, None);
+        assert!(none.dir.is_none() && !none.native_cli);
+    }
 }

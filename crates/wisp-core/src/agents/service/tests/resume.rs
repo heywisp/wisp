@@ -16,6 +16,7 @@ pub(super) struct Back {
     pub(super) notice: Option<String>,
     pub(super) changed: Vec<crate::agents::ChangedPreset>,
     pub(super) live: Vec<String>,
+    pub(super) child_presets: BTreeMap<String, (bool, Option<String>)>,
     pub(super) ended: Vec<String>,
     pub(super) moved: Vec<wisp_protocol::subscription_auth::Followed>,
     pub(super) stay: Vec<wisp_protocol::subscription_auth::Stayed>,
@@ -36,7 +37,7 @@ pub(super) async fn resume(old: Run, mut setup: Setup, scripts: Vec<(&str, Vec<S
     }
     let kit = kit_for(&env, &providers, &store, &setup);
     if let Some(text) = setup.preset_config {
-        setup.presets = presets_at(&env, text, &kit_view(&kit));
+        setup.presets = presets_at(&env, text, &kit);
     }
     let root_id = session_name("/");
     let lines = reread(&store.read(&root_id).unwrap()).unwrap();
@@ -106,6 +107,24 @@ pub(super) async fn resume(old: Run, mut setup: Setup, scripts: Vec<(&str, Vec<S
     warnings.extend(changed.iter().map(crate::agents::ChangedPreset::warning));
     let live = tree.loaded.live().iter().map(|p| p.to_string()).collect();
     let ended = tree.loaded.ended().iter().map(|p| p.to_string()).collect();
+    let child_presets = tree
+        .loaded
+        .live
+        .iter()
+        .map(|child| {
+            let spawned = &child.known.spawned;
+            let file = child
+                .agent
+                .shown_preset_file(&spawned.config, kit.instructions.native_cli);
+            (
+                spawned.path.to_string(),
+                (
+                    child.agent.loaded_preset().is_some(),
+                    file.map(str::to_owned),
+                ),
+            )
+        })
+        .collect();
     let (commands, events, task) = start_root(kit, tree, agent);
     Back {
         run: Run {
@@ -123,6 +142,7 @@ pub(super) async fn resume(old: Run, mut setup: Setup, scripts: Vec<(&str, Vec<S
         notice,
         changed,
         live,
+        child_presets,
         ended,
         moved,
         stay,
@@ -650,13 +670,16 @@ pub(super) async fn interrupted_tree(name: &str) -> Run {
     run.quit().await
 }
 
-fn crash(run: &Run, agent: &str) {
+pub(super) fn cut_before_last(run: &Run, agent: &str, at: impl Fn(&LogEvent) -> bool) {
     run.store.edit(&session_name(agent), |records| {
-        let end = records
-            .iter()
-            .rposition(|r| matches!(r.event, LogEvent::TurnEnded { .. }))
-            .unwrap();
+        let end = records.iter().rposition(|r| at(&r.event)).unwrap();
         records.truncate(end);
+    });
+}
+
+fn crash(run: &Run, agent: &str) {
+    cut_before_last(run, agent, |event| {
+        matches!(event, LogEvent::TurnEnded { .. })
     });
 }
 

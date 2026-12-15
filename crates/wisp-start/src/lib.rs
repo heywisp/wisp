@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod context;
 pub mod endpoints;
+pub mod flow;
 #[cfg(feature = "wasm")]
 pub mod folder;
 pub mod instructions;

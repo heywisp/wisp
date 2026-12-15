@@ -4300,6 +4300,7 @@ fn agent_paths_names_and_preset_files_resume_reads_back_are_exempt_from_redactio
         preset: Some("reviewer".into()),
         instructions: Some("~/api-roles/reviewer/AGENTS.md".into()),
         preset_values: Some(Box::new(Preset {
+            package: false,
             name: "reviewer".into(),
             description: "Reviews /api changes".into(),
             model: None,

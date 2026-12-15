@@ -24,6 +24,7 @@ fn environment_lines(
 
 fn preset(name: &str, description: &str) -> Preset {
     Preset {
+        package: false,
         name: name.into(),
         description: description.into(),
         model: None,

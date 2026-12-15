@@ -69,7 +69,11 @@ impl Leg for FakeLeg {
 }
 
 #[derive(Default)]
-struct Saved(Mutex<BTreeMap<&'static str, String>>, Mutex<Vec<Value>>);
+struct Saved(
+    Mutex<BTreeMap<&'static str, String>>,
+    Mutex<Vec<Value>>,
+    Mutex<Option<(&'static str, &'static str)>>,
+);
 
 impl Saved {
     fn set(&self, name: &'static str, value: &str) {
@@ -93,8 +97,12 @@ impl Saved {
             .unwrap()
             .iter()
             .map(|(name, value)| {
+                let source = *self.2.lock().unwrap();
+                let (layer, origin) = source
+                    .filter(|_| *name == names::VOICE_INSTRUCTIONS)
+                    .unwrap_or(("config", "config.toml"));
                 json!({"name": name, "value": {"kind": "text", "text": value},
-                "layer": "config", "origin": "config.toml", "applies": true})
+                "layer": layer, "origin": origin, "applies": true})
             })
             .collect();
         serde_json::from_value(json!({"type": "settings_snapshot", "answers": answers,
@@ -1280,6 +1288,78 @@ async fn only_a_route_that_answers_reads_the_instructions_file() {
             };
             assert!(matches!(event, VoiceEvent::Ended { outcome: o, .. } if o == outcome));
             assert!(h.route.opened.lock().unwrap().is_empty());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let folder = root.join("flow");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("VOICE.md");
+        fs::write(&file, "Voice rules.\n").unwrap();
+        let flow = crate::instructions::flow::FlowPlace {
+            folder,
+            label: "sample".into(),
+            tracked: None,
+            voice: Some(file.clone()),
+        };
+        let place = PresetPlace {
+            flow: Some(Arc::new(flow)),
+            ..PresetPlace::default()
+        };
+        let outside = root.join("SENTINEL.md");
+        fs::write(&outside, "Synthetic voice sentinel.\n").unwrap();
+        for (source, package, expected) in [
+            (
+                Some(("flag", "sample/settings.toml")),
+                true,
+                Some("Voice rules.\n"),
+            ),
+            (Some(("flag", "sample/settings.toml")), true, None),
+            (
+                Some(("flag", "--set")),
+                false,
+                Some("Synthetic voice sentinel.\n"),
+            ),
+            (
+                Some(("session", "sample/settings.toml")),
+                false,
+                Some("Synthetic voice sentinel.\n"),
+            ),
+            (None, false, Some("Synthetic voice sentinel.\n")),
+        ] {
+            let mut h = harness(Route::default(), place.clone());
+            if expected.is_none() {
+                fs::remove_file(&file).unwrap();
+                symlink(&outside, &file).unwrap();
+            }
+            *h.saved.2.lock().unwrap() = source;
+            let written = if package {
+                "sample/VOICE.md"
+            } else {
+                file.to_str().unwrap()
+            };
+            h.saved.set(names::VOICE_INSTRUCTIONS, written);
+            h.voice(VoiceCommand::Start {
+                call: call(),
+                format: AudioFormat::Pcm16Mono48k,
+            })
+            .await;
+            let event = h.voice_event().await;
+            let opened = h.route.opened.lock().unwrap();
+            if let Some(expected) = expected {
+                assert_eq!(event, VoiceEvent::Started { call: call() });
+                assert_eq!(opened[0].instructions, expected);
+            } else {
+                assert!(matches!(event, VoiceEvent::Ended {
+                    outcome: CallOutcome::Failed { message, .. }, ..
+                } if message == words::NO_INSTRUCTIONS));
+                assert!(opened.is_empty());
+            }
         }
     }
 }

@@ -7,11 +7,8 @@ use learn_web::{Ended, FOLDER, KEY, Shown, WebSetup, failed_turn};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use wisp_client::{AGENT_STOPPED, Channels, drain_within, interrupts};
-use wisp_core::endpoints::ConfigFile;
-use wisp_core::endpoints::PathShown;
 use wisp_core::session::JsonlStore;
-use wisp_core::settings::{Given, START_ORIGIN};
-use wisp_protocol::settings::{Kind, Place, SettingTarget, SettingValue, Target, names};
+use wisp_protocol::settings::{SettingTarget, names};
 use wisp_protocol::{AgentEvent, SessionView, check_model_id, valid_endpoint_name};
 use wisp_render::text::sanitize;
 use wisp_start::endpoints::{READABLE, short};
@@ -27,7 +24,6 @@ const FLOW: &str = concat!(
     "/../../flows/interactive_education"
 );
 const SETTINGS: &str = "settings.toml";
-const ACCOUNTS: &str = "learn: the flow's settings can't hold accounts";
 const OPEN_ELSEWHERE: &str = "learn: the last lesson is open in another learn; close that one, or start fresh with learn --new";
 
 #[derive(Debug, Parser)]
@@ -83,7 +79,9 @@ async fn lesson(args: Args) -> Result<ExitCode, String> {
     let flow = std::fs::canonicalize(FLOW).map_err(|_| {
         format!("learn: the flow's folder {FLOW} is missing; reinstall learn from the Wisp folder")
     })?;
-    let (flags, presets) = flow_settings(&flow)?;
+    let label = flow.file_name().map_or(Path::new("flow"), Path::new);
+    let (flags, presets, flow) =
+        wisp_start::flow::package(&flow, label).map_err(|e| format!("learn: {e}"))?;
     let setup = Setup {
         flags,
         endpoint: args.account.clone(),
@@ -122,8 +120,9 @@ async fn lesson(args: Args) -> Result<ExitCode, String> {
         restarted: false,
         forced: Vec::new(),
         voice: true,
-        sessions,
+        sessions: start::Sessions::other(sessions),
         presets,
+        flow: Some(flow),
         picked,
     };
     let mut opened = match start::open(inputs).await {
@@ -189,41 +188,6 @@ async fn lesson(args: Args) -> Result<ExitCode, String> {
     };
     let by = tokio::time::Instant::now() + SHUTDOWN_WAIT;
     Ok(start::end(APP, started.task, forced, by, code).await)
-}
-
-fn flow_settings(flow: &Path) -> Result<(Vec<Given>, wisp_core::agents::Presets), String> {
-    let path = flow.join(SETTINGS);
-    let text =
-        std::fs::read_to_string(&path).map_err(|e| format!("learn: {}: {e}", path.display()))?;
-    let file =
-        ConfigFile::parse(&path, PathShown::Default, &text).map_err(|e| format!("learn: {e}"))?;
-    let accounts = file
-        .settings
-        .iter()
-        .any(|(at, _)| at.spec().kind == Kind::EndpointName);
-    if accounts || file.default.is_some() || !file.endpoints.is_empty() {
-        return Err(ACCOUNTS.to_owned());
-    }
-    let flags = file
-        .settings
-        .iter()
-        .filter(|(at, _)| matches!(at.place, Place::Global))
-        .map(|(at, saved)| {
-            let spec = at.spec();
-            let value = match (&saved.value, spec.name) {
-                (SettingValue::Text(file), names::VOICE_INSTRUCTIONS) => {
-                    SettingValue::Text(flow.join(file).display().to_string())
-                }
-                (value, _) => value.clone(),
-            };
-            Given {
-                target: Target::Name(spec),
-                value,
-                origin: START_ORIGIN.to_owned(),
-            }
-        })
-        .collect();
-    Ok((flags, file.presets.rooted(flow)))
 }
 
 fn newest(dir: &Path) -> Result<Option<wisp_core::resume::Listed>, String> {

@@ -12,9 +12,13 @@ const SECRET_FILE: &str = "project-secret";
 const SECRET_BYTES: usize = 32;
 const KEY_LEN: usize = 16;
 
-pub fn project_key(root: &Path, data: &Path) -> Option<String> {
+pub(crate) fn common_git_dir(root: &Path) -> Option<PathBuf> {
     let (_, top) = work_tree(root)?;
-    let common = common_dir(&top)?;
+    common_dir(&top)
+}
+
+pub fn project_key(root: &Path, data: &Path) -> Option<String> {
+    let common = common_git_dir(root)?;
     let secret = read_or_create(
         data.join(CORE_ID),
         SECRET_FILE,

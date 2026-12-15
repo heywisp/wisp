@@ -429,6 +429,10 @@ pub fn search_plugin_id(catalog: &wisp_protocol::plugin::Catalog) -> Option<&str
 }
 
 impl LoggedSession {
+    pub(crate) fn instructions_match(&self, candidate: Option<&str>) -> bool {
+        candidate.map(sha256_hex) == self.instructions_sha256
+    }
+
     pub fn read<R: Borrow<LogRecord>>(records: &[R]) -> Result<Self, String> {
         let start = records
             .iter()
@@ -1634,6 +1638,9 @@ impl Fold {
                 self.out.instructions_sha256.clone_from(instructions_sha256);
                 if instructions.is_some() || block_changed {
                     self.out.instructions.clone_from(instructions);
+                    if self.child {
+                        self.out.instructions_loaded = None;
+                    }
                 }
                 if let Some(source) = instructions_source {
                     self.out.instructions_source = Some(source.clone());

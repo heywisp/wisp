@@ -250,6 +250,7 @@ fn a_preset_takes_every_key() {
     assert_eq!(
         all.usable().into_iter().find(|p| p.name == "coder"),
         Some(&Preset {
+            package: false,
             name: "coder".into(),
             description: "Writes the code".into(),
             model: Some("claude-sonnet-5-5".into()),
@@ -268,6 +269,7 @@ fn a_preset_takes_every_key() {
     assert_eq!(
         bare.usable(),
         [&Preset {
+            package: false,
             name: "helper".into(),
             description: "Helps".into(),
             model: None,

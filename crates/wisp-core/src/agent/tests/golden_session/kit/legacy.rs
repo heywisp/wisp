@@ -30,6 +30,7 @@ async fn logged_with(
     let mut kit = kit_for(&server, &env, &store);
     kit.models = native_off();
     let preset = preset.map(|rel| kit::PresetSource {
+        package: false,
         preset: "brain".into(),
         path: env.root.join(rel),
     });
