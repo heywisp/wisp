@@ -46,5 +46,5 @@ expression: shot
   ~ 3..25 fg Rgb(212, 212, 212); 27..40 fg Rgb(166, 166, 166)
 |   u d                     Scroll half a page
   ~ 3..6 fg Rgb(212, 212, 212); 27..45 fg Rgb(166, 166, 166)
-|   / search · 46-68/83 · ctrl-c to stop · q esc ctrl-o back
+|   / search · 45-67/82 · ctrl-c to stop · q esc ctrl-o back
   ~ 3..4 fg Rgb(166, 166, 166); 4..14 fg Rgb(117, 117, 117); 14..22 fg Rgb(166, 166, 166); 22..25 fg Rgb(117, 117, 117); 25..31 fg Rgb(166, 166, 166); 31..42 fg Rgb(117, 117, 117); 42..54 fg Rgb(166, 166, 166); 54..59 fg Rgb(117, 117, 117)

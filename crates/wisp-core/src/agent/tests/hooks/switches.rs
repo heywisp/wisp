@@ -1181,3 +1181,20 @@ async fn leaving_plugins_settle_their_background_session_end_under_one_budget_be
     let seen = seen.close(commands).await;
     assert!(ran(&seen).contains(&run("cc/slow", "after-turn", HookOutcome::Cancelled)));
 }
+
+#[tokio::test]
+async fn a_page_command_cannot_be_run_in_the_kernel() {
+    let calls = Calls::default();
+    let make = kit::commanding(kit::none(), named(), calls.clone());
+    let body = "[[commands]]\nname = \"go\"\nsummary = \"Open it\"\npage = \"view\"\n[[slots]]\nslot = \"sidebar\"\nname = \"view\"\ntitle = \"View\"\n";
+    let source = (kit::manifest_in("0.4.0", "aa", body), make);
+    let agent = catalogued(plain(Fake::new(Vec::new())), vec![source]).await;
+    let (commands, events, _task) = spawn(agent);
+    let mut seen = Seen::new(events);
+    commands.send(go(1)).await.unwrap();
+    assert!(
+        matches!(seen.command(1).await, CommandOutcome::Refused { kind: CommandRefusal::Other, hint } if hint == "open this page in the terminal")
+    );
+    assert!(calls.commands().is_empty());
+    seen.close(commands).await;
+}

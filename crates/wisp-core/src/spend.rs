@@ -151,5 +151,15 @@ pub fn days(sessions: &Path, today: Date, lost: &BTreeSet<Date>) -> (Vec<SpendDa
     (days, window)
 }
 
+pub(crate) fn read(
+    sessions: Option<&Path>,
+    today: Date,
+    lost: &BTreeSet<Date>,
+) -> (Vec<SpendDay>, SpendWindow) {
+    sessions
+        .map(|dir| days(dir, today, lost))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

@@ -722,6 +722,7 @@ async fn open_holder(holder: Holder, a: &mut Agent) -> String {
             "Processes"
         }
         Holder::Usage => {
+            super::plugin_commands::declare_usage(a).await;
             a.paste("/usage").key(KeyCode::Enter);
             "Usage"
         }

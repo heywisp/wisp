@@ -244,7 +244,7 @@ No exhausted meter alone stops inference, purchases credits, or switches account
 
 The live `/usage` page counts each request, the root's and every child's, in the block of the
 account it was sent on; spend with no account named or on an account not listed counts in
-the total only (`docs/commands.md`, "`/usage [NAME]`"). Its total keeps subscription estimates
+the total only (`docs/commands.md`, "`/usage`"). Its total keeps subscription estimates
 and API spend separate, as every total but the strip's does; missing prices and mixed-billing
 splits never become exact charges. It does not change pricing, durable cost events or child
 reports.

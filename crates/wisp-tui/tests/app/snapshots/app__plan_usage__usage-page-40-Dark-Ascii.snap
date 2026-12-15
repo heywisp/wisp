@@ -1,6 +1,6 @@
 ---
 source: crates/wisp-tui/tests/app/plan_usage.rs
-expression: "format!(\"BEFORE\\n{before}\\nRUNNING PAGE\\n{lines}\\nAFTER\\n{after}\\nSETTLED\\n{settled}\")"
+expression: "format!(\"BEFORE\\n{before}\\nRUNNING\\n{lines}\\nAFTER\\n{after}\\nSETTLED\\n{settled}\")"
 ---
 BEFORE
  (*) wisp 0.0.0
@@ -33,7 +33,7 @@ BEFORE
 +--------------------------------------+
 | (*)         * chatgpt - subscription |
 +--------------------------------------+
-RUNNING PAGE
+RUNNING
  (*) wisp 0.0.0
    * chatgpt - subscription
    test-model low - ~/project
@@ -50,19 +50,19 @@ RUNNING PAGE
 
 
 
- Usage
-----------------------------------------
-> ChatGPT subscription
-  * chatgpt                   this chat
-    Weekly #######.  96%  resets 19:00
-    API equivalent  ~$0.00
-----------------------------------------
-  This chat         ~$0.00 subscriptions
- r refresh - esc close
+
+
+
+
+
+
+
 +--------------------------------------+
 |                                      |
 +--------------------------------------+
-| (-)   ctrl-c to stop                 |
+| > Ask anything                       |
++--------------------------------------+
+| (-)   esc to stop                    |
 +--------------------------------------+
 AFTER
  (*) wisp 0.0.0
@@ -81,17 +81,17 @@ AFTER
 
 
 
- Usage
-----------------------------------------
-> ChatGPT subscription
-  * chatgpt                   this chat
-    Weekly #######.  96%  resets 19:00
-    API equivalent  ~$0.00
-----------------------------------------
-  This chat         ~$0.00 subscriptions
- r refresh - esc close
+
+
+
+
+
+
+   0s - cost unknown
 +--------------------------------------+
 |                                      |
++--------------------------------------+
+| > Ask anything                       |
 +--------------------------------------+
 | (+)  Done   * chatgpt - subscription |
 +--------------------------------------+
@@ -112,17 +112,17 @@ SETTLED
 
 
 
- Usage
-----------------------------------------
-> ChatGPT subscription
-  * chatgpt                   this chat
-    Weekly #######.  96%  resets 19:00
-    API equivalent  ~$0.00
-----------------------------------------
-  This chat         ~$0.00 subscriptions
- r refresh - esc close
+
+
+
+
+
+
+   0s - cost unknown
 +--------------------------------------+
 |                                      |
 +--------------------------------------+
-| (*)    * chatgpt - subscription   !! |
+| > Ask anything                       |
++--------------------------------------+
+| (*)         * chatgpt - subscription |
 +--------------------------------------+

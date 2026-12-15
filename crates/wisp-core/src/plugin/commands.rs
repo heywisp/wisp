@@ -13,6 +13,7 @@ pub struct PluginCommand {
     pub name: String,
     pub between_turns: Option<String>,
     pub timeout: Duration,
+    pub page: bool,
     pub instance: Arc<dyn Plugin>,
 }
 
@@ -52,6 +53,7 @@ impl Commands {
                     Busy::Runs => None,
                     Busy::BetweenTurns(hint) => Some(hint.clone()),
                 },
+                page: command.page.is_some(),
                 timeout: Duration::from_millis(command.timeout_ms),
                 instance: instance.clone(),
             });
@@ -142,6 +144,10 @@ pub fn entries(manifest: &Manifest, claims: &BTreeMap<String, Vec<String>>) -> V
                 Busy::Runs => CommandBusy::Runs,
                 Busy::BetweenTurns(hint) => CommandBusy::BetweenTurns { hint: hint.clone() },
             },
+            page: command
+                .page
+                .as_ref()
+                .map(|page| format!("{}/{page}", manifest.id)),
             short: names(command).all(|name| {
                 !BUILT_IN_COMMANDS.contains(&name.as_str())
                     && claims.get(name).map(Vec::len) == Some(1)

@@ -65,11 +65,7 @@ pub enum ChatTurn {
 }
 
 pub fn session_total(main: AccountSpend, rows: &[AgentRow]) -> AccountSpend {
-    let mut total = main;
-    for row in rows {
-        total.add(row.entry.spend());
-    }
-    total
+    wisp_protocol::agents::sum_spend(main, rows.iter().map(|row| &row.entry))
 }
 
 pub fn shown_total(main: AccountSpend, rows: &[AgentRow], turn: ChatTurn) -> AccountSpend {

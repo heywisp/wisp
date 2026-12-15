@@ -475,25 +475,31 @@ const LATE_POLL: Duration = Duration::from_millis(20);
 pub fn drain(
     receive: impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
     late: &mut LateReplies,
-    each: impl FnMut(Vec<u8>) -> bool,
+    mut each: impl FnMut(Vec<u8>) -> bool,
 ) -> io::Result<()> {
-    drain_with_clock(receive, late, each, Instant::now)
+    drain_with_clock(receive, late, |bytes, _, _, _| each(bytes), Instant::now)
 }
 
 pub(super) fn drain_with_clock(
     mut receive: impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
     late: &mut LateReplies,
-    mut each: impl FnMut(Vec<u8>) -> bool,
+    mut each: impl FnMut(Vec<u8>, usize, Instant, Instant) -> bool,
     now: impl Fn() -> Instant,
 ) -> io::Result<()> {
     let mut buf = [0u8; 1024];
     while late.active(now()) {
         let n = receive(&mut buf, LATE_POLL)?;
-        if !each(late.filter(&buf[..n], now())) {
+        let read_at = now();
+        let kept_at = late.first_input.unwrap_or(read_at);
+        let (ready, old) = late.filter_parts(&buf[..n], read_at);
+        if !each(ready, old, kept_at, read_at) {
             return Ok(());
         }
     }
-    each(late.close());
+    let end = now();
+    let kept_at = late.first_input.unwrap_or(end);
+    let rest = late.close();
+    each(rest, 0, kept_at, kept_at);
     Ok(())
 }
 
@@ -570,6 +576,7 @@ fn partial_suffix(hay: &[u8], needle: &[u8]) -> usize {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LateReplies {
     parser: ReplyParser,
+    first_input: Option<Instant>,
     until: Option<Instant>,
     owed: Owed,
     pasting: bool,
@@ -580,6 +587,8 @@ impl LateReplies {
     pub fn after(report: &ProbeReport, now: Instant) -> LateReplies {
         LateReplies {
             parser: ReplyParser::resuming(report.unfinished.clone()),
+            first_input: (!report.unfinished.is_empty())
+                .then(|| now.checked_sub(report.elapsed).unwrap_or(now)),
             until: (report.outcome == Outcome::TimedOut)
                 .then(|| now.checked_add(LATE_GRACE).unwrap_or(now)),
             owed: Owed::by(report),
@@ -592,21 +601,51 @@ impl LateReplies {
         self.until.is_some_and(|until| now < until)
     }
 
+    #[cfg(test)]
     pub fn filter(&mut self, bytes: &[u8], now: Instant) -> Vec<u8> {
+        self.filter_parts(bytes, now).0
+    }
+
+    fn filter_parts(&mut self, bytes: &[u8], now: Instant) -> (Vec<u8>, usize) {
+        let mut kept = self.held.len() + self.parser.pending.len();
         if !self.active(now) {
             let mut out = self.close();
             out.extend_from_slice(bytes);
-            return out;
+            return (out, kept);
         }
         let mut out = vec![];
-        self.consume(bytes.to_vec(), now, &mut out);
-        if !self.active(now) {
-            out.extend(self.close());
+        let mut old = 0;
+        self.consume(bytes.to_vec(), now, &mut kept, &mut old, &mut out);
+        if self.active(now) {
+            self.first_input = if self.held.is_empty() && self.parser.pending.is_empty() {
+                None
+            } else if kept == 0 {
+                Some(now)
+            } else {
+                self.first_input.or(Some(now))
+            };
+        } else {
+            let tail = self.close();
+            old += kept.min(tail.len());
+            out.extend(tail);
         }
-        out
+        (out, old)
     }
 
-    fn consume(&mut self, mut input: Vec<u8>, now: Instant, out: &mut Vec<u8>) {
+    fn consume(
+        &mut self,
+        mut input: Vec<u8>,
+        now: Instant,
+        kept: &mut usize,
+        old: &mut usize,
+        out: &mut Vec<u8>,
+    ) {
+        let mut emit = |bytes: &[u8], kept: &mut usize| {
+            let prefix = bytes.len().min(*kept);
+            *old += prefix;
+            *kept -= prefix;
+            out.extend_from_slice(bytes);
+        };
         loop {
             if self.pasting {
                 let mut buf = std::mem::take(&mut self.held);
@@ -614,14 +653,14 @@ impl LateReplies {
                 match find(&buf, PASTE_END) {
                     Some(i) => {
                         let end = i + PASTE_END.len();
-                        out.extend_from_slice(&buf[..end]);
+                        emit(&buf[..end], kept);
                         self.pasting = false;
                         input = buf[end..].to_vec();
                         continue;
                     }
                     None => {
                         let keep = partial_suffix(&buf, PASTE_END);
-                        out.extend_from_slice(&buf[..buf.len() - keep]);
+                        emit(&buf[..buf.len() - keep], kept);
                         self.held = buf[buf.len() - keep..].to_vec();
                         return;
                     }
@@ -631,19 +670,20 @@ impl LateReplies {
             let mut rest = None;
             for (item, raw) in items.by_ref() {
                 if raw == PASTE_START {
-                    out.extend(raw);
+                    emit(&raw, kept);
                     self.pasting = true;
                     rest = Some(());
                     break;
                 }
                 match item {
                     Item::Reply(reply) if self.owed.take(&reply) => {
+                        *kept = (*kept).saturating_sub(raw.len());
                         if matches!(reply, Reply::DeviceAttributes(_)) {
                             self.until = Some(now);
                         }
                     }
-                    Item::Typed(keys) => out.extend(keys),
-                    Item::Reply(_) | Item::Dropped(_) => out.extend(raw),
+                    Item::Typed(keys) => emit(&keys, kept),
+                    Item::Reply(_) | Item::Dropped(_) => emit(&raw, kept),
                 }
             }
             if rest.is_none() {
@@ -657,6 +697,7 @@ impl LateReplies {
 
     pub fn close(&mut self) -> Vec<u8> {
         self.until = None;
+        self.first_input = None;
         let mut out = std::mem::take(&mut self.held);
         out.extend(self.parser.take_pending());
         out

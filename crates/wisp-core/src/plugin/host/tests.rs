@@ -252,10 +252,10 @@ fn an_unknown_model_or_an_unpriced_connection_estimates_nothing() {
     let kernel = Arc::new(KernelHost::new());
     let host = plugin_host(&[], &kernel);
     assert_eq!(host.estimate(usages()[0]), None);
-    assert_eq!(host.spend(), SpendTotals::default());
+    assert_eq!(Pricing::spend(&host), SpendTotals::default());
     priced_at(&kernel, "some-gateway-model");
     assert_eq!(host.estimate(usages()[0]), None);
-    assert_eq!(host.spend(), SPENT);
+    assert_eq!(Pricing::spend(&host), SPENT);
 }
 
 struct Meter(Arc<dyn Host>);
@@ -1104,7 +1104,7 @@ async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
                 Import::WorkspaceFactsTerminal => assert_eq!(host.terminal(), None),
                 Import::JobNewsOpening => assert_eq!(host.opening(), None),
                 Import::PricingEstimate => assert_eq!(host.estimate(usage), None),
-                Import::PricingSpend => assert_eq!(host.spend(), SpendTotals::default()),
+                Import::PricingSpend => assert_eq!(Pricing::spend(&host), SpendTotals::default()),
                 Import::HttpFetch => {
                     let refused = host.fetch(get("http://127.0.0.1:9/")).await.err();
                     assert_eq!(
@@ -1137,6 +1137,7 @@ async fn a_start_render_gets_only_the_start_column_with_a_job_alive() {
                     ));
                 }
                 Import::UsageAccounts => assert!(host.usage().accounts().is_empty()),
+                Import::UsageSpend => assert!(host.usage().spend().is_none()),
                 Import::ChatRename => assert_eq!(mcp.chat().rename("Strada".into()), Err(text::OUTSIDE.into())),
                 Import::ProjectKey => assert!(mcp.project().key().is_none()),
                 Import::SecretCheckCheck => {
@@ -2621,17 +2622,25 @@ async fn the_secret_box_and_index_open_are_refused_to_an_installed_plugin() {
 
 #[test]
 fn usage_import_requires_the_capability_and_an_interactive_caller() {
-    use wisp_plugin_api::usage::Usage as _;
     let kernel = Arc::new(KernelHost::new());
     kernel.publish(Snapshot {
-        usage_accounts: vec![UsageAccount {
+        usage_accounts: vec![AccountBasis {
             name: "account-name-canary".into(),
+            priced: true,
             yours: true,
-            off: false,
-            expired: false,
-            unavailable: false,
+            usage: Some(UsageAccount {
+                name: "account-name-canary".into(),
+                yours: true,
+                off: false,
+                expired: false,
+                unavailable: false,
+            }),
         }],
         ..Snapshot::default()
+    });
+    kernel.publish(Snapshot {
+        root_spend: Some(Default::default()),
+        ..kernel.snapshot()
     });
     for origin in [Origin::Bundled, Origin::External] {
         for requested in [vec![], vec![Capability::Usage]] {
@@ -2640,6 +2649,12 @@ fn usage_import_requires_the_capability_and_an_interactive_caller() {
                     .capabilities(&requested)
                     .origin(origin);
                 assert!(host.accounts().is_empty());
+                assert!(Usage::spend(&host).is_none());
+                assert!(
+                    Caller::rendering(Render::Start)
+                        .sync_scope(|| Usage::spend(&host))
+                        .is_none()
+                );
                 assert!(
                     Caller::rendering(Render::Start)
                         .sync_scope(|| host.accounts())
@@ -2650,7 +2665,11 @@ fn usage_import_requires_the_capability_and_an_interactive_caller() {
                     Caller::rendering(Render::Slot),
                     Caller::call(CancellationToken::new(), None),
                 ] {
-                    let rows = caller.sync_scope(|| host.accounts());
+                    kernel.spend_asked.store(false, Ordering::Relaxed);
+                    let (rows, spending) =
+                        caller.sync_scope(|| (host.accounts(), Usage::spend(&host)));
+                    assert_eq!(spending.is_some(), permitted);
+                    assert_eq!(kernel.spend_asked.load(Ordering::Relaxed), permitted);
                     assert_eq!(!rows.is_empty(), permitted);
                     if permitted {
                         assert_eq!(rows[0].name, "account-name-canary");
@@ -2659,8 +2678,23 @@ fn usage_import_requires_the_capability_and_an_interactive_caller() {
             }
         }
     }
+    kernel.spend_asked.store(false, Ordering::Relaxed);
+    kernel.publish(Snapshot {
+        root_spend: None,
+        ..kernel.snapshot()
+    });
+    let child =
+        PluginHost::new("context", "0.4.0", &[], kernel.clone()).capabilities(&[Capability::Usage]);
+    assert!(
+        Caller::rendering(Render::Slot)
+            .sync_scope(|| Usage::spend(&child))
+            .is_none()
+    );
+    assert!(!kernel.spend_asked.load(Ordering::Relaxed));
     let mut snapshot = kernel.snapshot();
-    snapshot.usage_accounts[0].name = "pastedkey01234567890123456789".into();
+    let row = &mut snapshot.usage_accounts[0];
+    row.name = "pastedkey01234567890123456789".into();
+    row.usage.as_mut().unwrap().name = row.name.clone();
     kernel.publish(snapshot);
     let host = PluginHost::new("context", "0.4.0", &[], kernel)
         .origin(Origin::Bundled)
@@ -2706,12 +2740,17 @@ async fn usage_import_scrubs_names_and_windows_held_after_the_reading() {
         .unwrap()),
         now,
     );
-    snapshot.usage_accounts.push(UsageAccount {
+    snapshot.usage_accounts.push(AccountBasis {
         name: name.into(),
         yours: true,
-        off: false,
-        expired: false,
-        unavailable: false,
+        priced: true,
+        usage: Some(UsageAccount {
+            name: name.into(),
+            yours: true,
+            off: false,
+            expired: false,
+            unavailable: false,
+        }),
     });
     kernel.publish(snapshot);
     let host = PluginHost::new("context", "0.4.0", &[], kernel).capabilities(&[Capability::Usage]);
@@ -2826,7 +2865,10 @@ async fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
         )
         .unwrap();
     cache.hold("shown-usage-section");
-    assert_eq!(accounts::usage(&[base], &cache, 0)[0].state, S::Unavailable);
+    assert_eq!(
+        accounts::usage(&base, &cache, 0, &crate::session::held()).state,
+        S::Unavailable
+    );
 }
 
 #[tokio::test]

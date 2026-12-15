@@ -51,6 +51,7 @@ fn only_the_running_generation_is_taken() {
         plugin: "aa".to_owned(),
         name: "go".to_owned(),
         between_turns: None,
+        page: false,
         timeout: Duration::from_secs(1),
         instance: make(host),
     });

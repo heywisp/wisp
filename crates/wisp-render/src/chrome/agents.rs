@@ -25,7 +25,6 @@ mod list;
 mod tree;
 
 pub use super::account::AccountBilling;
-pub(crate) use account::THIS_CHAT;
 pub(super) use account::{TOTAL, tree_amount};
 pub use tree::{AgentsTree, label as agent_label, list_width, tree as agents_tree};
 

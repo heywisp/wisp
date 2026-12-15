@@ -2,7 +2,7 @@ use wisp_render::text::{WidthMode, width};
 
 use super::*;
 
-const ALL: [CommandId; 17] = [
+const ALL: &[CommandId] = &[
     CommandId::Model,
     CommandId::Effort,
     CommandId::Endpoint,
@@ -17,7 +17,6 @@ const ALL: [CommandId; 17] = [
     CommandId::Exit,
     CommandId::Leave,
     CommandId::Resume,
-    CommandId::Usage,
     CommandId::Login,
     CommandId::Logout,
 ];
@@ -30,7 +29,8 @@ fn all_names() -> Vec<&'static str> {
 
 #[test]
 fn every_command_id_has_exactly_one_entry() {
-    for id in ALL {
+    assert_eq!(ALL.len(), COMMANDS.len());
+    for &id in ALL {
         let entries = COMMANDS.iter().filter(|c| c.id == id).count();
         assert_eq!(entries, 1, "{id:?}");
         assert_eq!(get(id).map(|c| c.id), Some(id));
@@ -342,6 +342,7 @@ fn plugin(plugin: &str, name: &str, aliases: &[&str], short: bool) -> PluginComm
         summary: "Do the thing".to_owned(),
         between_turns: None,
         short,
+        page: None,
     }
 }
 
@@ -429,6 +430,7 @@ fn the_runtime_list_holds_only_installed_and_enabled_plugins_commands() {
                 hint: "/go waits".to_owned(),
             },
             short: false,
+            page: None,
         }],
         hooks: vec![],
         slots: vec![],
@@ -454,6 +456,7 @@ fn the_runtime_list_holds_only_installed_and_enabled_plugins_commands() {
             summary: "Go".to_owned(),
             between_turns: Some("/go waits".to_owned()),
             short: false,
+            page: None,
         }]
     );
     assert_eq!(listed[0].names(), ["on:go", "on:g"]);

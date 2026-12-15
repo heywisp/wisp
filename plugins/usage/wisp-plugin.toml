@@ -1,16 +1,21 @@
 id = "usage"
 version = "0.1.0"
 world = "0.4.0"
-summary = "Shows your subscription limits in the sidebar"
+summary = "Shows usage and spending"
 
 [capabilities]
 requested = ["usage"]
+
+[[commands]]
+name = "usage"
+summary = "Show usage and spending"
+page = "limits"
 
 [[slots]]
 slot = "sidebar"
 name = "limits"
 title = "Usage"
 after = ["agent-viz/topology"]
-marks = ["usage-changed", "model-switched", "settings-changed"]
+marks = ["usage-changed", "model-switched", "settings-changed", "after-response", "agent-state"]
 refresh_s = 60
 default = "off"

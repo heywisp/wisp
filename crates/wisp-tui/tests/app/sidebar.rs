@@ -1709,3 +1709,115 @@ async fn a_covering_card_keeps_keys_out_of_a_reopened_sidebar() {
         .await;
     }
 }
+
+pub(super) fn usage_page_interest(open: bool) -> ClientCommand {
+    ClientCommand::SlotsShown {
+        sections: vec![],
+        pages: if open {
+            vec!["usage/limits".into()]
+        } else {
+            vec![]
+        },
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn usage_page_keeps_countdowns_and_spend_groups_readable_at_common_widths() {
+    use wisp_protocol::slot::SlotRow;
+
+    for glyphs in [GlyphSet::Unicode, GlyphSet::Ascii] {
+        for cols in [40, 80, 120] {
+            let mut options = options_in(Mode::Dark);
+            options.glyphs = glyphs;
+            steering_on(Screen::new(30, cols), options, |mut a| async move {
+                super::plugin_commands::declare_usage(&a).await;
+                drain(&mut a).await;
+                a.paste("/usage").key(KeyCode::Enter);
+                assert_eq!(drain(&mut a).await, [usage_page_interest(true)]);
+                let span = |text: &str| SlotSpan::Text {
+                    text: text.into(),
+                    tone: SlotTone::Text,
+                    bold: false,
+                };
+                let blocks = vec![
+                    SlotBlock::Line {
+                        spans: vec![span("subscription   this chat")],
+                    },
+                    SlotBlock::Gauge {
+                        label: "5-hour".into(),
+                        value: 42,
+                        max: 100,
+                        tone: SlotTone::Faint,
+                        note: vec![span("resets in 2h14m")],
+                    },
+                    SlotBlock::Rows {
+                        rows: vec![SlotRow {
+                            key: "API equivalent".into(),
+                            value: vec![SlotSpan::Usd {
+                                micros: 2_000_000,
+                                at_least: false,
+                                tone: SlotTone::Text,
+                            }],
+                        }],
+                    },
+                    SlotBlock::Line {
+                        spans: vec![span(" ")],
+                    },
+                    SlotBlock::Line {
+                        spans: vec![span("API equivalent")],
+                    },
+                    SlotBlock::Rows {
+                        rows: [
+                            "This chat",
+                            "Today, all chats",
+                            "Yesterday",
+                            "30 days, all chats",
+                        ]
+                        .into_iter()
+                        .map(|key| SlotRow {
+                            key: key.into(),
+                            value: vec![SlotSpan::Usd {
+                                micros: 2_000_000,
+                                at_least: false,
+                                tone: SlotTone::Text,
+                            }],
+                        })
+                        .collect(),
+                    },
+                ];
+                a.emit(AgentEvent::SlotContent {
+                    section: "usage/limits".into(),
+                    view: SlotView::Page,
+                    content: SlotContent {
+                        note: vec![],
+                        blocks,
+                    },
+                })
+                .await;
+                let rows = a.settle().await;
+                let headings = [
+                    "subscription",
+                    "resets in 2h14m",
+                    "This chat",
+                    "Today, all chats",
+                    "Yesterday",
+                    "30 days, all chats",
+                ];
+                for word in headings {
+                    assert!(shows(&rows, word), "{cols}: {rows:?}");
+                }
+                let rows = rows
+                    .iter()
+                    .take(12)
+                    .map(|row| row.trim_end())
+                    .collect::<Vec<_>>();
+                if glyphs == GlyphSet::Unicode {
+                    insta::assert_snapshot!(format!("usage-section-{cols}"), rows.join("\n"));
+                }
+                drain(&mut a).await;
+                quit(&a).await;
+            })
+            .await;
+        }
+    }
+}

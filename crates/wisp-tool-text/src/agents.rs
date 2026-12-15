@@ -497,7 +497,7 @@ fn facts(agent: &AgentRow, with_state: bool) -> Vec<String> {
             agent.billing_note.as_deref(),
         ));
     } else if !agent.priced {
-        parts.push("not priced".to_owned());
+        parts.push(crate::usage::NOT_PRICED.to_owned());
     }
     if let Some(warm) = &agent.keep_warm {
         parts.push(keep_warm(warm));

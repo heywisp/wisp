@@ -4,5 +4,11 @@ interface usage {
   use wisp:plugin/accounts@0.2.0.{limit-window};
   enum usage-state { ok, stale, checking, signed-out, off, unavailable, unknown }
   record account-usage { name: string, yours: bool, state: usage-state, limited: bool, retry-at: option<s64>, windows: list<limit-window> }
+  record amount { micros: u64, subscription-micros: option<u64>, at-least: bool }
+  record spend-day { day: string, total: amount }
+  record ledger { days: list<spend-day>, window: amount, since: option<string> }
+  record account-spend { name: string, yours: bool, priced: bool, usage: option<account-usage>, chat: amount, today: option<amount>, window: option<amount> }
+  record spending { accounts: list<account-spend>, chat: amount, ledger: option<ledger> }
+  spend: func() -> option<spending>;
   accounts: func() -> list<account-usage>;
 }

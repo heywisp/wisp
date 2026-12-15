@@ -1008,7 +1008,10 @@ d="$(dirname "$0")"
 printf '%s\n' "$*" >> "$d/calls"
 if [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then echo tty >> "$d/tty"; fi
 if [ -f "$d/hang" ]; then /bin/sleep 30; fi
-if [ -f "$d/held" ]; then until [ -f "$d/go" ] || [ ! -d "$d" ]; do /bin/sleep 0.02; done; fi
+if [ -f "$d/held" ]; then
+  until [ -f "$d/go" ] || [ ! -d "$d" ]; do /bin/sleep 0.02; done
+  trap ': > "$d/finished"' EXIT
+fi
 if [ "$1" = "--no-newline" ]; then
   if [ -f "$d/text" ]; then /bin/cat "$d/text"; exit 0; fi
   exit 1
@@ -1042,10 +1045,18 @@ pub(super) fn calls(dir: &Dir) -> Vec<String> {
         .collect()
 }
 
+pub(super) async fn wait_for_held_read(dir: &Dir, screen: &Screen) {
+    assert!(
+        eventually(|| !calls(dir).is_empty()).await,
+        "the read never ran"
+    );
+    until(screen, &copy::reading_clipboard("")).await;
+}
+
 pub(super) async fn land_held_read(dir: &Dir, screen: &Screen) {
     let reading = copy::reading_clipboard("");
-    screen.until(&reading, |rows| shows(rows, &reading)).await;
     dir.put("go", b"");
+    assert!(eventually(|| dir.path.root.join("finished").exists()).await);
     screen.until("gone", |rows| !shows(rows, &reading)).await;
 }
 
@@ -1321,14 +1332,11 @@ async fn a_right_click_result_that_lands_in_a_picker_is_dropped() {
             image_facts(MODEL),
             |run, events, _| async move {
                 run.send(right_click());
+                wait_for_held_read(&dir, &run.screen).await;
                 run.say("/model");
                 sleep(Duration::from_millis(100)).await;
                 events.send(described(1)).await.unwrap();
                 until(&run.screen, "type to filter").await;
-                assert!(
-                    eventually(|| !calls(&dir).is_empty()).await,
-                    "the read never ran"
-                );
                 land_held_read(&dir, &run.screen).await;
                 run.send(key(KeyCode::Esc));
                 sleep(Duration::from_millis(500)).await;

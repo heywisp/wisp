@@ -10,12 +10,6 @@ use crate::text::{spans_width, wrap};
 use crate::theme::Token;
 use crate::theme::glyphs::Glyphs;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UsageHint {
-    Show,
-    PageOpen,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageCandidate {
     pub line: StyledLine,
@@ -28,7 +22,6 @@ pub fn mini_candidates(
     model: &str,
     provider: Option<&str>,
     now: i64,
-    hint: UsageHint,
     layout: Layout,
 ) -> Vec<UsageCandidate> {
     let glyphs = Glyphs::of(layout.glyphs);
@@ -50,11 +43,7 @@ pub fn mini_candidates(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(a.key.cmp(&b.key))
     });
-    let suffix = if hint == UsageHint::Show {
-        format!("{separator}/usage")
-    } else {
-        String::new()
-    };
+    let suffix = format!("{separator}/usage");
     let drawn: Vec<_> = windows
         .iter()
         .copied()
@@ -125,11 +114,7 @@ pub fn mini_candidates(
     } else {
         ""
     };
-    let minimal = if hint == UsageHint::Show {
-        format!("{state_word} /usage").trim().to_owned()
-    } else {
-        state_word.into()
-    };
+    let minimal = format!("{state_word} /usage").trim().to_owned();
     if !minimal.is_empty() {
         candidates.push(UsageCandidate {
             line: StyledLine::new(vec![StyledSpan::new(minimal, Token::TextMuted)]),
@@ -173,7 +158,7 @@ pub fn warning_rows(
             one_line(endpoint),
             window.label
         ),
-        &format!("/usage {}", one_line(endpoint)),
+        "/usage",
         severity(window).look(),
         layout,
     )

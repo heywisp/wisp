@@ -1,6 +1,6 @@
 [package]
 name = "wisp-plugin-usage"
-description = "Subscription limits in the sidebar as a bundled Wisp plugin"
+description = "Usage and spending as a bundled Wisp plugin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 wisp-plugin-api.workspace = true
 wisp-tool-text.workspace = true
 

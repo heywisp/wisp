@@ -210,16 +210,26 @@ impl Side {
             .collect()
     }
 
-    fn offered(&self, name: &str) -> Option<&SlotEntry> {
+    fn offered(&self, name: &str) -> Option<(&PluginEntry, &SlotEntry)> {
         let (plugin, _) = name.split_once('/')?;
         let entry = self
             .plugins
             .iter()
             .find(|p| p.id == plugin && p.installed && p.enabled)?;
-        entry
+        let slot = entry
             .slots
             .iter()
-            .find(|s| s.name == name && s.slot == SlotPlace::Sidebar && s.disabled.is_none())
+            .find(|s| s.name == name && s.slot == SlotPlace::Sidebar && s.disabled.is_none())?;
+        Some((entry, slot))
+    }
+
+    pub fn offers_command_page(&self, name: &str) -> bool {
+        self.offered(name).is_some_and(|(plugin, _)| {
+            plugin
+                .commands
+                .iter()
+                .any(|command| command.page.as_deref() == Some(name))
+        })
     }
 
     pub fn offers(&self, name: &str) -> bool {
@@ -227,7 +237,7 @@ impl Side {
     }
 
     fn is_on(&self, name: &str, switch: &dyn Fn(&str) -> Option<bool>) -> bool {
-        let Some(slot) = self.offered(name) else {
+        let Some((_, slot)) = self.offered(name) else {
             return false;
         };
         switch_path(name)

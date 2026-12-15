@@ -195,8 +195,18 @@ impl Agent {
             .await;
             return;
         };
-        if let Some(hint) = self.off_refusal(&command.plugin) {
-            let outcome = refused(CommandRefusal::PluginOff, hint);
+        let refusal = self
+            .off_refusal(&command.plugin)
+            .map(|hint| refused(CommandRefusal::PluginOff, hint))
+            .or_else(|| {
+                command.page.then(|| {
+                    refused(
+                        CommandRefusal::Other,
+                        "open this page in the terminal".to_owned(),
+                    )
+                })
+            });
+        if let Some(outcome) = refusal {
             self.emit(
                 events,
                 AgentEvent::CommandDone {

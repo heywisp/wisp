@@ -15,7 +15,7 @@ pub use mail::{
 };
 pub use tree::{
     Activity, AgentEntry, AgentState, ContextFill, IdleOutcome, KeepWarm, ParentLink, PresetChange,
-    QueueReason, ROOT_NAME, ReportOutcome, SpawnChoices, SpawnRequest, shown_agent,
+    QueueReason, ROOT_NAME, ReportOutcome, SpawnChoices, SpawnRequest, shown_agent, sum_spend,
 };
 
 pub const RESTARTED: &str = "Wisp restarted. Carry on from where you stopped.";

@@ -167,7 +167,7 @@ impl Screen {
 
     fn take<C: Console>(&mut self, input: Input, console: &mut C) -> Result<Took, AppError> {
         self.dirty = true;
-        match input {
+        match input.unwrapped().0 {
             Input::Key(key) => {
                 let ctrl = key.ctrl && !key.alt;
                 match key.code {
@@ -198,9 +198,11 @@ impl Screen {
                 modified: false,
                 ..
             }) => Ok(Took::Press(row)),
-            Input::Mouse(_) | Input::Resize(_) | Input::Focus(_) | Input::PictureRefused => {
-                Ok(Took::Done(None))
-            }
+            Input::Mouse(_)
+            | Input::Resize(_)
+            | Input::Focus(_)
+            | Input::PictureRefused
+            | Input::Observed(..) => Ok(Took::Done(None)),
         }
     }
 

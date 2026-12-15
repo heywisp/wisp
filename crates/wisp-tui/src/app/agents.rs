@@ -24,7 +24,7 @@ pub struct Agents {
     rows: Vec<AgentRow>,
     hold: Option<HoldReason>,
     main_warm: Option<KeepWarm>,
-    main_spend: (AccountSpend, BTreeMap<String, AccountSpend>),
+    main_spend: AccountSpend,
     renames: Vec<(AgentPath, AgentPath)>,
 }
 
@@ -159,8 +159,8 @@ impl Agents {
                     self.put(entry, facts);
                 }
             }
-            AgentEvent::SpendChanged { total, accounts } => {
-                self.main_spend = (*total, accounts.clone());
+            AgentEvent::SpendChanged { total, .. } => {
+                self.main_spend = *total;
             }
             AgentEvent::KeepWarmChanged { agent, keep_warm } => {
                 if agent.is_root() {
@@ -249,12 +249,7 @@ impl Agents {
     }
 
     pub fn main_spend(&self) -> AccountSpend {
-        self.main_spend.0
-    }
-
-    pub(super) fn spends(&self) -> impl Iterator<Item = &BTreeMap<String, AccountSpend>> {
-        let rows = self.rows.iter().map(|row| &row.entry.accounts);
-        std::iter::once(&self.main_spend.1).chain(rows)
+        self.main_spend
     }
 
     pub fn rows(&self) -> &[AgentRow] {

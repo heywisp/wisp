@@ -252,7 +252,7 @@ struct World020 {
     #[serde(default)]
     tools: Vec<FrozenTool>,
     #[serde(default)]
-    commands: Vec<Command>,
+    commands: Vec<Command030>,
     #[serde(default)]
     hooks: Vec<Hook>,
     #[serde(default)]
@@ -277,7 +277,7 @@ impl From<World020> for Manifest {
             settings: old.settings.into_iter().map(Setting::Name).collect(),
             system: old.system,
             tools: old.tools.into_iter().map(Tool::from).collect(),
-            commands: old.commands,
+            commands: old.commands.into_iter().map(Into::into).collect(),
             hooks: old.hooks,
             points: old.points,
             capabilities: old.capabilities,
@@ -305,7 +305,7 @@ struct World030 {
     #[serde(default)]
     tools: Vec<Tool030>,
     #[serde(default)]
-    commands: Vec<Command>,
+    commands: Vec<Command030>,
     #[serde(default)]
     hooks: Vec<Hook>,
     #[serde(default)]
@@ -332,7 +332,7 @@ impl From<World030> for Manifest {
             settings: old.settings,
             system: old.system,
             tools: old.tools.into_iter().map(Tool::from).collect(),
-            commands: old.commands,
+            commands: old.commands.into_iter().map(Into::into).collect(),
             hooks: old.hooks,
             points: old.points,
             capabilities: old.capabilities,
@@ -395,7 +395,7 @@ struct World010 {
     #[serde(default)]
     tools: Vec<FrozenTool>,
     #[serde(default)]
-    commands: Vec<Command>,
+    commands: Vec<Command030>,
     #[serde(default)]
     hooks: Vec<Hook010>,
     #[serde(default)]
@@ -461,7 +461,7 @@ impl From<World010> for Manifest {
             settings: old.settings.into_iter().map(Setting::Name).collect(),
             system: old.system,
             tools: old.tools.into_iter().map(Tool::from).collect(),
-            commands: old.commands,
+            commands: old.commands.into_iter().map(Into::into).collect(),
             hooks: old.hooks.into_iter().map(Hook::from).collect(),
             points: old.points,
             capabilities: old.capabilities,
@@ -657,6 +657,35 @@ pub struct Tool {
     pub held: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command030 {
+    name: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+    summary: String,
+    #[serde(default)]
+    args: Vec<CommandArg>,
+    #[serde(default)]
+    busy: Busy,
+    #[serde(default = "command_timeout")]
+    timeout_ms: u64,
+}
+
+impl From<Command030> for Command {
+    fn from(old: Command030) -> Self {
+        Self {
+            name: old.name,
+            aliases: old.aliases,
+            summary: old.summary,
+            args: old.args,
+            busy: old.busy,
+            timeout_ms: old.timeout_ms,
+            page: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
@@ -670,6 +699,8 @@ pub struct Command {
     pub busy: Busy,
     #[serde(default = "command_timeout")]
     pub timeout_ms: u64,
+    #[serde(default)]
+    pub page: Option<String>,
 }
 
 fn command_timeout() -> u64 {
@@ -1359,6 +1390,14 @@ impl Manifest {
     fn check_commands(&self) -> Result<(), String> {
         let mut seen: Vec<&str> = Vec::new();
         for command in &self.commands {
+            if let Some(page) = &command.page
+                && !self.slots.iter().any(|slot| slot.name == *page)
+            {
+                return Err(format!(
+                    "the page for command `{}` must name one of this plugin's sidebar sections",
+                    command.name
+                ));
+            }
             for name in std::iter::once(&command.name).chain(&command.aliases) {
                 if !is_name(name) {
                     return Err(format!("command name `{name}` must be {NAME_RULE}"));

@@ -152,7 +152,6 @@ impl Presenter {
 
     pub(super) fn signed_in_again(&mut self, alias: &str, at: Duration) {
         self.authentication.none_left = false;
-        self.refused_keys.remove(alias);
         if let Some(facts) = self.facts.endpoints.iter_mut().find(|e| e.name == alias) {
             facts.expired = false;
         }
@@ -714,9 +713,6 @@ impl Presenter {
         }
         self.settings_endpoints_changed();
         self.signed_in_again(alias, at);
-        if reauthorizing {
-            self.usage_page_lookup(alias, at);
-        }
     }
 
     pub(super) fn auth_copy<C: Console>(

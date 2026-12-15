@@ -223,6 +223,6 @@ impl Presenter {
             return Ok(());
         };
         self.frames.drew(at);
-        self.send_plan(console, plan, self.size)
+        self.send_plan(console, plan, self.size, None)
     }
 }

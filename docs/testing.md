@@ -349,14 +349,13 @@ excluded both when parsing replay JSONL and when building replay scripts directl
 input, transcript, history, clipboard, Debug and kernel-log canaries complement
 the existing output JSONL and protocol persistence tests.
 
-The subscription usage page has a 40/80/120-column × dark × Unicode/ASCII
-render and TUI matrix, with additional monochrome and ambiguous-wide render cases.
-Coverage includes selection bands, atomic footer/status hints, truthful fractional
-percentages, tier privacy, stale/reset-due values, unknown prices/splits, root/child
-spend and removed accounts' spend. Controller tests use synthetic protocol events
-and explicit clocks: focus and scrolling never request usage, one-shot refresh
-interests are released, and closing the page does not export its data to transcript
-history. No live account or quota exhaustion is needed for these checks.
+At 40, 80 and 120 columns in dark Unicode and ASCII, renderer tests cover usage
+warnings and the bottom bar. TUI tests inject gauges and money rows into a scrolling
+section page and check its countdowns, account and total labels. Plugin tests cover
+whole percentages, stale and reset-due values, missing prices and split totals.
+Kernel tests cover root, child and removed-account spend, demand-driven ledger
+reads and expiry at local midnight. Synthetic events check page interest, prompt
+interruptions and fresh input after a ready frame. No live account is needed.
 
 ## Hosted chat tests
 

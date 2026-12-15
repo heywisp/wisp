@@ -636,7 +636,6 @@ fn rows_fitting(size: Size, composer: usize, fold: bool, fits: impl Fn(Rows) -> 
 enum Layer {
     Dock(retry::Docked),
     Sidebar,
-    Usage,
     Question,
     Endpoint,
     Processes,
@@ -682,15 +681,9 @@ pub(super) struct Presenter {
     resend: Vec<crate::widgets::composer::Saved>,
     status: Status,
     plan_usage: BTreeMap<String, wisp_protocol::plan_usage::UsageState>,
-    usage_page: Option<usage_page::Page>,
     usage_endpoint: Option<String>,
     usage_catalog: bool,
     usage_initial: Option<RequestId>,
-    usage_refreshes: BTreeMap<RequestId, String>,
-    spend_answer: Option<(Vec<wisp_protocol::SpendDay>, wisp_protocol::SpendWindow)>,
-    spend_request: Option<RequestId>,
-    spend_again: bool,
-    refused_keys: BTreeSet<String>,
     claude_usage: bool,
     pacing: Pacing,
     banner_done: bool,
@@ -740,6 +733,7 @@ pub(super) struct Presenter {
     inputs: Inputs,
     images: Reader,
     reading: Option<Reading>,
+    interruption: interruption::Interruption,
     card: Option<super::question::Card>,
     card_back: Vec<super::question::Card>,
     card_aside: Option<super::question::Card>,
@@ -856,12 +850,21 @@ fn busy(status: &Status, inputs: &Inputs) -> bool {
     status.is_running() || inputs.due()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Reading {
+    focus: Option<interruption::InputFocus>,
     since: Duration,
     clipboard: bool,
     shown: bool,
     quiet: bool,
+}
+
+impl Reading {
+    fn keep_focus(&mut self, current: &interruption::InputFocus) {
+        if self.focus.as_ref() != Some(current) {
+            self.focus = None;
+        }
+    }
 }
 
 mod agents;
@@ -873,6 +876,7 @@ mod earlier;
 mod endpoint;
 mod gone;
 mod idle;
+mod interruption;
 mod opener;
 mod pager;
 mod plugin;
@@ -886,7 +890,7 @@ mod subscription_login;
 mod suggest;
 #[cfg(test)]
 mod tests;
-mod usage_page;
+mod usage_status;
 mod waiting;
 
 use select::Selecting;
@@ -1101,11 +1105,19 @@ pub async fn run_to_end<C: Console>(
 impl Presenter {
     pub(super) fn new<C: Console>(
         console: &mut C,
-        mut facts: SessionFacts,
+        facts: SessionFacts,
         commands: mpsc::Sender<ClientCommand>,
         options: Options,
     ) -> Result<Presenter, AppError> {
-        let size = console.size()?;
+        Ok(Self::with_size(console.size()?, facts, commands, options))
+    }
+
+    fn with_size(
+        size: Size,
+        mut facts: SessionFacts,
+        commands: mpsc::Sender<ClientCommand>,
+        options: Options,
+    ) -> Self {
         let config = Config {
             provider: facts.provider.clone(),
             cache_ttl: facts.cache_ttl,
@@ -1180,15 +1192,9 @@ impl Presenter {
             late,
             resend: Vec::new(),
             plan_usage: BTreeMap::new(),
-            usage_page: None,
             usage_endpoint: None,
             usage_catalog: false,
             usage_initial: None,
-            usage_refreshes: BTreeMap::new(),
-            spend_answer: None,
-            spend_request: None,
-            spend_again: false,
-            refused_keys: BTreeSet::new(),
             claude_usage: facts.claude_usage,
             status: Status::new()
                 .with_seed(options.verb_seed)
@@ -1241,6 +1247,7 @@ impl Presenter {
             inputs: Inputs::new(),
             images,
             reading: None,
+            interruption: interruption::Interruption::default(),
             card: None,
             card_back: cards,
             card_aside: None,
@@ -1328,7 +1335,7 @@ impl Presenter {
         p.subscribe_usage(Duration::ZERO);
         p.sync_terminal();
         p.frames.mark();
-        Ok(p)
+        p
     }
 
     fn summary(&self) -> Summary {
@@ -1494,7 +1501,6 @@ impl Presenter {
             || self.auth_open()
             || self.ps_open()
             || self.agents_open()
-            || self.usage_page.is_some()
     }
 
     fn overlay_open(&self) -> bool {
@@ -1568,8 +1574,6 @@ impl Presenter {
         let waiting = self.inputs.waiting();
         if self.chat.is_some() {
             self.chat_keys(at)
-        } else if self.usage_page.is_some() && self.status.is_running() {
-            vec![copy::to_stop(copy::CTRL_C_KEY).as_exit()]
         } else if self.rewind_primed(at) {
             vec![copy::again_to_rewind()]
         } else if waiting > 0 && self.overlay_open() {
@@ -1667,7 +1671,7 @@ impl Presenter {
                 .and_then(|due| self.instant(due)),
         );
         let wall = (self.now)().as_second();
-        if self.usage_page.is_some() || !self.plan_usage.is_empty() {
+        if !self.plan_usage.is_empty() {
             take(now.checked_add(Duration::from_secs(
                 u64::try_from(60 - wall.rem_euclid(60)).unwrap_or(60),
             )));
@@ -1675,9 +1679,7 @@ impl Presenter {
         for snapshot in self
             .plan_usage
             .iter()
-            .filter(|(endpoint, _)| {
-                self.usage_page.is_some() || *endpoint == &self.tracker.session().endpoint
-            })
+            .filter(|(endpoint, _)| *endpoint == &self.tracker.session().endpoint)
             .filter_map(|(_, state)| state.snapshot.as_ref())
         {
             for window in &snapshot.windows {
@@ -1754,6 +1756,7 @@ impl Presenter {
         }
         self.set_modes(console)?;
         self.auth_copy(console, at)?;
+        self.check_reading_focus(at);
         if self.suspended {
             return Ok(());
         }
@@ -1763,7 +1766,6 @@ impl Presenter {
         }
         self.auth_tick(at);
         self.usage_status();
-        self.refresh_usage_page();
         self.take_copies(at);
         self.take_images(at);
         self.sync_choice(at);
@@ -1827,6 +1829,7 @@ impl Presenter {
         }
         self.forget_agents_hover();
         self.size = size;
+        self.section_undrawn();
         self.resize_at = Some(now + RESIZE_DEBOUNCE);
         self.painter.invalidate();
         self.frames.mark();
@@ -1932,7 +1935,7 @@ impl Presenter {
         self.frames.drew(at);
         self.idle_due = self.idle_next(at);
         if let Some(view) = view {
-            self.paint(console, &view, &shown)?;
+            self.paint(console, &view, &shown, at)?;
         }
         self.set_modes(console)
     }
@@ -1942,6 +1945,7 @@ impl Presenter {
         console: &mut C,
         view: &Buffer,
         shown: &[sidebar::Shown],
+        drawn: Duration,
     ) -> Result<(), AppError> {
         let broken = std::cell::Cell::new(false);
         let theme = self.theme;
@@ -1983,7 +1987,7 @@ impl Presenter {
             Ok(None) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        self.send_plan(console, plan, view.area.as_size())
+        self.send_plan(console, plan, view.area.as_size(), Some(drawn))
     }
 
     pub(super) fn lose_pictures(&mut self) {
@@ -1997,22 +2001,32 @@ impl Presenter {
         console: &mut C,
         plan: Plan,
         size: Size,
+        drawn: Option<Duration>,
     ) -> Result<(), AppError> {
         let started = Instant::now();
         match console.frame(plan.bytes(), size) {
             Ok(Written::Sent) => {
                 self.painter.sent(plan, started.elapsed());
+                if let Some(drawn) = drawn {
+                    self.section_focus_painted(drawn, Instant::now());
+                }
                 if let Some(pager) = &mut self.pager {
                     pager.painted(size);
                 }
                 Ok(())
             }
-            Ok(Written::Suspended) => Ok(()),
+            Ok(Written::Suspended) => {
+                self.section_undrawn();
+                Ok(())
+            }
             Ok(Written::Resized(size)) => {
                 self.noticed_size(size, Instant::now());
                 Ok(())
             }
-            Ok(Written::Refused(halted)) => self.halt(console, halted.into()),
+            Ok(Written::Refused(halted)) => {
+                self.section_undrawn();
+                self.halt(console, halted.into())
+            }
             Err(e) => self.halt(console, e),
         }
     }
@@ -2086,12 +2100,6 @@ impl Presenter {
                 .find(|&dock| self.dock_open(dock))
                 .map(Layer::Dock),
             (room > 0).then_some(Layer::Sidebar),
-            (!picker
-                && self.usage_page.is_some()
-                && !self.auth_open()
-                && !self.adding.open()
-                && room > 0)
-                .then_some(Layer::Usage),
             (main
                 && self
                     .card_height(space, at, chrome)
@@ -2128,7 +2136,6 @@ impl Presenter {
         let top = match layer {
             Layer::Dock(_) | Layer::Agents => return None,
             Layer::Sidebar => return self.draw_sidebar(buffer, room, at),
-            Layer::Usage => self.draw_usage_page(buffer, room, chrome),
             Layer::Question => self.draw_card(buffer, room, at, chrome),
             Layer::Endpoint => self.draw_endpoint_card(buffer, room, chrome),
             Layer::Processes => self.draw_ps(buffer, room, at, chrome),
@@ -2484,6 +2491,10 @@ impl Presenter {
     ) -> Result<(), AppError> {
         let now = Instant::now();
         let at = self.at(now);
+        let (input, observed) = input.unwrapped();
+        if self.drops_interrupted_input(&input, observed.map_or(now, Instant::from_std), at) {
+            return Ok(());
+        }
         if let Input::Mouse(mouse) = input
             && mouse.kind == MouseKind::Move
         {
@@ -2563,7 +2574,7 @@ impl Presenter {
             }
             Input::PictureRefused => self.lose_pictures(),
             Input::Focus(focused) => {
-                if focused && self.painter.has_tiles() {
+                if focused && (self.painter.has_tiles() || self.interruption.active) {
                     self.painter.invalidate();
                 }
                 if focused {
@@ -2571,14 +2582,23 @@ impl Presenter {
                 } else {
                     self.select.drag_lost();
                     self.forget_agents_hover();
+                    self.section_undrawn();
+                    if let Some(reading) = &mut self.reading {
+                        reading.focus = None;
+                    }
                 }
                 self.pacing.focus(focused);
             }
+            Input::Observed(..) => {}
             Input::Resumed => {
+                self.section_undrawn();
                 self.suspended = false;
                 self.resumed(console)?;
             }
-            Input::Restored => self.recover(console, true)?,
+            Input::Restored => {
+                self.section_undrawn();
+                self.recover(console, true)?;
+            }
             Input::Closed(reason) => {
                 self.input_stopped.get_or_insert(reason);
                 if !self.quitting {
@@ -2704,6 +2724,7 @@ impl Presenter {
         match self.images.start_text() {
             Ok(()) => {
                 self.reading = Some(Reading {
+                    focus: Some(self.focus(at)),
                     since: at,
                     clipboard: true,
                     shown: false,
@@ -2766,11 +2787,6 @@ impl Presenter {
             }
         }
         match mouse.kind {
-            MouseKind::WheelUp | MouseKind::WheelDown
-                if layer == Some(Layer::Usage) || (layer.is_none() && self.drew(Layer::Usage)) =>
-            {
-                self.usage_page_wheel(mouse.kind == MouseKind::WheelDown, rows);
-            }
             MouseKind::WheelUp | MouseKind::WheelDown if self.pager.is_some() => {
                 self.pager_wheel(mouse, rows);
             }
@@ -2955,7 +2971,6 @@ impl Presenter {
             Some(Layer::StepIn) if self.step_in_holds(at) => self.step_in_key(key, at, console)?,
             Some(Layer::Question | Layer::StepIn) => self.hold_hidden(at),
             Some(Layer::Sidebar) => self.overlay_key(key),
-            Some(Layer::Usage) => self.usage_page_key(key, at),
             Some(Layer::Endpoint) => self.endpoint_key(key, at, console)?,
             Some(Layer::Processes) => self.ps_key(key, at),
             Some(Layer::Agents) => self.agents_key(key, at, console)?,
@@ -3290,7 +3305,8 @@ impl Presenter {
 
     fn reading_due(&self) -> Option<Duration> {
         self.reading
-            .filter(|r| r.clipboard && !r.shown)
+            .as_ref()
+            .filter(|r| r.focus.is_some() && r.clipboard && !r.shown)
             .map(|r| r.since.saturating_add(reader::SLOW))
     }
 
@@ -3303,6 +3319,7 @@ impl Presenter {
         match self.images.start(job, tier) {
             Ok(()) => {
                 self.reading = Some(Reading {
+                    focus: Some(self.focus(at)),
                     since: at,
                     clipboard,
                     shown: false,
@@ -3373,6 +3390,7 @@ impl Presenter {
 
     pub(super) fn take_images(&mut self, at: Duration) {
         if let Some(reading) = &mut self.reading
+            && reading.focus.is_some()
             && reading.clipboard
             && !reading.shown
             && at >= reading.since.saturating_add(reader::SLOW)
@@ -3383,71 +3401,87 @@ impl Presenter {
             self.frames.mark();
         }
         for got in self.images.take() {
-            let reading = self.reading.take();
-            if reading.is_some_and(|r| r.shown)
-                && self.status.shown_hint(at) == Some(self.reading_hint().as_str())
-            {
-                self.status.clear_hint();
+            self.apply_reading(got, at);
+        }
+    }
+
+    fn check_reading_focus(&mut self, at: Duration) {
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|reading| reading.focus.is_some())
+        {
+            let focus = self.focus(at);
+            if let Some(reading) = &mut self.reading {
+                reading.keep_focus(&focus);
             }
-            let quiet = reading.is_some_and(|r| r.quiet);
-            self.frames.mark();
-            if self.quitting {
-                continue;
-            }
-            if self.secret_drops_input(at) {
-                continue;
-            }
-            let target = self.paste_target(at);
-            if matches!(target, PasteTarget::Layer(Layer::StepIn))
-                && self.secret_view(false).is_some()
-            {
-                match got {
-                    Got::Text(text) | Got::Pasted(text) | Got::Refused { text, .. } => {
-                        self.secret_paste(&text)
-                    }
-                    _ => self.secret_paste(""),
-                }
-                continue;
-            }
+        }
+    }
+
+    fn apply_reading(&mut self, got: Got, at: Duration) {
+        let reading = self.reading.take();
+        if reading.as_ref().is_some_and(|r| r.shown)
+            && self.status.shown_hint(at) == Some(self.reading_hint().as_str())
+        {
+            self.status.clear_hint();
+        }
+        let quiet = reading.as_ref().is_some_and(|r| r.quiet);
+        self.frames.mark();
+        let Some(focus) = reading.as_ref().and_then(|reading| reading.focus.as_ref()) else {
+            return;
+        };
+        if self.quitting || self.focus(at) != *focus || self.secret_drops_input(at) {
+            return;
+        }
+        let target = focus.target;
+        if matches!(target, PasteTarget::Layer(Layer::StepIn)) && self.secret_view(false).is_some()
+        {
             match got {
-                Got::Images { images, pasted } => {
-                    if !target.is_composer() {
-                        continue;
-                    }
-                    if self.composer.image_count() + images.len() > MAX_IMAGES_PER_MESSAGE {
-                        if let Some(text) = pasted {
-                            self.paste_to(target, &text, at);
-                        }
-                        self.hint(&copy::too_many_images(MAX_IMAGES_PER_MESSAGE), at);
-                        continue;
-                    }
-                    let glyphs = self.glyphs;
-                    for image in images {
-                        let size = (image.width, image.height);
-                        self.composer.attach(image.data, |n| {
-                            copy::image_chip(n, size, image.tokens, glyphs)
-                        });
-                    }
-                    self.typed_changed(at);
+                Got::Text(text) | Got::Pasted(text) | Got::Refused { text, .. } => {
+                    self.secret_paste(&text)
                 }
-                Got::Text(text) => self.paste_to(target, &text, at),
-                Got::Failed(why) if quiet && why == copy::NO_CLIPBOARD_IMAGE => {}
-                Got::Failed(why) => self.hint(&why, at),
-                Got::Refused { text, why } => {
-                    self.paste_to(target, &text, at);
-                    self.hint(&why, at);
+                _ => self.secret_paste(""),
+            }
+            return;
+        }
+        match got {
+            Got::Images { images, pasted } => {
+                if !target.is_composer() {
+                    return;
                 }
-                Got::Pasted(text) => self.paste_text(target, &text, at),
-                Got::NoText => {
-                    if target.is_composer() {
-                        self.attach_image(target, at, true);
-                        if reading.is_some_and(|r| r.shown)
-                            && let Some(next) = &mut self.reading
-                        {
-                            next.shown = true;
-                            let text = self.reading_hint();
-                            self.hint(&text, at);
-                        }
+                if self.composer.image_count() + images.len() > MAX_IMAGES_PER_MESSAGE {
+                    if let Some(text) = pasted {
+                        self.paste_to(target, &text, at);
+                    }
+                    self.hint(&copy::too_many_images(MAX_IMAGES_PER_MESSAGE), at);
+                    return;
+                }
+                let glyphs = self.glyphs;
+                for image in images {
+                    let size = (image.width, image.height);
+                    self.composer.attach(image.data, |n| {
+                        copy::image_chip(n, size, image.tokens, glyphs)
+                    });
+                }
+                self.typed_changed(at);
+            }
+            Got::Text(text) => self.paste_to(target, &text, at),
+            Got::Failed(why) if quiet && why == copy::NO_CLIPBOARD_IMAGE => {}
+            Got::Failed(why) => self.hint(&why, at),
+            Got::Refused { text, why } => {
+                self.paste_to(target, &text, at);
+                self.hint(&why, at);
+            }
+            Got::Pasted(text) => self.paste_text(target, &text, at),
+            Got::NoText => {
+                if target.is_composer() {
+                    self.attach_image(target, at, true);
+                    if reading.as_ref().is_some_and(|r| r.shown)
+                        && let Some(next) = &mut self.reading
+                    {
+                        next.shown = true;
+                        let text = self.reading_hint();
+                        self.hint(&text, at);
                     }
                 }
             }
@@ -3500,7 +3534,6 @@ impl Presenter {
             (CommandId::Endpoint, copy::ADD_WORD) => self.open_endpoint_card(at),
             (CommandId::Endpoint, name) => self.endpoint_command(name, at),
             (CommandId::Context, words) => self.context_command(words, at),
-            (CommandId::Usage, words) => self.usage_command(words, at),
             (CommandId::Login, words) => self.login_command(words, at),
             (CommandId::Logout, words) => self.logout_command(words, at),
             (CommandId::Compact, focus) => {
@@ -3899,7 +3932,6 @@ impl Presenter {
         );
         if matches!(event, AgentEvent::QuestionAsked { .. }) {
             self.close_help();
-            self.close_section_page();
             self.suggest.quiet();
         }
         if matches!(
@@ -3913,6 +3945,7 @@ impl Presenter {
             self.ask_agents();
         }
         self.card_event(event, at);
+        self.section_interrupted(event, at);
         self.settings_card_opened(event);
         self.settings_turn_progressed(event);
         let applied = self.inputs.apply(event, &mut self.transcript);

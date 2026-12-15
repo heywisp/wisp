@@ -49,21 +49,17 @@ impl Agent {
         }
     }
 
-    pub(super) fn spend_inputs(&self) -> (Option<PathBuf>, Date, BTreeSet<Date>) {
-        (
-            self.agents.sessions_dir(),
-            crate::spend::day(Timestamp::now(), self.clock.as_ref()),
-            self.spend_lost.clone(),
-        )
+    pub(super) fn spend_inputs(&self) -> (Option<PathBuf>, BTreeSet<Date>) {
+        (self.agents.sessions_dir(), self.spend_lost.clone())
     }
 
     pub(super) fn list_spend(&self, request: RequestId, events: &mpsc::Sender<AgentEvent>) {
-        let (dir, today, lost) = self.spend_inputs();
+        let (dir, lost) = self.spend_inputs();
+        let today = crate::spend::day(Timestamp::now(), self.clock.as_ref());
         let events = events.clone();
         tokio::spawn(async move {
             let (days, window) = tokio::task::spawn_blocking(move || {
-                dir.map(|dir| crate::spend::days(&dir, today, &lost))
-                    .unwrap_or_default()
+                crate::spend::read(dir.as_deref(), today, &lost)
             })
             .await
             .unwrap_or_else(|_| {

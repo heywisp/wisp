@@ -1,0 +1,15 @@
+---
+source: crates/wisp-tui/tests/app/sidebar.rs
+expression: "rows.join(\"\\n\")"
+---
+ Usage
+────────────────────────────────────────────────────────────────────────────────
+ subscription   this chat
+ 5-hour  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀   42%  resets in 2h14m
+ API equivalent                                                            $2.00
+
+ API equivalent
+ This chat                                                                 $2.00
+ Today, all chats                                                          $2.00
+ Yesterday                                                                 $2.00
+ 30 days, all chats                                                        $2.00

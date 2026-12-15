@@ -393,6 +393,16 @@ impl AgentEntry {
     }
 }
 
+pub fn sum_spend<'a>(
+    mut root: crate::AccountSpend,
+    children: impl IntoIterator<Item = &'a AgentEntry>,
+) -> crate::AccountSpend {
+    for child in children {
+        root.add(child.spend());
+    }
+    root
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeepWarm {
     pub refreshes: u32,

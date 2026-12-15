@@ -661,3 +661,59 @@ async fn shown_usage_sections_hold_every_account_pages_refresh_and_window_loss_r
         assert!(agent.history().is_empty());
     }
 }
+
+#[test]
+fn plugin_spend_includes_a_running_root_charge_once_and_uses_the_next_account() {
+    use crate::plugin::caller::{Caller, Render};
+    use crate::plugin::{KernelHost, PluginHost};
+    use wisp_plugin_api::manifest::Capability;
+    use wisp_plugin_api::usage::Usage as _;
+
+    let provider = Fake::with(Default::default(), []);
+    let connection = |name: &str| Connection {
+        name: name.into(),
+        provider: provider.clone(),
+        priced: true,
+        context: log_context(),
+    };
+    let mut agent = Agent::new(provider.clone(), default_session()).with_connections(
+        vec![connection("api-a"), connection("api-b")],
+        vec![],
+        "api-b",
+    );
+    agent.settings.layers.endpoints = ["api-a", "api-b"]
+        .map(|name| super::list_accounts::summary(name, "openai", "api_key", true))
+        .to_vec();
+    let host = Arc::new(KernelHost::new());
+    let plugin =
+        PluginHost::new("usage", "0.4.0", &[], host.clone()).capabilities(&[Capability::Usage]);
+    let read = |agent: &Agent| {
+        host.publish(agent.quiet_snapshot(&host));
+        Caller::rendering(Render::Slot).sync_scope(|| plugin.spend().unwrap())
+    };
+    let rows = read(&agent).accounts;
+    assert_eq!(
+        (&*rows[0].name, rows[0].yours, &*rows[1].name, rows[1].yours),
+        ("api-a", false, "api-b", true)
+    );
+    agent.settings.pending = Some(crate::agent::settings::Pending {
+        endpoint: 0,
+        ..agent.next_pair()
+    });
+    let rows = read(&agent).accounts;
+    assert!(rows[0].yours && !rows[1].yours);
+    agent.add_session_to(
+        Spend {
+            usd: Some(0.25),
+            ..Spend::default()
+        },
+        "api-b",
+        "test-model",
+    );
+    let during = read(&agent);
+    assert_eq!(during.chat.micros, 250_000);
+    assert_eq!(during.accounts[1].chat.micros, 250_000);
+    assert_eq!(during.accounts[0].chat.micros, 0);
+    agent.spend_now();
+    assert_eq!(read(&agent), during);
+}
