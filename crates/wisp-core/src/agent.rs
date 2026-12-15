@@ -1914,12 +1914,35 @@ impl Agent {
         self
     }
 
+    pub(crate) fn loaded_preset(&self) -> Option<&PresetFiles> {
+        self.instructions.as_ref()?.preset.as_ref()
+    }
+
     pub(crate) fn main_preset(&self) -> Option<&PresetFiles> {
-        let instructions = self.instructions.as_ref()?;
-        instructions
-            .preset
-            .as_ref()
-            .filter(|_| self.parent.is_none())
+        self.loaded_preset().filter(|_| self.parent.is_none())
+    }
+
+    pub(crate) fn shown_preset_file<'a>(
+        &'a self,
+        config: &'a wisp_protocol::SpawnChoices,
+        show_ordinary: bool,
+    ) -> Option<&'a str> {
+        if let Some(file) = config.instructions.as_deref() {
+            return show_ordinary.then_some(file);
+        }
+        config.preset_values.as_ref()?.instructions.as_ref()?;
+        let mut roots = self
+            .instructions
+            .as_ref()?
+            .summary
+            .imports
+            .iter()
+            .filter(|source| {
+                source.scope == wisp_protocol::Scope::Preset && source.imported_by.is_none()
+            });
+        let label = roots.next()?.display_path.as_str();
+        (roots.next().is_none() && crate::instructions::flow::FlowPlace::is_label(Path::new(label)))
+            .then_some(label)
     }
 
     #[must_use]

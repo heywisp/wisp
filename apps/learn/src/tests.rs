@@ -31,17 +31,32 @@ fn the_flow_names_the_hand_off_labels_and_ignores_its_private_files() {
     assert_eq!(flow(".gitignore").lines().collect::<Vec<_>>(), ignored);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_flows_settings_are_given_from_its_folder_and_never_name_an_account() {
+    use wisp_protocol::settings::{SettingValue, Target};
+    use wisp_start::flow::package;
+
     let flow = std::fs::canonicalize(FLOW).unwrap();
-    let (flags, _) = flow_settings(&flow).unwrap();
-    let voice = flags
-        .iter()
-        .find(|given| matches!(&given.target, Target::Name(spec) if spec.name == names::VOICE_INSTRUCTIONS))
-        .unwrap();
-    let file = flow.join("VOICE.md").display().to_string();
-    assert_eq!(voice.value, SettingValue::Text(file));
-    assert!(flags.iter().all(|given| given.origin == START_ORIGIN));
+    let label = Path::new("interactive_education");
+    let (flags, _, place) = package(&flow, label).unwrap();
+    let given = |name| {
+        flags
+            .iter()
+            .find(|given| matches!(&given.target, Target::Name(spec) if spec.name == name))
+            .unwrap()
+    };
+    let voice = given(names::VOICE_INSTRUCTIONS);
+    let file = flow.join("VOICE.md");
+    let shown = voice.target.spec().shown(&voice.value);
+    assert_eq!(shown, "interactive_education/VOICE.md");
+    assert!(!shown.contains(flow.to_str().unwrap()));
+    assert_eq!(voice.origin, "interactive_education/settings.toml");
+    assert_eq!(place.voice.as_deref(), Some(file.as_path()));
+    assert_eq!(
+        given(names::PRESET).value,
+        SettingValue::Text("brain".into())
+    );
     let scratch = tempfile::tempdir().unwrap();
     for accounts in [
         "[voice]\nendpoint = \"talk\"\n",
@@ -50,8 +65,10 @@ fn the_flows_settings_are_given_from_its_folder_and_never_name_an_account() {
     ] {
         std::fs::write(scratch.path().join(SETTINGS), accounts).unwrap();
         assert_eq!(
-            flow_settings(scratch.path()).err().as_deref(),
-            Some(ACCOUNTS),
+            package(&scratch.path().canonicalize().unwrap(), label)
+                .err()
+                .as_deref(),
+            Some("the flow's settings can't hold accounts"),
             "{accounts}"
         );
     }

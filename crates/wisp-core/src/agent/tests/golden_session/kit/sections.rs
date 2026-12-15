@@ -10,6 +10,7 @@ use wisp_protocol::{AgentPath, ParentLink, RewindPoint};
 
 use super::*;
 use crate::instructions::Extra;
+use crate::instructions::flow::FlowPlace;
 use crate::plugin::caller::Caller;
 use crate::plugin::{Make, PluginConfig, Registry, Source};
 
@@ -417,6 +418,78 @@ async fn resume_child(
     agent
 }
 
+fn flow_in(env: &Env) -> Arc<FlowPlace> {
+    crate::instructions::make_repository(&env.work()).unwrap();
+    let folder = env.work().canonicalize().unwrap().join("flow");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("role.md"), "Synthetic role instructions.\n").unwrap();
+    Arc::new(FlowPlace {
+        folder,
+        label: "flows/sample".into(),
+        tracked: None,
+        voice: None,
+    })
+}
+
+fn flow_role(flow: &FlowPlace) -> kit::PresetSource {
+    kit::PresetSource {
+        package: true,
+        preset: "review".into(),
+        path: flow.folder.join("role.md"),
+    }
+}
+
+#[tokio::test]
+async fn a_flow_role_spawned_in_another_project_is_refused_before_any_read() {
+    use std::os::unix::fs::symlink;
+
+    let env = Env::new("kit-foreign-flow-role");
+    let flow = flow_in(&env);
+    let server = Server::start(says_n(1)).await;
+    let store = MemoryStore::default();
+    let mut kit = Rules::new(Origin::Bundled).kit(&server, &env, &store);
+    kit.instructions.flow = Some(flow.clone());
+    let linked = env.root.join("linked");
+    let other = env.root.join("other");
+    fs::create_dir(&linked).unwrap();
+    crate::instructions::make_repository(&other).unwrap();
+    let admin = env.work().join(".git/worktrees/linked");
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(
+        linked.join(".git"),
+        "gitdir: ../work/.git/worktrees/linked\n",
+    )
+    .unwrap();
+    let source = flow_role(&flow);
+    let role = source.path.clone();
+    let mut spec = child_at(linked, InstructionsSource::None, MessageTime::Off);
+    spec.preset_instructions = Some(source);
+    let child = kit.build_child(spec.clone()).await.unwrap();
+    one_turn(child, "u1").await;
+    assert!(
+        body(&server, 0)
+            .to_string()
+            .contains("Synthetic role instructions.")
+    );
+    let old_sentinel = env.root.join("old.md");
+    fs::write(&old_sentinel, "Synthetic old-path sentinel.\n").unwrap();
+    fs::remove_file(&role).unwrap();
+    symlink(old_sentinel, &role).unwrap();
+    for cwd in [other, env.root.join("tmp")] {
+        let result = kit
+            .build_child(kit::ChildSpec {
+                cwd,
+                ..spec.clone()
+            })
+            .await;
+        assert!(
+            matches!(result, Err(kit::KitError::Preset(e)) if e.contains("main agent's Git repository"))
+        );
+    }
+    assert_eq!(server.seen().bodies.len(), 1);
+}
+
 #[tokio::test]
 async fn a_childs_resume_over_a_damaged_digest_sends_the_fresh_block_and_logs_its_sections() {
     let rules = Rules::new(Origin::Bundled);
@@ -424,19 +497,33 @@ async fn a_childs_resume_over_a_damaged_digest_sends_the_fresh_block_and_logs_it
     fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
     let server = Server::start(says_n(3)).await;
     let first = MemoryStore::default();
-    let plain = rules.kit(&server, &env, &first);
-    let auto = || child_at(env.work(), InstructionsSource::Auto, MessageTime::Off);
-    let child = plain.build_child(auto()).await.unwrap();
+    let flow = flow_in(&env);
+    let role = flow.folder.join("role.md");
+    let mut plain = rules.kit(&server, &env, &first);
+    plain.instructions.flow = Some(flow.clone());
+    let auto = |with_role: bool| {
+        let mut child = child_at(env.work(), InstructionsSource::Auto, MessageTime::Off);
+        child.preset_instructions = with_role.then(|| flow_role(&flow));
+        child
+    };
+    let child = plain.build_child(auto(true)).await.unwrap();
     let block = child.session.instructions.clone().unwrap();
     assert!(block.contains("Answer briefly."), "{block}");
     assert!(block.ends_with(&rules_text("v1")), "{block}");
     one_turn(child, "u1").await;
     rules.turn_to("v2");
     let store = damaged(&first);
-    let plain = rules.kit(&server, &env, &store);
-    let child = resume_child(&plain, &store, &server, auto()).await;
+    let mut plain = rules.kit(&server, &env, &store);
+    plain.instructions.flow = Some(flow.clone());
+    fs::write(&role, "Fresh synthetic role instructions.\n").unwrap();
+    let child = resume_child(&plain, &store, &server, auto(true)).await;
+    assert!(child.loaded_preset().is_some());
     let block = child.session.instructions.clone().unwrap();
     assert!(block.contains("Answer briefly."), "{block}");
+    assert!(
+        block.contains("Fresh synthetic role instructions."),
+        "{block}"
+    );
     assert!(block.ends_with(&rules_text("v2")), "{block}");
     one_turn(child, "u2").await;
     assert_eq!(
@@ -449,7 +536,8 @@ async fn a_childs_resume_over_a_damaged_digest_sends_the_fresh_block_and_logs_it
         rules.last_turn_previous(),
         Some(Prior::Snapshot("v2".into()))
     );
-    let child = resume_child(&plain, &store, &server, auto()).await;
+    let child = resume_child(&plain, &store, &server, auto(false)).await;
+    assert!(child.loaded_preset().is_none());
     one_turn(child, "u3").await;
     assert_eq!(
         resumed_sections(&store),

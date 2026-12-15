@@ -470,6 +470,7 @@ fn a_spawn_from_a_preset_logs_the_presets_values_and_older_records_read_without_
                 cwd: None,
                 config: SpawnChoices {
                     preset_values: Some(Box::new(Preset {
+                        package: false,
                         name: "reviewer".into(),
                         description: "Reviews a change".into(),
                         model: None,

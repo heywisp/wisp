@@ -88,6 +88,8 @@ pub struct Inputs {
 impl Inputs {
     pub fn kit(self) -> Kit {
         let instructions = InstructionsDirs {
+            native_cli: false,
+            flow: None,
             config_dir: None,
             home: self.workspace.home.clone(),
         };

@@ -24,8 +24,8 @@ use crate::agents::fold::{
 };
 use crate::endpoints::goes::{shown, starts_charging};
 use crate::kit::{
-    ChildResume, ChildSpec, InstructionsChoice, Kit, OpenLog, PresetSource, ReopenedLog, Resume,
-    ended_lines, logged_root,
+    ChildResume, ChildSpec, InstructionsChoice, Kit, OpenLog, ReopenedLog, Resume, ended_lines,
+    logged_root,
 };
 use crate::provider::Provider;
 use crate::resume::{LoggedSession, billing_mode, carried, recover};
@@ -566,14 +566,16 @@ impl Walk<'_> {
                 logged.started.cwd.as_deref().unwrap_or_default()
             ));
         }
-        let preset_instructions = link
-            .config
-            .instructions
-            .as_deref()
-            .map(|file| PresetSource {
-                preset: link.config.preset.clone().unwrap_or_default(),
-                path: logged_root(file, home.as_deref()),
-            });
+        let preset_instructions = (!logged.instructions_match(logged.instructions.as_deref()))
+            .then(|| {
+                self.setup.presets.resume_source(
+                    &spawned.config,
+                    &link.config,
+                    home.as_deref(),
+                    self.kit.instructions.native_cli,
+                )
+            })
+            .flatten();
         let parent = self.parent_of(parent_session);
         let allowed: BTreeSet<String> = inherited_tools(
             &parent.caller(),
@@ -948,7 +950,10 @@ impl AgentsService {
             let lines = self.environment(
                 &path,
                 &agent.caller().tools,
-                known.spawned.config.instructions.as_deref(),
+                agent.shown_preset_file(
+                    &known.spawned.config,
+                    self.shared.kit.instructions.native_cli,
+                ),
                 news,
             );
             let folded = &mut known.folded;

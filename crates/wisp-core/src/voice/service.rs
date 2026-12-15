@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -7,7 +8,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::Instant;
-use wisp_protocol::settings::{SettingValue, SettingsSnapshot, VoiceUnset, names};
+use wisp_protocol::settings::{Layer, SettingValue, SettingsSnapshot, VoiceUnset, names};
 use wisp_protocol::voice::{AudioFrame, CallEnd, CallId, CallOutcome, VoiceCommand, VoiceEvent};
 use wisp_protocol::{
     AccountSpend, AgentEvent, BlockKind, ClientCommand, ErrorKind, InputId, RequestId, StopReason,
@@ -19,6 +20,7 @@ use wisp_tool_text::voice::{self as words, line};
 use super::earlier::{Earlier, HANDED, TAP};
 use super::{Control, Leg, LegAudio, Legs};
 use crate::agents::PresetPlace;
+use crate::instructions::flow::FlowFiles;
 use crate::kit::{Connect, ROOT};
 use crate::provider::ProviderError;
 use crate::provider::voice::{LiveEvent, LiveSay, OpenCall, Opened, Spent, VoiceRoute};
@@ -945,10 +947,25 @@ fn route_of(accounts: &dyn Connect, name: &str) -> Option<(Arc<dyn VoiceRoute>, 
     Some((connection.provider.voice()?, connection.priced))
 }
 
-async fn instructions(written: String, place: PresetPlace) -> Option<String> {
+async fn instructions(
+    written: String,
+    package_origin: Option<String>,
+    place: PresetPlace,
+) -> Option<String> {
     let read = move || {
-        let config_dir = place.config_dir.as_deref();
-        let path = crate::instructions::resolve_preset(&written, config_dir, place.home.as_deref());
+        if let Some(flow) = place.flow.as_deref()
+            && package_origin.as_deref().map(Path::new) == Some(flow.settings_label().as_path())
+        {
+            let path = flow.voice.as_deref()?.to_str()?;
+            let path = crate::instructions::resolve_preset(path, None, None, Some(flow)).ok()?;
+            return FlowFiles(flow).read_text(&path).ok();
+        }
+        let path = crate::instructions::resolve_preset(
+            &written,
+            place.config_dir.as_deref(),
+            place.home.as_deref(),
+            None,
+        );
         std::fs::read_to_string(path.ok()?).ok()
     };
     tokio::task::spawn_blocking(read).await.ok().flatten()
@@ -963,23 +980,26 @@ async fn open(
     let own = |sentence: &str| Unopened::Failed(ErrorKind::Other, sentence.to_owned());
     let unready = || own(words::ACCOUNT_UNREADY);
     let snapshot = settings.await.map_err(|_| unready())?;
-    let text = |name: &str| {
-        let setting = snapshot.settings.iter().find(|s| s.name.as_str() == name)?;
-        setting.value.as_ref().map(SettingValue::text)
-    };
+    let setting = |name: &str| snapshot.settings.iter().find(|s| s.name.as_str() == name);
     let name = snapshot.voice_account().map_err(|unset| match unset {
         VoiceUnset::NoneOffers => own(words::NO_VOICE_ACCOUNT),
         VoiceUnset::NotChosen => own(words::NO_ACCOUNT),
     })?;
     let (route, priced) = route_of(&*voice.accounts, &name).ok_or_else(unready)?;
     let legs = voice.legs.clone().ok_or_else(unready)?;
-    let instructions = match text(names::VOICE_INSTRUCTIONS).filter(|_| route.answers_alone()) {
-        Some(written) => instructions(written, voice.place.clone())
+    let instructions = match setting(names::VOICE_INSTRUCTIONS)
+        .filter(|_| route.answers_alone())
+        .and_then(|s| {
+            let origin = (s.layer == Layer::Flag).then(|| s.origin.clone());
+            Some((s.value.as_ref()?.text(), origin))
+        }) {
+        Some((written, origin)) => instructions(written, origin, voice.place.clone())
             .await
             .ok_or_else(|| own(words::NO_INSTRUCTIONS))?,
         None => String::new(),
     };
-    let voice = text(names::VOICE_VOICE)
+    let voice = setting(names::VOICE_VOICE)
+        .and_then(|s| s.value.as_ref().map(SettingValue::text))
         .filter(|voice| route.voices().contains(&voice.as_str()))
         .or_else(|| route.voices().first().map(|v| (*v).to_owned()))
         .unwrap_or_default();
@@ -987,7 +1007,8 @@ async fn open(
         offer: String::new(),
         instructions,
         voice,
-        language: text(names::VOICE_LANGUAGE),
+        language: setting(names::VOICE_LANGUAGE)
+            .and_then(|s| s.value.as_ref().map(SettingValue::text)),
     };
     dial(legs, name, route, priced, call, audio, stopped).await
 }

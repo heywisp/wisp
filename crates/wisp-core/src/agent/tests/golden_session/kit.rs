@@ -126,6 +126,8 @@ fn kit_with(provider: Arc<dyn crate::provider::Provider>, env: &Env, store: &Mem
         workspace: Ok(env.workspace()),
         pin_test_environment: true,
         instructions: kit::InstructionsDirs {
+            native_cli: false,
+            flow: None,
             config_dir: paths.config_dir,
             home: paths.home,
         },
@@ -471,15 +473,23 @@ async fn a_resume_that_logged_no_directory_keeps_its_instructions_source() {
 async fn a_main_preset_under_source_none_is_the_whole_block_with_no_precedence_clause() {
     let env = Env::new("kit-main-preset");
     fs::write(env.work().join("AGENTS.md"), "Answer briefly.\n").unwrap();
-    let brain = env.root.join("config/BRAIN.md");
-    fs::create_dir_all(env.root.join("config")).unwrap();
+    let folder = env.root.canonicalize().unwrap().join("config");
+    let brain = folder.join("BRAIN.md");
+    fs::create_dir_all(&folder).unwrap();
     fs::write(&brain, "Teach gently.\n").unwrap();
     let server = Server::start(script()).await;
     let store = MemoryStore::default();
-    let kit = kit_for(&server, &env, &store);
+    let mut kit = kit_for(&server, &env, &store);
+    kit.instructions.flow = Some(Arc::new(crate::instructions::flow::FlowPlace {
+        folder,
+        label: "flows/sample".into(),
+        tracked: None,
+        voice: None,
+    }));
     let mut fresh = spec(kit::Start::Fresh);
     fresh.instructions.source = InstructionsSource::None;
     fresh.preset = Some(kit::PresetSource {
+        package: true,
         preset: "brain".into(),
         path: brain,
     });
@@ -490,8 +500,19 @@ async fn a_main_preset_under_source_none_is_the_whole_block_with_no_precedence_c
             "<instructions>\nInstructions for your preset follow, from the file named by Preset instructions in <environment>. File names are relative to that file's directory.\n<file scope=\"preset\" name=\"BRAIN.md\">\nTeach gently.\n</file>\n</instructions>"
         )
     );
-    one_turn(built.agent, "u1").await;
-    assert!(server.seen().bodies[0].contains("Teach gently."));
+    let setup = crate::test_support::rooted::tree();
+    let (commands, mut events, task) = crate::agents::start_root(kit, setup, built.agent);
+    commands
+        .send(ClientCommand::send("u1", "hello"))
+        .await
+        .unwrap();
+    let ended = until_turn_end(&mut events, &mut Vec::new()).await;
+    assert!(matches!(ended, AgentEvent::TurnEnded { outcome, .. } if completed(&outcome)));
+    drop(commands);
+    assert!(task.join().await);
+    let bodies = server.seen().bodies;
+    assert!(bodies[0].contains("Teach gently."));
+    assert!(bodies[0].contains("Preset instructions: flows/sample/BRAIN.md"));
     let (_, _, logged, _) = reopen(&store, &server);
     assert_eq!(logged.unwrap().started.preset.as_deref(), Some("brain"));
 }

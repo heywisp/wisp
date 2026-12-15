@@ -7,6 +7,7 @@ pub use wisp_protocol::shorten_path;
 mod project;
 mod resources;
 
+pub(crate) use project::common_git_dir;
 pub use project::project_key;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

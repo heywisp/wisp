@@ -103,6 +103,8 @@ pub struct Choice {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Preset {
+    #[serde(skip)]
+    pub package: bool,
     pub name: String,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

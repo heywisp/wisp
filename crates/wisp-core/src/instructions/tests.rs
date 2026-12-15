@@ -110,3 +110,100 @@ fn the_disk_never_blocks_on_a_fifo() {
     assert_eq!(Disk.metadata(&file).unwrap().kind, Kind::File);
     assert_eq!(Disk.metadata(dir.path()).unwrap().kind, Kind::Directory);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_flow_reads_only_its_committed_files_and_never_through_a_link() {
+    use std::cell::RefCell;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct Spy<'a>(FlowFiles<'a>, RefCell<Vec<(&'static str, PathBuf)>>);
+
+    impl Files for Spy<'_> {
+        fn flow_label(&self, path: &Path) -> Option<String> {
+            self.0.flow_label(path)
+        }
+        fn metadata(&self, path: &Path) -> io::Result<Meta> {
+            self.1.borrow_mut().push(("probe", path.to_owned()));
+            self.0.metadata(path)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.1.borrow_mut().push(("exists", path.to_owned()));
+            self.0.exists(path)
+        }
+        fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+            self.1.borrow_mut().push(("canonicalize", path.to_owned()));
+            self.0.canonicalize(path)
+        }
+        fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+            self.1.borrow_mut().push(("read", path.to_owned()));
+            self.0.read(path)
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let folder = root.join("flow");
+    fs::create_dir_all(folder.join("roles")).unwrap();
+    let outside = root.join("outside.md");
+    let sentinel = "forbidden-synthetic-content";
+    fs::write(&outside, sentinel).unwrap();
+    fs::set_permissions(&outside, Permissions::from_mode(0o000)).unwrap();
+    fs::write(folder.join("privacy-terms.txt"), sentinel).unwrap();
+    let place = FlowPlace {
+        folder: folder.clone(),
+        label: "flows/sample".into(),
+        tracked: Some(
+            ["roles/coder.md", "nested.md", "settings.toml"]
+                .map(PathBuf::from)
+                .into(),
+        ),
+        voice: None,
+    };
+    let spy = Spy(FlowFiles(&place), RefCell::default());
+    let coder = folder.join("roles/coder.md");
+    let nested = folder.join("nested.md");
+    let probe = || wisp_instructions::resolve_preset(coder.to_str().unwrap(), None, None, &spy);
+    let load = || wisp_instructions::load_preset(&probe()?, None, 8_000, Holder::Child, &spy);
+    let refused = |result: String, label: &str, why: &str| {
+        assert!(result.contains(label) && result.contains(why), "{result}");
+        assert!(
+            !result.contains(sentinel) && !result.contains("Permission denied"),
+            "{result}"
+        );
+        assert!(!result.contains(root.to_str().unwrap()), "{result}");
+    };
+    symlink(&outside, &coder).unwrap();
+    refused(
+        probe().unwrap_err(),
+        "flows/sample/roles/coder.md",
+        "symlink",
+    );
+    fs::remove_file(&coder).unwrap();
+    fs::write(&coder, "@../nested.md\n").unwrap();
+    for (import, why) in [
+        ("../outside.md".to_owned(), "outside the flow"),
+        (outside.display().to_string(), "must be relative"),
+        ("~/outside.md".to_owned(), "must be relative"),
+        ("privacy-terms.txt".to_owned(), "not committed"),
+    ] {
+        fs::write(&nested, format!("@{import}\n")).unwrap();
+        refused(load().unwrap_err(), "flows/sample/", why);
+    }
+    fs::write(&nested, "Synthetic role instructions.\n").unwrap();
+    let loaded = load().unwrap();
+    assert_eq!(loaded.files[1].display_path, "flows/sample/nested.md");
+    assert!(!loaded.block.contains(sentinel));
+    fs::remove_file(&nested).unwrap();
+    symlink(&outside, &nested).unwrap();
+    refused(load().unwrap_err(), "flows/sample/nested.md", "symlink");
+    let seen = spy.1.borrow();
+    assert!(seen.contains(&("probe", coder)));
+    assert!(seen.contains(&("read", folder.join("roles/../nested.md"))));
+    assert!(
+        seen.iter()
+            .all(|(call, path)| *call != "read" || !path.ends_with("privacy-terms.txt"))
+    );
+    assert!(!seen.iter().any(|(_, path)| path == &outside));
+}

@@ -32,7 +32,12 @@ impl PresetFiles {
     }
 }
 
-pub(super) fn problem_message(kind: ProblemKind, shown: &str, imported: bool) -> String {
+pub(super) fn problem_message(
+    kind: ProblemKind,
+    shown: &str,
+    imported: bool,
+    detail: Option<&str>,
+) -> String {
     let what = if imported {
         "instructions import"
     } else {
@@ -41,6 +46,7 @@ pub(super) fn problem_message(kind: ProblemKind, shown: &str, imported: bool) ->
     match kind {
         ProblemKind::NotAFile => format!("{what} {shown} isn't a regular file"),
         ProblemKind::NotUtf8 => format!("{what} {shown} isn't valid UTF-8"),
+        _ if let Some(detail) = detail => format!("{what} {shown} can't be read: {detail}"),
         _ => format!("{what} {shown} can't be read"),
     }
 }
@@ -61,7 +67,7 @@ pub fn resolve_preset(
     } else {
         config_dir.map(|dir| dir.join(written))
     };
-    let Some(path) = path.map(|p| lexical(&p)) else {
+    let Some(path) = path else {
         return Err(format!(
             "instructions {written} can't be found: there is no {}",
             if written.starts_with('~') {
@@ -71,17 +77,27 @@ pub fn resolve_preset(
             }
         ));
     };
-    let shown = shorten_path(&path, home);
+    let flow = fs.flow_label(&path);
+    let path = if flow.is_some() { path } else { lexical(&path) };
+    let shown = flow.clone().unwrap_or_else(|| shorten_path(&path, home));
     match fs.metadata(&path) {
         Ok(meta) if meta.kind == Kind::Directory => {
             let file = path.join(FILE_NAME);
-            if fs.exists(&file) {
+            if flow.is_some() {
+                let shown = fs.flow_label(&file).unwrap_or(shown);
+                fs.metadata(&file)
+                    .map(|_| file)
+                    .map_err(|e| format!("instructions {shown} can't be read: {e}"))
+            } else if fs.exists(&file) {
                 Ok(file)
             } else {
                 Err(format!("instructions {shown} has no {FILE_NAME}"))
             }
         }
         Ok(_) => Ok(path),
+        Err(e) if flow.is_some() && e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("instructions {shown} can't be read: {e}"))
+        }
         Err(_) if fs.exists(&path) => Ok(path),
         Err(_) => Err(format!("instructions {shown} doesn't exist")),
     }
@@ -103,6 +119,7 @@ pub fn load_preset(
     let mut walker = Walker {
         scope: Scope::Preset,
         scope_root: dir,
+        flow: fs.flow_label(file).is_some(),
         project: None,
         home,
         policy: &LoadAll,
@@ -126,10 +143,7 @@ pub fn load_preset(
         Holder::Child => PRESET_OPENING,
     };
     let Some(block) = render(opening, &walker.files) else {
-        return Err(format!(
-            "instructions {} hold no text",
-            shorten_path(file, home)
-        ));
+        return Err(format!("instructions {} hold no text", walker.shown(file)));
     };
     let bytes = walker
         .infos

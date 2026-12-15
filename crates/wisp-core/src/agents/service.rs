@@ -1121,13 +1121,9 @@ impl AgentsService {
             .spawn
             .or_else(|| preset.as_ref().and_then(|p| p.spawn))
             .unwrap_or(true);
-        let instructions = preset.as_ref().and_then(|p| {
-            let found = self.shared.presets.instructions(&p.name)?;
-            Some(PresetSource {
-                preset: p.name.clone(),
-                path: found.path.clone(),
-            })
-        });
+        let instructions = preset
+            .as_ref()
+            .and_then(|p| self.shared.presets.source(&p.name));
         let tools = inherited_tools(caller, &tools_off, spawn, &self.shared.followers);
         let todos = if tools.iter().any(|t| t == WRITE_TODOS) {
             let home = crate::plugin::host::secret_check_home(None, caller.home.as_deref());
@@ -1171,7 +1167,7 @@ impl AgentsService {
                 spawn,
                 instructions: instructions
                     .as_ref()
-                    .map(|i| shorten_path(&i.path, caller.home.as_deref())),
+                    .and_then(|source| source.logged_instructions(caller.home.as_deref())),
                 preset_values: preset.map(Box::new),
                 keep_warm,
                 choices: if cascading { choices } else { Vec::new() },
@@ -1382,7 +1378,7 @@ impl AgentsService {
         let lines = self.environment(
             &path,
             &plan.tools,
-            plan.config.instructions.as_deref(),
+            built.shown_preset_file(&plan.config, true),
             built.hooks_word_news(),
         );
         let granted = Arc::new(Notify::new());
@@ -3007,8 +3003,9 @@ pub fn start_root(
     let caller = agent.caller();
     let preset = agent
         .main_preset()
-        .map(|p| shorten_path(&p.path, caller.home.as_deref()));
-    let lines = service.environment(&AgentPath::root(), &caller.tools, preset.as_deref(), false);
+        .and_then(|p| p.files.first())
+        .map(|f| f.display_path.as_str());
+    let lines = service.environment(&AgentPath::root(), &caller.tools, preset, false);
     let mut agent = agent.with_agents(service.handle(AgentPath::root()), lines);
     agent.hold_warm_ttl();
     let _ = events.try_send(agent.spend_now());

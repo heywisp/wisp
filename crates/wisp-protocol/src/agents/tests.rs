@@ -106,6 +106,7 @@ fn tools_off_takes_the_catalog_and_the_later_tools_but_not_the_kept_ones() {
 #[test]
 fn a_preset_serialises_only_what_it_sets() {
     let preset = Preset {
+        package: false,
         name: "reviewer".into(),
         description: "Reviews".into(),
         model: None,

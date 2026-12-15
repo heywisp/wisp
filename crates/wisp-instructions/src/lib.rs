@@ -79,6 +79,9 @@ pub struct Meta {
 }
 
 pub trait Files {
+    fn flow_label(&self, _: &Path) -> Option<String> {
+        None
+    }
     fn metadata(&self, path: &Path) -> io::Result<Meta>;
     fn exists(&self, path: &Path) -> bool;
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
@@ -426,6 +429,7 @@ fn import_name(root: &Path, target: &Path, written: &str, importer: &str) -> Str
 struct Walker<'a> {
     scope: Scope,
     scope_root: PathBuf,
+    flow: bool,
     project: Option<PathBuf>,
     home: Option<&'a Path>,
     policy: &'a dyn SourcePolicy,
@@ -445,7 +449,9 @@ struct Visit<'a> {
 
 impl Walker<'_> {
     fn shown(&self, path: &Path) -> String {
-        shorten_path(path, self.home)
+        self.fs
+            .flow_label(path)
+            .unwrap_or_else(|| shorten_path(path, self.home))
     }
 
     fn external(&self, path: &Path) -> bool {
@@ -465,7 +471,7 @@ impl Walker<'_> {
         } else {
             importer.parent().unwrap_or(Path::new("")).join(written)
         };
-        Some(lexical(&target))
+        Some(if self.flow { target } else { lexical(&target) })
     }
 
     fn visit(&mut self, visit: Visit<'_>) {
@@ -490,7 +496,9 @@ impl Walker<'_> {
             Fetched::Text { text, bytes } => (text, bytes),
             Fetched::Missing => {
                 let message = match (visit.importer, self.scope) {
-                    (Some((importer, _)), Scope::Preset) => {
+                    (Some((importer, path)), Scope::Preset) => {
+                        let labelled = self.fs.flow_label(path);
+                        let importer = labelled.as_deref().unwrap_or(importer);
                         format!(
                             "instructions import {shown}, imported by {importer}, doesn't exist"
                         )
@@ -507,7 +515,12 @@ impl Walker<'_> {
             }
             Fetched::Problem(kind, detail) => {
                 let message = if self.scope == Scope::Preset {
-                    preset::problem_message(kind, &shown, visit.importer.is_some())
+                    preset::problem_message(
+                        kind,
+                        &shown,
+                        visit.importer.is_some(),
+                        self.flow.then_some(detail.as_str()),
+                    )
                 } else {
                     problem_message(kind, &shown, &detail)
                 };
@@ -530,13 +543,25 @@ impl Walker<'_> {
             scope: self.scope,
             name: visit.name.clone(),
             path: path.clone(),
-            display_path: shown,
+            display_path: shown.clone(),
             text,
             imported_by: visit.importer.map(|(name, _)| name.to_owned()),
             external,
             section,
         });
         for import in scanned.imports {
+            if self.flow && (import.path.starts_with("~/") || Path::new(&import.path).is_absolute())
+            {
+                let importer = &shown;
+                self.diagnostics.push(problem(
+                    Some(importer.clone()),
+                    ProblemKind::Unreadable,
+                    format!(
+                        "instructions import in {importer} refused: flow imports must be relative"
+                    ),
+                ));
+                continue;
+            }
             let Some(target) = self.resolve(&import.path, &path) else {
                 self.diagnostics.push(problem(
                     Some(import.path.clone()),
@@ -555,7 +580,12 @@ impl Walker<'_> {
                 ));
                 continue;
             };
-            let name = import_name(&self.scope_root, &target, &import.path, &visit.name);
+            let name = import_name(
+                &self.scope_root,
+                &lexical(&target),
+                &import.path,
+                &visit.name,
+            );
             let key = self
                 .fs
                 .canonicalize(&target)
@@ -564,11 +594,12 @@ impl Walker<'_> {
                 continue;
             }
             if visit.depth + 1 > MAX_DEPTH {
+                let importer = if self.flow { &shown } else { &visit.name };
                 let shown = self.shown(&target);
                 let message = if self.scope == Scope::Preset {
                     format!(
                         "instructions import {shown}, imported by {}, is more than {MAX_DEPTH} imports deep",
-                        visit.name
+                        importer
                     )
                 } else {
                     format!(
@@ -715,6 +746,7 @@ pub fn load(paths: &Paths, options: Options, policy: &dyn SourcePolicy, fs: &dyn
     let mut walker = Walker {
         scope,
         scope_root,
+        flow: false,
         project: match scope {
             Scope::Project => fs.canonicalize(&root).ok(),
             Scope::Default | Scope::Preset => None,

@@ -1228,7 +1228,7 @@ impl Agent {
     }
 
     fn instructions_differ(&self, logged: &LoggedSession) -> bool {
-        self.session.instructions.as_deref().map(sha256_hex) != logged.instructions_sha256
+        !logged.instructions_match(self.session.instructions.as_deref())
     }
 
     pub(crate) fn cache_rebuild(&self) -> Option<super::CacheRebuild> {
@@ -1310,19 +1310,11 @@ impl Agent {
     fn restore_instructions(&mut self, logged: &LoggedSession) -> RestoredBlock {
         let flagged = self.flagged_instructions(logged);
         let extra_flagged = self.flagged_extra(logged);
-        let block = match (&logged.instructions, &logged.instructions_sha256) {
-            (None, None) => Some(None),
-            (Some(text), Some(hash)) if sha256_hex(text) == *hash => Some(Some(text.clone())),
-            _ => None,
-        };
-        let restorable = block.is_some();
-        let restored = match block.filter(|_| flagged.is_none() && extra_flagged.is_none()) {
-            Some(block) => {
-                self.session.instructions = block;
-                true
-            }
-            None => false,
-        };
+        let restorable = logged.instructions_match(logged.instructions.as_deref());
+        let restored = restorable && flagged.is_none() && extra_flagged.is_none();
+        if restored {
+            self.session.instructions.clone_from(&logged.instructions);
+        }
         if let Some(state) = &mut self.instructions {
             if let Some(summary) = logged.instructions_loaded.as_ref().filter(|_| restored) {
                 state.summary = summary.clone();

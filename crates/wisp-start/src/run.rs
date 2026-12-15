@@ -1,8 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use wisp_core::agent;
 use wisp_core::agents::CheckedPresets;
 use wisp_core::endpoints::{ConfigFile, EndpointBook, EndpointName, StartReason};
+use wisp_core::instructions::flow::FlowPlace;
 use wisp_core::kit;
 use wisp_core::provider::RequestOptions;
 use wisp_core::settings::Given;
@@ -518,8 +520,12 @@ pub fn start_presets(
     view: &wisp_core::agents::endpoints::EndpointView,
     warn_tokens: u64,
     extra: wisp_core::agents::Presets,
+    flow: Option<Arc<FlowPlace>>,
 ) -> CheckedPresets {
-    let place = preset_place(sources, home_dir().as_deref(), warn_tokens);
+    let place = wisp_core::agents::PresetPlace {
+        flow,
+        ..preset_place(sources, home_dir().as_deref(), warn_tokens)
+    };
     let config = sources.config.as_ref().ok().and_then(Option::as_ref);
     let presets = config.map(|c| c.presets.clone()).unwrap_or_default();
     agents::checked(presets.joined(extra), Some(view), &place)

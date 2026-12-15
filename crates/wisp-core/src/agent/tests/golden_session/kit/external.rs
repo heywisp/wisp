@@ -1156,6 +1156,7 @@ async fn antigravity_gets_the_chats_instructions_once_per_session() {
         fs::create_dir_all(env.root.join("config")).unwrap();
         fs::write(&brain, "Teach gently.\n").unwrap();
         start.preset = Some(kit::PresetSource {
+            package: false,
             preset: "brain".into(),
             path: brain,
         });
