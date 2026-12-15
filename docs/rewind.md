@@ -137,7 +137,9 @@ runs, and run otherwise.
   that count, and the rest use the session's tail TTL. Without a baseline,
   it counts only conversation blocks, including any compacted head, and
   prices all writes at the tail TTL. Both amounts are absent when the
-  endpoint or model has no prices.
+  endpoint or model has no prices. When the next turn goes to an external
+  account, `no_cache_quote` is `true` (omitted on the wire when false) and
+  the picker and confirm panel omit Wisp's cache column and projection.
 - **After the rewind,** a warm point's baseline becomes the cache check's
   last request; any other point expects a rebuild (the `rewound` record's
   `cache` says which, and why, so `--resume` agrees), and the next turn's
@@ -203,26 +205,27 @@ names the same reason as live.
   notice), and the command stays in the composer.
 - **The picker** docks above the composer like every other picker
   (`tui-review.md` §E): a rule, the title row `Rewind`, the column
-  header `turn  message  cache`, the
-  rows, and its key row `enter choose · esc close`; the transcript ends
+  header `turn  message  cache` (or `turn  message` when no point has a
+  cache quote), the rows, and its key row `enter choose · esc close`;
+  the transcript ends
   whole at the rule. It asks the kernel for the points (`rewind_points`)
   and shows `loading…`, with the key row `esc close` alone, until they
   arrive. A list taller than the dock
   scrolls inside it with `↑ N more` and `↓ N more`. Each row is the turn, the time its message was sent
   (in the local time zone, with the date when it isn't today, such as
-  `Oct 25 14:02`), the message's first line, and the
+  `Oct 25 14:02`), the message's first line, and (when quoted) the
   quote: what the cache holds and the estimated cost of the next message,
   for example `cache warm ~$0.04`. The newest point is selected. A narrow
   terminal first drops the time when the time costs room, then shortens the
-  quote to its figure. The selected point's marks show below the rows:
+  quote to its figure (when shown). The selected point's marks show below the rows:
   `before the compaction at turn 30` and `2 processes started after this
   point`. Up and Down move, Home and End jump, Enter opens the confirm
   panel, Esc closes. A click selects a row, and a click on the selected row
   confirms it.
 - **The confirm panel** takes the dock's place, under the same rule, and
   names the point, its message and `files stay as they
-  are`, then what the next message reads or writes and its cost, the
-  compaction note, the processes that keep running, and the key row
+  are`, then (when quoted) what the next message reads or writes and its cost,
+  the compaction note, the processes that keep running, and the key row
   `enter rewind · esc back`. On a short terminal it keeps its first row
   and the key row. Enter sends `rewind`, and the status row says `rewinding…` until the answer; Esc goes
   back to the picker.

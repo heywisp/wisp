@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use tokio::sync::mpsc;
+use wisp_index::first_line;
 use wisp_plugin_api::hooks::{Event, RewindInfo};
 use wisp_plugin_api::prompt::{Prior, RewoundJob};
 use wisp_protocol::agents::shown_agent;
@@ -147,14 +148,6 @@ pub(super) struct PointStart<'a> {
     pub(super) arrival: Option<u64>,
 }
 
-fn first_line(text: &str) -> String {
-    text.lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
 fn label(inputs: &[MarkInput], origin: Option<TurnOrigin>, retry_of: Option<u64>) -> String {
     if let Some(of) = retry_of.filter(|_| inputs.is_empty()) {
         return format!("\u{21bb} Retried turn {of}");
@@ -169,8 +162,8 @@ fn label(inputs: &[MarkInput], origin: Option<TurnOrigin>, retry_of: Option<u64>
         };
     };
     match first_line(&first.text) {
-        line if line.is_empty() && first.images > 0 => "[image]".to_owned(),
-        line => line,
+        "" if first.images > 0 => "[image]".to_owned(),
+        line => line.to_owned(),
     }
 }
 
@@ -408,6 +401,7 @@ impl Agent {
             warm,
             read_micros,
             rewrite_micros,
+            no_cache_quote: self.provider_at(endpoint).external().is_some(),
         }
     }
 
@@ -441,7 +435,11 @@ impl Agent {
             point: RewindPoint::Turn { turn: mark.turn },
             label: mark.label.clone(),
             at: mark.at.clone(),
-            inputs_preview: mark.inputs.iter().map(|i| first_line(&i.text)).collect(),
+            inputs_preview: mark
+                .inputs
+                .iter()
+                .map(|i| first_line(&i.text).to_owned())
+                .collect(),
             quote: self.quote(mark, hour),
             compaction: self.compaction_note(index),
             processes: self.processes.running_from(mark.numbered_from),

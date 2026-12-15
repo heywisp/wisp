@@ -21,8 +21,8 @@ pub const FILES_UNCHANGED: &str = "files unchanged";
 pub const REWIND_LOADING: &str = "loading";
 pub const REWIND_SENT: &str = "rewinding";
 
-pub fn point_turn(turn: u64) -> String {
-    format!("turn {turn}")
+pub fn point_turn(turn: u64, digits: usize) -> String {
+    format!("{TURN_COLUMN} {turn:>digits$}")
 }
 
 fn dash(set: GlyphSet) -> &'static str {
@@ -66,6 +66,9 @@ fn effort_word(effort: Effort) -> &'static str {
 }
 
 pub fn quote_text(quote: &RewindQuote, next_model: &str, sep: &str) -> String {
+    if quote.no_cache_quote {
+        return String::new();
+    }
     let cost = quote_cost(quote);
     let priced = |words: String| match &cost {
         Some(cost) => format!("{words} {cost}"),
@@ -91,6 +94,9 @@ pub fn quote_text(quote: &RewindQuote, next_model: &str, sep: &str) -> String {
 }
 
 pub fn quote_short(quote: &RewindQuote) -> String {
+    if quote.no_cache_quote {
+        return String::new();
+    }
     match (&quote.warm, quote_cost(quote)) {
         (Warmth::Warm, Some(cost)) => cost,
         (Warmth::Warm, None) => "warm".to_owned(),
@@ -108,6 +114,9 @@ pub fn rewind_to(turn: u64, label: &str, sep: &str) -> String {
 }
 
 pub fn next_message_reads(quote: &RewindQuote) -> String {
+    if quote.no_cache_quote {
+        return String::new();
+    }
     let tokens = crate::num(quote.prefix_tokens);
     let cost = quote_cost(quote)
         .map(|cost| format!(" ({cost})"))

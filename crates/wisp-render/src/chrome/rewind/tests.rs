@@ -13,6 +13,7 @@ fn quote(warm: Warmth) -> RewindQuote {
         warm,
         read_micros: Some(38_000),
         rewrite_micros: Some(1_520_000),
+        no_cache_quote: false,
     }
 }
 
@@ -40,8 +41,7 @@ fn times() -> Vec<String> {
     vec!["14:02".to_owned(), "14:11".to_owned(), "14:20".to_owned()]
 }
 
-fn menu_text(points: &[PointInfo], times: &[String], selected: usize, width: usize) -> Vec<String> {
-    let layout = Layout::new(width, GlyphSet::Unicode);
+fn menu_in(points: &[PointInfo], times: &[String], selected: usize, layout: Layout) -> Vec<String> {
     let view = RewindView {
         points,
         times,
@@ -54,6 +54,15 @@ fn menu_text(points: &[PointInfo], times: &[String], selected: usize, width: usi
         12,
         layout,
     ))
+}
+
+fn menu_text(points: &[PointInfo], times: &[String], selected: usize, width: usize) -> Vec<String> {
+    menu_in(
+        points,
+        times,
+        selected,
+        Layout::new(width, GlyphSet::Unicode),
+    )
 }
 
 #[test]
@@ -80,6 +89,39 @@ fn the_picker_lists_turn_time_message_and_quote_with_the_newest_selected() {
         "{rows:?}"
     );
     assert_eq!(rows[6], "   enter choose \u{b7} esc close");
+    let mut external = points();
+    for point in &mut external {
+        point.quote.no_cache_quote = true;
+    }
+    external[2].processes = vec![3];
+    for set in [GlyphSet::Unicode, GlyphSet::Ascii] {
+        for width in [40, 80, 120] {
+            let rows = menu_in(&external, &times(), 2, Layout::new(width, set));
+            assert!(
+                rows[2].contains("turn") && rows[2].ends_with("message"),
+                "{width}: {rows:?}"
+            );
+            assert!(rows[3].contains("turn  9  14:02  add"), "{width}: {rows:?}");
+            assert!(rows[4].contains("turn 10  14:11  run"), "{width}: {rows:?}");
+            let text = rows.join("\n");
+            assert!(
+                !text.contains("cache") && !text.contains("cold"),
+                "{rows:?}"
+            );
+            assert!(
+                text.contains("1 process started after this point"),
+                "{rows:?}"
+            );
+        }
+        let older = vec!["Oct 25 14:02".to_owned(); 3];
+        let narrow = menu_in(&external, &older, 2, Layout::new(40, set));
+        assert!(
+            narrow[2].ends_with("message")
+                && narrow[3].contains("turn  9  add")
+                && !narrow[3].contains("Oct 25"),
+            "{narrow:?}"
+        );
+    }
 }
 
 #[test]
@@ -106,6 +148,10 @@ fn narrow_rows_drop_the_time_then_shorten_the_quote_to_its_figure() {
     );
     let narrow = menu_text(&points(), &times(), 2, 30);
     assert!(!narrow[3].contains("14:02"), "{narrow:?}");
+    let mut unpriced = point(1, "hello", Warmth::Warm);
+    unpriced.quote.read_micros = None;
+    unpriced.quote.rewrite_micros = None;
+    assert!(menu_text(&[unpriced], &times()[..1], 0, 40)[3].contains("14:02"));
 }
 
 #[test]
@@ -150,6 +196,11 @@ fn every_quote_form_names_what_the_cache_holds_and_what_it_costs() {
         copy::quote_text(&quote(Warmth::Warm), SONNET, " - "),
         "cache warm ~$0.038"
     );
+    let mut external = quote(Warmth::Warm);
+    external.no_cache_quote = true;
+    assert_eq!(copy::quote_text(&external, SONNET, sep), "");
+    assert_eq!(copy::quote_short(&external), "");
+    assert_eq!(copy::next_message_reads(&external), "");
 }
 
 #[test]
@@ -215,6 +266,20 @@ fn the_panel_names_the_point_its_cost_the_files_and_the_processes() {
         rows[2],
         "   Your next message writes about 190k tokens to the cache again (~$1.52)."
     );
+    chosen.quote.no_cache_quote = true;
+    for (set, sep) in [(GlyphSet::Unicode, " \u{b7} "), (GlyphSet::Ascii, " - ")] {
+        let rows = trimmed(&rewind_panel(&chosen, Layout::new(80, set), usize::MAX));
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(
+            rows[1],
+            format!("   {}", copy::rewind_to(11, "now fix the flaky one", sep))
+        );
+        assert_eq!(
+            rows[2],
+            format!("   Process 3 keeps running{sep}/ps stops it")
+        );
+        assert_eq!(rows[3], format!("   enter rewind{sep}esc back"));
+    }
 }
 
 #[test]

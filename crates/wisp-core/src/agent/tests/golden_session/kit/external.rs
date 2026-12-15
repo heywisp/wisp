@@ -2119,6 +2119,20 @@ async fn external_reopen_uses_resume_load_and_fresh_fallback_safely() {
     assert_eq!(rebuilt.unwrap().messages, *agent.history());
 }
 
+async fn rewind_points(session: &mut Session, request: u64) -> Vec<wisp_protocol::PointInfo> {
+    let cmd = ClientCommand::RewindPoints {
+        request: RequestId(request),
+    };
+    session.send(cmd).await;
+    let seen = session
+        .until(|e| matches!(e, AgentEvent::RewindPoints { .. }))
+        .await;
+    match seen.last() {
+        Some(AgentEvent::RewindPoints { points, .. }) => points.clone(),
+        _ => unreachable!(),
+    }
+}
+
 #[tokio::test]
 async fn external_rewind_opens_a_fresh_session_with_the_kept_turns_as_text() {
     let held = "CANARY-carry-held-0123456789abcdef";
@@ -2131,18 +2145,16 @@ async fn external_rewind_opens_a_fresh_session_with_the_kept_turns_as_text() {
     let first = crate::session::read_held().mask(&raw);
     assert!(!first.contains(held));
 
-    session
-        .send(ClientCommand::RewindPoints {
-            request: RequestId(1),
-        })
-        .await;
-    let seen = session
-        .until(|e| matches!(e, AgentEvent::RewindPoints { .. }))
-        .await;
-    let Some(AgentEvent::RewindPoints { points, .. }) = seen.last() else {
-        unreachable!()
-    };
+    let points = rewind_points(&mut session, 1).await;
     assert_eq!(points.len(), 3);
+    for p in &points {
+        assert!(p.quote.no_cache_quote, "{p:?}");
+        assert!(
+            p.quote.read_micros.is_none() && p.quote.rewrite_micros.is_none(),
+            "{p:?}"
+        );
+    }
+    assert_eq!([&points[1].label, &points[2].label], ["second", "third"]);
 
     session.rewind(3, 2).await;
     let meter = session
@@ -2879,6 +2891,10 @@ async fn a_chat_switches_to_antigravity_and_back_like_any_account() {
     assert_work(&session.turn("u1", "one").await);
 
     settle(&mut session, 1, to_agy(1)).await;
+    let points = rewind_points(&mut session, 10).await;
+    assert_eq!(points.len(), 1);
+    assert!(points[0].quote.no_cache_quote);
+    assert!(points[0].quote.read_micros.is_none() && points[0].quote.rewrite_micros.is_none());
     assert_completed(&session.turn("u2", "two").await, true);
     let first = [said("user", "one"), said("assistant", "on work")];
     let want = json!([carried(&first), prompt_text("two")]);
@@ -2886,6 +2902,10 @@ async fn a_chat_switches_to_antigravity_and_back_like_any_account() {
     let pid = pid_in(&env.work().join("acp-agent.pid")).await;
 
     settle(&mut session, 2, to_work(2)).await;
+    let points = rewind_points(&mut session, 11).await;
+    assert_eq!(points.len(), 2);
+    assert!(points.iter().all(|p| !p.quote.no_cache_quote));
+    assert!(points[1].quote.prefix_tokens > 0);
     assert_work(&session.turn("u3", "three").await);
     assert!(gone(pid).await);
 

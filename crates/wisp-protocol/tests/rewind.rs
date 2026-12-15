@@ -199,6 +199,7 @@ fn the_rewind_types_match_their_fixtures() {
         warm,
         read_micros: Some(6_000),
         rewrite_micros: Some(120_000),
+        no_cache_quote: false,
     };
     golden(
         "rewind_points_event",
@@ -280,6 +281,22 @@ fn the_rewind_types_match_their_fixtures() {
         other => other,
     };
     golden("rewound_record_cold", &cold);
+    let legacy: RewindQuote =
+        serde_json::from_str(r#"{"prefix_tokens":12000,"warm":{"type":"warm"}}"#).unwrap();
+    assert!(!legacy.no_cache_quote);
+    let external = RewindQuote {
+        prefix_tokens: 0,
+        warm: Warmth::PrefixChanged,
+        read_micros: None,
+        rewrite_micros: None,
+        no_cache_quote: true,
+    };
+    let wire = serde_json::to_string(&external).unwrap();
+    assert!(wire.contains("\"no_cache_quote\":true"), "{wire}");
+    assert_eq!(
+        serde_json::from_str::<RewindQuote>(&wire).unwrap(),
+        external
+    );
 }
 
 fn on(turn: u64, text: &str) -> LogEvent {
