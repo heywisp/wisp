@@ -659,6 +659,6 @@ impl EndpointHost for CliEndpointHost {
     }
 }
 
-mod change;
+pub(super) mod change;
 #[cfg(test)]
 mod tests;

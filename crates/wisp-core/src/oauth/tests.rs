@@ -7,7 +7,8 @@
 
 use super::*;
 use crate::secrets::keyring::{
-    BackendError, KeyringBackend, KeyringStore, MemoryKeyring, MemoryMode, TERMINAL_DEADLINE,
+    BackendError, GuardedBackend, KeyringBackend, KeyringStore, MemoryKeyring, MemoryMode,
+    TERMINAL_DEADLINE,
 };
 use crate::test_guard::{refusing_addr, within};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,7 +16,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-fn private_dir() -> tempfile::TempDir {
+pub(crate) fn private_dir() -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     {
@@ -95,6 +96,14 @@ pub(crate) fn memory_store(path: &Path, memory: &MemoryKeyring) {
         .lock()
         .unwrap()
         .insert(account(path), Arc::new(memory.store(TERMINAL_DEADLINE)));
+}
+
+fn sealed_memory_store(path: &Path, memory: &MemoryKeyring, sealed: &Path) {
+    let root = std::fs::canonicalize(sealed).unwrap();
+    test_keyrings().lock().unwrap().insert(
+        account(path),
+        Arc::new(memory.sealed_store(root, TERMINAL_DEADLINE)),
+    );
 }
 
 async fn server(
@@ -1187,6 +1196,52 @@ async fn failed_keychain_rotation_is_recovered_without_reusing_the_old_refresh_t
 }
 
 #[tokio::test]
+async fn a_keychain_profile_refresh_rewrites_a_sealed_file_and_never_the_keychain() {
+    let folder = private_dir();
+    let sealed = private_dir();
+    let path = profile(folder.path());
+    let memory = MemoryKeyring::new();
+    sealed_memory_store(&path, &memory, sealed.path());
+    let stamp = now();
+    persist_profile(
+        &path,
+        SubscriptionKind::ChatGpt,
+        &tokens(0, stamp - 1),
+        StoreKind::Keyring,
+        None,
+    )
+    .unwrap();
+    let file = sealed
+        .path()
+        .join(crate::session::sha256_hex(&account(&path)));
+    let before = std::fs::read(&file).unwrap();
+    assert_eq!(
+        memory.items().into_keys().collect::<Vec<_>>(),
+        [crate::secrets::keyring::sealed::MASTER]
+    );
+    let calls = memory.state().calls;
+    let (url, seen, task) = server(
+        200,
+        json!({"access_token":"synthetic-sealed-access","refresh_token":"synthetic-sealed-refresh","expires_in":3600}),
+    )
+    .await;
+    assert_eq!(
+        access_at(&path, SubscriptionKind::ChatGpt, &url, stamp)
+            .await
+            .unwrap(),
+        "synthetic-sealed-access"
+    );
+    task.await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!(memory.state().calls, calls, "no keychain call");
+    assert_ne!(std::fs::read(&file).unwrap(), before);
+    let stored = read(&path, SubscriptionKind::ChatGpt).unwrap();
+    assert_eq!(stored.refresh_token.expose(), "synthetic-sealed-refresh");
+    assert_eq!(stored.generation, 1);
+    assert_eq!(memory.state().calls, calls);
+}
+
+#[tokio::test]
 async fn pending_rotation_cannot_replace_a_new_login_with_a_reset_generation() {
     let folder = private_dir();
     let path = profile(folder.path());
@@ -1220,42 +1275,6 @@ async fn pending_rotation_cannot_replace_a_new_login_with_a_reset_generation() {
         current.refresh_token
     );
     assert!(!pending().lock().await.contains_key(&path));
-}
-
-struct GuardedBackend {
-    inner: Box<dyn KeyringBackend>,
-    folder: PathBuf,
-    held: Arc<AtomicBool>,
-    reject_delete: bool,
-}
-
-impl KeyringBackend for GuardedBackend {
-    fn get(&mut self, account: &str) -> Result<String, BackendError> {
-        self.inner.get(account)
-    }
-
-    fn set(&mut self, account: &str, secret: &str) -> Result<(), BackendError> {
-        self.held.store(
-            matches!(
-                secrets::lock(
-                    &[(&self.folder, LockKind::Credentials)],
-                    PathShown::Given,
-                    Duration::ZERO,
-                ),
-                Err(secrets::StoreError::Busy)
-            ),
-            Ordering::SeqCst,
-        );
-        self.inner.set(account, secret)
-    }
-
-    fn delete(&mut self, account: &str) -> Result<(), BackendError> {
-        if self.reject_delete {
-            Err(BackendError::Other)
-        } else {
-            self.inner.delete(account)
-        }
-    }
 }
 
 fn guarded_keyring(path: &Path, memory: &MemoryKeyring, reject_delete: bool) -> Arc<AtomicBool> {
@@ -2531,6 +2550,18 @@ async fn mcp_credentials_use_the_account_profile_store_and_honor_its_location() 
         );
     }
     clear(&path).unwrap();
+    let sealed = private_dir();
+    let kept = MemoryKeyring::new();
+    sealed_memory_store(&path, &kept, sealed.path());
+    let file = sealed
+        .path()
+        .join(crate::session::sha256_hex(&account(&path)));
+    persist(StoreKind::Keyring);
+    assert!(file.is_file());
+    assert_eq!(kept.items().len(), 1);
+    assert_eq!(read_value::<Value>(&path).unwrap(), Some(record.clone()));
+    clear(&path).unwrap();
+    assert!(!path.exists() && !file.exists());
     let server = mcp_http::Server::start(true, None).await;
     let service = crate::mcp::Service::new(BTreeMap::new(), folder.path().to_owned(), None)
         .with_config(config.clone(), PathShown::Given)

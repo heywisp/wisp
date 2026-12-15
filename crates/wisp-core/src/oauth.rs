@@ -34,7 +34,7 @@ const ANTIGRAVITY_SCOPES: &str = "https://www.googleapis.com/auth/cloud-platform
 pub(crate) const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(45);
 const SETTLE_LIMIT: Duration = Duration::from_secs(60);
-const MAX_RESPONSE: usize = 1024 * 1024;
+pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_ACCOUNT: usize = 64;
 const PROFILE_VERSION: u64 = 1;
 const KEYCHAIN_TURN: &str =
@@ -65,7 +65,7 @@ pub enum AuthError {
     #[error("the keychain didn't answer or refused access")]
     Keychain,
     #[error(
-        "sign-in could not be saved and keychain cleanup was not confirmed; remove the unused Wisp OAuth profile from your keychain"
+        "sign-in could not be saved, and an unused sealed copy of it may remain in Wisp's keychain folder; run login again"
     )]
     StoreUncertain,
     #[error(
@@ -834,7 +834,7 @@ fn keyring_delete(account: &str) -> Result<(), AuthError> {
     }
 }
 
-fn read_private(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, AuthError> {
+pub(crate) fn read_private(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, AuthError> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1489,7 +1489,7 @@ pub async fn forget(path: &Path) -> Result<(), AuthError> {
     Ok(())
 }
 
-fn secure_folder(folder: &Path) -> Result<(), AuthError> {
+pub(crate) fn secure_folder(folder: &Path) -> Result<(), AuthError> {
     for parent in folder.ancestors() {
         if std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return Err(AuthError::Store);
@@ -1535,7 +1535,7 @@ fn test_keyring(account: &str) -> Option<std::sync::Arc<crate::secrets::keyring:
 }
 
 #[cfg(test)]
-pub(crate) use tests::{memory_store, refresh_refused_at, valid_chatgpt_profile};
+pub(crate) use tests::{memory_store, private_dir, refresh_refused_at, valid_chatgpt_profile};
 
 #[cfg(test)]
 mod tests;

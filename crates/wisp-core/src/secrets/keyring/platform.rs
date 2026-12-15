@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use keyring_core::CredentialStore;
 
-use super::{BackendError, KeyringBackend, Opener, SERVICE};
+use super::sealed::{FOLDER, KeyCell, Sealed};
+use super::{BackendError, KeyringBackend, Opener, SERVICE, TERMINAL_DEADLINE};
 
 pub fn map_error(error: &keyring_core::Error) -> BackendError {
     match error {
@@ -94,10 +96,31 @@ fn open_store() -> Result<Arc<CredentialStore>, BackendError> {
     Err(BackendError::Unsupported)
 }
 
+fn cell() -> KeyCell {
+    static CELL: OnceLock<KeyCell> = OnceLock::new();
+    CELL.get_or_init(KeyCell::default).clone()
+}
+
+fn root() -> Result<PathBuf, BackendError> {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    crate::instructions::Paths::config_dir_from(config, home.as_deref())
+        .map(|dir| dir.join(FOLDER))
+        .ok_or(BackendError::Unsupported)
+}
+
 pub fn opener() -> Opener {
     Box::new(|| {
         let store = open_store()?;
-        Ok(Box::new(PlatformBackend { store }) as Box<dyn KeyringBackend>)
+        let root = root()?;
+        crate::secrets::create_folder(&root)
+            .and_then(|()| std::fs::canonicalize(&root))
+            .map(|root| {
+                let platform = Box::new(PlatformBackend { store });
+                Box::new(Sealed::new(platform, root, cell(), TERMINAL_DEADLINE))
+                    as Box<dyn KeyringBackend>
+            })
+            .map_err(|_| BackendError::PlatformFailure)
     })
 }
 

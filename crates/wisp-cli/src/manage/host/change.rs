@@ -59,7 +59,11 @@ pub(crate) fn not_checked_words(name: &EndpointName) -> String {
     format!("Nothing was read or checked now; wisp doctor --check {name} checks it.")
 }
 
-pub(crate) fn left_words(name: &EndpointName, error: &wisp_core::secrets::StoreError) -> String {
+pub(crate) fn left_words(
+    name: &EndpointName,
+    error: &wisp_core::secrets::StoreError,
+    account: Option<&str>,
+) -> String {
     let wisp_core::secrets::StoreError::Keychain(error) = error else {
         return format!(
             "the old file-store record for {name} wasn't deleted: {error}; it still holds the key in {}",
@@ -67,8 +71,9 @@ pub(crate) fn left_words(name: &EndpointName, error: &wisp_core::secrets::StoreE
         );
     };
     let which = error.which().unwrap_or_else(|| REFUSED_REQUEST.to_owned());
+    let account = account.map_or_else(String::new, |account| format!(" (account {account})"));
     format!(
-        "the keychain {which}, so the old keychain item for {name} wasn't deleted; it still holds the key, so delete that item with your keychain app"
+        "the keychain {which}, so the old keychain item for {name} wasn't deleted{account}; it still holds the key. If your keychain app shows it, delete it there, but never the master-key item"
     )
 }
 
@@ -468,7 +473,7 @@ impl CliEndpointHost {
     ) -> Vec<String> {
         let mut notes = self.written_notes(applied, path, shown);
         for left in &applied.left {
-            notes.push(left_words(&left.name, &left.error));
+            notes.push(left_words(&left.name, &left.error, None));
         }
         notes
     }
