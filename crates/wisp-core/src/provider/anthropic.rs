@@ -12,7 +12,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wisp_protocol::plan_usage::{PlanUsage, PlanUsageError};
-use wisp_protocol::settings::ClientVersion;
+use wisp_protocol::settings::{ClientVersion, account_serves};
 use wisp_protocol::{
     CacheTtl, ContentBlock, ErrorKind, FailurePhase, ImageSource, RenderingForm, Role, StopReason,
     ToolRef, Usage, VariableName,
@@ -35,7 +35,7 @@ use super::{
     TokenCount, WirePrint, append_str, by_definition, declare, on_wire, pair_features,
 };
 use crate::agent::LogContext;
-use crate::endpoints::{Answer, CheckOutcome, CheckRequest, Unreachable};
+use crate::endpoints::{Answer, CheckOutcome, CheckRequest, Unreachable, goes};
 use crate::endpoints::{
     EndpointName, PricingMode, ProviderKind, ResolvedEndpoint, UrlSource, clean, redaction_items,
 };
@@ -1850,10 +1850,8 @@ fn encode(
     profile: Profile,
     official: bool,
 ) -> Result<Vec<u8>, ProviderError> {
-    if official
-        && crate::endpoints::goes::model_provider(&request.session.model)
-            .is_some_and(|p| p != ProviderKind::Anthropic)
-    {
+    let vendor = goes::model_provider(&request.session.model).map(ProviderKind::as_str);
+    if !account_serves(official, ProviderKind::Anthropic.as_str(), vendor, false) {
         return Err(ProviderError::new(
             ErrorKind::InvalidRequest,
             format!(

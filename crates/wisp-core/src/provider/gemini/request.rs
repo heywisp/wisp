@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use wisp_plugin_api::types::SliceKind;
 use wisp_protocol::agents::MAIL_OPEN;
-use wisp_protocol::settings::GEMINI_WEB_SEARCH;
+use wisp_protocol::settings::{GEMINI_WEB_SEARCH, account_serves};
 use wisp_protocol::{ContentBlock, Effort, ErrorKind, FileSlice, InlineMedia, Message, Role};
 use wisp_tool_text::files::{carries, slice_supported};
 use wisp_tool_text::{CONTEXT_PREFIX, SENT_PREFIX};
@@ -13,7 +13,7 @@ use super::super::{
     not_sent_note,
 };
 use super::{CALL_SIGNATURES_ITEM, FOLD_TEXT, PART_ITEM, TEXT_SIGNATURE_ITEM};
-use crate::endpoints::ProviderKind;
+use crate::endpoints::{ProviderKind, goes};
 use crate::models::{ModelTable, TurnForm};
 use crate::plugin::convert;
 use crate::tool::Entry;
@@ -55,10 +55,8 @@ fn validate_request(
     capabilities: Option<ModelCapabilities>,
     official: bool,
 ) -> Result<(), ProviderError> {
-    if official
-        && crate::endpoints::goes::model_provider(&request.session.model)
-            .is_some_and(|p| p != ProviderKind::Gemini)
-    {
+    let vendor = goes::model_provider(&request.session.model).map(ProviderKind::as_str);
+    if !account_serves(official, ProviderKind::Gemini.as_str(), vendor, false) {
         return Err(ProviderError::new(
             ErrorKind::InvalidRequest,
             format!(
@@ -2540,25 +2538,28 @@ mod tests {
         .unwrap();
         assert_eq!(built.body["tools"], json!([{"googleSearch": {}}]));
 
-        let mut wrong = session.clone();
-        wrong.model = "claude-opus-5-5".into();
-        let err = build_body(
-            &make_req(&wrong, &messages, &[], &[], &rendering),
-            None,
-            TEST_ID,
-            true,
-        )
-        .unwrap_err();
-        assert_eq!(err.kind, ErrorKind::InvalidRequest);
-
-        let gateway_ok = build_body(
-            &make_req(&wrong, &messages, &[], &[], &rendering),
-            None,
-            TEST_ID,
-            false,
-        )
-        .unwrap();
-        assert_eq!(gateway_ok.body["contents"][0]["parts"][0]["text"], "search");
+        let expected = format!(
+            "select a Gemini model for this account, such as {}",
+            super::super::default_model()
+        );
+        let mut other = session.clone();
+        for model in ["claude-opus-5-5", "gpt-6.1-sol"] {
+            other.model = model.into();
+            let req = make_req(&other, &messages, &[], &[], &rendering);
+            let err = build_body(&req, None, TEST_ID, true).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+            assert_eq!(err.message, expected);
+            let gateway = build_body(&req, None, TEST_ID, false).unwrap();
+            assert_eq!(gateway.body["contents"][0]["parts"][0]["text"], "search");
+        }
+        for model in ["gemini-4-carbon", "custom-model"] {
+            other.model = model.into();
+            let req = make_req(&other, &messages, &[], &[], &rendering);
+            let caps = super::super::model_capabilities(model).copied();
+            let official = build_body(&req, caps, TEST_ID, true).unwrap().body;
+            let gateway = build_body(&req, caps, TEST_ID, false).unwrap().body;
+            assert_eq!(official, gateway);
+        }
     }
 
     #[test]
