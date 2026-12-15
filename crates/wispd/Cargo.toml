@@ -12,10 +12,9 @@ jiff.workspace = true
 wisp-client.workspace = true
 wisp-protocol.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time", "rt", "macros"] }
-rustix.workspace = true
+rustix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["net"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

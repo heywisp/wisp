@@ -411,7 +411,7 @@ fn the_first_question_and_daemon_share_clean_titles_and_keep_the_ids_only_where_
     single[0].window = true;
     let question = trimmed(&older_question(&single, layout)).join("\n");
     for text in [
-        "This chat runs an older version of Wisp that can't wait for work to finish:",
+        "This chat can't wait for work to finish:",
         "Restarting it stops what it is doing; agents at work carry on afterwards.",
         "Restart it on the newest version?",
         "Its window closes; it prints the command that opens it again.",

@@ -42,6 +42,15 @@ async fn the_socket_is_private_published_and_removed_and_dead_private_names_are_
     assert!(!stale.exists());
 }
 
+#[tokio::test]
+async fn the_host_probe_never_names_this_process_or_a_missing_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("probe");
+    assert_eq!(host_pid(&path).await, None);
+    let _listener = UnixListener::bind(&path).unwrap();
+    assert_eq!(host_pid(&path).await, None);
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn admission_identifies_a_descendant_and_handles_an_unavailable_process() {

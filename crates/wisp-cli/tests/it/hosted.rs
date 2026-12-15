@@ -2643,6 +2643,161 @@ fn chats_restart_one_at_a_time_and_ctrl_c_leaves_only_the_busy_chat_untouched() 
     }
 }
 
+fn logged_chat(home: &Home, server: &Server) {
+    let (mut child, path) = headless(home, server, WISP, &[], &Start::default());
+    let previous = link::session_of(&path).unwrap().to_owned();
+    runtime().block_on(async {
+        assert!(
+            wisp_client::link::connect(&path, 0, false)
+                .await
+                .unwrap()
+                .end(false)
+                .await
+                .unwrap()
+        );
+    });
+    assert!(wait_for_exit(&mut child).success());
+    let records = home
+        .read(&format!("{SESSIONS}/{previous}.jsonl"))
+        .replace(&previous, ID);
+    fs::remove_file(home.file(&format!("{SESSIONS}/{previous}.jsonl"))).unwrap();
+    home.write(&format!("{SESSIONS}/{ID}.jsonl"), &records);
+}
+
+const DROPPING_HOST: &str = "WISP_TEST_DROPPING_HOST";
+const DROPPING_HOST_TEST: &str = "hosted::a_host_that_drops_every_client_until_it_is_ended";
+
+#[test]
+fn a_host_that_drops_every_client_until_it_is_ended() {
+    let Some(home) = std::env::var_os(DROPPING_HOST).map(std::path::PathBuf::from) else {
+        return;
+    };
+    let log = fs::File::open(home.join(SESSIONS).join(format!("{ID}.jsonl"))).unwrap();
+    log.lock().unwrap();
+    let data = home.join(".local/share/wisp");
+    fs::create_dir_all(link::run_dir(&data)).unwrap();
+    let listener = UnixListener::bind(link::socket(&data, ID)).unwrap();
+    fs::write(home.join("fake-host-ready"), "").unwrap();
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(home.join("fake-host-connections"))
+            .unwrap()
+            .write_all(b"x\n")
+            .unwrap();
+        if home.join("fake-host-refuses").exists() {
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut String::new())
+                .unwrap();
+            let frame = ToClient::Welcome(Welcome {
+                contract: link::CONTRACT + 1,
+                build: 0,
+                wisp: "test".into(),
+                session: ID.into(),
+                first_request: wisp_protocol::RequestId(1),
+                folder: home.clone(),
+                window: true,
+                restart: false,
+            });
+            let _ = stream.write_all(jsonl::line(&frame).unwrap().as_bytes());
+        }
+    }
+}
+
+fn dropping_host(home: &Home, program: &std::path::Path) -> std::process::Child {
+    let host = command_in(&home.0, program)
+        .args(["--exact", DROPPING_HOST_TEST, "--nocapture"])
+        .env(DROPPING_HOST, &home.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(wait_until(PATIENCE, || home.exists("fake-host-ready")));
+    host
+}
+
+#[test]
+fn a_chat_that_drops_every_client_is_ended_and_started_again_once_proved_to_be_a_wisp() {
+    use std::os::unix::process::ExitStatusExt;
+    if !daemon::outside_job(
+        "hosted::a_chat_that_drops_every_client_is_ended_and_started_again_once_proved_to_be_a_wisp",
+    ) {
+        return;
+    }
+    if !usable() {
+        return;
+    }
+    for (as_wisp, refuses) in [(false, false), (true, true), (true, false)] {
+        let home = Home::new("restart-dropping");
+        let server = serve();
+        logged_chat(&home, &server);
+        if refuses {
+            home.write("fake-host-refuses", "");
+        }
+        let program = if as_wisp {
+            home.dir("bin");
+            std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.file("bin/wisp"))
+                .unwrap();
+            home.file("bin/wisp")
+        } else {
+            std::env::current_exe().unwrap()
+        };
+        let mut host = dropping_host(&home, &program);
+        if !as_wisp || refuses {
+            let output = command(&home, &server, WISP)
+                .arg("restart")
+                .output()
+                .unwrap();
+            let text = support::home::out(&output);
+            assert!(!output.status.success(), "{text}");
+            assert!(text.contains("still running"), "{text}");
+            assert_eq!(
+                text.contains("which this client cannot open"),
+                refuses,
+                "{text}"
+            );
+            assert!(!text.contains("can't wait for work to finish"), "{text}");
+            assert!(host.try_wait().unwrap().is_none());
+            host.kill().unwrap();
+            host.wait().unwrap();
+            continue;
+        }
+        let mut restart = Pty::start(
+            command(&home, &server, "setsid")
+                .args(["--ctty", "--wait", WISP, "restart"])
+                .env("TERM", "xterm-256color"),
+            30,
+            100,
+            Stdout::Tty,
+        );
+        restart.wait_for("This chat can't wait for work to finish:");
+        restart.wait_for("enter choose");
+        assert!(host.try_wait().unwrap().is_none());
+        restart.send(b"\x1b[A\r");
+        restart.wait_for("Restarted 1 chat on the newest version.");
+        assert!(restart.finish().0.success());
+        assert_eq!(host.wait().unwrap().signal(), Some(Signal::TERM.as_raw()));
+        assert!(home.read("fake-host-connections").lines().count() >= 4);
+        runtime().block_on(async {
+            assert!(
+                wisp_client::link::connect(
+                    &link::socket(&home.file(".local/share/wisp"), ID),
+                    0,
+                    false,
+                )
+                .await
+                .unwrap()
+                .end(false)
+                .await
+                .unwrap()
+            );
+        });
+    }
+}
+
 #[test]
 fn an_older_chat_is_untouched_before_yes_and_starts_even_after_the_terminal_closes() {
     if !daemon::outside_job(
@@ -2656,24 +2811,7 @@ fn an_older_chat_is_untouched_before_yes_and_starts_even_after_the_terminal_clos
     for answer in *b"\r\x1b\x03y\0" {
         let home = Home::new("restart-older");
         let server = serve();
-        let (mut child, path) = headless(&home, &server, WISP, &[], &Start::default());
-        let previous = link::session_of(&path).unwrap().to_owned();
-        runtime().block_on(async {
-            assert!(
-                wisp_client::link::connect(&path, 0, false)
-                    .await
-                    .unwrap()
-                    .end(false)
-                    .await
-                    .unwrap()
-            );
-        });
-        assert!(wait_for_exit(&mut child).success());
-        let records = home
-            .read(&format!("{SESSIONS}/{previous}.jsonl"))
-            .replace(&previous, ID);
-        fs::remove_file(home.file(&format!("{SESSIONS}/{previous}.jsonl"))).unwrap();
-        home.write(&format!("{SESSIONS}/{ID}.jsonl"), &records);
+        logged_chat(&home, &server);
         home.write("fake-host-wait", "");
         let host = fake_chat(&home, 0, Some(true), true, None, false);
         let named: &[&str] = if answer == b'\r' { &[ID, "9999"] } else { &[] };

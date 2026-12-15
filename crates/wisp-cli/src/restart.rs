@@ -1,9 +1,10 @@
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use rustix::process::{Pid, Signal, kill_process};
 use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
@@ -22,11 +23,17 @@ use crate::keep;
 
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 const WAIT: Duration = Duration::from_secs(5 * 60);
+const PS_WITHIN: Duration = Duration::from_secs(2);
+const ANCESTORS: usize = 64;
+const NO_FOLDER: &str = "the folder it ran in is not in its log, or is gone";
+const CHANGED: &str = "it changed while the question waited for an answer";
 
 pub(super) struct Found {
     pub(super) chat: Chat,
     connection: Option<Connection<UnixStream>>,
     inside: bool,
+    dropped: bool,
+    host: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +61,7 @@ pub(super) async fn find(data: &Path, ids: Vec<String>) -> Vec<Found> {
         let titles = &titles;
         async move {
             let (reached, inside) = reach(data, &id, async |connection| Ok(connection)).await;
+            let dropped = matches!(&reached, Some(Err(error)) if keep::dropped(error));
             let (connection, state) = match reached {
                 Some(Ok(connection)) => (Some(connection), State::Restarting),
                 Some(Err(error)) => (None, State::Failed(error.to_string())),
@@ -81,6 +89,8 @@ pub(super) async fn find(data: &Path, ids: Vec<String>) -> Vec<Found> {
                 chat: Chat { kept, state },
                 connection,
                 inside,
+                dropped,
+                host: None,
             }
         }
     }))
@@ -106,18 +116,61 @@ pub(super) async fn reach<T>(
 
 async fn kept(data: &Path, prefix: &str) -> Result<String, String> {
     let (store, id) = keep::by_id(data, prefix)?;
-    client::dial(&link::socket(data, &id))
-        .await
-        .map_err(|error| {
-            keep::unreached(
-                &store,
-                &id,
-                error,
-                "lives in its window; quit it there and open it again",
-                "already ended; nothing to restart",
-            )
-        })?;
-    Ok(id)
+    match client::dial(&link::socket(data, &id)).await {
+        Err(error) if error.is_gone() => Err(keep::unreached(
+            &store,
+            &id,
+            error,
+            "lives in its window; quit it there and open it again",
+            "already ended; nothing to restart",
+        )),
+        _ => Ok(id),
+    }
+}
+
+async fn ps(field: &str, pid: u32) -> Option<String> {
+    let output = tokio::time::timeout(
+        PS_WITHIN,
+        tokio::process::Command::new("ps")
+            .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+async fn outside(pid: u32) -> bool {
+    let mut current = std::process::id();
+    for _ in 0..ANCESTORS {
+        let Some(parent) = ps("ppid", current)
+            .await
+            .and_then(|text| text.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        if parent == pid {
+            return false;
+        }
+        if parent <= 1 {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
+
+async fn proven(data: &Path, id: &str) -> Option<u32> {
+    let pid = wispd::host_pid(&link::socket(data, id)).await?;
+    let own = std::env::current_exe().ok()?;
+    let comm = ps("comm", pid).await?;
+    (Path::new(&comm).file_name() == Some(own.file_name()?) && outside(pid).await).then_some(pid)
 }
 
 async fn named(data: &Path, prefixes: &[String]) -> (Vec<String>, ExitCode) {
@@ -133,11 +186,14 @@ async fn named(data: &Path, prefixes: &[String]) -> (Vec<String>, ExitCode) {
     (ids, code)
 }
 
-fn lost(data: &Path, id: &str, reason: String) -> State {
-    let held = keep::store(data)
+fn held(data: &Path, id: &str) -> bool {
+    keep::store(data)
         .and_then(|store| store.open_elsewhere(id))
-        .unwrap_or(false);
-    if held {
+        .unwrap_or(false)
+}
+
+fn lost(data: &Path, id: &str, reason: String) -> State {
+    if held(data, id) {
         State::StillRunning(reason)
     } else {
         State::Failed(reason)
@@ -220,6 +276,14 @@ async fn restart(prefixes: &[String]) -> io::Result<ExitCode> {
             names = crate::manage::fail(keep::itself(&found.chat.kept.id, "restart"));
         } else if let State::Failed(reason) = &found.chat.state {
             found.chat.state = lost(&data, &found.chat.kept.id, reason.clone());
+            if found.dropped
+                && matches!(found.chat.state, State::StillRunning(_))
+                && let Some(pid) = proven(&data, &found.chat.kept.id).await
+            {
+                found.host = Some(pid);
+                found.chat.kept.window = true;
+                found.chat.state = State::Restarting;
+            }
         }
     }
     found.retain(|found| !found.inside);
@@ -229,10 +293,11 @@ async fn restart(prefixes: &[String]) -> io::Result<ExitCode> {
     let older = found
         .iter()
         .filter(|found| {
-            found
-                .connection
-                .as_ref()
-                .is_some_and(|connection| !connection.welcome.restart)
+            found.host.is_some()
+                || found
+                    .connection
+                    .as_ref()
+                    .is_some_and(|connection| !connection.welcome.restart)
         })
         .map(|found| found.chat.kept.clone())
         .collect::<Vec<_>>();
@@ -373,7 +438,12 @@ async fn chat(
     mut control: watch::Receiver<Control>,
 ) {
     let Some(mut connection) = found.connection.take() else {
-        let _ = updates.send((index, found.chat)).await;
+        match found.host {
+            Some(pid) => stopped(found.chat, pid, index, data, program, updates).await,
+            None => {
+                let _ = updates.send((index, found.chat)).await;
+            }
+        }
         return;
     };
     let path = link::socket(data, &found.chat.kept.id);
@@ -465,31 +535,7 @@ fn older<'a>(
         )
         .await;
         chat.state = if matches!(ended, Ok(Ok(_))) {
-            let waiting = {
-                let data = data.to_owned();
-                let id = chat.kept.id.clone();
-                tokio::task::spawn_blocking(move || older_waiting(&data, &id))
-                    .await
-                    .unwrap_or_default()
-            };
-            crate::host::start_again(
-                program,
-                data,
-                &[],
-                &folder,
-                &chat.kept.id,
-                &Start::default(),
-                &wisp_start::keychain::KeychainInputs::load(false, None, false, None)
-                    .redactions(None, []),
-            )
-            .await;
-            match keep::dial(&link::socket(data, &chat.kept.id), false).await {
-                Ok(next) => {
-                    chat.kept.older = next.welcome.build < crate::host::build();
-                    State::Restarted(waiting)
-                }
-                Err(reason) => lost(data, &chat.kept.id, reason),
-            }
+            started_again(&mut chat, &folder, data, program).await
         } else {
             match ended {
                 Ok(Err(error)) => lost(data, &chat.kept.id, error.to_string()),
@@ -498,6 +544,96 @@ fn older<'a>(
         };
         let _ = updates.send((index, chat)).await;
     })
+}
+
+fn started_again<'a>(
+    chat: &'a mut Chat,
+    folder: &'a Path,
+    data: &'a Path,
+    program: &'a Path,
+) -> Pin<Box<impl Future<Output = State> + 'a>> {
+    Box::pin(async move {
+        let waiting = {
+            let data = data.to_owned();
+            let id = chat.kept.id.clone();
+            tokio::task::spawn_blocking(move || older_waiting(&data, &id))
+                .await
+                .unwrap_or_default()
+        };
+        crate::host::start_again(
+            program,
+            data,
+            &[],
+            folder,
+            &chat.kept.id,
+            &Start::default(),
+            &wisp_start::keychain::KeychainInputs::load(false, None, false, None)
+                .redactions(None, []),
+        )
+        .await;
+        match keep::dial(&link::socket(data, &chat.kept.id), false).await {
+            Ok(next) => {
+                chat.kept.older = next.welcome.build < crate::host::build();
+                State::Restarted(waiting)
+            }
+            Err(reason) => lost(data, &chat.kept.id, reason),
+        }
+    })
+}
+
+fn stopped<'a>(
+    mut chat: Chat,
+    pid: u32,
+    index: usize,
+    data: &'a Path,
+    program: &'a Path,
+    updates: &'a mpsc::Sender<(usize, Chat)>,
+) -> Pin<Box<impl Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        chat.state = match end_host(data, &chat.kept.id, pid).await {
+            Ok(folder) => started_again(&mut chat, &folder, data, program).await,
+            Err(state) => state,
+        };
+        let _ = updates.send((index, chat)).await;
+    })
+}
+
+async fn end_host(data: &Path, id: &str, pid: u32) -> Result<PathBuf, State> {
+    let folder = {
+        let data = data.to_owned();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || logged_folder(&data, &id))
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| State::StillRunning(NO_FOLDER.to_owned()))?
+    };
+    if proven(data, id).await != Some(pid) {
+        return Err(State::StillRunning(CHANGED.to_owned()));
+    }
+    if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(pid, Signal::TERM);
+    }
+    let by = Instant::now() + wisp_start::start::SIGNAL_LIMIT + ANSWERS_WITHIN;
+    while held(data, id) {
+        if Instant::now() >= by {
+            return Err(State::NoAnswer);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(folder)
+}
+
+fn logged_folder(data: &Path, id: &str) -> Option<PathBuf> {
+    use wisp_core::session::SessionStore;
+    let records = keep::store(data).ok()?.read(id).ok()?;
+    let cwd = wisp_core::resume::LoggedSession::read(&records)
+        .ok()?
+        .started
+        .cwd?;
+    let home = wisp_start::paths::home_dir();
+    let folder = wisp_core::kit::logged_root(&cwd, home.as_deref());
+    folder.is_dir().then_some(folder)
 }
 
 fn older_waiting(data: &Path, id: &str) -> Vec<Unready> {
@@ -593,3 +729,6 @@ fn draw(
     let _ = stdout.flush();
     *previous = lines.to_vec();
 }
+
+#[cfg(test)]
+mod tests;

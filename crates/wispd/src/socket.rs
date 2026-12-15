@@ -5,11 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use tokio::net::unix::UCred;
 use tokio::net::{UnixListener, UnixStream};
 use wisp_client::link as client;
 use wisp_protocol::{link, valid_id};
 
 const PRIVATE: &str = ".host-";
+const PROBES: usize = 20;
+const PROBE_PAUSE: Duration = Duration::from_millis(10);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -105,10 +108,34 @@ pub fn admit(stream: &UnixStream, window: bool) -> io::Result<Admission> {
 }
 
 pub(crate) fn peer_pid(stream: &UnixStream) -> io::Result<Option<u32>> {
-    Ok(stream
-        .peer_cred()?
-        .pid()
-        .and_then(|pid| u32::try_from(pid).ok()))
+    Ok(pid_of(&stream.peer_cred()?))
+}
+
+fn pid_of(cred: &UCred) -> Option<u32> {
+    cred.pid().and_then(|pid| u32::try_from(pid).ok())
+}
+
+pub async fn host_pid(path: &Path) -> Option<u32> {
+    for _ in 0..PROBES {
+        if let Some(pid) = listener_pid(path) {
+            return Some(pid);
+        }
+        tokio::time::sleep(PROBE_PAUSE).await;
+    }
+    None
+}
+
+fn listener_pid(path: &Path) -> Option<u32> {
+    use rustix::io::{FdFlags, fcntl_setfd, ioctl_fionbio};
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket};
+    let fd = socket(AddressFamily::UNIX, SocketType::STREAM, None).ok()?;
+    fcntl_setfd(&fd, FdFlags::CLOEXEC).ok()?;
+    ioctl_fionbio(&fd, true).ok()?;
+    connect(&fd, &SocketAddrUnix::new(path).ok()?).ok()?;
+    let cred = UnixStream::from_std(fd.into()).ok()?.peer_cred().ok()?;
+    let own = std::process::id();
+    pid_of(&cred)
+        .filter(|&pid| cred.uid() == rustix::process::getuid().as_raw() && pid > 1 && pid != own)
 }
 
 pub fn runs_inside(stream: &UnixStream) -> bool {

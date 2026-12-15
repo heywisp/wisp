@@ -13,6 +13,7 @@ or `wisp restart <id>...` for only those chats.
 On Linux this Wisp hides its own processes, and chats and a daemon started by a
 Wisp from before `wisp daemon chats` then refuse its commands. Before installing
 it, restart them with `wisp restart` on a Wisp that has `wisp daemon chats`.
+A chat that refuses `wisp restart` the same way is listed in `wisp restart`'s question; see "Restarting".
 A contract this client cannot read offers a restart before opening: No is under Enter, and No or cancel
 leaves it untouched. Yes ends the old process, waits for its log to be released,
 then opens it from that log in a new process. Restarting stops any current turn
@@ -99,6 +100,11 @@ those chats before anything changes; No, Esc, Ctrl-C or no terminal restarts
 nothing. Yes stops and starts them with the shell's environment and the usual
 settings, keys file and keychain, so a chat started with its own files may use
 a different account. Their older windows close and print their resume commands.
+A chat that this Wisp cannot reach while its log is held, because its window holds
+it on macOS or an older version refuses this one, is in the same question. Yes
+ends its host process, once that is proved to be a Wisp that does not run this
+command, waits for its log to be released, then starts it again from the log.
+Its window closes and prints the command that opens it again.
 Other open windows stay open: the bottom row says `About to restart`, then the
 window reconnects. Messages accepted while finishing wait `after restart` and go
 out again as new inputs once the chat answers, only if their window stays open
@@ -122,8 +128,8 @@ A chat that says nothing for ten seconds is `not answering`. A stopped chat has
 up to sixty seconds to answer again; an early start failure shows its reason
 and `wisp --resume <id>`. A window whose chat doesn't start again closes with
 the failure and resume command, then any text only it held under `Not sent:`.
-A chat that never answers is left running and named. A chat whose connection
-fails while its log is still held is `still running`, with the reason.
+A chat that never answers is left running and named. Any other chat whose
+connection fails while its log is still held is `still running`, with the reason.
 Off a terminal, each changed line is printed once and no key is read. Inside
 a Wisp job the command restarts nothing; with the job mark cleared, `wisp
 restart` with no id still refuses the chat it runs in and restarts nothing.
