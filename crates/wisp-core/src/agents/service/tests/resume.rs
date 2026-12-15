@@ -1184,12 +1184,17 @@ async fn queued_spawns_queue_again_after_a_resume_and_one_stopped_while_queued_s
 }
 
 pub(super) fn sibling_mail(run: &Run, to: &str, from: &str, id: &str, text: &str) {
+    sibling_mail_as(run, to, from, id, text, false);
+}
+
+fn sibling_mail_as(run: &Run, to: &str, from: &str, id: &str, text: &str, secretless: bool) {
     let mail = MailFrom {
         agent: path(from),
         kind: MailKind::Message,
         mail: MailId(id.to_owned()),
         wake: true,
         plugin: None,
+        secretless,
     };
     let rendered = crate::agent::render_mail(&mail.agent, mail.kind, text);
     run.store.edit(&session_name(to), |records| {
@@ -1222,20 +1227,24 @@ async fn a_child_whose_last_turn_completed_wakes_on_waiting_sibling_mail_after_t
         "resume-sibling-wake",
         Setup::default(),
         vec![
-            ("/", vec![done("noted"); 3]),
+            ("/", vec![done("noted"); 4]),
             ("/c", vec![uses(&[report_call("r1", "c done")])]),
             ("/d", vec![uses(&[report_call("r1", "d done")])]),
+            ("/e", vec![uses(&[report_call("r1", "e done")])]),
         ],
     )
     .await;
     run.spawn(spawn_request("c", "Work c.")).await;
     run.spawn(spawn_request("d", "Work d.")).await;
+    run.spawn(spawn_request("e", "Work e.")).await;
     reported(&mut run, "/c").await;
     reported(&mut run, "/d").await;
+    reported(&mut run, "/e").await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     let run = run.quit().await;
     sibling_mail(&run, "/c", "/d", "m90", "One more thing.");
-    sibling_mail(&run, "/d", "/c", "m91", "And you?");
+    sibling_mail_as(&run, "/d", "/c", "m91", "And you?", true);
+    sibling_mail_as(&run, "/e", "/c", "m92", "Check sub.", true);
     run.store.edit(&session_name("/d"), |records| {
         for record in records.iter_mut() {
             if let LogEvent::SessionEnded { turns, interrupted } = &mut record.event {
@@ -1243,15 +1252,37 @@ async fn a_child_whose_last_turn_completed_wakes_on_waiting_sibling_mail_after_t
             }
         }
     });
+    let kernels = Kernels::default();
+    let e_gate = Arc::new(Semaphore::new(0));
     let back = resume(
         run,
-        Setup::default(),
-        vec![("/c", vec![done("Noted.")]), ("/d", vec![done("Noted.")])],
+        Setup {
+            kernels: kernels.clone(),
+            ..Setup::default()
+        },
+        vec![
+            ("/c", vec![done("Noted.")]),
+            ("/d", vec![done("Noted.")]),
+            (
+                "/e",
+                vec![
+                    gated(uses(&[spawn_call("s1", "sub", "Follow up.")]), &e_gate),
+                    done("Spawned."),
+                ],
+            ),
+            ("/e/sub", vec![hanging("working")]),
+        ],
     )
     .await;
     let mut run = back.run;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert_eq!(run.requests("/c").len(), 1, "not before the settle");
+    assert_eq!(run.requests("/e").len(), 1, "not before the settle");
+    assert!(
+        !secretless_at(&kernels, "/e"),
+        "not cut off before delivery"
+    );
+    assert!(!secretless_at(&kernels, "/d"), "held mail does not cut off");
     run.child_ended("/c").await;
     held_for(&mut run, "/d", HoldReason::Stopped).await;
     assert_eq!(
@@ -1259,6 +1290,27 @@ async fn a_child_whose_last_turn_completed_wakes_on_waiting_sibling_mail_after_t
         1,
         "a completed turn the exit named still counts as stopped"
     );
+    run.until("e's wake step to start", |e| {
+        matches!(inner(e, "/e"), Some(AgentEvent::StepStarted { step: 1 }))
+    })
+    .await;
+    assert!(
+        secretless_at(&kernels, "/e"),
+        "latched before step 1 sends or runs tools"
+    );
+    e_gate.add_permits(1);
+    run.until(
+        "e/sub to spawn",
+        |e| matches!(e, AgentEvent::AgentSpawned { agent, .. } if agent.path.as_str() == "/e/sub"),
+    )
+    .await;
+    assert!(
+        secretless_at(&kernels, "/e/sub"),
+        "inherited at spawn insertion"
+    );
+    run.child_ended("/e").await;
+    assert!(!secretless_at(&kernels, "/c"));
+    assert!(!secretless_at(&kernels, "/d"));
     let c = run.requests("/c");
     assert_eq!(c.len(), 2);
     assert!(
@@ -1266,6 +1318,8 @@ async fn a_child_whose_last_turn_completed_wakes_on_waiting_sibling_mail_after_t
             .join("\n")
             .contains("One more thing.")
     );
+    let e = run.requests("/e");
+    assert!(e[1].last_user_texts().join("\n").contains("Check sub."));
     let run = run.quit().await;
     let ids = mail_ids(&run, "/c");
     assert!(ids.contains(&90));

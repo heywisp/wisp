@@ -1124,6 +1124,7 @@ impl Agent {
             mail: MailId(call_id.to_owned()),
             wake,
             plugin: None,
+            secretless: false,
         };
         self.push_letter(id.clone(), from, text, Vec::new(), events)
             .await;

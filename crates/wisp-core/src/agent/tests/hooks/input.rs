@@ -630,6 +630,7 @@ async fn esc_during_a_steers_hook_withdraws_it_turn_stopped_and_sends_nothing() 
         to: wisp_protocol::agents::AgentPath::new("/c"),
         kind: wisp_protocol::agents::MailKind::Message,
         wake: true,
+        secretless: false,
         text: "a letter".into(),
         checklist_spans: Vec::new(),
     })

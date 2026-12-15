@@ -1,4 +1,4 @@
-use super::guarantee::{agy_call, wisp_tools};
+use super::guarantee::{agy_call, agy_prompts, wisp_tools};
 use super::*;
 use crate::agent::render_mail;
 use crate::stack_alarm::{Timer, on_alarm_stack};
@@ -1112,31 +1112,98 @@ async fn move_chat(run: &mut Run, id: u64, account: &str, model: Option<&str>) {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sibling_an_antigravity_helper_messages_loses_kept_secrets_and_its_parent_keeps_them() {
+    use super::resume::child_send;
+
+    fn mail_mark(run: &Run, to: &str, needle: &str) -> bool {
+        run.records(to)
+            .into_iter()
+            .find_map(|event| match event {
+                LogEvent::InputAccepted {
+                    from: Some(from),
+                    text,
+                    ..
+                } if text.contains(needle) => Some(from.secretless),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no mail containing {needle:?} for {to}"))
+    }
+
+    async fn accepted(run: &mut Run, agent: &str, needle: &str) {
+        run.until(&format!("{agent} accepts {needle}"), |e| {
+            matches!(
+                inner(e, agent),
+                Some(AgentEvent::InputAccepted { text, .. }) if text.contains(needle)
+            )
+        })
+        .await;
+    }
+
     crate::secrets::kept::keep("CHILD_TOKEN", "CANARY-child-kept-0004");
     crate::secrets::kept::keep("LOOKUP_TOKEN", "CANARY-lookup-kept-0003");
-    let root = vec![done("noted"), done("noted"), uses(&both("r")), done("ok")];
+    let setup = |kernels: &Kernels| Setup {
+        shell: true,
+        plugins: vec!["keep_secret"],
+        endpoints: vec![endpoint(ENV), antigravity("agy")],
+        kernels: kernels.clone(),
+        ..Setup::default()
+    };
+    let sub_gate = Arc::new(Semaphore::new(0));
+    let root = vec![
+        done("noted"),
+        done("noted"),
+        done("noted"),
+        uses(&both("r")),
+        done("ok"),
+    ];
+    let late = vec![
+        uses(&[spawn_call("s1", "sub", "Stand by.")]),
+        uses(&[report_call("rl1", "late ready")]),
+        done("sub noted"),
+        uses(&both("l0")),
+        done("ok"),
+    ];
+    let sub = vec![gated(uses(&[report_call("rs1", "sub ready")]), &sub_gate)];
     let ops = vec![
+        uses(&[quiet_call("m0", "../late", "Plain.")]),
         uses(&[report_call("r1", "ready")]),
         uses(&both("o")),
         done("ok"),
     ];
+    let before = Kernels::default();
     let mut run = start(
         "spawn-agy-sibling",
-        Setup {
-            shell: true,
-            plugins: vec!["keep_secret"],
-            endpoints: vec![endpoint(ENV), antigravity("agy")],
-            ..Setup::default()
-        },
-        vec![("/", root), ("/ops", ops)],
+        setup(&before),
+        vec![
+            ("/", root),
+            ("/late", late),
+            ("/late/sub", sub),
+            ("/ops", ops),
+        ],
     )
     .await;
+    run.spawn(spawn_request("late", "Stand by.")).await;
+    run.child_ended("/late").await;
+    run.root_ended().await;
+    sub_gate.add_permits(1);
+    run.child_ended("/late/sub").await;
+    run.child_ended("/late").await;
     run.spawn(spawn_request("ops", "Stand by.")).await;
     run.child_ended("/ops").await;
     run.root_ended().await;
+    accepted(&mut run, "/late", "Plain.").await;
+    run.send(child_send("/late", "check-plain", "Check.")).await;
+    run.child_ended("/late").await;
+    assert!(run.requests("/late")[3].all_text().contains("Plain."));
+    assert!(!cut_off(&run.requests("/late")[4]));
+    assert!(!mail_mark(&run, "/late", "Plain."));
+
     let message = json!({"to": "../ops", "text": "Check.", "wake": true});
+    let hold = json!({"to": "../late", "text": "Hold.", "wake": false});
+    let to_parent = json!({"to": "..", "text": "Parent note.", "wake": false});
     let steps = [
         agy_call(1, SEND_MESSAGE, message),
+        agy_call(1, SEND_MESSAGE, hold),
+        agy_call(1, SEND_MESSAGE, to_parent),
         agy_call(1, REPORT, json!({"text": "sent"})),
     ];
     wisp_tools(&run, &steps);
@@ -1148,9 +1215,87 @@ async fn a_sibling_an_antigravity_helper_messages_loses_kept_secrets_and_its_par
     run.child_ended("/scout").await;
     run.child_ended("/ops").await;
     run.root_ended().await;
+    accepted(&mut run, "/late", "Hold.").await;
+    assert!(secretless_at(&before, "/late"), "cut off at send, unread");
     run.say("Check yours.").await;
     run.root_ended().await;
-    assert!(cut_off(&run.requests("/ops")[2]));
-    assert!(!cut_off(&run.requests("/")[3]));
+    assert!(cut_off(&run.requests("/ops")[3]));
+    assert!(!cut_off(&run.requests("/")[4]));
+    assert!(mail_mark(&run, "/late", "Hold."));
+    assert!(!mail_mark(&run, "/", "Parent note."));
+    let run = run.quit().await;
+
+    let after = Kernels::default();
+    let resumed = vec![
+        ("/", vec![uses(&both("r2")), done("ok"), done("noted")]),
+        ("/ops", vec![uses(&both("o2")), done("ok")]),
+        ("/late", vec![uses(&both("l1")), done("ok")]),
+        ("/late/sub", vec![uses(&both("s1")), done("ok")]),
+        ("/nudged", vec![uses(&both("n1")), done("ok")]),
+    ];
+    let mut run = super::resume::resume(run, setup(&after), resumed).await.run;
+    run.send(child_send("/ops", "ops-after", "Check.")).await;
+    run.child_ended("/ops").await;
+    assert!(!cut_off(run.requests("/ops").last().unwrap()));
+    run.send(child_send("/late", "late-after", "Check.")).await;
+    run.child_ended("/late").await;
+    let late = run.requests("/late");
+    assert!(late[late.len() - 2].all_text().contains("Hold."));
+    assert!(cut_off(late.last().unwrap()));
+    run.send(child_send("/late/sub", "sub-after", "Check."))
+        .await;
+    run.child_ended("/late/sub").await;
+    assert!(cut_off(run.requests("/late/sub").last().unwrap()));
+    run.say("Check after.").await;
+    run.root_ended().await;
+    assert!(!cut_off(run.requests("/").last().unwrap()));
+
+    let base_prompts = agy_prompts(&run).len();
+    wisp_tools(&run, &[agy_call(2, REPORT, json!({"text": "done"}))]);
+    let nudge = pause_at("/nudged", "nudge");
+    run.spawn(SpawnRequest {
+        endpoint: Some("agy".into()),
+        ..spawn_request("nudged", "Work.")
+    })
+    .await;
+    within("the nudge pause", nudge.wait()).await;
+    let mark = Mail {
+        id: MailId("m-nudge".to_owned()),
+        from: AgentPath::root(),
+        to: path("/nudged"),
+        kind: MailKind::Message,
+        wake: true,
+        secretless: true,
+        text: "Nudge mark.".to_owned(),
+        checklist_spans: Vec::new(),
+    };
+    service_of(&after).deliver(&path("/nudged"), mark).unwrap();
+    within("the nudge pause", nudge.wait()).await;
+    run.child_ended("/nudged").await;
+    run.root_ended().await;
+    super::resume::idle(&mut run, "/nudged").await;
+    let prompts = agy_prompts(&run);
+    let nudged = &prompts[base_prompts..];
+    assert_eq!(nudged.len(), 2, "{nudged:?}");
+    assert!(!nudged[0].contains("Nudge mark."), "{nudged:?}");
+    assert!(nudged[1].contains("Nudge mark."), "{nudged:?}");
+    let switch = RequestId(99);
+    run.send(child(
+        "/nudged",
+        ClientCommand::shortcut(switch, Some(ENV.into()), Some(MODEL.into()), None),
+    ))
+    .await;
+    run.until("nudged moves to env", |e| {
+        matches!(
+            inner(e, "/nudged"),
+            Some(AgentEvent::SettingsChanged { answers: Some(r), endpoint, .. })
+                if *r == switch && endpoint == ENV
+        )
+    })
+    .await;
+    run.send(child_send("/nudged", "nudged-after", "Check."))
+        .await;
+    run.child_ended("/nudged").await;
+    assert!(cut_off(run.requests("/nudged").last().unwrap()));
     let _ = run.quit().await;
 }

@@ -550,6 +550,7 @@ fn snapshot_ascii_detail_view() {
         mail: wisp_protocol::MailId("m1".to_owned()),
         wake: false,
         plugin: None,
+        secretless: false,
     };
     let report = wisp_protocol::report_text("/a reported \u{b7} 4s", "");
     t.mail(
@@ -6201,6 +6202,7 @@ fn mcp_sign_in_frames_match_c2_c3_and_c4_at_every_width_and_glyph_set() {
                 mail: wisp_protocol::MailId("m1".into()),
                 wake: true,
                 plugin: Some("mcp".into()),
+                secretless: false,
             };
             let message = "linear not signed in: sign-in was declined";
             let rendered = wisp_protocol::render_mail(&from.agent, from.kind, message);

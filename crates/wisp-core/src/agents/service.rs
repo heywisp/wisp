@@ -1403,6 +1403,7 @@ impl AgentsService {
             to: path.clone(),
             kind: MailKind::Task,
             wake: true,
+            secretless: false,
             text,
             checklist_spans,
         };
@@ -1850,7 +1851,7 @@ impl AgentsService {
         wake: bool,
         secretless: bool,
     ) -> Result<(Reach, Delivery), String> {
-        let (reach, from, target) = {
+        let (reach, from, target, cut_off) = {
             let tree = self.tree();
             let from = &tree.resolve(from);
             let target = &tree.resolve(target);
@@ -1888,10 +1889,11 @@ impl AgentsService {
                     "{target} already has {MAX_PEER_MESSAGES} messages from you since its parent last wrote to it; ask your parent (`..`) to take this further"
                 ));
             }
-            if secretless && reach == Reach::Sibling {
+            let cut_off = secretless && reach == Reach::Sibling;
+            if cut_off {
                 tree.cut_off(target, true);
             }
-            (reach, from.clone(), target.clone())
+            (reach, from.clone(), target.clone(), cut_off)
         };
         let (from, target) = (&from, &target);
         let kind = if reach == Reach::Child && wake {
@@ -1907,7 +1909,7 @@ impl AgentsService {
         } else {
             text
         };
-        let delivery = self.post(from.clone(), target, kind, wake, text)?;
+        let delivery = self.post_marked(from.clone(), target, kind, wake, text, cut_off)?;
         let mut tree = self.tree();
         let from = &tree.resolve(from);
         let target = &tree.resolve(target);
@@ -1939,12 +1941,25 @@ impl AgentsService {
         wake: bool,
         text: String,
     ) -> Result<Delivery, String> {
+        self.post_marked(from, to, kind, wake, text, false)
+    }
+
+    fn post_marked(
+        &self,
+        from: AgentPath,
+        to: &AgentPath,
+        kind: MailKind,
+        wake: bool,
+        text: String,
+        secretless: bool,
+    ) -> Result<Delivery, String> {
         let mail = Mail {
             id: self.next_mail_id(),
             from,
             to: to.clone(),
             kind,
             wake,
+            secretless,
             text,
             checklist_spans: Vec::new(),
         };
@@ -2701,6 +2716,7 @@ impl AgentsHandle {
             to: self.path(),
             kind: MailKind::Notice,
             wake: true,
+            secretless: false,
             text: text.to_owned(),
             checklist_spans: Vec::new(),
         })
@@ -2793,9 +2809,9 @@ impl AgentsHandle {
         }
     }
 
-    pub(crate) fn latch_secretless_below(&self) {
+    pub(crate) fn latch_secretless(&self, with_self: bool) {
         if let Some(service) = &self.service {
-            service.tree().cut_off(&self.path(), false);
+            service.tree().cut_off(&self.path(), with_self);
         }
     }
 

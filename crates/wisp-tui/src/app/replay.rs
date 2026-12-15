@@ -1258,6 +1258,7 @@ impl Agent {
                 mail: MailId(call_id),
                 wake: true,
                 plugin: None,
+                secretless: false,
             }),
             checklist_spans: Vec::new(),
         };

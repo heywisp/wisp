@@ -640,6 +640,15 @@ fn service_of(kernels: &Kernels) -> AgentsService {
         .expect("a host with the tree")
 }
 
+fn secretless_at(kernels: &Kernels, agent: &str) -> bool {
+    service_of(kernels)
+        .tree()
+        .get(&path(agent))
+        .unwrap()
+        .secretless
+        .load(Ordering::Relaxed)
+}
+
 fn since_ms(service: &AgentsService, agent: &str) -> u64 {
     service.tree().entries[&path(agent)].state_since_ms
 }

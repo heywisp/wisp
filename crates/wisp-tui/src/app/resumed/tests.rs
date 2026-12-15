@@ -73,6 +73,7 @@ fn letter(n: &str, text: &str, kind: MailKind) -> AgentEvent {
             mail: MailId(n.to_owned()),
             wake: true,
             plugin: None,
+            secretless: false,
         });
     }
     event

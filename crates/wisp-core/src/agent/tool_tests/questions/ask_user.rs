@@ -519,6 +519,7 @@ async fn steer_mail_and_process_end_reach_the_agent_while_a_question_is_open() {
         to: AgentPath::root(),
         kind: MailKind::Report,
         wake: true,
+        secretless: false,
         text: "child report arrived".into(),
         checklist_spans: Vec::new(),
     })

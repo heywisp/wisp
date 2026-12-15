@@ -907,6 +907,7 @@ fn mail_from_another_agent_never_joins_your_waiting_messages() {
         mail: wisp_protocol::MailId("m1".into()),
         wake: true,
         plugin: None,
+        secretless: false,
     };
     let event = |body: &str| AgentEvent::InputAccepted {
         opening: false,
@@ -951,6 +952,7 @@ fn mail_from_another_agent_never_joins_your_waiting_messages() {
             mail: wisp_protocol::MailId("q1".into()),
             wake,
             plugin: None,
+            secretless: false,
         };
         inputs.apply(
             &AgentEvent::InputAccepted {

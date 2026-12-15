@@ -155,6 +155,7 @@ fn mail_from_a(t: &mut Transcript, kind: MailKind, wake: bool, text: &str) {
         mail: wisp_protocol::MailId("m1".to_owned()),
         wake,
         plugin: None,
+        secretless: false,
     };
     t.mail(&from, &render_mail(&from.agent, kind, text));
 }
@@ -167,6 +168,7 @@ fn framed_mail_draws_the_cell_of_its_bare_block() {
         mail: wisp_protocol::MailId("m1".to_owned()),
         wake: true,
         plugin: None,
+        secretless: false,
     };
     let bare = render_mail(&from.agent, from.kind, "/a reported · 4s\nfinished");
     let framed = format!("Read this.\n\n<SYSTEM_MESSAGE>\n{bare}\n</SYSTEM_MESSAGE>");
@@ -618,6 +620,7 @@ fn a_quiet_fallback_notice_keeps_api_visible_with_a_long_sender() {
                 mail: wisp_protocol::MailId("m1".into()),
                 wake: false,
                 plugin: None,
+                secretless: false,
             };
             let text = "API: started on fallback openai-api with gpt-6.1-sol high: first reached its usage limit.";
             t.mail(&from, &render_mail(&from.agent, from.kind, text));

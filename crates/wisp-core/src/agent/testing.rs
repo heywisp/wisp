@@ -1327,6 +1327,7 @@ async fn a_step_plays_sending_the_wait_its_events_its_actions_its_error_then_han
         to: wisp_protocol::AgentPath::new("/"),
         kind: wisp_protocol::MailKind::Message,
         wake: false,
+        secretless: false,
         text: "note".into(),
         checklist_spans: Vec::new(),
     };
@@ -1393,6 +1394,7 @@ pub(crate) fn checklist_mail(id: &str, task: &str, steps: &[&str]) -> Mail {
         to: wisp_protocol::AgentPath::new("/child"),
         kind: wisp_protocol::MailKind::Task,
         wake: true,
+        secretless: false,
         text,
         checklist_spans,
     }

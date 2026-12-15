@@ -325,6 +325,7 @@ async fn a_mail_arriving_during_a_hook_is_queued_for_the_next_boundary() {
         to: wisp_protocol::agents::AgentPath::root(),
         kind: wisp_protocol::agents::MailKind::Message,
         wake: true,
+        secretless: false,
         text: "a letter".into(),
         checklist_spans: Vec::new(),
     })
@@ -1289,6 +1290,7 @@ fn letter(text: &str) -> super::inbox::Input {
                 mail: wisp_protocol::agents::MailId("1".into()),
                 wake: true,
                 plugin: None,
+                secretless: false,
             },
             above: true,
             returned: false,

@@ -625,7 +625,7 @@ impl Agent {
         commands: &mut mpsc::Receiver<ClientCommand>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> TurnOutcome {
-        self.agents.latch_secretless_below();
+        self.agents.latch_secretless(false);
         loop {
             let outcome = self
                 .external_prompt(&mut pending, ids, commands, events)
@@ -669,11 +669,7 @@ impl Agent {
         };
         self.track().step_accepted = false;
         let blocks = self.stage_input(pending, step, acp.link.supports_images());
-        emit(events, AgentEvent::StepStarted { step }).await;
-        if !ids.is_empty() {
-            self.log_delivered(&ids, step, events).await;
-            emit(events, AgentEvent::InputDelivered { ids, step }).await;
-        }
+        self.deliver_step(step, ids, events).await;
 
         let mut stream = LiveStream::default();
         match self

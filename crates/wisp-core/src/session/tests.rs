@@ -4364,6 +4364,7 @@ fn agent_paths_names_and_preset_files_resume_reads_back_are_exempt_from_redactio
             mail: MailId("m1".into()),
             wake: true,
             plugin: None,
+            secretless: false,
         });
     }
     let call = every

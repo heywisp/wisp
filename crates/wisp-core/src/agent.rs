@@ -4052,6 +4052,26 @@ impl Agent {
         fresh
     }
 
+    async fn deliver_step(
+        &mut self,
+        step: u32,
+        ids: Vec<InputId>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) {
+        if self
+            .track
+            .as_ref()
+            .is_some_and(|t| t.mail.iter().any(Input::cuts_off_secrets))
+        {
+            self.agents.latch_secretless(true);
+        }
+        emit(events, AgentEvent::StepStarted { step }).await;
+        if !ids.is_empty() {
+            self.log_delivered(&ids, step, events).await;
+            emit(events, AgentEvent::InputDelivered { ids, step }).await;
+        }
+    }
+
     async fn log_delivered(
         &mut self,
         ids: &[InputId],
@@ -4430,12 +4450,8 @@ impl Agent {
                 track.step += 1;
                 track.step
             };
-            emit(events, AgentEvent::StepStarted { step }).await;
-            if !fresh.is_empty() {
-                let ids = std::mem::take(&mut fresh);
-                self.log_delivered(&ids, step, events).await;
-                emit(events, AgentEvent::InputDelivered { ids, step }).await;
-            }
+            let ids = std::mem::take(&mut fresh);
+            self.deliver_step(step, ids, events).await;
             let (mut session, mut features);
             self.track().start_step();
             self.track().step_accepted = false;

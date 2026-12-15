@@ -160,6 +160,7 @@ fn only_the_last_user_input_of_a_batch_is_marked_and_holding_clears_the_mark() {
                 mail: wisp_protocol::agents::MailId("1".into()),
                 wake: true,
                 plugin: None,
+                secretless: false,
             },
             above: false,
             returned: false,

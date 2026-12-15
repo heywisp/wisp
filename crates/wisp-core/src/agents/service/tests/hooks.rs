@@ -2188,6 +2188,7 @@ async fn a_mail_delivered_twice_fires_one_agent_mail() {
             to: path("/a"),
             kind: MailKind::Message,
             wake: false,
+            secretless: false,
             text: "Twice.".to_owned(),
             checklist_spans: Vec::new(),
         };

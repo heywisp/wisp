@@ -156,6 +156,7 @@ async fn cancelling_getting_ready_preserves_request_bytes_and_live_tail_input_ho
                     to: AgentPath::root(),
                     kind: MailKind::Message,
                     wake: true,
+                    secretless: false,
                     text: "Waiting mail.".into(),
                     checklist_spans: Vec::new(),
                 })
@@ -272,6 +273,7 @@ async fn user_messages_mail_spawns_and_typed_compaction_wait_for_cancel() {
                     to: AgentPath::root(),
                     kind: MailKind::Message,
                     wake: true,
+                    secretless: false,
                     text: "Waiting mail.".into(),
                     checklist_spans: Vec::new(),
                 })
@@ -568,6 +570,7 @@ async fn mail_and_a_childs_report_wait_while_parked_and_survive_cancel_or_stop_a
             to: AgentPath::root(),
             kind: MailKind::Message,
             wake: true,
+            secretless: false,
             text: "Waiting message.".into(),
             checklist_spans: Vec::new(),
         })
@@ -1188,6 +1191,7 @@ async fn waking_mail_while_getting_ready_is_not_held_for_the_running_limit() {
         to: AgentPath::root(),
         kind: MailKind::Message,
         wake: true,
+        secretless: false,
         text: "Waiting mail.".into(),
         checklist_spans: Vec::new(),
     })
