@@ -690,6 +690,8 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
     const SENTINEL: &str = "Synthetic outside sentinel.\n";
     const LABEL: &str = "flows/sample/planner/AGENTS.md";
     const FILE: &str = "~/work/flow/planner/AGENTS.md";
+    const PRIVATE: &str = "Synthetic private preferences.\n";
+    const PRIVATE_FILE: &str = "<file scope=\"preset\" name=\"<private>/preferences.md\" imported_by=\"AGENTS.md\">\nSynthetic private preferences.\n</file>\n";
     let config = |written: &str| {
         format!("[agents.presets.planner]\ndescription = 'Plans'\ninstructions = '{written}'\n")
     };
@@ -722,6 +724,11 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
         )
         .await;
         let work = first.env.root.join("work");
+        let private = first.env.root.join("private");
+        if package {
+            fs::create_dir_all(&private).unwrap();
+            fs::write(private.join("preferences.md"), PRIVATE).unwrap();
+        }
         crate::instructions::make_repository(&work).unwrap();
         if project {
             fs::write(work.join("AGENTS.md"), PROJECT).unwrap();
@@ -748,6 +755,12 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
         let expected = if package { LABEL } else { FILE };
         assert!(
             before.first_user_texts()[0].contains(&format!("Preset instructions: {expected}")),
+            "{case}"
+        );
+        let block = before.session.instructions.as_deref();
+        assert_eq!(
+            block.is_some_and(|b| b.contains(PRIVATE)),
+            package,
             "{case}"
         );
         round_trip_role_records(
@@ -841,7 +854,12 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
         let mut expected_prefix = before.prefix();
         if damaged {
             expected_prefix.1 = if repair {
-                Some(section(FRESH))
+                let rebuilt = section(FRESH);
+                Some(if package {
+                    rebuilt.replace("</instructions>", &format!("{PRIVATE_FILE}</instructions>"))
+                } else {
+                    rebuilt
+                })
             } else if project {
                 after.session.instructions.clone().filter(|block| {
                     block.contains(PROJECT) && !block.contains(OLD) && !block.contains(FRESH)
@@ -857,7 +875,9 @@ async fn a_child_uses_only_an_intact_block_or_a_proven_checked_role_on_restore()
         assert!(after.messages.starts_with(&before.messages), "{case}");
         let text = after.all_text();
         assert!(
-            !text.contains(SENTINEL) && !text.contains(file.to_str().unwrap()),
+            !text.contains(SENTINEL)
+                && !text.contains(file.to_str().unwrap())
+                && !text.contains(private.to_str().unwrap()),
             "{case}: {text}"
         );
         let run = run.quit().await;

@@ -18,6 +18,7 @@ async fn logged_with(
     files: &[(&str, &str)],
     script: Vec<Reply>,
     preset: Option<&str>,
+    flow: Option<&[&str]>,
 ) -> Logged {
     let env = Env::new(case);
     for (rel, text) in files {
@@ -29,8 +30,17 @@ async fn logged_with(
     let store = MemoryStore::default();
     let mut kit = kit_for(&server, &env, &store);
     kit.models = native_off();
+    kit.instructions.flow = flow.map(|tracked| {
+        Arc::new(crate::instructions::flow::FlowPlace {
+            folder: env.root.join("flow"),
+            label: "flows/sample".into(),
+            tracked: Some(tracked.iter().copied().map(PathBuf::from).collect()),
+            private: Some(env.root.join("private")),
+            voice: None,
+        })
+    });
     let preset = preset.map(|rel| kit::PresetSource {
-        package: false,
+        package: flow.is_some(),
         preset: "brain".into(),
         path: env.root.join(rel),
     });
@@ -112,6 +122,7 @@ async fn a_legacy_base_holds_through_a_rewind_a_compacted_head_and_a_second_resu
         &[("work/AGENTS.md", "Answer briefly.\n")],
         script,
         None,
+        None,
     )
     .await;
     let block = logged_block(&logged.store);
@@ -171,6 +182,7 @@ async fn a_default_only_session_with_two_field_snapshots_resumes_with_no_delta()
         ],
         says_n(2),
         None,
+        None,
     )
     .await;
     let old = format!(
@@ -212,12 +224,15 @@ async fn a_default_only_session_with_two_field_snapshots_resumes_with_no_delta()
 
 const BRAIN: &str = "config/BRAIN.md";
 
-fn preset_update(text: &str) -> String {
-    let update = format!(
-        "<instructions-update>\nThese files changed since they were loaded. Each version below replaces the earlier one.\n<file scope=\"preset\" name=\"BRAIN.md\" path=\"~/config/BRAIN.md\">\n{text}</file>\n</instructions-update>\n"
-    );
-    let quoted = serde_json::to_string(&update).unwrap();
+fn quoted(text: &str) -> String {
+    let quoted = serde_json::to_string(text).unwrap();
     quoted[1..quoted.len() - 1].to_owned()
+}
+
+fn preset_update(text: &str) -> String {
+    quoted(&format!(
+        "<instructions-update>\nThese files changed since they were loaded. Each version below replaces the earlier one.\n<file scope=\"preset\" name=\"BRAIN.md\" path=\"~/config/BRAIN.md\">\n{text}</file>\n</instructions-update>\n"
+    ))
 }
 
 fn system_of(body: &str) -> Value {
@@ -226,7 +241,7 @@ fn system_of(body: &str) -> Value {
 
 #[tokio::test]
 async fn a_resumed_main_agent_gets_its_edited_preset_once_and_again_in_a_head() {
-    let mut script = says_n(4);
+    let mut script = says_n(7);
     script.push(reply(
         "msg_s",
         40_000,
@@ -238,7 +253,7 @@ async fn a_resumed_main_agent_gets_its_edited_preset_once_and_again_in_a_head() 
         ("work/AGENTS.md", "Answer briefly.\n"),
         (BRAIN, "Teach gently.\n"),
     ];
-    let logged = logged_with("kit-preset-edit", &files, script, Some(BRAIN)).await;
+    let logged = logged_with("kit-preset-edit", &files, script, Some(BRAIN), None).await;
     assert!(session_started(&logged.store).contains("\"name\":\"core/preset\""));
     let system = system_of(&logged.last_body());
     assert!(!logged.last_body().contains(OPENING));
@@ -259,16 +274,29 @@ async fn a_resumed_main_agent_gets_its_edited_preset_once_and_again_in_a_head() 
     assert!(at < edited.rfind("Sent: ").unwrap(), "{edited}");
     live.completed("u4", "four").await;
     assert_eq!(logged.last_body().matches(OPENING).count(), 1);
-    live.compacted(1).await;
+    fs::write(logged.env.root.join(BRAIN), "Teach kindly.\n").unwrap();
     live.completed("u5", "five").await;
+    let kindly = logged.last_body();
+    assert_eq!(kindly.matches(OPENING).count(), 2, "{kindly}");
+    let at = kindly.rfind(&preset_update("Teach kindly.\n")).unwrap();
+    assert!(at < kindly.rfind("Sent: ").unwrap(), "{kindly}");
+    live.completed("u6", "six").await;
+    assert_eq!(logged.last_body().matches(OPENING).count(), 2);
+    fs::remove_file(logged.env.root.join(BRAIN)).unwrap();
+    live.completed("u7", "seven").await;
+    let gone = logged.last_body();
+    assert!(gone.matches(OPENING).count() == 2 && !gone.contains("<removed"));
+    live.compacted(1).await;
+    live.completed("u8", "eight").await;
     let (_, seen) = live.close().await;
     let head = logged.last_body();
     assert_eq!(head.matches(OPENING).count(), 1, "{head}");
-    assert_eq!(head.matches(&preset_update("Teach firmly.\n")).count(), 1);
+    assert_eq!(head.matches(&preset_update("Teach kindly.\n")).count(), 1);
     for body in logged.server.seen().bodies {
         assert_eq!(system_of(&body), system, "the system prompt changed");
     }
-    assert_eq!(notes(&seen), [vec!["~/config/BRAIN.md".to_owned()]]);
+    let note = vec!["~/config/BRAIN.md".to_owned()];
+    assert_eq!(notes(&seen), [note.clone(), note]);
 }
 
 fn notes(seen: &[AgentEvent]) -> Vec<Vec<String>> {
@@ -291,7 +319,7 @@ async fn a_retry_resends_the_preset_update_after_the_plugins() {
     let mut script = says_n(1);
     script.push(server_error());
     script.extend(says_n(2));
-    let logged = logged_with("kit-preset-retry", &files, script, Some(BRAIN)).await;
+    let logged = logged_with("kit-preset-retry", &files, script, Some(BRAIN), None).await;
     fs::write(logged.env.root.join(BRAIN), "Teach firmly.\n").unwrap();
     fs::write(logged.env.work().join("AGENTS.md"), "Answer at length.\n").unwrap();
     let agent = logged
@@ -329,7 +357,7 @@ async fn a_retry_resends_the_preset_update_after_the_plugins() {
 #[tokio::test]
 async fn a_preset_logged_before_its_snapshot_sends_an_update_only_once_edited() {
     let files = [(BRAIN, "Teach gently.\n")];
-    let mut logged = logged_with("kit-preset-legacy", &files, says_n(3), Some(BRAIN)).await;
+    let mut logged = logged_with("kit-preset-legacy", &files, says_n(3), Some(BRAIN), None).await;
     logged.rewrite(|event| {
         if let LogEvent::SessionStarted { sections, .. } = event {
             sections.retain(|s| s.name != "core/preset");
@@ -351,4 +379,80 @@ async fn a_preset_logged_before_its_snapshot_sends_an_update_only_once_edited() 
     let edited = logged.last_body();
     assert_eq!(edited.matches(OPENING).count(), 1, "{edited}");
     assert_eq!(edited.matches(&preset_update("Teach firmly.\n")).count(), 1);
+}
+
+const ROLE: &str = "flow/roles/main.md";
+const PRIVATE: &str = "private/preferences.md";
+
+#[tokio::test]
+async fn an_old_preferences_name_stands_for_the_private_preferences() {
+    let mut script = says_n(3);
+    script.push(reply(
+        "msg_s",
+        40_000,
+        vec![Part::Text(SUMMARY)],
+        "end_turn",
+    ));
+    script.extend(says_n(1));
+    let files = [
+        (ROLE, "Teach gently.\n@../extra.md\n"),
+        ("flow/extra.md", "Extra rules.\n"),
+        (PRIVATE, "Private v1"),
+    ];
+    let tracked = ["roles/main.md", "extra.md"];
+    let mut logged = logged_with("kit-old-prefs", &files, script, Some(ROLE), Some(&tracked)).await;
+    logged.rewrite(|event| {
+        if let LogEvent::SessionStarted { sections, .. } = event {
+            for section in sections.iter_mut().filter(|s| s.name == "core/preset") {
+                section.snapshot = section
+                    .snapshot
+                    .replace("<private>/preferences.md", "../preferences.md");
+            }
+        }
+    });
+    let mut live = logged.resumed().await;
+    live.completed("u2", "two").await;
+    live.completed("u3", "three").await;
+    live.close().await;
+    assert!(
+        !logged.last_body().contains(OPENING),
+        "{}",
+        logged.last_body()
+    );
+    let root = logged.env.root.clone();
+    fs::write(root.join(PRIVATE), "Private v2").unwrap();
+    fs::write(root.join(ROLE), "Teach gently.\n").unwrap();
+    let mut live = logged.resumed().await;
+    live.compacted(1).await;
+    live.completed("u4", "four").await;
+    let (_, seen) = live.close().await;
+    let head = logged.last_body();
+    let private = quoted("path=\"<private>/preferences.md\"");
+    assert_eq!(head.matches(&private).count(), 1, "{head}");
+    let removed = quoted("<removed scope=\"preset\" path=\"flows/sample/extra.md\"/>");
+    assert_eq!(head.matches("<removed").count(), 1, "{head}");
+    assert!(head.contains(&removed), "{head}");
+    assert!(
+        !head.contains(root.join("flow").to_str().unwrap()),
+        "{head}"
+    );
+    assert!(
+        !head.contains(root.join("private").to_str().unwrap()),
+        "{head}"
+    );
+    let changed: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::InstructionsChanged { changed, .. } => Some(changed),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let change = changed
+        .iter()
+        .find(|c| c.display_path == "<private>/preferences.md")
+        .unwrap();
+    let sha = |text: &str| Some(wisp_instructions::sha256_hex(text));
+    assert_eq!(change.old_sha256, sha("Private v1\n"));
+    assert_eq!(change.new_sha256, sha("Private v2\n"));
 }

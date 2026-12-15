@@ -484,6 +484,7 @@ async fn a_main_preset_under_source_none_is_the_whole_block_with_no_precedence_c
         folder,
         label: "flows/sample".into(),
         tracked: None,
+        private: None,
         voice: None,
     }));
     let mut fresh = spec(kit::Start::Fresh);

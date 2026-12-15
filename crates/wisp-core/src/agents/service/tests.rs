@@ -884,6 +884,7 @@ fn kit_for(
             folder: env.root.join("work/flow"),
             label: label.into(),
             tracked: None,
+            private: Some(env.root.join("private")),
             voice: None,
         })
     });

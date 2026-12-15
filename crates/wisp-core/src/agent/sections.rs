@@ -23,6 +23,7 @@ use super::compact::strategy::HeadAsk;
 use super::hooks::{Busy, Mode};
 use crate::clock::millis;
 use crate::context::text_tokens;
+use crate::instructions::flow::PRIVATE_PREFERENCES;
 use crate::plugin::Problem;
 use crate::plugin::caller::{At, Caller};
 use crate::plugin::hooks::points::{BEFORE_TURN, COMPACTION_HEAD};
@@ -851,7 +852,12 @@ impl Agent {
             };
             let ahead = self.section_target(name).is_some();
             let text = section.text.clone();
-            let baseline = delta::prior_entries(&self.section_previous(name));
+            let previous = self.section_previous(name);
+            let baseline = if name == PRESET_SECTION {
+                self.preset_entries(&previous)
+            } else {
+                delta::prior_entries(&previous)
+            };
             let at = (turn, Some(epoch), ahead);
             self.log_instructions_change((name, &text), at, baseline, events)
                 .await;
@@ -865,22 +871,41 @@ impl Agent {
 
     fn preset_update(&self, previous: &Prior) -> Option<(delta::Update, String)> {
         let preset = self.main_preset()?;
-        let Prior::Snapshot(old) = previous else {
+        if !matches!(previous, Prior::Snapshot(_)) {
             return None;
-        };
+        }
         let dir = preset.path.parent()?;
-        let home = self
-            .tools
-            .as_ref()
-            .and_then(|t| t.workspace.home.as_deref());
         let roots = delta::Roots {
             project: dir,
             config_dir: Some(dir),
-            home: home.filter(|h| h.is_absolute()),
+            home: preset.home.as_deref().filter(|h| h.is_absolute()),
         };
-        let left = |entry: &delta::Entry| Some((roots.shown(entry.scope, &entry.name), false));
-        let update = delta::update(&delta::entries(old), &delta::items_of(&preset.files), left)?;
+        let left = |entry: &delta::Entry| {
+            let shown = match &preset.flow {
+                Some(_) if entry.name == PRIVATE_PREFERENCES => entry.name.clone(),
+                Some(flow) => flow.label(&dir.join(&entry.name)),
+                None => roots.shown(entry.scope, &entry.name),
+            };
+            Some((shown, false))
+        };
+        let old = self.preset_entries(previous)?;
+        let update = delta::update(&old, &delta::items_of(&preset.files), left)?;
         Some((update, delta::snapshot(&preset.files)))
+    }
+
+    fn preset_entries(&self, previous: &Prior) -> Option<Vec<delta::Entry>> {
+        let mut entries = delta::prior_entries(previous)?;
+        if let Some(preset) = self.main_preset()
+            && let Some(flow) = &preset.flow
+            && let Some(dir) = preset.path.parent()
+        {
+            for entry in &mut entries {
+                if flow.replaced(&dir.join(&entry.name)) {
+                    entry.name = PRIVATE_PREFERENCES.to_owned();
+                }
+            }
+        }
+        Some(entries)
     }
 
     pub(super) fn start_sections(&self) -> Vec<SectionSnapshot> {

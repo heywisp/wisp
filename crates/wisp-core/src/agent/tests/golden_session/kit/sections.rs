@@ -427,6 +427,7 @@ fn flow_in(env: &Env) -> Arc<FlowPlace> {
         folder,
         label: "flows/sample".into(),
         tracked: None,
+        private: None,
         voice: None,
     })
 }

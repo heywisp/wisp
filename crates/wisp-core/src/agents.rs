@@ -402,11 +402,15 @@ fn check_instructions(
         }
     };
     let home = place.home.as_deref();
-    let flow = crate::instructions::preset_place(preset.package, place.flow.as_deref())
+    let flow = crate::instructions::preset_place(preset.package, place.flow.as_ref())
         .map_err(|reason| worded(reason.to_owned()))?;
-    let path =
-        crate::instructions::resolve_preset(written, place.config_dir.as_deref(), home, flow)
-            .map_err(worded)?;
+    let path = crate::instructions::resolve_preset(
+        written,
+        place.config_dir.as_deref(),
+        home,
+        flow.map(Arc::as_ref),
+    )
+    .map_err(worded)?;
     let files = crate::instructions::load_preset(
         &path,
         home,

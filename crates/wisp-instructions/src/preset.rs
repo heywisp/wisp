@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use wisp_tool_text::paths::shorten_path;
 
 use super::{
-    FILE_NAME, Files, Kind, LoadAll, LoadedFile, MAIN_PRESET_OPENING, PRESET_OPENING, ProblemKind,
-    Scope, SourceInfo, Visit, Walker, large_tokens, lexical, render,
+    Added, FILE_NAME, Files, Kind, LoadAll, LoadedFile, MAIN_PRESET_OPENING, PRESET_OPENING,
+    ProblemKind, Scope, SourceInfo, Visit, Walker, decode, large_tokens, lexical, render,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,12 +131,37 @@ pub fn load_preset(
     };
     walker.visit(Visit {
         path: file.to_owned(),
-        name,
+        name: name.clone(),
         depth: 0,
         importer: None,
     });
     if let Some(super::Diagnostic::Problem(problem)) = walker.diagnostics.first() {
         return Err(problem.message.clone());
+    }
+    if let Some(Added { name: added, read }) = fs.added() {
+        if walker.files.iter().any(|loaded| loaded.name == added) {
+            return Err(format!(
+                "instructions {added} is also a file of the package"
+            ));
+        }
+        let raw = read.map_err(|e| {
+            problem_message(ProblemKind::Unreadable, &added, false, Some(&e.to_string()))
+        })?;
+        let (text, bytes) = decode(raw)
+            .ok_or_else(|| problem_message(ProblemKind::NotUtf8, &added, false, None))?;
+        walker.keep(
+            LoadedFile {
+                scope: Scope::Preset,
+                name: added.clone(),
+                path: PathBuf::from(&added),
+                display_path: added,
+                section: !text.is_empty(),
+                text,
+                imported_by: Some(name),
+                external: false,
+            },
+            bytes,
+        );
     }
     let opening = match holder {
         Holder::Main => MAIN_PRESET_OPENING,
