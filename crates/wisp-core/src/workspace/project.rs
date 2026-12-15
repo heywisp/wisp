@@ -17,6 +17,10 @@ pub(crate) fn common_git_dir(root: &Path) -> Option<PathBuf> {
     common_dir(&top)
 }
 
+pub fn private_folder(root: &Path) -> Option<PathBuf> {
+    Some(common_git_dir(root)?.join("wisp"))
+}
+
 pub fn project_key(root: &Path, data: &Path) -> Option<String> {
     let common = common_git_dir(root)?;
     let secret = read_or_create(

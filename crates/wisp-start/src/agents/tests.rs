@@ -43,8 +43,17 @@ fn view() -> EndpointView {
     )
 }
 
+fn plain(
+    config: Config<'_>,
+    flags: &[Given],
+    place: &PresetPlace,
+    view: Option<&EndpointView>,
+) -> Vec<(String, String)> {
+    doctor_rows(config, flags, place, view, Ok(Presets::default()))
+}
+
 fn rows(config: Config<'_>, flags: &[Given]) -> Vec<(String, String)> {
-    doctor_rows(config, flags, &PresetPlace::default(), Some(&view()))
+    plain(config, flags, &PresetPlace::default(), Some(&view()))
 }
 
 fn pairs(rows: &[(String, String)]) -> Vec<(&str, &str)> {
@@ -152,7 +161,7 @@ fn a_preset_row_names_its_instructions_and_a_leftover_report_key_turns_it_off() 
         Some(home.root.clone()),
         8_000,
     );
-    let shown = doctor_rows(Config::Read(&config), &[], &place, Some(&view()));
+    let shown = plain(Config::Read(&config), &[], &place, Some(&view()));
     let presets = preset_pairs(&shown);
     assert_eq!(
         presets,
@@ -195,7 +204,7 @@ fn a_preset_row_names_its_endpoint_and_says_what_went_unchecked() {
             ),
         ]
     );
-    let unchecked = doctor_rows(Config::Read(&config), &[], &PresetPlace::default(), None);
+    let unchecked = plain(Config::Read(&config), &[], &PresetPlace::default(), None);
     let presets = preset_pairs(&unchecked);
     assert_eq!(
         presets,
@@ -219,7 +228,7 @@ fn a_preset_row_names_its_endpoint_and_says_what_went_unchecked() {
         "[agents.presets.y]\ndescription = \"Y\"\nendpoint = \"sk-ant-api03-canary012345CANARYcdef\"\n",
     );
     for view in [Some(view()), None] {
-        let shown = doctor_text(&doctor_rows(
+        let shown = doctor_text(&plain(
             Config::Read(&keyed),
             &[],
             &PresetPlace::default(),
@@ -278,7 +287,7 @@ fn a_preset_row_names_each_fallback_and_its_own_account_note() {
         if deferred {
             assert_eq!(checked.note("review"), Some(&EndpointNote::NotChecked));
             assert!(
-                preset_pairs(&doctor_rows(
+                preset_pairs(&plain(
                     Config::Read(&file),
                     &[],
                     &PresetPlace::default(),

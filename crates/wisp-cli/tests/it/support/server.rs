@@ -180,8 +180,12 @@ pub(crate) fn message_start(id: &str, model: &str, output: u64) -> Value {
         "usage": {"input_tokens": 10, "output_tokens": output}}})
 }
 
-pub(crate) fn text_reply(id: &str, model: &str, text: &str, (start, end): (u64, u64)) -> String {
-    sse(&[
+pub(crate) fn text_reply(id: &str, model: &str, text: &str, ends: (u64, u64)) -> String {
+    sse(&text_events(id, model, text, ends))
+}
+
+fn text_events(id: &str, model: &str, text: &str, (start, end): (u64, u64)) -> [Value; 6] {
+    [
         message_start(id, model, start),
         serde_json::json!({"type": "content_block_start", "index": 0,
             "content_block": {"type": "text", "text": ""}}),
@@ -192,7 +196,14 @@ pub(crate) fn text_reply(id: &str, model: &str, text: &str, (start, end): (u64, 
             "delta": {"stop_reason": "end_turn", "stop_sequence": null},
             "usage": {"output_tokens": end}}),
         serde_json::json!({"type": "message_stop"}),
-    ])
+    ]
+}
+
+pub(crate) fn summary_reply(model: &str, lead: &str) -> String {
+    let text = format!("{lead}{}", summary());
+    let mut events = text_events("msg_summary", model, &text, (1, 5));
+    events[0]["message"]["usage"]["input_tokens"] = serde_json::json!(90_000);
+    sse(&events)
 }
 
 pub(crate) fn tool_reply(id: &str, name: &str, input: &Value) -> String {
@@ -221,6 +232,19 @@ pub(crate) fn sse_reply(block: &Value, delta: &str) -> String {
         serde_json::json!({"type": "message_stop"}),
     ];
     sse(&events)
+}
+
+fn summary() -> String {
+    [
+        "Goal and standing instructions",
+        "Decisions",
+        "State of the work",
+        "Files, branches and artefacts",
+        "Commands, errors and fixes",
+        "Open questions",
+    ]
+    .map(|name| format!("## {name}\nNone."))
+    .join("\n\n")
 }
 
 pub(crate) fn is_count(head: &str) -> bool {

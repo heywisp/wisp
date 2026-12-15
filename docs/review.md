@@ -1,10 +1,10 @@
 # Review
 
-Every change is reviewed by agents before it merges, and how much review it needs depends on what it touches. The project's review table says so, and `wisp flow classify` reads it. The kernel's part is `wisp_core::flow`: pure, with no I/O and no clock. The merge tools in `tools/` run the same check before every push and every merge.
+Every change is reviewed by agents before it merges, and how much review it needs depends on what it touches. The project's review table says so, and `wisp flow classify` reads it. The kernel's part is `wisp_core::flow`: pure, with no I/O and no clock, except `flow::git`, which runs `git` for the checker and for a project's flow. The merge tools in `tools/` run the same check before every push and every merge.
 
 ## The review table
 
-`.wisp/flow.toml` is the project's committed table. For now it holds only `[review]`:
+`.wisp/flow.toml` is the project's committed table. Its `[review]` is optional (a file without it uses the built-in table, below), and its optional top-level `flow = "flows/projects"` names the folder of the flow a new chat in the project starts on (`docs/agents.md`, "A project's flow"). `[review]` reads:
 
 ```toml
 [[review.class]]

@@ -329,6 +329,7 @@ pub struct PresetOff {
     pub name: Option<String>,
     pub line: usize,
     pub problem: PresetProblem,
+    pub package: bool,
 }
 
 impl PresetOff {
@@ -481,6 +482,7 @@ impl Presets {
                     name: shown_preset_name(name).map(str::to_owned),
                     line: at,
                     problem,
+                    package: false,
                 }),
             }
         }
@@ -495,12 +497,21 @@ impl Presets {
                 *file = folder.join(&*file).display().to_string();
             }
         }
+        for off in &mut self.off {
+            off.package = true;
+        }
         self
     }
 
+    pub fn holds(&self, name: &str) -> bool {
+        self.listed.iter().any(|l| l.preset.name == name)
+            || self.off.iter().any(|o| o.name.as_deref() == Some(name))
+    }
+
     pub fn joined(mut self, over: Presets) -> Self {
-        let named = |name: &str| over.listed.iter().any(|o| o.preset.name == name);
-        self.listed.retain(|l| !named(&l.preset.name));
+        self.listed.retain(|l| !over.holds(&l.preset.name));
+        self.off
+            .retain(|o| !o.name.as_deref().is_some_and(|name| over.holds(name)));
         self.listed.extend(over.listed);
         self.off.extend(over.off);
         self.sort();
@@ -584,7 +595,7 @@ impl Presets {
                         if listed.preset.package
                             && let Some(found) = &instructions
                         {
-                            listed.preset.instructions = found.path.to_str().map(str::to_owned);
+                            listed.preset.instructions.clone_from(&found.label);
                         }
                         listed.instructions = instructions;
                         listed.note = reached.ok().flatten();
@@ -600,6 +611,7 @@ impl Presets {
                     name: shown_preset_name(&listed.preset.name).map(str::to_owned),
                     line: listed.line,
                     problem,
+                    package: listed.preset.package,
                 }),
             }
         }
@@ -666,13 +678,13 @@ impl CheckedPresets {
             return None;
         }
         let source = self.source(name)?;
+        let now = self.find(name)?.instructions.as_deref() == Some(written);
         match logged {
             Some(path) if native_cli && !source.package => {
-                (self.find(name)?.instructions.as_deref() == Some(written)
-                    && source.logged_instructions(home).as_deref() == Some(path))
-                .then_some(source)
+                let shown = source.logged_instructions(home);
+                (now && shown.as_deref() == Some(path)).then_some(source)
             }
-            None if source.package => (source.path.to_str() == Some(written)).then_some(source),
+            None if source.package => now.then_some(source),
             _ => None,
         }
     }
@@ -737,7 +749,7 @@ impl CheckedPresets {
         self.0.is_empty()
     }
 
-    pub fn warnings(&self, spawns: bool, own: Option<&str>) -> Vec<String> {
+    pub fn warnings(&self, spawns: bool, own: Option<&str>, project: Option<&str>) -> Vec<String> {
         let usable = |name: Option<&str>| spawns || name.is_some_and(|name| Some(name) == own);
         let listed = || {
             self.0
@@ -759,10 +771,22 @@ impl CheckedPresets {
                 plain(endpoint)
             ))
         });
-        self.off()
+        let (flow, rest): (Vec<_>, Vec<_>) = self
+            .off()
             .iter()
             .filter(|off| usable(off.name.as_deref()))
+            .partition(|off| off.package && project.is_some());
+        let flow_line = project.zip(flow.first()).map(|(label, first)| {
+            let roles = if flow.len() == 1 { "role" } else { "roles" };
+            format!(
+                "the project's flow {label} has {} {roles} off: {}; wisp doctor lists them",
+                flow.len(),
+                first.problem
+            )
+        });
+        rest.into_iter()
             .map(ToString::to_string)
+            .chain(flow_line)
             .chain(unavailable)
             .chain(large)
             .collect()

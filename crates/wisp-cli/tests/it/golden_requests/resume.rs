@@ -18,7 +18,7 @@ fn sessions(home: &Home) -> PathBuf {
     home.0.join(".local/share/wisp/sessions")
 }
 
-fn ids(home: &Home) -> BTreeSet<String> {
+pub(super) fn ids(home: &Home) -> BTreeSet<String> {
     std::fs::read_dir(sessions(home)).map_or_else(
         |_| BTreeSet::new(),
         |entries| {

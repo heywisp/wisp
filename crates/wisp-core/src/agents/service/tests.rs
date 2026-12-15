@@ -584,6 +584,7 @@ struct Setup {
     home_files: Vec<(&'static str, &'static str)>,
     preset_config: Option<&'static str>,
     flow_label: Option<&'static str>,
+    flow_folder: &'static str,
     native_cli: bool,
     flags: Vec<crate::settings::Given>,
     hooks: Vec<(String, crate::plugin::Make)>,
@@ -683,6 +684,7 @@ impl Default for Setup {
             home_files: Vec::new(),
             preset_config: None,
             flow_label: None,
+            flow_folder: "work/flow",
             native_cli: true,
             flags: Vec::new(),
             hooks: Vec::new(),
@@ -890,7 +892,7 @@ fn kit_for(
     kit.instructions.native_cli = setup.native_cli;
     kit.instructions.flow = setup.flow_label.map(|label| {
         Arc::new(crate::instructions::flow::FlowPlace {
-            folder: env.root.join("work/flow"),
+            folder: env.root.join(setup.flow_folder),
             label: label.into(),
             tracked: None,
             private: Some(env.root.join("private")),

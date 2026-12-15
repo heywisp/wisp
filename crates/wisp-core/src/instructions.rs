@@ -327,4 +327,4 @@ pub fn load_preset(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

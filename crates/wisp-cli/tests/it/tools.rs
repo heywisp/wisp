@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Signal, kill_process};
 use support::pty::{PATIENCE, Pty, READY, Stdout, usable, wait_for_exit, wait_until};
-use support::server::{Server, message_start, sse};
+use support::server::{Server, message_start, sse, summary_reply};
 use support::{
     WISP,
     home::{CONFIG, CONFIG_DIR, Home, SESSIONS, both, command_in, run},
@@ -2036,35 +2036,12 @@ fn counted_server() -> Server {
         if support::server::is_count(&request.head) {
             return support::server::json("200 OK", r#"{"input_tokens":10}"#);
         }
-        let sections = [
-            "Goal and standing instructions",
-            "Decisions",
-            "State of the work",
-            "Files, branches and artefacts",
-            "Commands, errors and fixes",
-            "Open questions",
-        ];
-        let summary: Vec<String> = sections.iter().map(|s| format!("## {s}\nNone.")).collect();
         let body: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
         let chat = is_chat(&body);
         let n = count.fetch_add(usize::from(chat), std::sync::atomic::Ordering::SeqCst) + 1;
         match chat {
             true => text_reply(&format!("REPLY-{n}")),
-            false => {
-                let mut start = message_start("msg_summary", "claude-sonnet-5-5", 1);
-                start["message"]["usage"]["input_tokens"] = serde_json::json!(90_000);
-                let text = format!("REPLY-{n}\n\n{}", summary.join("\n\n"));
-                sse(&[
-                    start,
-                    serde_json::json!({"type": "content_block_start", "index": 0,
-                        "content_block": {"type": "text", "text": ""}}),
-                    serde_json::json!({"type": "content_block_delta", "index": 0,
-                        "delta": {"type": "text_delta", "text": text}}),
-                    serde_json::json!({"type": "content_block_stop", "index": 0}),
-                    ending("end_turn")[0].clone(),
-                    ending("end_turn")[1].clone(),
-                ])
-            }
+            false => summary_reply("claude-sonnet-5-5", &format!("REPLY-{n}\n\n")),
         }
     })
 }

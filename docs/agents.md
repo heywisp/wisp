@@ -101,7 +101,7 @@ A child gets its parent's capabilities; a preset may change its endpoint, model,
 
 **What `tools_off` refuses.** `spawn_agent` (use `spawn = false`, which also removes `stop_agent`), and `send_message`, `list_agents` and `report`, which every child keeps so it can always ask and answer.
 
-**Where presets come from.** Ordinary presets come from the user's `config.toml` (`~/.config/wisp/config.toml`, or `--config PATH`), never the current directory. They are read once when the main agent starts, into one list sorted by name and shared by the whole tree, so the order of the tables doesn't matter and an edit applies to the next session. Learn also loads roles from its flow. Ordinary presets live only in `config.toml`: `wisp config set agents.presets.…` says so and changes nothing.
+**Where presets come from.** Ordinary presets come from the user's `config.toml` (`~/.config/wisp/config.toml`, or `--config PATH`), never the current directory. They are read once when the main agent starts, into one list sorted by name and shared by the whole tree, so the order of the tables doesn't matter and an edit applies to the next session. Learn also loads roles from its flow, and a project's committed flow adds its roles ("A project's flow", below). Ordinary presets live only in `config.toml`: `wisp config set agents.presets.…` says so and changes nothing.
 
 **A bad preset turns off only itself.** An unknown key (`prompt`, say), a tool that isn't one, an endpoint that isn't an endpoint's name, a model Wisp does not know and its endpoint doesn't serve (without `endpoint`, one no endpoint serves), an effort that isn't one or that the model doesn't take, instructions that don't load (a missing file, a directory without `AGENTS.md`, a file that isn't UTF-8 or holds no text, a missing import or one more than 4 deep), a missing description or a bad name turns that preset off; `report`, a key that older versions took, turns its preset off with `report was removed: reports are free text now; shape them in the preset's instructions`; the rest of `config.toml`, the other presets included, still loads. The error names the preset, its line and the key, such as `preset reviewer (line 12) is off: tools_off names shwo_diff, which is no tool; did you mean show_diff?`. A value that looks like a key is never echoed. Each session start shows one banner line per turned-off preset (`wisp: preset reviewer (line 12) is off: …`); a session whose tools are fixed to a list without `spawn_agent` (`learn`'s) shows the preset warnings only for its own preset, while `wisp` shows them all. Only checked presets (`CheckedPresets`, made by `Presets::checked`) ever reach a spawn.
 
@@ -120,9 +120,21 @@ The `preset` setting (`Main preset` in `/config`, `preset = "writer"` in `config
 
 An unknown or turned-off preset stops a new session's start with its error (`wisp: there is no preset "writer"; presets: coder, reviewer`, or `wisp: preset writer (line 12) is off: …`). The name is logged in `session_started.preset`, and a resume follows the logged preset alone: its block, environment line and tool limits, whatever the setting names now, with the logged model and effort. The block stays as logged; an edit to the preset's files since it was written reaches the resumed agent as an update in its next message (`docs/instructions.md`, "Preset instructions"). When the logged preset is no longer usable (removed from `config.toml`, or turned off), the session resumes without it, as a resumed child does: the logged block is still sent while its digest holds, but the environment line and the tool limits are gone.
 
+### A project's flow
+
+A project can commit a flow: its `.wisp/flow.toml` names a folder with a top-level `flow = "flows/projects"` (`docs/review.md`), and a new chat in that project starts as the flow's main session. The flow's roles are presets, and the folder's `settings.toml` names the role a new chat starts as with `preset`.
+
+- The flow is the one the project's last commit holds. Wisp reads `.wisp/flow.toml` from `HEAD`, so an untracked, edited or deleted copy of it changes nothing. In the flow's folder it opens only the files `HEAD` lists, as they are in the working tree, and a file that isn't committed is never opened; the private preferences are the one other file it opens. A resume reads the flow from the chat's own folder, as that folder's `HEAD` holds it now.
+- `settings.toml` holds only `preset` and `[agents.presets.*]`; any other key or table turns the whole flow off.
+- Its roles join the user's presets, and a role of the flow replaces the user's preset of the same name, whole, even when the role is off. A preset named by a flag (`--set preset=…`) or in `config.toml` wins over the flow's `preset`.
+- The flow loads only while `instructions.source` is `auto`: `--instructions default` or `none` starts a plain chat.
+- A flow that can't load starts the chat without it, with one line, `wisp: the project's flow flows/projects is off: <reason>`. A role that can't load is off alone, and the chat starts with one line for all of them, `wisp: the project's flow flows/projects has 1 role off: <reason>; wisp doctor lists them` (`has 2 roles off` for two, and so on). A chat whose start role is off starts without a preset.
+- A chat that started without the flow resumes as it ran, and when the flow's start role loads it shows one line on screen, never sent to the model: `wisp: this chat runs without the project's flow flows/projects; a new chat here starts with it`.
+- A flow role is logged by its package label, so a moved checkout or another worktree of the project reads it as unchanged.
+
 ## `wisp doctor`
 
-The `agents` section shows each limit with where it came from, then each preset: a usable one with its description and choices, a turned-off one with its line and why.
+The `agents` section shows each limit with where it came from, then each preset: a usable one with its description and choices, a turned-off one with its line and why. A project's flow adds its roles, each by its package label, and one row, `flow`: `flows/projects · preferences set`, `flows/projects · preferences missing` or `off: <reason>`; a flow role that is off names the flow's `settings.toml` and its line, and no row shows the private folder or the checkout's path.
 
 ```
 agents

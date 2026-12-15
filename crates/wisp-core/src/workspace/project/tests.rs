@@ -98,6 +98,10 @@ fn worktrees_share_one_keyed_key_and_a_reused_path_keeps_it() {
     assert!(key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert!(project_key(&linked, &data).as_ref() == Some(&key));
     let canonical = fs::canonicalize(git).unwrap();
+    let private = Some(canonical.join("wisp"));
+    assert_eq!(private_folder(&src), private);
+    assert_eq!(private_folder(&linked), private);
+    assert_eq!(private_folder(&scratch.dir("loose")), None);
     let plain = crate::session::sha256_bytes_hex(canonical.as_os_str().as_encoded_bytes());
     assert!(key != plain[..32]);
     assert!(project_key(&scratch.dir("loose"), &data).is_none());

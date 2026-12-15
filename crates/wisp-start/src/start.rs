@@ -36,7 +36,7 @@ use crate::run::{
 use crate::scrub::{self, Scrub};
 use crate::tools::{self, ToolRule};
 use crate::watch::SourcesWatch;
-use crate::{context, endpoints, instructions, models, settings};
+use crate::{context, endpoints, flow, instructions, models, settings};
 
 pub struct Reopened {
     pub unlocked: Option<String>,
@@ -260,10 +260,27 @@ pub async fn open(inputs: Inputs<'_>) -> Result<Opened<'_>, Stop> {
 
 async fn open_loaded(
     mut inputs: Inputs<'_>,
-    named: Setup,
+    mut named: Setup,
     mut sources: endpoints::Sources,
     typed: Option<String>,
 ) -> Result<Opened<'_>, Stop> {
+    let mut client_warnings = Vec::new();
+    let mut flow_role = None;
+    if inputs.resume.is_none() && inputs.flow.is_none() {
+        let config = sources.config.as_ref().ok().and_then(Option::as_ref);
+        let resolved = Run::resolve_with(&named, config, None, None, None, None);
+        let root = tools::workspace().ok().map(|workspace| workspace.root);
+        let start = adopt(
+            &mut inputs,
+            root,
+            &resolved.instructions.source,
+            &mut client_warnings,
+        );
+        if let Some(given) = start.filter(|_| resolved.preset.is_none()) {
+            flow_role = Some(given.value.text());
+            named.flags.push(given);
+        }
+    }
     let setup = &named;
     let at = inputs.at;
     let asks = inputs.asks;
@@ -480,9 +497,10 @@ async fn open_loaded(
         inputs.presets.clone(),
         inputs.flow.clone(),
     );
-    let mut preset = match inputs.resume {
-        None => named_preset(&presets, resolved.preset.as_deref())?.cloned(),
-        Some(_) => None,
+    let mut preset = match (inputs.resume.is_some(), flow_role.as_deref()) {
+        (true, _) => None,
+        (false, Some(role)) => presets.find(role).cloned(),
+        (false, None) => named_preset(&presets, resolved.preset.as_deref())?.cloned(),
     };
     if let Some(name) = preset.as_ref().and_then(|p| p.endpoint.as_deref())
         && sources
@@ -551,6 +569,39 @@ async fn open_loaded(
             .retry(&mut sources, None, saved_name.as_ref());
         wisp_core::session::register(&sources.held_redactions(None));
         entries = sources.entries()?;
+    }
+    if inputs.resume.is_some()
+        && inputs.flow.is_none()
+        && let Some(logged) = resumed.as_ref().and_then(|saved| saved.logged.as_ref())
+    {
+        let root = logged
+            .started
+            .cwd
+            .as_deref()
+            .map(|cwd| kit::logged_root(cwd, home_dir().as_deref()));
+        let source = kit::effective_source(
+            instructions_flag(&setup.flags).as_ref(),
+            logged.instructions_source.as_ref(),
+            &resolved.instructions.source,
+        );
+        let start = adopt(&mut inputs, root, &source, &mut client_warnings);
+        if inputs.flow.is_some() {
+            presets = start_presets(
+                &sources,
+                &start_view,
+                resolved.instructions.warn_tokens,
+                inputs.presets.clone(),
+                inputs.flow.clone(),
+            );
+        }
+        let loads = start.is_some_and(|given| presets.find(&given.value.text()).is_some());
+        let bare = loads && logged.started.preset.is_none();
+        if let Some(flow) = inputs.flow.as_ref().filter(|_| bare) {
+            client_warnings.push(format!(
+                "wisp: this chat runs without the project's flow {}; a new chat here starts with it",
+                flow.label.display()
+            ));
+        }
     }
     if let Some(mut missing) = deferred_lists {
         require_mcp_search(&sources, || {
@@ -679,7 +730,7 @@ async fn open_loaded(
         moved: moved_warning,
         gone: gone_left,
         said,
-        client_warnings: Vec::new(),
+        client_warnings,
         unpicked,
         catalog,
     })
@@ -752,6 +803,29 @@ fn picks(
     Setup {
         flags,
         endpoint: setup.endpoint.clone(),
+    }
+}
+
+fn adopt(
+    inputs: &mut Inputs<'_>,
+    root: Option<PathBuf>,
+    source: &wisp_protocol::InstructionsSource,
+    warnings: &mut Vec<String>,
+) -> Option<Given> {
+    match flow::project(&root?, source) {
+        Ok(Some((start, presets, place))) => {
+            inputs.presets = presets;
+            inputs.flow = Some(place);
+            start
+        }
+        Ok(None) => None,
+        Err(off) => {
+            warnings.push(format!(
+                "wisp: the project's flow {} is off: {}",
+                off.label, off.reason
+            ));
+            None
+        }
     }
 }
 
@@ -1208,9 +1282,14 @@ async fn build_loaded(
         lanes,
         mcp,
     };
+    let flow_label = inputs
+        .flow
+        .as_ref()
+        .filter(|flow| flow.tracked.is_some())
+        .map(|flow| flow.label.display().to_string());
     warnings.extend(
         tree.presets
-            .warnings(spawns, own_preset.as_deref())
+            .warnings(spawns, own_preset.as_deref(), flow_label.as_deref())
             .into_iter()
             .map(|w| format!("wisp: {w}")),
     );

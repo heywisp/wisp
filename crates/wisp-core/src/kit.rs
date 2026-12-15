@@ -423,12 +423,13 @@ impl Spec<'_> {
 
     pub fn instructions(&self) -> InstructionsChoice {
         let logged = self.logged().and_then(|l| l.instructions_source.as_ref());
-        match self.instructions_flag.as_ref().or(logged) {
-            Some(source) => InstructionsChoice {
-                source: source.clone(),
-                ..self.instructions.clone()
-            },
-            None => self.instructions.clone(),
+        InstructionsChoice {
+            source: effective_source(
+                self.instructions_flag.as_ref(),
+                logged,
+                &self.instructions.source,
+            ),
+            ..self.instructions.clone()
         }
     }
 
@@ -546,6 +547,14 @@ impl fmt::Display for KitError {
 }
 
 impl std::error::Error for KitError {}
+
+pub fn effective_source(
+    flag: Option<&InstructionsSource>,
+    logged: Option<&InstructionsSource>,
+    set: &InstructionsSource,
+) -> InstructionsSource {
+    flag.or(logged).unwrap_or(set).clone()
+}
 
 pub fn logged_root(cwd: &str, home: Option<&Path>) -> PathBuf {
     match (cwd.strip_prefix('~'), home) {

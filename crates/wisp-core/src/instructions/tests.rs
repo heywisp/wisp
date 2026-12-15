@@ -216,7 +216,7 @@ fn a_flow_reads_only_its_committed_files_and_never_through_a_link() {
 }
 
 #[cfg(unix)]
-fn private_flow(root: &Path, tracked: &[&str]) -> FlowPlace {
+pub(crate) fn private_flow(root: &Path, tracked: &[&str]) -> FlowPlace {
     let folder = root.join("flow");
     std::fs::create_dir_all(folder.join("roles")).unwrap();
     std::fs::create_dir(root.join("private")).unwrap();

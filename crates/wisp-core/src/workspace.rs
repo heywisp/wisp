@@ -8,7 +8,7 @@ mod project;
 mod resources;
 
 pub(crate) use project::common_git_dir;
-pub use project::project_key;
+pub use project::{private_folder, project_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {

@@ -543,13 +543,63 @@ fn checked_presets_turn_each_disabled_preset_into_one_startup_warning() {
     assert_eq!(checked.usable().len(), 1);
     assert!(checked.find("good").is_some());
     assert!(checked.find("bad").is_none());
-    let warnings = checked.warnings(true, None);
+    let warnings = checked.warnings(true, None, None);
     assert_eq!(warnings.len(), 1);
     assert!(
         warnings[0].starts_with("preset bad (line 4) is off: unknown key hammer"),
         "{}",
         warnings[0]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_one_line_for_a_flows_off_roles() {
+    let scratch = home("flow-off");
+    let root = scratch.root.canonicalize().unwrap();
+    let flow = crate::instructions::tests::private_flow(&root, &["roles/coder.md", "FLOW.md"]);
+    let folder = flow.folder.clone();
+    let link = root.join("private/preferences.md");
+    std::os::unix::fs::symlink(root.join("outside.md"), &link).unwrap();
+    let place = PresetPlace {
+        flow: Some(Arc::new(flow)),
+        ..PresetPlace::default()
+    };
+    let roles = presets("[agents.presets.coder]\ndescription = \"C\"\ninstructions = \"roles/coder.md\"\n\n[agents.presets.planner]\ndescription = \"P\"\nhammer = 1\n\n[agents.presets.reviewer]\ndescription = \"R\"\n").rooted(&folder);
+    let own = presets(
+        "[agents.presets.planner]\ndescription = \"Mine\"\nhammer = 2\n\n[agents.presets.reviewer]\ndescription = \"Mine\"\n\n[agents.presets.tester]\ndescription = \"T\"\nhammer = 3\n",
+    );
+    let checked = own
+        .joined(roles)
+        .checked(Some(&view()), &catalog_names(), &place);
+    let usable: Vec<&str> = checked.usable().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(usable, ["reviewer"]);
+    assert_eq!(checked.find("reviewer").unwrap().description, "R");
+    let named: Vec<&str> = checked.off().iter().map(PresetOff::shown_name).collect();
+    assert_eq!(named, ["coder", "planner", "tester"]);
+    let packaged: Vec<bool> = checked.off().iter().map(|o| o.package).collect();
+    assert_eq!(packaged, [true, true, false]);
+    let reason =
+        "instructions <private>/preferences.md can't be read: it is not a plain file of yours";
+    let line = |count: &str, noun: &str| {
+        format!(
+            "the project's flow flows/sample has {count} {noun} off: {reason}; wisp doctor lists them"
+        )
+    };
+    let flow = Some("flows/sample");
+    let warnings = checked.warnings(true, None, flow);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("preset tester (line "),
+        "{warnings:?}"
+    );
+    assert_eq!(warnings[1], line("2", "roles"));
+    assert_eq!(checked.warnings(true, None, None).len(), 3);
+    assert_eq!(
+        checked.warnings(false, Some("coder"), flow),
+        [line("1", "role")]
+    );
+    assert_eq!(checked.warnings(false, Some("tester"), flow).len(), 1);
 }
 
 fn home(name: &str) -> crate::test_guard::ScratchDir {
@@ -598,7 +648,7 @@ fn preset_instructions_resolve_against_the_config_files_directory_home_or_an_abs
     assert_eq!(path("reviewer"), home.root.join("roles/reviewer.md"));
     assert_eq!(path("abs"), home.root.join("abs/AGENTS.md"));
     assert_eq!(checked.instructions("planner").unwrap().files, 1);
-    assert!(checked.warnings(true, None).is_empty());
+    assert!(checked.warnings(true, None, None).is_empty());
 }
 
 #[test]
@@ -657,9 +707,9 @@ fn large_preset_instructions_warn_naming_the_preset_and_keep_it() {
         100,
     );
     assert!(checked.find("big").is_some());
-    assert!(checked.warnings(true, None).is_empty());
+    assert!(checked.warnings(true, None, None).is_empty());
     assert_eq!(
-        checked.warnings(true, Some("big")),
+        checked.warnings(true, Some("big"), None),
         ["preset big's instructions are large: about 500 tokens"]
     );
 }
@@ -673,7 +723,7 @@ fn a_key_shaped_instructions_path_is_never_shown() {
         &format!("[agents.presets.k]\ndescription = \"K\"\ninstructions = \"{canary}\"\n"),
         8_000,
     );
-    let shown = checked.warnings(true, None).join("\n");
+    let shown = checked.warnings(true, None, None).join("\n");
     assert!(!shown.contains("CANARY"), "{shown}");
     assert!(shown.contains("(looks like a key, not shown)"), "{shown}");
 }
@@ -742,7 +792,7 @@ fn missing_preset_endpoints_are_deferred_while_unrelated_validation_stays_checke
         ))
     );
     assert_eq!(checked.note("fits"), None);
-    let warnings = checked.warnings(true, None);
+    let warnings = checked.warnings(true, None, None);
     assert_eq!(
         warnings,
         [
@@ -756,9 +806,12 @@ fn missing_preset_endpoints_are_deferred_while_unrelated_validation_stays_checke
         ]
     );
     assert!(!warnings.join("\n").contains("abcdefghij"), "{warnings:?}");
-    assert_eq!(checked.warnings(false, Some("slow")), warnings[2..3]);
-    assert_eq!(checked.warnings(false, Some("reviewer")), warnings[3..]);
-    assert!(checked.warnings(false, None).is_empty());
+    assert_eq!(checked.warnings(false, Some("slow"), None), warnings[2..3]);
+    assert_eq!(
+        checked.warnings(false, Some("reviewer"), None),
+        warnings[3..]
+    );
+    assert!(checked.warnings(false, None, None).is_empty());
     let unchecked = presets(text).checked(None, &catalog_names(), &PresetPlace::default());
     let kept: Vec<&str> = unchecked.usable().iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
@@ -793,7 +846,7 @@ fn a_fallback_list_is_read_and_checked_like_the_presets_own_choice() {
         Some(wisp_protocol::NOT_SHOWN)
     );
     let unavailable = presets("[agents.presets.review]\ndescription = 'Reviews'\nendpoint = 'gpt'\nfallback = [{endpoint = 'env'}]\n").checked(Some(&view()), &catalog_names(), &PresetPlace::default());
-    assert!(unavailable.warnings(true, None).is_empty());
+    assert!(unavailable.warnings(true, None, None).is_empty());
     assert_eq!(
         preset.fallback[0],
         wisp_protocol::agents::Choice {
