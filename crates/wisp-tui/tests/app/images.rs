@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use wisp_protocol::{
-    CacheEffect, ClientCommand, DeliveryMode, Dropped, ImageData, InputId, MissingImage, PointInfo,
-    RejectKind, ReturnedInput, RewindPoint, RewindQuote, RewindReason, Warmth,
+    CacheEffect, ClientCommand, DeliveryMode, Dropped, ImageData, InputId, MissingImage,
+    RejectKind, ReturnedInput, RewindPoint, RewindReason,
 };
 use wisp_tui::term::clipboard::reader::Setup;
 use wisp_tui::term::clipboard::{Native, Tools};
@@ -1480,7 +1480,7 @@ async fn rewound_with_the_second_image_refused(held: bool) -> Vec<String> {
             events
                 .send(AgentEvent::RewindPoints {
                     answers: request,
-                    points: vec![rewind_point(1, "compare them")],
+                    points: vec![super::rewind::point(1, "compare them")],
                 })
                 .await
                 .unwrap();
@@ -1542,23 +1542,6 @@ async fn rewound_with_the_second_image_refused(held: bool) -> Vec<String> {
     )
     .await;
     seen.take()
-}
-
-fn rewind_point(turn: u64, label: &str) -> PointInfo {
-    PointInfo {
-        point: RewindPoint::Turn { turn },
-        label: label.to_owned(),
-        at: "2026-10-26T14:02:00Z".to_owned(),
-        inputs_preview: Vec::new(),
-        quote: RewindQuote {
-            prefix_tokens: 1_000,
-            warm: Warmth::Warm,
-            read_micros: Some(40),
-            rewrite_micros: Some(700),
-        },
-        compaction: None,
-        processes: Vec::new(),
-    }
 }
 
 fn composer_text(lines: &[String]) -> String {

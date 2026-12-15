@@ -1,6 +1,6 @@
 use wisp_protocol::PointInfo;
 
-use super::menu::{Choice, Dock, Menu, Shape, Tone, key_row};
+use super::menu::{COLUMN_GAP, Choice, Dock, Menu, Shape, Tone, detail_room, key_row};
 use super::row::{KEY_ROW, KeyHint, pad};
 use super::{model_line, one_line};
 use crate::markdown::Layout;
@@ -11,8 +11,6 @@ use crate::theme::glyphs::{GlyphSet, Glyphs};
 use crate::transcript::copy;
 
 pub const REWIND_LEAD: usize = 3;
-const MENU_LEAD: usize = 3;
-const COLUMN_GAP: usize = 2;
 const LABEL_MIN: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
@@ -27,11 +25,12 @@ fn sep(set: GlyphSet) -> String {
     format!(" {} ", Glyphs::of(set).separator)
 }
 
-fn titles() -> [String; 3] {
+fn titles(with_cache: bool) -> [String; 3] {
+    let cache = if with_cache { copy::CACHE_COLUMN } else { "" };
     [
         copy::TURN_COLUMN.to_owned(),
         copy::MESSAGE_COLUMN.to_owned(),
-        copy::CACHE_COLUMN.to_owned(),
+        cache.to_owned(),
     ]
 }
 
@@ -47,7 +46,7 @@ pub fn rewind_dock() -> Dock {
 pub fn rewind_loading(layout: Layout) -> Menu {
     let more = Glyphs::of(layout.glyphs).more;
     Menu {
-        titles: titles(),
+        titles: titles(true),
         choices: Vec::new(),
         selected: None,
         notes: vec![(format!("{}{more}", copy::REWIND_LOADING), Tone::Faint)],
@@ -84,15 +83,24 @@ pub fn rewind_menu(view: &RewindView<'_>, layout: Layout) -> Menu {
     let set = layout.glyphs;
     let sep = sep(set);
     let next_model = model_line(view.next_model);
-    let labels: Vec<String> = view
-        .points
-        .iter()
-        .map(|p| copy::point_turn(p.point.turn()))
-        .collect();
     let long: Vec<String> = view
         .points
         .iter()
         .map(|p| copy::quote_text(&p.quote, &next_model, &sep))
+        .collect();
+    let has_cache = long.iter().any(|text| !text.is_empty());
+    let digits = if has_cache {
+        0
+    } else {
+        widest(
+            view.points.iter().map(|p| p.point.turn().to_string()),
+            layout,
+        )
+    };
+    let labels: Vec<String> = view
+        .points
+        .iter()
+        .map(|p| copy::point_turn(p.point.turn(), digits))
         .collect();
     let short: Vec<String> = view
         .points
@@ -104,9 +112,7 @@ pub fn rewind_menu(view: &RewindView<'_>, layout: Layout) -> Menu {
     let time_w = widest(view.times.iter().cloned(), layout);
     let room_for = |label_w: usize, effects: &[String]| {
         let effect_w = widest(effects.iter().cloned(), layout);
-        layout
-            .width
-            .saturating_sub(MENU_LEAD + label_w + COLUMN_GAP * 2 + effect_w)
+        detail_room(layout, label_w, effect_w).unwrap_or(0)
     };
     let timed_w = turn_w + COLUMN_GAP + time_w;
     let fits = |label_w: usize, effects: &[String]| room_for(label_w, effects) >= LABEL_MIN;
@@ -145,7 +151,7 @@ pub fn rewind_menu(view: &RewindView<'_>, layout: Layout) -> Menu {
         .collect();
     let selected = view.selected.min(view.points.len().saturating_sub(1));
     Menu {
-        titles: titles(),
+        titles: titles(has_cache),
         choices,
         selected: (!view.points.is_empty()).then_some(selected),
         notes: view
@@ -200,15 +206,10 @@ pub fn rewind_panel(point: &PointInfo, layout: Layout, room: usize) -> Vec<Style
         1,
         4,
     ));
-    out.extend(ranked(
-        wrapped(
-            &copy::next_message_reads(&point.quote),
-            Token::TextMuted,
-            layout,
-        ),
-        2,
-        3,
-    ));
+    let quote = copy::next_message_reads(&point.quote);
+    if !quote.is_empty() {
+        out.extend(ranked(wrapped(&quote, Token::TextMuted, layout), 2, 3));
+    }
     if let Some(note) = point.compaction {
         let (text, token) = if note.compacts_first {
             (copy::compacts_first(note.turn), Token::Text)

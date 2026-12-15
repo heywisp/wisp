@@ -16,6 +16,7 @@ fn point(turn: u64, at: &str) -> PointInfo {
             warm: Warmth::Warm,
             read_micros: Some(100),
             rewrite_micros: Some(2000),
+            no_cache_quote: false,
         },
         compaction: None,
         processes: Vec::new(),

@@ -13,7 +13,7 @@ use crate::theme::glyphs::Glyphs;
 use crate::transcript::copy;
 
 pub const MENU_MAX_ROWS: usize = 12;
-const COLUMN_GAP: usize = 2;
+pub(super) const COLUMN_GAP: usize = 2;
 const DETAIL_MIN_WIDTH: usize = 8;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -112,6 +112,15 @@ fn cut(text: &str, room: usize, layout: Layout) -> String {
         .trim_end_matches(glyphs.separator)
         .trim_end();
     format!("{body}{}", glyphs.more)
+}
+
+fn effect_gap(effect: usize) -> usize {
+    if effect > 0 { COLUMN_GAP } else { 0 }
+}
+
+pub(super) fn detail_room(layout: Layout, label: usize, effect: usize) -> Option<usize> {
+    let used = menu_lead(layout) + label + COLUMN_GAP + effect_gap(effect) + effect;
+    layout.width.checked_sub(used)
 }
 
 fn detail_column(detail_w: usize, title_w: usize, room: Option<usize>) -> Option<usize> {
@@ -295,16 +304,14 @@ fn banded_parts(menu: &Menu, header_ink: Token, layout: Layout) -> Parts {
         .max()
         .unwrap_or(0);
     let gap = " ".repeat(COLUMN_GAP);
-    let after_detail = if effect_w > 0 { COLUMN_GAP } else { 0 };
+    let after_detail = effect_gap(effect_w);
     let amounts_right = menu.amounts_only();
     let detail_title = clean(&menu.titles[1]);
     let detail_title_w = width(&detail_title, layout.width_mode);
     let column = detail_column(
         detail_w,
         detail_title_w,
-        layout
-            .width
-            .checked_sub(lead.len() + label_w + COLUMN_GAP + after_detail + effect_w),
+        detail_room(layout, label_w, effect_w),
     );
     let mut header = vec![
         StyledSpan::plain(lead.clone()),

@@ -66,6 +66,8 @@ pub struct RewindQuote {
     pub read_micros: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewrite_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_cache_quote: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

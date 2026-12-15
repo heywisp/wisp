@@ -26,6 +26,7 @@ pub(super) fn point(turn: u64, label: &str) -> PointInfo {
             warm: Warmth::Warm,
             read_micros: Some(40_000),
             rewrite_micros: Some(700_000),
+            no_cache_quote: false,
         },
         compaction: None,
         processes: Vec::new(),
@@ -451,6 +452,7 @@ fn marked_points() -> Vec<PointInfo> {
         warm,
         read_micros: read,
         rewrite_micros: rewrite,
+        no_cache_quote: false,
     };
     let mut points = vec![
         PointInfo {
@@ -550,7 +552,7 @@ async fn rewind_scene(mode: wisp_render::theme::Mode, width: u16) -> String {
     shots.take()
 }
 
-async fn docked_at(width: u16) {
+async fn docked_at(width: u16, no_cache_quote: bool) {
     let screen = super::Screen::new(30, width);
     let mut options = super::options(wisp_tui::app::highlight::Start::Stalled);
     options.zone = jiff::tz::TimeZone::UTC;
@@ -560,9 +562,13 @@ async fn docked_at(width: u16) {
         two_turns(&mut a).await;
         a.paste("/rewind").key(KeyCode::Enter);
         let request = asked(&mut a).await;
+        let mut points = vec![point(1, "first"), point(2, "second"), point(3, "third")];
+        for point in &mut points {
+            point.quote.no_cache_quote = no_cache_quote;
+        }
         a.emit(AgentEvent::RewindPoints {
             answers: request,
-            points: vec![point(1, "first"), point(2, "second"), point(3, "third")],
+            points,
         })
         .await;
         let lines = a.settle().await;
@@ -592,6 +598,15 @@ async fn docked_at(width: u16) {
             lines[..rule].iter().any(|l| l.contains("second")),
             "{width}: {lines:#?}"
         );
+        assert_eq!(
+            row_with(&lines, "cache").is_none(),
+            no_cache_quote,
+            "{width}: {lines:#?}"
+        );
+        if no_cache_quote {
+            assert!(row_with(&lines, "cold").is_none(), "{width}: {lines:#?}");
+            assert!(lines[rows[0]].contains("14:02"), "{width}: {lines:#?}");
+        }
         if width >= 120 {
             assert!(lines[rows[0]].contains("first"), "{width}: {lines:#?}");
         }
@@ -612,6 +627,15 @@ async fn docked_at(width: u16) {
             row_with(&lines, "Rewind to before turn 1").is_some(),
             "{width}: {lines:#?}"
         );
+        assert!(
+            row_with(&lines, copy::FILES_STAY).is_some(),
+            "{width}: {lines:#?}"
+        );
+        assert_eq!(
+            row_with(&lines, "Your next message").is_none(),
+            no_cache_quote,
+            "{width}: {lines:#?}"
+        );
         a.key(KeyCode::Enter);
         let (to, _) = picked(&mut a).await;
         assert_eq!(to, RewindPoint::Turn { turn: 1 });
@@ -622,7 +646,9 @@ async fn docked_at(width: u16) {
 #[tokio::test(start_paused = true)]
 async fn the_docked_picker_opens_lists_the_turns_and_selects_at_40_and_120_columns() {
     for width in [40, 120] {
-        docked_at(width).await;
+        for no_cache in [false, true] {
+            docked_at(width, no_cache).await;
+        }
     }
 }
 
