@@ -3755,34 +3755,26 @@ fn an_anthropic_event_may_fill_the_cap_but_not_pass_it() {
 
 #[test]
 fn anthropic_encode_rejects_foreign_provider_models() {
-    let session = SessionConfig {
-        model: "gemini-3.1-pro-preview".into(),
-        system: None,
-        effort: Effort::Medium,
-        cache_ttl: wisp_protocol::CacheTtl::OneHour,
-        max_tokens: 8192,
-        message_time: MessageTime::Off,
-        instructions: None,
-        context_note: false,
-    };
+    let mut session = session(None, CacheTtl::OneHour);
     let messages = [Message::user_text("hi")];
-    let rendering = Rendering::default();
-    let req = Request {
-        session: &session,
-        tools: &[],
-        deferred: &[],
-        by_value: &[],
-        server_tools: &[],
-        messages: &messages,
-        previous_response_id: None,
-        features: Features::default(),
-        options: RequestOptions::default(),
-        rendering: &rendering,
-        compaction: None,
-    };
-    let err = encode(&req, &layout(&req), marks_for(&req), Profile::Api, true).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::InvalidRequest);
-    assert!(encode(&req, &layout(&req), marks_for(&req), Profile::Api, false).is_ok());
+    for model in ["gemini-3.1-pro-preview", "gpt-6.1-sol"] {
+        session.model = model.into();
+        let req = plain_request(RequestOptions::default(), &session, &messages, None);
+        let err = encode(&req, &layout(&req), marks_for(&req), Profile::Api, true).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.message,
+            format!("model \"{model}\" does not belong to Anthropic")
+        );
+        assert!(encode(&req, &layout(&req), marks_for(&req), Profile::Api, false).is_ok());
+    }
+    for model in ["claude-opus-5-5", "custom-model"] {
+        session.model = model.into();
+        let req = plain_request(RequestOptions::default(), &session, &messages, None);
+        let official = encode(&req, &layout(&req), marks_for(&req), Profile::Api, true).unwrap();
+        let gateway = encode(&req, &layout(&req), marks_for(&req), Profile::Api, false).unwrap();
+        assert_eq!(official, gateway);
+    }
 }
 
 #[tokio::test]

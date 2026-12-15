@@ -15,7 +15,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use wisp_protocol::plan_usage::{PlanUsage, PlanUsageError};
-use wisp_protocol::settings::ClientVersion;
+use wisp_protocol::settings::{ClientVersion, account_serves};
 use wisp_protocol::{
     CitedSource, ContentBlock, Effort, ErrorKind, FailurePhase, InlineMedia, Message, Role, Secret,
     StopReason, ToolRef, Usage, VariableName,
@@ -31,7 +31,7 @@ use super::{
     Request, SearchSignal,
 };
 use crate::endpoints::{
-    Answer, CheckOutcome, CheckRequest, ProviderKind, ResolvedEndpoint, Unreachable,
+    Answer, CheckOutcome, CheckRequest, ProviderKind, ResolvedEndpoint, Unreachable, goes,
 };
 use crate::models::list::{self, ListCell, ModelList, SavedList, Unusable};
 use crate::tool::Entry;
@@ -574,10 +574,8 @@ impl OpenAiProvider {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join("\n\n");
-        if self.official
-            && crate::endpoints::goes::model_provider(&request.session.model)
-                .is_some_and(|p| p != ProviderKind::OpenAi)
-        {
+        let vendor = goes::model_provider(&request.session.model).map(ProviderKind::as_str);
+        if !account_serves(self.official, ProviderKind::OpenAi.as_str(), vendor, false) {
             return Err(ProviderError::new(
                 ErrorKind::InvalidRequest,
                 format!("select an OpenAI model for this account, such as {DEFAULT_MODEL}"),

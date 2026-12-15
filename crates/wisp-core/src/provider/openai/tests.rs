@@ -1198,7 +1198,7 @@ async fn an_openai_503_overload_busy_waits_unbilled() {
 }
 
 #[tokio::test]
-async fn an_openai_agent_rejects_a_claude_model_at_the_switch_and_at_send() {
+async fn an_openai_agent_rejects_a_switch_to_a_claude_model() {
     use std::sync::Arc;
     use wisp_protocol::settings::{SettingChange, SettingValue};
     use wisp_protocol::{AgentEvent, ClientCommand, RequestId};
@@ -1221,18 +1221,6 @@ async fn an_openai_agent_rejects_a_claude_model_at_the_switch_and_at_send() {
     .await;
     assert!(
         matches!(event,AgentEvent::Rejected {reason,..} if reason.contains("Anthropic account"))
-    );
-    let claude = SessionConfig {
-        model: "claude-opus-5-5".into(),
-        ..session()
-    };
-    let refused = provider()
-        .body(&request(&claude, &[], &[], &Rendering::default()))
-        .unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
-    assert_eq!(
-        refused.message,
-        format!("select an OpenAI model for this account, such as {DEFAULT_MODEL}")
     );
 }
 
@@ -1818,7 +1806,7 @@ async fn an_anthropic_agent_rejects_a_known_openai_model_before_inference() {
 }
 
 #[tokio::test]
-async fn custom_gateways_allow_foreign_provider_model_ids_while_official_endpoints_refuse() {
+async fn a_custom_anthropic_gateway_accepts_a_switch_to_a_gemini_model() {
     use std::sync::Arc;
     use wisp_protocol::settings::{SettingChange, SettingValue};
     use wisp_protocol::{AgentEvent, ClientCommand, RequestId};
@@ -1857,39 +1845,6 @@ async fn custom_gateways_allow_foreign_provider_model_ids_while_official_endpoin
     );
     drop(commands);
     task.handle.abort();
-
-    let custom_openai = OpenAiProvider::from_endpoint(&ResolvedEndpoint {
-        client_version: None,
-        name: crate::endpoints::EndpointName::parse("gw").unwrap(),
-        provider: ProviderKind::OpenAi,
-        credential: Credential::ApiKey("synthetic-openai".into()),
-        base_url: "https://openai-gw.example.com".into(),
-        source: crate::provider::credential::Source::Environment,
-        key_env: None,
-        url_source: crate::endpoints::UrlSource::Official,
-        pricing: crate::endpoints::PricingMode::List,
-    })
-    .unwrap();
-    assert!(!crate::provider::Provider::official(&custom_openai));
-    let mut gem_session = session();
-    gem_session.model = "gemini-4-carbon".into();
-    let msgs = [wisp_protocol::Message::user_text("hello")];
-    let rendering = crate::provider::Rendering::default();
-    let req = Request {
-        session: &gem_session,
-        tools: &[],
-        deferred: &[],
-        by_value: &[],
-        server_tools: &[],
-        messages: &msgs,
-        previous_response_id: None,
-        features: crate::provider::Features::default(),
-        options: crate::provider::RequestOptions::default(),
-        rendering: &rendering,
-        compaction: None,
-    };
-    let encoded = custom_openai.body(&req).unwrap();
-    assert_eq!(encoded["model"], "gemini-4-carbon");
 }
 
 #[test]
@@ -3113,14 +3068,35 @@ async fn a_connections_own_fetch_adds_models_and_changes_no_byte_it_sends_for_a_
 #[test]
 fn openai_body_rejects_foreign_provider_models() {
     let provider = provider();
+    let gateway = OpenAiProvider::from_endpoint(&endpoint(
+        Credential::ApiKey("CANARY_GATEWAY".into()),
+        "https://openai-gw.example.com",
+    ))
+    .unwrap();
+    assert!(!crate::provider::Provider::official(&gateway));
     let mut session = session();
-    session.model = "gemini-3.1-pro-preview".into();
     let rendering = Rendering::default();
     let messages = [Message::user_text("hi")];
-    let err = provider
-        .body(&request(&session, &messages, &[], &rendering))
-        .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    for model in [
+        "gemini-3.1-pro-preview",
+        "gemini-4-carbon",
+        "claude-opus-5-5",
+    ] {
+        session.model = model.into();
+        let req = request(&session, &messages, &[], &rendering);
+        let err = provider.body(&req).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.message,
+            format!("select an OpenAI model for this account, such as {DEFAULT_MODEL}")
+        );
+        assert_eq!(gateway.body(&req).unwrap()["model"], model);
+    }
+    for model in [DEFAULT_MODEL, "custom-model"] {
+        session.model = model.into();
+        let req = request(&session, &messages, &[], &rendering);
+        assert_eq!(provider.body(&req).unwrap(), gateway.body(&req).unwrap());
+    }
 }
 
 #[tokio::test]
