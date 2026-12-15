@@ -1305,6 +1305,7 @@ async fn only_a_route_that_answers_reads_the_instructions_file() {
             folder,
             label: "sample".into(),
             tracked: None,
+            private: None,
             voice: Some(file.clone()),
         };
         let place = PresetPlace {

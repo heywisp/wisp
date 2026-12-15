@@ -1053,12 +1053,12 @@ impl Kit {
         let Some(source) = source else {
             return Ok(None);
         };
-        let flow =
-            match instructions::preset_place(source.package, self.instructions.flow.as_deref()) {
-                Ok(flow) => flow,
-                Err(reason) if fresh => return Err(KitError::Preset(reason.into())),
-                Err(_) => return Ok(None),
-            };
+        let flow = match instructions::preset_place(source.package, self.instructions.flow.as_ref())
+        {
+            Ok(flow) => flow,
+            Err(reason) if fresh => return Err(KitError::Preset(reason.into())),
+            Err(_) => return Ok(None),
+        };
         match instructions::load_preset(
             &source.path,
             self.instructions.home.as_deref(),

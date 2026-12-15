@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use wisp_instructions::{Files, Kind, LoadedFile, Meta};
 use wisp_plugin_api::instructions as mirror;
@@ -256,6 +257,8 @@ pub struct PresetFiles {
     pub files: Vec<LoadedFile>,
     pub sources: Vec<SourceInfo>,
     pub large: Option<Diagnostic>,
+    pub flow: Option<Arc<FlowPlace>>,
+    pub home: Option<PathBuf>,
 }
 
 impl PresetFiles {
@@ -269,8 +272,8 @@ impl PresetFiles {
 
 pub(crate) fn preset_place(
     package: bool,
-    flow: Option<&FlowPlace>,
-) -> Result<Option<&FlowPlace>, &'static str> {
+    flow: Option<&Arc<FlowPlace>>,
+) -> Result<Option<&Arc<FlowPlace>>, &'static str> {
     if package {
         flow.map(Some).ok_or("the flow folder is missing")
     } else {
@@ -302,11 +305,11 @@ pub fn load_preset(
     warn_tokens: u64,
     priced: Option<(&str, &ModelInfo)>,
     holder: Holder,
-    flow: Option<&FlowPlace>,
+    flow: Option<&Arc<FlowPlace>>,
 ) -> Result<PresetFiles, String> {
-    let flow = flow.map(FlowFiles);
+    let open = flow.map(|flow| FlowFiles(flow.as_ref()));
     let files =
-        wisp_instructions::load_preset(file, home, warn_tokens, holder, files_for(flow.as_ref()))?;
+        wisp_instructions::load_preset(file, home, warn_tokens, holder, files_for(open.as_ref()))?;
     Ok(PresetFiles {
         name: preset.to_owned(),
         path: files.path,
@@ -318,6 +321,8 @@ pub fn load_preset(
             large.message = format!("preset {preset}'s {}", large.message);
             large
         }),
+        flow: flow.cloned(),
+        home: home.map(Path::to_owned),
     })
 }
 

@@ -4,7 +4,6 @@ use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::File;
 use std::io;
-#[cfg(unix)]
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -14,15 +13,18 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 #[cfg(unix)]
 use wisp_instructions::Kind;
-use wisp_instructions::{Files, Meta};
+use wisp_instructions::{Added, Files, Meta};
 
 pub const SETTINGS_FILE: &str = "settings.toml";
+pub const PREFERENCES_FILE: &str = "preferences.md";
+pub const PRIVATE_PREFERENCES: &str = "<private>/preferences.md";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowPlace {
     pub folder: PathBuf,
     pub label: PathBuf,
     pub tracked: Option<BTreeSet<PathBuf>>,
+    pub private: Option<PathBuf>,
     pub voice: Option<PathBuf>,
 }
 
@@ -54,6 +56,13 @@ impl FlowPlace {
         let path = self.folder.join(written);
         self.inside(&path)?;
         Ok(path)
+    }
+
+    pub fn replaced(&self, path: &Path) -> bool {
+        let old = Path::new(PREFERENCES_FILE);
+        self.private.is_some()
+            && self.tracked.as_ref().is_some_and(|set| !set.contains(old))
+            && self.inside(path).is_ok_and(|inside| inside == old)
     }
 
     fn inside(&self, path: &Path) -> io::Result<PathBuf> {
@@ -94,6 +103,27 @@ fn refused(reason: &str) -> io::Error {
 impl Files for FlowFiles<'_> {
     fn flow_label(&self, path: &Path) -> Option<String> {
         Some(self.0.label(path))
+    }
+
+    fn added(&self) -> Option<Added> {
+        let path = self.0.private.as_ref()?.join(PREFERENCES_FILE);
+        let read = match crate::session::open_read_nofollow(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+            opened => opened.and_then(|mut file| {
+                crate::session::check_regular_owned(&file, PRIVATE_PREFERENCES)?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                Ok(bytes)
+            }),
+        };
+        Some(Added {
+            name: PRIVATE_PREFERENCES.to_owned(),
+            read: read.map_err(|_| refused("it is not a plain file of yours")),
+        })
+    }
+
+    fn replaced(&self, path: &Path) -> bool {
+        self.0.replaced(path)
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -193,6 +223,8 @@ fn beneath(flow: &FlowPlace, relative: &Path) -> io::Result<(File, OsString)> {
         return Err(refused("the flow folder must be absolute"));
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = flags | OFlags::PATH;
     let mut dir = File::from(fs::open("/", flags, Mode::empty())?);
     for part in parts.chain(relative.parent().into_iter().flat_map(Path::components)) {
         let Component::Normal(part) = part else {

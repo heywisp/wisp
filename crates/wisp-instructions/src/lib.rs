@@ -78,9 +78,21 @@ pub struct Meta {
     pub mtime: Option<i64>,
 }
 
+#[derive(Debug)]
+pub struct Added {
+    pub name: String,
+    pub read: io::Result<Vec<u8>>,
+}
+
 pub trait Files {
     fn flow_label(&self, _: &Path) -> Option<String> {
         None
+    }
+    fn added(&self) -> Option<Added> {
+        None
+    }
+    fn replaced(&self, _: &Path) -> bool {
+        false
     }
     fn metadata(&self, path: &Path) -> io::Result<Meta>;
     fn exists(&self, path: &Path) -> bool;
@@ -309,14 +321,16 @@ fn fetch(path: &Path, files: &dyn Files) -> Fetched {
         Ok(None) => return Fetched::Problem(ProblemKind::NotAFile, String::new()),
         Err(e) => return Fetched::Problem(ProblemKind::Unreadable, e.to_string()),
     };
-    let bytes = raw.len() as u64;
-    match String::from_utf8(raw) {
-        Ok(text) => Fetched::Text {
-            text: normalise_text(&text),
-            bytes,
-        },
-        Err(_) => Fetched::Problem(ProblemKind::NotUtf8, String::new()),
+    match decode(raw) {
+        Some((text, bytes)) => Fetched::Text { text, bytes },
+        None => Fetched::Problem(ProblemKind::NotUtf8, String::new()),
     }
+}
+
+fn decode(raw: Vec<u8>) -> Option<(String, u64)> {
+    let bytes = raw.len() as u64;
+    let text = String::from_utf8(raw).ok()?;
+    Some((normalise_text(&text), bytes))
 }
 
 fn problem_message(kind: ProblemKind, shown: &str, detail: &str) -> String {
@@ -454,6 +468,19 @@ impl Walker<'_> {
             .unwrap_or_else(|| shorten_path(path, self.home))
     }
 
+    fn keep(&mut self, file: LoadedFile, bytes: u64) {
+        self.infos.push(SourceInfo {
+            scope: file.scope,
+            name: file.name.clone(),
+            display_path: file.display_path.clone(),
+            bytes,
+            sha256: sha256_hex(&file.text),
+            imported_by: file.imported_by.clone(),
+            external: file.external,
+        });
+        self.files.push(file);
+    }
+
     fn external(&self, path: &Path) -> bool {
         let Some(project) = &self.project else {
             return false;
@@ -529,26 +556,19 @@ impl Walker<'_> {
             }
         };
         let scanned = scan(&text);
-        let section = !scanned.only_imports;
-        self.infos.push(SourceInfo {
-            scope: self.scope,
-            name: visit.name.clone(),
-            display_path: shown.clone(),
+        self.keep(
+            LoadedFile {
+                scope: self.scope,
+                name: visit.name.clone(),
+                path: path.clone(),
+                display_path: shown.clone(),
+                text,
+                imported_by: visit.importer.map(|(name, _)| name.to_owned()),
+                external,
+                section: !scanned.only_imports,
+            },
             bytes,
-            sha256: sha256_hex(&text),
-            imported_by: visit.importer.map(|(name, _)| name.to_owned()),
-            external,
-        });
-        self.files.push(LoadedFile {
-            scope: self.scope,
-            name: visit.name.clone(),
-            path: path.clone(),
-            display_path: shown.clone(),
-            text,
-            imported_by: visit.importer.map(|(name, _)| name.to_owned()),
-            external,
-            section,
-        });
+        );
         for import in scanned.imports {
             if self.flow && (import.path.starts_with("~/") || Path::new(&import.path).is_absolute())
             {
@@ -580,6 +600,9 @@ impl Walker<'_> {
                 ));
                 continue;
             };
+            if self.fs.replaced(&target) {
+                continue;
+            }
             let name = import_name(
                 &self.scope_root,
                 &lexical(&target),

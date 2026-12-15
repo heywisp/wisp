@@ -159,6 +159,7 @@ fn a_flow_reads_only_its_committed_files_and_never_through_a_link() {
                 .map(PathBuf::from)
                 .into(),
         ),
+        private: None,
         voice: None,
     };
     let spy = Spy(FlowFiles(&place), RefCell::default());
@@ -195,6 +196,12 @@ fn a_flow_reads_only_its_committed_files_and_never_through_a_link() {
     let loaded = load().unwrap();
     assert_eq!(loaded.files[1].display_path, "flows/sample/nested.md");
     assert!(!loaded.block.contains(sentinel));
+    if cfg!(target_os = "linux") {
+        fs::set_permissions(&root, Permissions::from_mode(0o300)).unwrap();
+        let searched = load();
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(searched.unwrap().block, loaded.block);
+    }
     fs::remove_file(&nested).unwrap();
     symlink(&outside, &nested).unwrap();
     refused(load().unwrap_err(), "flows/sample/nested.md", "symlink");
@@ -206,4 +213,107 @@ fn a_flow_reads_only_its_committed_files_and_never_through_a_link() {
             .all(|(call, path)| *call != "read" || !path.ends_with("privacy-terms.txt"))
     );
     assert!(!seen.iter().any(|(_, path)| path == &outside));
+}
+
+#[cfg(unix)]
+fn private_flow(root: &Path, tracked: &[&str]) -> FlowPlace {
+    let folder = root.join("flow");
+    std::fs::create_dir_all(folder.join("roles")).unwrap();
+    std::fs::create_dir(root.join("private")).unwrap();
+    std::fs::write(folder.join("roles/coder.md"), "@../FLOW.md\n").unwrap();
+    std::fs::write(
+        folder.join("FLOW.md"),
+        concat!("Flow text.\n", "@preferences.md\n"),
+    )
+    .unwrap();
+    FlowPlace {
+        folder,
+        label: "flows/sample".into(),
+        tracked: Some(tracked.iter().copied().map(PathBuf::from).collect()),
+        private: Some(root.join("private")),
+        voice: None,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_preferences_adds_nothing_and_a_refused_one_turns_the_role_off() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let place = private_flow(&root, &["roles/coder.md", "FLOW.md"]);
+    let coder = place.folder.join("roles/coder.md");
+    let load =
+        || wisp_instructions::load_preset(&coder, None, 8_000, Holder::Child, &FlowFiles(&place));
+    let plain = load().unwrap();
+    assert!(plain.block.contains("Flow text.") && !plain.block.contains("<private>"));
+    let preferences = root.join("private/preferences.md");
+    symlink(root.join("outside.md"), &preferences).unwrap();
+    let linked = load().unwrap_err();
+    fs::remove_file(&preferences).unwrap();
+    fs::create_dir(&preferences).unwrap();
+    let directory = load().unwrap_err();
+    for refused in [linked, directory] {
+        assert_eq!(
+            refused,
+            "instructions <private>/preferences.md can't be read: it is not a plain file of yours"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_private_preferences_load_once_last_beside_a_package_file_of_that_name() {
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut place = private_flow(&root, &["roles/coder.md", "FLOW.md"]);
+    let coder = place.folder.join("roles/coder.md");
+    let top = place.folder.join("preferences.md");
+    fs::write(&top, "Package preferences sentinel.\n").unwrap();
+    fs::write(
+        root.join("private/preferences.md"),
+        concat!("Private rules.\n", "@missing.md"),
+    )
+    .unwrap();
+    let load = |place: &FlowPlace| {
+        wisp_instructions::load_preset(&coder, None, 8_000, Holder::Child, &FlowFiles(place))
+    };
+    let last = concat!(
+        "<file scope=\"preset\" name=\"<private>/preferences.md\" imported_by=\"coder.md\">\n",
+        "Private rules.\n",
+        "@missing.md\n</file>\n</instructions>"
+    );
+    let skipped = load(&place).unwrap().block;
+    assert!(skipped.ends_with(last), "{skipped}");
+    assert!(
+        !skipped.contains("Package preferences sentinel."),
+        "{skipped}"
+    );
+    assert!(place.replaced(&top) && !place.replaced(&place.folder.join("FLOW.md")));
+    place
+        .tracked
+        .as_mut()
+        .unwrap()
+        .insert("preferences.md".into());
+    let beside = load(&place).unwrap().block;
+    assert!(beside.ends_with(last), "{beside}");
+    assert!(beside.contains("Package preferences sentinel."), "{beside}");
+    assert!(!place.replaced(&top));
+    let taken = place.folder.join("roles/<private>");
+    fs::create_dir(&taken).unwrap();
+    fs::write(taken.join("preferences.md"), "Package text.\n").unwrap();
+    fs::write(&coder, "@../FLOW.md\n@<private>/preferences.md\n").unwrap();
+    place
+        .tracked
+        .as_mut()
+        .unwrap()
+        .insert("roles/<private>/preferences.md".into());
+    assert_eq!(
+        load(&place).unwrap_err(),
+        "instructions <private>/preferences.md is also a file of the package"
+    );
 }

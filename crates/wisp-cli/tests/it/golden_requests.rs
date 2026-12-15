@@ -1314,12 +1314,15 @@ const BRAIN: &str = "preset = \"brain\"\ntools = [\"view_file\", \"show_diff\"]\
 
 fn turn(pty: &mut Pty, server: &Server, text: &str) {
     std::thread::sleep(Duration::from_millis(200));
-    let done = pty.shown().matches("GOLDEN-DONE").count();
     pty.master
         .write_all(format!("{text}\r").as_bytes())
         .unwrap();
     wait_for_requests(server, server.requests().len() + 1);
-    pty.wait_screen("GOLDEN-DONE", |s| s.matches("GOLDEN-DONE").count() > done);
+    let sent = format!("\u{203a} {text}");
+    pty.wait_screen("GOLDEN-DONE", |s| {
+        s.rsplit_once(&sent)
+            .is_some_and(|(_, after)| after.contains("GOLDEN-DONE"))
+    });
     pty.wait_idle();
 }
 
@@ -1351,6 +1354,8 @@ fn a_main_preset_keeps_its_prefix_and_tools_across_turns_and_resumes() {
     let mut pty = full_screen_with(&home, &server, &["--resume".as_ref()], &[]);
     pty.wait_shown("\u{203a} again");
     turn(&mut pty, &server, "once more");
+    home.write(".config/wisp/BRAIN.md", "Teach kindly.\n");
+    turn(&mut pty, &server, "yet again");
     pty.master.write_all(b"\x04").unwrap();
     wait_for_exit(&mut pty.child);
     drop(pty);
@@ -1361,7 +1366,7 @@ fn a_main_preset_keeps_its_prefix_and_tools_across_turns_and_resumes() {
     pty.master.write_all(b"\x04").unwrap();
     wait_for_exit(&mut pty.child);
     let bodies = sent(&server);
-    assert_eq!(bodies.len(), 4);
+    assert_eq!(bodies.len(), 5);
     assert_eq!(bodies[0]["tools"].as_array().unwrap().len(), 1);
     assert_eq!(bodies[0]["tools"][0]["name"], "view_file");
     let system: String = bodies[0]["system"]
@@ -1388,11 +1393,24 @@ fn a_main_preset_keeps_its_prefix_and_tools_across_turns_and_resumes() {
     };
     assert!(!added(2).contains("<environment>"), "{}", added(2));
     assert!(!added(2).contains("show_diff"), "{}", added(2));
-    assert!(added(3).contains("show_diff"), "{}", added(3));
-    let update = "<instructions-update>\nThese files changed since they were loaded. Each version below replaces the earlier one.\n<file scope=\"preset\" name=\"BRAIN.md\" path=\"~/.config/wisp/BRAIN.md\">\nTeach firmly.\n</file>\n</instructions-update>\n";
+    assert!(added(4).contains("show_diff"), "{}", added(4));
+    let update = |text: &str| {
+        format!(
+            "<instructions-update>\nThese files changed since they were loaded. Each version below replaces the earlier one.\n<file scope=\"preset\" name=\"BRAIN.md\" path=\"~/.config/wisp/BRAIN.md\">\n{text}</file>\n</instructions-update>\n"
+        )
+    };
     let updates = |at: usize| added(at).matches("<instructions-update>").count();
-    assert_eq!([updates(1), updates(2), updates(3)], [0, 1, 0]);
-    assert!(added(2).contains(&format!("{update:?}")), "{}", added(2));
+    assert_eq!(
+        [updates(1), updates(2), updates(3), updates(4)],
+        [0, 1, 1, 0]
+    );
+    for (at, text) in [(2, "Teach firmly.\n"), (3, "Teach kindly.\n")] {
+        assert!(
+            added(at).contains(&format!("{:?}", update(text))),
+            "{}",
+            added(at)
+        );
+    }
     for body in &bodies {
         assert_eq!(body["system"], bodies[0]["system"]);
         assert_eq!(body["tools"], bodies[0]["tools"]);

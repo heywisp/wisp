@@ -18,6 +18,7 @@ pub fn package(
         folder: folder.to_owned(),
         label: label.to_owned(),
         tracked: None,
+        private: None,
         voice: None,
     };
     let shown = flow.settings_label();

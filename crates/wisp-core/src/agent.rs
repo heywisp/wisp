@@ -1922,6 +1922,27 @@ impl Agent {
         self.loaded_preset().filter(|_| self.parent.is_none())
     }
 
+    fn reload_preset(&mut self) {
+        let (Some(old), Some(state)) = (self.main_preset(), self.instructions.as_ref()) else {
+            return;
+        };
+        let loaded = crate::instructions::load_preset(
+            &old.path,
+            old.home.as_deref(),
+            &old.name,
+            state.warn_tokens,
+            None,
+            crate::instructions::Holder::Main,
+            old.flow.as_ref(),
+        );
+        if let Ok(loaded) = loaded
+            && let Some(state) = &mut self.instructions
+            && let Some(preset) = &mut state.preset
+        {
+            preset.files = loaded.files;
+        }
+    }
+
     pub(crate) fn shown_preset_file<'a>(
         &'a self,
         config: &'a wisp_protocol::SpawnChoices,
@@ -2706,7 +2727,10 @@ impl Agent {
                     .iter()
                     .find(|e| e.by == sections::PRESET_SECTION)
                     .cloned(),
-                None => self.preset_lead(),
+                None => {
+                    self.reload_preset();
+                    self.preset_lead()
+                }
             },
             previous: self.lead_previous(),
             replay,
