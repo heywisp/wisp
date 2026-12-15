@@ -38,6 +38,7 @@ fn from() -> MailFrom {
         mail: MailId("m3".into()),
         wake: true,
         plugin: None,
+        secretless: false,
     }
 }
 

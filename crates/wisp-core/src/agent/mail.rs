@@ -27,6 +27,7 @@ pub struct Mail {
     pub to: AgentPath,
     pub kind: MailKind,
     pub wake: bool,
+    pub secretless: bool,
     pub text: String,
     pub checklist_spans: Vec<TextSpan>,
 }
@@ -399,6 +400,7 @@ impl Agent {
                 mail: mail.id,
                 wake: mail.wake,
                 plugin: plugin.map(str::to_owned),
+                secretless: mail.secretless,
             };
             scrub_letter(
                 from.kind,

@@ -458,6 +458,7 @@ async fn a_childs_mail_that_arrives_while_an_in_turn_compaction_runs_opens_the_n
         to: wisp_protocol::AgentPath::new("/"),
         kind: wisp_protocol::MailKind::Message,
         wake: false,
+        secretless: false,
         text: "a note from the child".into(),
         checklist_spans: Vec::new(),
     })

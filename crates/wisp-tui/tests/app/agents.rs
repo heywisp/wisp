@@ -180,6 +180,7 @@ pub(super) fn mail(id: &str, from: &str, kind: MailKind, wake: bool, body: &str)
             mail: MailId(id.to_owned()),
             wake,
             plugin: None,
+            secretless: false,
         }),
         checklist_spans: Vec::new(),
     }

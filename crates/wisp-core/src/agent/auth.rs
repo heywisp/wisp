@@ -2085,6 +2085,7 @@ mod tests {
                 to: wisp_protocol::AgentPath::root(),
                 kind: wisp_protocol::MailKind::Report,
                 wake: true,
+                secretless: false,
                 text: "waiting-kernel-mail".to_owned(),
                 checklist_spans: Vec::new(),
             })

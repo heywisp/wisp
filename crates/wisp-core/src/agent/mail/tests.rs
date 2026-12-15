@@ -7,6 +7,7 @@ fn mail(n: usize, from: &str, kind: MailKind) -> Mail {
         to: AgentPath::new("/review"),
         kind,
         wake: true,
+        secretless: false,
         text: format!("note {n}"),
         checklist_spans: Vec::new(),
     }

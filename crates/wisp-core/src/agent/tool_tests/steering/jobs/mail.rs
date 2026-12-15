@@ -25,6 +25,7 @@ fn letter(id: &str, from: &str, wake: bool) -> Mail {
         to: AgentPath::new(HERE),
         kind: MailKind::Message,
         wake,
+        secretless: false,
         text: format!("note {id}"),
         checklist_spans: Vec::new(),
     }
@@ -1012,6 +1013,7 @@ async fn a_mail_from_above_is_known_by_the_paths() {
         mail: MailId("m1".into()),
         wake: true,
         plugin: None,
+        secretless: false,
     };
     let (tx, _rx) = mpsc::channel(1);
     let built = build(
@@ -1272,6 +1274,7 @@ async fn unrelated_stops_senders_own_letters_and_refused_retries_never_restart_o
                 mail: MailId("plug".into()),
                 wake: true,
                 plugin: Some("mcp".into()),
+                secretless: false,
             },
             "notice".into(),
             Vec::new(),

@@ -1593,6 +1593,7 @@ async fn a_rewind_to_a_turn_that_took_mail_along_cancels_a_command_sent_after_th
         to: wisp_protocol::agents::AgentPath::root(),
         kind: wisp_protocol::agents::MailKind::Message,
         wake: false,
+        secretless: false,
         text: "a letter".into(),
         checklist_spans: Vec::new(),
     })

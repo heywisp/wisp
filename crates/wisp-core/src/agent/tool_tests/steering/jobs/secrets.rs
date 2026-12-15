@@ -641,6 +641,7 @@ async fn a_message_or_a_report_or_a_lost_window_ends_a_secret_box() {
                 to: to.clone(),
                 kind: MailKind::Report,
                 wake: true,
+                secretless: false,
                 text: "the build finished".into(),
                 checklist_spans: Vec::new(),
             };

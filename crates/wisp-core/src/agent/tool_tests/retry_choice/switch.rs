@@ -578,6 +578,7 @@ fn report(id: &str) -> (crate::agent::Mail, String) {
         to: AgentPath::root(),
         kind: wisp_protocol::MailKind::Report,
         wake: true,
+        secretless: false,
         text: format!("child finished {id}"),
         checklist_spans: Vec::new(),
     };

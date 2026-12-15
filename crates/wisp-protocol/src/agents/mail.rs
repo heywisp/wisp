@@ -171,6 +171,8 @@ pub struct MailFrom {
     pub wake: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secretless: bool,
 }
 
 pub const MAIL_OPEN: &str = "<wisp:message";

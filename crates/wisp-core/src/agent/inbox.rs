@@ -72,6 +72,10 @@ impl Input {
             .is_some_and(|l| l.from.wake && !l.returned)
     }
 
+    pub(super) fn cuts_off_secrets(&self) -> bool {
+        self.from.as_ref().is_some_and(|l| l.from.secretless)
+    }
+
     pub(super) fn blocks(&self) -> Vec<ContentBlock> {
         input_blocks(self.note.as_deref(), self.images.clone(), &self.text)
     }

@@ -77,6 +77,7 @@ fn a_waking_sender_omits_wake_and_a_quiet_one_keeps_it() {
         mail: MailId("m1".into()),
         wake: true,
         plugin: None,
+        secretless: false,
     };
     let text = serde_json::to_string(&from).unwrap();
     assert_eq!(text, r#"{"agent":"/review","kind":"message","mail":"m1"}"#);
@@ -88,6 +89,19 @@ fn a_waking_sender_omits_wake_and_a_quiet_one_keeps_it() {
     assert_eq!(
         serde_json::to_value(&labelled).unwrap(),
         serde_json::json!({"agent":"/review","kind":"message","mail":"m1","plugin":"mcp"})
+    );
+    let secretless = MailFrom {
+        secretless: true,
+        ..from.clone()
+    };
+    let marked = serde_json::to_string(&secretless).unwrap();
+    assert_eq!(
+        marked,
+        r#"{"agent":"/review","kind":"message","mail":"m1","secretless":true}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<MailFrom>(&marked).unwrap(),
+        secretless
     );
     let quiet = MailFrom {
         wake: false,
