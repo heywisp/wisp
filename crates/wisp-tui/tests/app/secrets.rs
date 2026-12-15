@@ -595,7 +595,19 @@ async fn a_servers_secret_box_closes_on_its_request_without_a_process() {
         options(Start::Stalled),
         |mut a| async move {
             a.start("Add sentry.", 1).await;
+            super::plugin_commands::declare_usage(&a).await;
+            super::sidebar::drain(&mut a).await;
+            a.paste("/usage").key(KeyCode::Enter);
+            assert_eq!(
+                super::sidebar::drain(&mut a).await,
+                [super::sidebar::usage_page_interest(true)]
+            );
+            let old = tokio::time::Instant::now().into_std();
             a.emit(server_asked()).await;
+            assert_eq!(
+                super::sidebar::drain(&mut a).await,
+                [super::sidebar::usage_page_interest(false)]
+            );
             sleep(Duration::from_millis(600)).await;
             a.settle().await;
             a.paste("abcdCANARY-closed-valueWXYZ");
@@ -604,6 +616,7 @@ async fn a_servers_secret_box_closes_on_its_request_without_a_process() {
                 how: SecretRequestEnd::Stopped,
             })
             .await;
+            a.settle().await;
             a.key(KeyCode::Char('n'));
             a.key(KeyCode::Enter);
             a.nothing_sent().await;
@@ -611,6 +624,16 @@ async fn a_servers_secret_box_closes_on_its_request_without_a_process() {
             assert!(!lines.iter().any(|line| line.contains("SENTRY_TOKEN")));
             assert!(!a.screen.seen().iter().any(|line| line.contains("CANARY")));
             sleep(Duration::from_millis(600)).await;
+            a.inputs
+                .send(Input::Paste("OLD-PAGE-PASTE".into()).observed(old))
+                .unwrap();
+            a.nothing_sent().await;
+            assert!(
+                !a.screen
+                    .seen()
+                    .iter()
+                    .any(|line| line.contains("OLD-PAGE-PASTE"))
+            );
             a.paste("chat again").key(KeyCode::Enter);
             assert!(
                 matches!(a.next().await, ClientCommand::Send { text, .. } if text == "chat again")

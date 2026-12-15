@@ -267,6 +267,64 @@ async fn a_card_seen_before_transcript_mode_takes_the_keys_back_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_question_after_a_section_releases_the_transcript_and_requires_a_fresh_answer() {
+    use super::sidebar::{drain, usage_page_interest};
+
+    steering(|mut a| async move {
+        a.start("read this", 1).await;
+        super::plugin_commands::declare_usage(&a).await;
+        drain(&mut a).await;
+        a.paste("/usage").key(KeyCode::Enter);
+        assert_eq!(drain(&mut a).await, [usage_page_interest(true)]);
+        ask(&a, "prompt", vec![database()]).await;
+        assert_eq!(drain(&mut a).await, [usage_page_interest(false)]);
+        sleep(Duration::from_millis(650)).await;
+        a.settle().await;
+        a.ctrl('o');
+        a.settle().await;
+        assert!(a.screen.in_pager());
+        a.key(KeyCode::Char('q'));
+        let lines = a.settle().await;
+        assert!(!a.screen.in_pager());
+        assert!(row_with(&lines, "question 1 of 1").is_some());
+        a.key(KeyCode::Char('2'));
+        assert_eq!(answered(&a.next().await).0, "prompt");
+        finish(&a).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_observed_before_the_ready_frame_keeps_the_following_digit_from_answering() {
+    use super::sidebar::{drain, usage_page_interest};
+
+    steering(|mut a| async move {
+        a.start("read this", 1).await;
+        super::plugin_commands::declare_usage(&a).await;
+        drain(&mut a).await;
+        a.paste("/usage").key(KeyCode::Enter);
+        assert_eq!(drain(&mut a).await, [usage_page_interest(true)]);
+        ask(&a, "prompt", vec![database()]).await;
+        assert_eq!(drain(&mut a).await, [usage_page_interest(false)]);
+        sleep(Duration::from_millis(400)).await;
+        let before_frame = tokio::time::Instant::now().into_std();
+        let lines = a.settle().await;
+        assert!(row_with(&lines, "question 1 of 1").is_some());
+        a.inputs
+            .send(Input::Key(Key::plain(KeyCode::Char('x'))).observed(before_frame))
+            .unwrap();
+        a.key(KeyCode::Char('2'));
+        a.nothing_sent().await;
+        sleep(Duration::from_millis(550)).await;
+        a.settle().await;
+        a.key(KeyCode::Char('2'));
+        assert_eq!(answered(&a.next().await).0, "prompt");
+        finish(&a).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_card_asked_under_transcript_mode_waits_once_it_closes() {
     steering(|mut a| async move {
         begun(&mut a, vec![database()]).await;
@@ -1225,23 +1283,47 @@ async fn a_card_settles_while_each_frame_outlasts_the_next_timer() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_unsettled_question_keeps_keys_out_of_the_usage_page() {
+async fn an_unsettled_question_closes_the_usage_page_and_does_not_take_keys() {
+    use super::sidebar::{drain, usage_page_interest};
+
     let mut opts = options(Start::Stalled);
     opts.card_setup = Some(super::endpoints::card_setup());
+    opts.motion = wisp_render::motion::MotionPolicy::Reduced;
     let mut facts = super::facts();
     facts.endpoints = vec![super::session_account(
         wisp_render::chrome::Endpoint::Official,
     )];
     super::steering::steering_facts(Screen::new(30, 100), opts, facts, |mut a| async move {
         a.start("plan it", 1).await;
+        super::plugin_commands::declare_usage(&a).await;
+        drain(&mut a).await;
         a.paste("/usage").key(KeyCode::Enter);
-        a.settle().await;
-        super::sidebar::drain(&mut a).await;
+        assert_eq!(drain(&mut a).await, [usage_page_interest(true)]);
+        let old = tokio::time::Instant::now().into_std();
         ask(&a, "q1", vec![database()]).await;
-        a.settle().await;
+        assert_eq!(drain(&mut a).await, [usage_page_interest(false)]);
+        let lines = a.settle().await;
+        assert!(!super::shows(&lines, "q esc back"), "{lines:?}");
         a.key(KeyCode::Enter);
         a.nothing_sent().await;
         sleep(Duration::from_millis(600)).await;
+        a.settle().await;
+        let before_blur = tokio::time::Instant::now().into_std();
+        a.input(Input::Focus(false));
+        sleep(Duration::from_millis(550)).await;
+        let frame = a.screen.frames();
+        a.input(Input::Focus(true));
+        a.settle().await;
+        assert!(a.screen.full_since(frame));
+        a.input(Input::Key(Key::plain(KeyCode::Char('1'))).observed(before_blur));
+        a.inputs
+            .send(Input::Key(Key::plain(KeyCode::Char('2'))).observed(old))
+            .unwrap();
+        a.inputs
+            .send(Input::Paste("OLD-PAGE-TEXT".into()).observed(old))
+            .unwrap();
+        a.nothing_sent().await;
+        assert!(!super::shows(&a.settle().await, "OLD-PAGE-TEXT"));
         a.key(KeyCode::Char('2'));
         let (_, answers) = answered(&a.next().await);
         a.emit(AgentEvent::QuestionClosed {
@@ -1249,18 +1331,14 @@ async fn an_unsettled_question_keeps_keys_out_of_the_usage_page() {
             how: QuestionEnd::Answered { answers },
         })
         .await;
+        a.settle().await;
+        assert!(a.screen.caret_line().contains('›'));
+        a.paste("/usage").key(KeyCode::Enter);
+        assert_eq!(drain(&mut a).await, [usage_page_interest(true)]);
         let lines = a.settle().await;
-        assert!(
-            lines.iter().any(|line| line.contains("r refresh")),
-            "{lines:?}"
-        );
-        sleep(Duration::from_millis(600)).await;
+        assert!(super::shows(&lines, "q esc back"), "{lines:?}");
         a.key(KeyCode::Esc);
-        let lines = a.settle().await;
-        assert!(
-            !lines.iter().any(|line| line.contains("r refresh")),
-            "{lines:?}"
-        );
+        assert_eq!(drain(&mut a).await, [usage_page_interest(false)]);
         finish(&a).await;
     })
     .await;
@@ -1750,4 +1828,69 @@ async fn a_turn_end_drops_unconfirmed_saved_cards() {
     })
     .await;
     assert!(second.unsent.unwrap().texts().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_section_handoff_drops_observed_input_across_resize_with_a_replaced_question() {
+    use super::plugin_commands::page_plugin;
+    use super::sidebar::{drain, resized};
+    use wisp_render::theme::glyphs::GlyphSet;
+
+    for glyphs in [GlyphSet::Ascii, GlyphSet::Unicode] {
+        for (width, resized_width) in [(40, 80), (80, 120), (120, 40)] {
+            let mut opts = options(Start::Stalled);
+            opts.glyphs = glyphs;
+            steering_on(Screen::new(30, width), opts, |mut a| async move {
+                a.start("plan it", 1).await;
+                a.emit(crate::shared::catalog(vec![page_plugin(
+                    "demo",
+                    "demo/details",
+                    "Details page",
+                )]))
+                .await;
+                drain(&mut a).await;
+                a.paste("/demo").key(KeyCode::Enter);
+                assert!(drain(&mut a).await.contains(&ClientCommand::SlotsShown {
+                    sections: vec![],
+                    pages: vec!["demo/details".into()]
+                }));
+                let old = tokio::time::Instant::now().into_std();
+                ask(&a, "old-question", vec![database()]).await;
+                assert!(drain(&mut a).await.contains(&ClientCommand::SlotsShown {
+                    sections: vec![],
+                    pages: vec![]
+                }));
+                a.screen.slow_frames(Duration::from_millis(10));
+                resized(&a, resized_width);
+                ask(&a, "new-question", vec![database()]).await;
+                a.emit(AgentEvent::QuestionClosed {
+                    call_id: "old-question".into(),
+                    how: QuestionEnd::Withdrawn,
+                })
+                .await;
+                a.inputs
+                    .send(Input::Key(Key::plain(KeyCode::Esc)).observed(old))
+                    .unwrap();
+                a.nothing_sent().await;
+                sleep(Duration::from_millis(600)).await;
+                a.settle().await;
+                a.screen.slow_frames(Duration::ZERO);
+                a.inputs
+                    .send(Input::Paste("OLD-PAGE-PAYLOAD".into()).observed(old))
+                    .unwrap();
+                drain(&mut a).await;
+                assert!(!super::shows(&a.screen.seen(), "OLD-PAGE-PAYLOAD"));
+                a.key(KeyCode::Char('2'));
+                let (call, answers) = answered(&a.next().await);
+                assert_eq!(call, "new-question");
+                a.emit(AgentEvent::QuestionClosed {
+                    call_id: call,
+                    how: QuestionEnd::Answered { answers },
+                })
+                .await;
+                finish(&a).await;
+            })
+            .await;
+        }
+    }
 }

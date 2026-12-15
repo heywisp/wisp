@@ -26,7 +26,6 @@ pub mod topology;
 mod waiting;
 mod welcome;
 
-pub(crate) use agents::THIS_CHAT;
 pub use agents::{
     AGENTS_LIST_GAP, AGENTS_MIN_ROWS, AccountBilling, AgentRow, AgentsTree, AgentsView, MainRow,
     PAGE_CHROME, agent_label, agent_row, agents_next_change, agents_note, agents_page, agents_tree,

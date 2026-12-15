@@ -6,7 +6,6 @@ use wisp_render::transcript::copy::{RESUME_BETWEEN_TURNS, RESUME_SUMMARY};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandId {
-    Usage,
     Login,
     Logout,
     Model,
@@ -221,18 +220,6 @@ pub const COMMANDS: &[Command] = &[
         chat: InChat::Main,
     },
     Command {
-        id: CommandId::Usage,
-        name: "usage",
-        aliases: &[],
-        args: &[Arg {
-            name: "name",
-            source: Source::Endpoints,
-        }],
-        summary: "Open live usage page",
-        busy: Busy::Runs,
-        chat: InChat::Main,
-    },
-    Command {
         id: CommandId::Login,
         name: "login",
         aliases: &[],
@@ -273,6 +260,7 @@ pub struct PluginCommand {
     pub summary: String,
     pub between_turns: Option<String>,
     pub short: bool,
+    pub page: Option<String>,
 }
 
 impl PluginCommand {
@@ -335,6 +323,7 @@ pub fn plugin_commands(plugins: &[PluginEntry]) -> Vec<PluginCommand> {
                     CommandBusy::Runs | CommandBusy::Unknown => None,
                 },
                 short: command.short,
+                page: command.page.clone(),
             })
         })
         .collect()

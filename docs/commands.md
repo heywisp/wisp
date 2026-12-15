@@ -2,7 +2,7 @@
 
 The full-screen terminal UI reads its slash commands from one registry, `wisp_tui::app::commands`. Dispatch reads the same table, and a test keeps this page in step with it: every name and alias in the registry must appear here.
 
-In an agent's chat (`docs/agents.md`, "In the TUI") a command works as in the main chat, by its row's `chat` fact: those that act on the agent (`/model`, `/effort`, `/account`, `/context`, `/compact`, `/rewind`) and every plugin command run on that agent, for this session only, and their pickers, reports and notes are the agent's own, in its chat; `/account add`, a picker's `+ Sign in to another account…` and an account that needs a sign-in go back to the main chat and sign in there; `/help` and `/ps` open over the chat; Wisp's other commands (`/agents`, `/sidebar`, `/usage`, `/login`, `/logout`, `/config`, `/exit`, `/leave`, `/resume`) go back to the main chat and run there.
+In an agent's chat (`docs/agents.md`, "In the TUI") a command works as in the main chat, by its row's `chat` fact: those that act on the agent (`/model`, `/effort`, `/account`, `/context`, `/compact`, `/rewind`) and runnable plugin commands run on that agent, for this session only, and their pickers, reports and notes are the agent's own, in its chat; `/account add`, a picker's `+ Sign in to another account…` and an account that needs a sign-in go back to the main chat and sign in there; `/help` and `/ps` open over the chat; page commands (including `/usage`) and Wisp's other commands (`/agents`, `/sidebar`, `/login`, `/logout`, `/config`, `/exit`, `/leave`, `/resume`) go back to the main chat and run there.
 
 ## The commands
 
@@ -54,7 +54,7 @@ Enabled plugins add their own commands (`docs/plugins.md`, "Plugin commands"). T
 
 ### The Usage section
 
-Turn on **Usage** in `/config` under the `usage` plugin's sidebar sections. The box (`usage/limits`) shows the limits Wisp can read for your subscriptions, this chat's first. An old reading shows its age in the title, and a window that has since reset shows `reset since` instead of a bar. Open it with `/sidebar usage/limits` for the reset countdowns. The section starts off.
+Turn on **Usage** in `/config` under the `usage` plugin's sidebar sections. The box (`usage/limits`) shows the limits Wisp can read for your subscriptions, this chat's first. An old reading shows its age in the title, and a window that has since reset shows `reset since` instead of a bar. Open its page with `/usage` for the reset countdowns and spending, which works with the section off (`/usage`, below). The section starts off.
 
 ### Folding a sidebar section
 
@@ -62,12 +62,13 @@ A click on a section's title, in the docked panel or the overlay, folds the sect
 
 ### A section's page
 
-Any sidebar section expands to a full-screen page, except agent-viz's Agents box (`agent-viz/topology`), which opens `/agents` instead, closing the overlay. Two things open it:
+Any sidebar section expands to a full-screen page, except agent-viz's Agents box (`agent-viz/topology`), which opens `/agents` instead, closing the overlay. Three things open it:
 
 - **A click on a section's body**, in the docked panel or the overlay. The body is the rows its content draws, its `couldn't update` row and a pinned section's `… n more`. The `↑ n more` and `↓ n more` rows, the boxes' edges and `… k more sections` belong to no section, and a click on them opens nothing. A click on a title still only folds. The click follows the fold click's rules: a click that refocuses the terminal, the first click while a selection shows, a drag of two or more columns, and a press while a picker, card or suggestion list is open open nothing.
 - **`/sidebar <section>`**, with the section's full name. The list after `/sidebar ` offers `open` and every section that is on, by name, with its title. A section that is off says `<name> is off · /config`; a name that isn't a section says `No sidebar section named <name>` when it has the `<plugin>/<name>` form, and `No sidebar section by that name` otherwise, so a pasted secret is never echoed. Nothing opens then.
+- **A page command** of the plugin, such as `/usage`. It opens its page even when the section is off, and ignores anything typed after it. Typed in an agent's chat it goes back to the main chat first.
 
-The page is a pager page like the reader: the section's title, with its note on the right, stays on the top row above a rule, and the key row reads `/ search`, the position, the waiting count, `ctrl-c to stop` while a turn runs, and `q esc back`. It scrolls, searches, selects and copies with the reader's keys (the table under "The reader"); ctrl-o, `s` and `[` do nothing here, and `G` and end jump to the last row but never follow, since a page has no output to follow. New content and the clock keep the row you are reading at the top. `q` or esc closes it, back to the docked panel, or to the overlay when it was opened from there; after a resize across 120 columns it closes to what the sidebar's rules give at the new width. It closes on its own when its section is switched off or its plugin is disabled or removed. Opening, scrolling and closing a page change no setting and add nothing to the log.
+The page is a pager page like the reader: the section's title, with its note on the right, stays on the top row above a rule, and the key row reads `/ search`, the position, the waiting count, `ctrl-c to stop` while a turn runs, and `q esc back`. It scrolls, searches, selects and copies with the reader's keys (the table under "The reader"); ctrl-o, `s` and `[` do nothing here, and `G` and end jump to the last row but never follow, since a page has no output to follow. New content and the clock keep the row you are reading at the top. `q` or esc closes it, back to the docked panel, or to the overlay when it was opened from there; after a resize across 120 columns it closes to what the sidebar's rules give at the new width. It closes on its own when its plugin is disabled or removed, or when its section is switched off, unless the plugin has a page command for that section, as `usage` has `/usage`: then it stays open however it was opened. A question, a step-in card or a secret request closes it too: keys and pastes sent before the screen is next redrawn are dropped, so a stray key never answers the new card, and a clipboard read that finishes after it closes is dropped. Opening, scrolling and closing a page change no setting and add nothing to the log.
 
 ## What counts as a command
 
@@ -362,91 +363,38 @@ The right arrow on an account or Enter on a model lists its fields under `Accoun
 
 The terminal cursor, hidden, sits at the first column of the selected row, or in the filter or the editor while you type there, so screen readers and magnifiers that follow it follow the selection. A question that waits on you, the error choice after a failed turn, and the `Add an API key` card opened from the composer close the screen when they open, and hold the keys as usual. What you were doing is kept, unsaved: the next `/config` with no word opens on the same row and filter with the editor as you left it. Esc or `q` closing the screen discards it, and so does `/config` with a word. Text that looks like a key is never kept.
 
-## `/usage [NAME]`
+## `/usage`
 
-`/usage` opens a live, scrollable page under the title `Usage`, with one block per
-account: this chat's first, marked `this chat`, then the other subscriptions, then
-the API accounts. From an agent's chat it opens in the main chat, so `this chat` is
-main's. A block's title is `Kind · name` (a ChatGPT block names its tier,
-such as `ChatGPT Pro`, when the service reports it); at narrow widths it breaks
-where its `·` was. A subscription's windows show a bar, the percent used and the
-local reset (`resets 14:20` or `resets Mon`; at 120 columns `resets 14:20, in 2 h 10 min`
-or `resets Mon 09:00`). The percents end in one column as wide as the page's widest
-reading (`74.99%`, `unknown`); the bars give up the extra columns. One window for a
-model, such as `Fable weekly`, widens the label column for the whole page. A bar fills
-whole squares; its used squares turn to the warning look at 75% and the error colour
-at 90%, its free squares stay dim; a reached limit reads
-`limit reached, resets …`. A window whose reset
-time has passed reads `reset since` (muted) in place of its bar and percent. Where the
-bars go, a block can instead read `checking…` (earlier bars stay, muted), an old
-reading's age (`2 h ago`, muted, from 15 minutes old or after a failed lookup); with no
-reading at all, `usage unavailable right now` with `r try again` after a network
-error, an answer Wisp can't read, a throttled lookup or one that ended without a reading
-(such as while another Wisp chat was checking that account), or `usage unavailable until 14:05`
-while the service asks Wisp to wait; `usage unavailable` when the lookup is refused or
-not supported (with `enter sign in again` when it needs a new sign-in),
-`sign-in expired` with `enter sign in again`, or an unavailable account's own reason
-(with `enter sign in again` on a subscription). An API account whose key was refused
-in this chat reads `Key refused` in the error colour, with the fix the retry card gives
-for a key from a variable (`Key refused: change ANTHROPIC_API_KEY in ~/.config/wisp/.env`,
-or `… in your shell`); the line goes once a step on that account succeeds or its key is
-changed.
+The bundled `usage` plugin opens a read-only, scrollable Usage page even when its
+sidebar section is off. It goes back to the main chat when typed in an agent's chat,
+and ignores anything after `/usage`. If the plugin is off, the command is unavailable.
 
-Every Wisp chat and `wisp account` share one usage record per account
-(`~/.local/share/wisp/usage/<name>.json`): a reading another chat took shows here with
-its age. Usage is looked up at most every 10 minutes across all of them, after a model
-step or when the page opens, and a failed lookup waits 30 minutes, then an hour.
+Each account has a block, this chat's first. A subscription's usage bars show whole
+percents and countdowns, such as `resets in 2h10m`. Bars change colour at 75% and 90%;
+windows that already reset show `reset since`. Old readings go muted and the title shows
+the oldest reading's age. A signed-out account shows `sign-in expired` and
+`/login --name NAME`. API accounts and subscriptions with readings switched off or
+unsupported show no limits, only spending.
 
-Under the bars, `API equivalent ~$41.20` is what a subscription covered and `Spent $2.86`
-what the API charged; a block holding the other billing's spend (a name listed again as
-another kind of account) shows both. An API account Wisp can't price reads
-`Spent not priced`, and spend with no known split reads `Spent` with the mixed-billing
-note. The amounts right-align in one column.
-The fixed bottom lines are `This chat`, `All chats, today` and `All chats, 30 days`.
-Each shows the API part and the subscriptions part separately, never added together;
-a kind shows when an account of that kind is listed or the last 30 days hold its spend.
-Under each account, `Today, all chats` and `30 days, all chats` count that account alone.
-At the end of the page, each kind has a list of up to seven days, newest first. Until
-30 days are recorded, the window names its first day instead (`All chats, since 12 Nov`
-and `Since 12 Nov, all chats`). With nothing recorded only `This chat` shows.
+Opening the page asks for eligible accounts' usage. Wisp shares a usage record per
+account across chats and `wisp account list`; ordinary reads are spaced by ten minutes,
+and a failed read waits 30 minutes, then an hour. Reopening asks under the explicit
+refresh rule, which keeps the ten-second repeat guard and any wait the service requested.
+Scroll or search as on other section pages; press `q` or Esc to go back.
 
-The cursor starts on the first account that must sign in again, else at the top;
-`/usage NAME` starts on NAME. Up/Down, Home/End move it; PageUp/PageDown and the mouse
-wheel scroll. The keys row reads `r refresh · esc close`, with `enter sign in again`
-first while the focused account must sign in again: Enter then opens the same sign-in
-as `/login NAME`, and the page comes back as it was when the sign-in ends. On an API
-account whose key Wisp saved, the keys row reads `enter change key` first: Enter opens
-the form that changes the key, and the page comes back when it is saved or closed. Enter
-does nothing on any other account. `r` looks up every account at once, skipping the
-spacing, unless the service asked Wisp to wait. Other letters are ignored,
-and text pasted while the page is open is dropped. Esc returns to the unchanged draft
-and transcript position. While a turn runs Ctrl-C stops it; when idle Ctrl-C closes
-the page. The keys row drops whole hints at narrow widths.
+Each account shows this chat's `Spent` and `API equivalent` amounts where applicable,
+including requests from the root and its agents. An unknown billing split shows as one
+`Spent` amount. The ledger adds amounts for today and its current window. At the end,
+`Spent` and `API equivalent` groups show their totals for this chat, today across all
+chats, the six days before today and the ledger window. Until 30 days are recorded,
+the window says `Since` and the first recorded date. Before the ledger is read, or after
+midnight until the new day's read, only this chat's figures show.
 
-Opening `/usage` or `/usage NAME` asks for eligible accounts' usage, as does an account
-signed in, signed in again or changed while the page is open; a lookup runs only when one
-is due under the spacing above, and `r` forces one.
-Resize, scrolling, focus and clock redraws never fetch. Non-active interests are
-correlated and released after completion/error or close. Active background monitoring
-retains the existing spacing/backoff/single-flight rules. API-key, expired, unavailable
-and lookup-off accounts are never fetched. Claude lookup is on by default;
-`claude_usage = false` turns it off, and those Claude blocks then show only this chat's
-spend.
-
-Each block counts this chat's requests, the root's and every child's, that were sent on
-that account, as the kernel splits each agent's spend. Spend with no account named (older
-logs) or on an account not listed counts in the total only. An account whose split is
-unknown shows one amount. An account signed out or removed leaves the page, and its
-block shows this chat's spend on it again once its name is listed again.
-Across chats, Wisp records each request in `~/.local/share/wisp/spend/`, by the writer's
-local date, from each chat's next start after the update. Chats not restarted since the
-update and `--no-log` chats leave their spend out. Removed accounts count in the bottom
-lines and day lists only. The figures refresh on opening, `r` and this chat's spend
-changes while the page is open. `+` marks an amount that may be short, including a day
-whose file could not be read completely. Nothing is inferred or priced again. Deleting
-`spend/` starts the record over; concurrent writes are intended for local disks.
-This page and its updates are local display only, never transcript history, model
-messages or log records.
+The shared ledger is recorded by local date in `~/.local/share/wisp/spend/`. Chats
+started before ledger recording was added and `--no-log` chats are not in it. Spend on
+removed accounts or without an account name stays in the totals; key-shaped account
+names have no individual all-chat figures. A lower-bound mark means an amount may be short.
+The page is local display, not transcript history, model messages or log records.
 
 The status line keeps the activity/retry sentence and stop controls ahead of usage
 details. Reset and freshness deadlines update idle displays without a keypress or
@@ -595,8 +543,7 @@ with `read 2h10m ago`, or `usage unavailable` with none
 (`docs/endpoints.md`, "Subscription login and status"). `wisp endpoint` is a
 hidden alias of `wisp account`.
 
-`wisp status NAME --refresh` reads usage for just `NAME`. Like `r` in `/usage`,
-it skips the 10-minute spacing and the wait after a failed lookup, but keeps the
+`wisp status NAME --refresh` reads usage for just `NAME`. It skips the 10-minute spacing and the wait after a failed lookup, but keeps the
 10-second repeat guard and any wait the service requested. It waits for its read
 to finish, up to 90 seconds, instead of the 3-second limit. It does not look up
 API accounts, signed-out accounts, accounts whose provider is off, or Claude

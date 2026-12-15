@@ -162,12 +162,19 @@ impl Agent {
     }
 
     pub(super) fn spend_snapshot(&self) -> AgentEvent {
-        let billing = self.session_billing.unwrap_or_default();
-        let (usd, lower_bound) = (self.session_usd, self.session_lower_bound);
         AgentEvent::SpendChanged {
-            total: AccountSpend::of(usd, self.session_plan_split(), billing, lower_bound),
+            total: self.own_spend(),
             accounts: self.accounts.clone(),
         }
+    }
+
+    pub(super) fn own_spend(&self) -> AccountSpend {
+        AccountSpend::of(
+            self.session_usd,
+            self.session_plan_split(),
+            self.session_billing.unwrap_or_default(),
+            self.session_lower_bound,
+        )
     }
 
     pub fn secret_check_home(&self) -> Option<PathBuf> {

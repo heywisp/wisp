@@ -151,6 +151,8 @@ pub struct CommandEntry {
     pub args: Vec<CommandArg>,
     pub busy: CommandBusy,
     pub short: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,8 +175,7 @@ pub enum CommandBusy {
 
 pub const BUILT_IN_COMMANDS: &[&str] = &[
     "account", "agents", "compact", "config", "context", "effort", "endpoint", "exit", "help",
-    "leave", "login", "logout", "model", "ps", "quit", "resume", "rewind", "sidebar", "usage",
-    "undo",
+    "leave", "login", "logout", "model", "ps", "quit", "resume", "rewind", "sidebar", "undo",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1776,7 +1776,8 @@ async fn a_failing_log_never_stops_the_chat() {
         .filter(|e| matches!(e, AgentEvent::LogDisabled { .. }))
         .count();
     assert_eq!(warnings, 1, "one warning, then silence");
-    let (_, today, lost) = agent.spend_inputs();
+    let (_, lost) = agent.spend_inputs();
+    let today = crate::spend::day(jiff::Timestamp::now(), agent.clock.as_ref());
     assert!(lost.contains(&today));
 }
 

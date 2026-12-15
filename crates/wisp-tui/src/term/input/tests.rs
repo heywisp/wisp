@@ -261,6 +261,13 @@ fn a_paste_is_one_input_and_split_bytes_wait_for_the_rest() {
 }
 
 fn settled(reads: &[&[u8]]) -> Vec<Input> {
+    settled_at(reads, Instant::now())
+        .into_iter()
+        .map(|input| input.unwrapped().0)
+        .collect()
+}
+
+fn settled_at(reads: &[&[u8]], start: Instant) -> Vec<Input> {
     let plan = ProbePlan {
         deadline: Duration::ZERO,
         sync_query: false,
@@ -268,7 +275,7 @@ fn settled(reads: &[&[u8]]) -> Vec<Input> {
         width_test: false,
         pictures: false,
     };
-    let now = Cell::new(Instant::now());
+    let now = Cell::new(start);
     let grace_end = now.get() + probe::LATE_GRACE;
     let mut late = LateReplies::after(&ProbeReport::new(plan), now.get());
     let mut reads = reads.iter().copied();
@@ -284,6 +291,8 @@ fn settled(reads: &[&[u8]]) -> Vec<Input> {
             let bytes = reads.next().expect("unexpected read after scripted input");
             if bytes.is_empty() {
                 now.set(grace_end);
+            } else {
+                now.set(now.get() + Duration::from_millis(10));
             }
             buf[..bytes.len()].copy_from_slice(bytes);
             Ok(bytes.len())
@@ -294,6 +303,21 @@ fn settled(reads: &[&[u8]]) -> Vec<Input> {
     .expect("settle scripted input");
     assert!(finished, "settle stopped before finishing scripted input");
     sent.into_inner()
+}
+
+#[test]
+fn early_decoding_preserves_the_split_keys_time_but_not_the_next_keys() {
+    let start = Instant::now();
+    let time = |ms| start + Duration::from_millis(ms);
+    let got = settled_at(&[b"x", b"\x1b[", b"Ay", b""], start);
+    assert_eq!(
+        got,
+        [
+            Input::Key(Key::plain(KeyCode::Char('x'))).observed(time(10)),
+            Input::Key(Key::plain(KeyCode::Up)).observed(time(20)),
+            Input::Key(Key::plain(KeyCode::Char('y'))).observed(time(30)),
+        ]
+    );
 }
 
 #[test]
@@ -341,7 +365,7 @@ fn control() -> Shared {
 fn a_failing_or_panicking_reader_reports_that_input_closed() {
     let sent = Mutex::new(vec![]);
     let send = |input: Input| {
-        sent.lock().unwrap().push(input);
+        sent.lock().unwrap().push(input.unwrapped().0);
         true
     };
     let mut calls = 0;
@@ -389,7 +413,7 @@ fn a_stopped_reader_does_not_report_closing() {
     lock(&shared.0).want = Want::Stop;
     let sent = Mutex::new(vec![]);
     read_loop(&shared, || Ok(None), &|input| {
-        sent.lock().unwrap().push(input);
+        sent.lock().unwrap().push(input.unwrapped().0);
         true
     });
     assert!(sent.lock().unwrap().is_empty());
@@ -450,9 +474,17 @@ fn a_kitty_error_reply_is_a_refusal_and_is_never_typed() {
         let mut apc = Apc::default();
         let mut out = Vec::new();
         for (i, e) in events.into_iter().enumerate() {
-            out.extend(apc.step(Some(e)));
+            out.extend(
+                apc.step(Some(e), Instant::now())
+                    .into_iter()
+                    .map(|input| input.unwrapped().0),
+            );
             if i == gap {
-                out.extend(apc.step(None));
+                out.extend(
+                    apc.step(None, Instant::now())
+                        .into_iter()
+                        .map(|input| input.unwrapped().0),
+                );
             }
         }
         out
@@ -461,20 +493,34 @@ fn a_kitty_error_reply_is_a_refusal_and_is_never_typed() {
     assert_eq!(reply("EINVAL:split", 6), [Input::PictureRefused]);
     assert_eq!(reply("OK", usize::MAX), []);
     let mut apc = Apc::default();
+    let now = Instant::now();
+    let later = now + Duration::from_secs(1);
     let underscore = press(CtKey::Char('_'), alt);
-    assert_eq!(apc.step(Some(underscore.clone())), []);
-    assert_eq!(apc.step(None), [convert(underscore.clone()).unwrap()]);
-    apc.step(Some(underscore.clone()));
-    let x = press(CtKey::Char('x'), KeyModifiers::NONE);
-    let both: Vec<Input> = [underscore, x].into_iter().filter_map(convert).collect();
+    assert_eq!(apc.step(Some(underscore.clone()), now), []);
     assert_eq!(
-        apc.step(Some(press(CtKey::Char('x'), KeyModifiers::NONE))),
+        apc.step(None, later),
+        [convert(underscore.clone()).unwrap().observed(now)]
+    );
+    apc.step(Some(underscore.clone()), now);
+    let x = press(CtKey::Char('x'), KeyModifiers::NONE);
+    let both: Vec<Input> = [(underscore, now), (x, later)]
+        .into_iter()
+        .filter_map(|(e, at)| convert(e).map(|input| input.observed(at)))
+        .collect();
+    assert_eq!(
+        apc.step(Some(press(CtKey::Char('x'), KeyModifiers::NONE)), later),
         both
     );
-    apc.step(Some(press(CtKey::Char('_'), alt)));
-    apc.step(Some(press(CtKey::Char('G'), KeyModifiers::SHIFT)));
+    apc.step(Some(press(CtKey::Char('_'), alt)), now);
+    apc.step(Some(press(CtKey::Char('G'), KeyModifiers::SHIFT)), now);
     let resize = Event::Resize(100, 30);
-    assert_eq!(apc.step(Some(resize.clone())), [convert(resize).unwrap()]);
+    assert_eq!(
+        apc.step(Some(resize.clone()), later),
+        [convert(resize).unwrap().observed(later)]
+    );
     let x = press(CtKey::Char('x'), KeyModifiers::NONE);
-    assert_eq!(apc.step(Some(x.clone())), [convert(x).unwrap()]);
+    assert_eq!(
+        apc.step(Some(x.clone()), later),
+        [convert(x).unwrap().observed(later)]
+    );
 }

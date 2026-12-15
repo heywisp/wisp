@@ -35,8 +35,6 @@ expression: shot
   ~ 3..9 fg Rgb(212, 212, 212); 27..53 fg Rgb(166, 166, 166)
 |   /resume [filter]        Pick a chat here to continue
   ~ 3..10 fg Rgb(212, 212, 212); 10..19 fg Rgb(166, 166, 166); 27..55 fg Rgb(166, 166, 166)
-|   /usage [name]           Open live usage page
-  ~ 3..9 fg Rgb(212, 212, 212); 9..16 fg Rgb(166, 166, 166); 27..47 fg Rgb(166, 166, 166)
 |   /login [provider] [name]
   ~ 3..9 fg Rgb(212, 212, 212); 9..27 fg Rgb(166, 166, 166)
 |                           Sign in to an account
@@ -57,5 +55,7 @@ expression: shot
 |
 | Keys: writing
   ~ 1..7 fg Rgb(166, 166, 166); 7..14 fg Rgb(212, 212, 212) bold
-|   / search · 1-29/89 · q esc ctrl-o back
+|   enter                   Send
+  ~ 3..8 fg Rgb(212, 212, 212); 27..31 fg Rgb(166, 166, 166)
+|   / search · 1-29/88 · q esc ctrl-o back
   ~ 3..4 fg Rgb(166, 166, 166); 4..14 fg Rgb(117, 117, 117); 14..21 fg Rgb(166, 166, 166); 21..24 fg Rgb(117, 117, 117); 24..36 fg Rgb(166, 166, 166); 36..41 fg Rgb(117, 117, 117)

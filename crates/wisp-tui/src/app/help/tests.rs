@@ -505,6 +505,7 @@ fn plugin_commands_follow_the_built_ins_and_question_mark_still_finds_the_keys()
             summary: "Go \u{202e}now".to_owned(),
             between_turns: None,
             short: true,
+            page: None,
         },
         PluginCommand {
             plugin: "other".to_owned(),
@@ -514,6 +515,7 @@ fn plugin_commands_follow_the_built_ins_and_question_mark_still_finds_the_keys()
             summary: "Stop it".to_owned(),
             between_turns: None,
             short: false,
+            page: None,
         },
     ];
     let with = sections(unicode(true, false), &plugins);

@@ -70,6 +70,7 @@ pub(crate) struct ShiftedClock {
     zone: Option<TimeZone>,
     shift: std::sync::Mutex<jiff::SignedDuration>,
     paused: Option<tokio::time::Instant>,
+    zone_reads: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -80,6 +81,7 @@ impl ShiftedClock {
             zone,
             shift: std::sync::Mutex::default(),
             paused: None,
+            zone_reads: Default::default(),
         }
     }
 
@@ -88,6 +90,10 @@ impl ShiftedClock {
             paused: Some(tokio::time::Instant::now()),
             ..Self::at(start, zone)
         }
+    }
+
+    pub(crate) fn zone_reads(&self) -> usize {
+        self.zone_reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(crate) fn advance(&self, by: jiff::SignedDuration) {
@@ -114,6 +120,8 @@ impl Clock for ShiftedClock {
     }
 
     fn local_zone(&self) -> Option<TimeZone> {
+        self.zone_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.zone.clone()
     }
 }

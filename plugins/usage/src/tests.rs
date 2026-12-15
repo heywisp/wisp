@@ -1,5 +1,7 @@
 use futures::executor::block_on;
 use wisp_plugin_api::host::Instant;
+use wisp_plugin_api::slots::{Row, UsdSpan};
+use wisp_plugin_api::usage::{AccountSpend, Amount, Ledger, SpendDay, Spending};
 use wisp_plugin_testkit::host::FakeHost;
 
 use super::*;
@@ -27,8 +29,24 @@ fn reading(label: &str, used_percent: Option<f64>, resets_at: i64) -> LimitWindo
 }
 
 fn render(usage: Vec<AccountUsage>, view: SlotView) -> Content {
+    let accounts = usage
+        .iter()
+        .cloned()
+        .map(|usage| AccountSpend {
+            name: usage.name.clone(),
+            yours: usage.yours,
+            usage: Some(usage),
+            ..billed("")
+        })
+        .collect();
+    let spending = Some(Spending {
+        accounts,
+        chat: cash(0, Some(0), false),
+        ledger: None,
+    });
     let plugin = (bundled().instantiate)(Arc::new(FakeHost {
         usage,
+        spending,
         now: Some(Arc::new(|| Instant {
             seconds: NOW,
             nanos: 0,
@@ -107,9 +125,14 @@ fn unread_states_and_missing_windows_show_what_is_known() {
         ],
     );
     let page = render(accounts, SlotView::Page);
+    let partial = page
+        .blocks
+        .iter()
+        .position(|block| *block == line("partial", Tone::Text))
+        .unwrap();
     assert_eq!(
-        page.blocks.last(),
-        Some(&line("5-hour  unknown, resets in 10m00s", Tone::Muted)),
+        page.blocks[partial + 1],
+        line("5-hour  unknown, resets in 10m00s", Tone::Muted),
     );
     let hidden = render(
         vec![account("unsupported", UsageState::Off)],
@@ -131,10 +154,10 @@ fn sign_in_only_names_an_account_the_kernel_shows() {
         content.blocks,
         [
             line("expired", Tone::Text),
-            line("sign-in expired", Tone::Muted),
-            line("/login --name expired", Tone::Muted),
+            line("sign-in expired", Tone::Error),
+            line("/login --name expired", Tone::Accent),
             line("(not shown)", Tone::Text),
-            line("sign-in expired", Tone::Muted),
+            line("sign-in expired", Tone::Error),
         ],
     );
 }
@@ -156,7 +179,7 @@ fn an_account_limit_has_no_reset_time_but_page_windows_keep_theirs() {
                 panic!("expected a gauge")
             };
             let note = if view == SlotView::Page {
-                vec![text(format!("resets in {reset}"), Tone::Muted)]
+                vec![text(format!("resets in {reset}"), Tone::Error)]
             } else {
                 vec![]
             };
@@ -194,4 +217,158 @@ fn stale_names_and_bars_are_faint_and_only_stale_windows_count_for_age() {
     assert_eq!(content.blocks[0], line("old", Tone::Faint));
     assert_eq!(content.blocks[1], line("5-hour  reset since", Tone::Muted));
     assert!(matches!(&content.blocks[2], Block::Gauge(g) if g.tone == Tone::Faint));
+}
+
+fn cash(micros: u64, subscription_micros: Option<u64>, at_least: bool) -> Amount {
+    Amount {
+        micros,
+        subscription_micros,
+        at_least,
+    }
+}
+
+fn billed(name: &str) -> AccountSpend {
+    AccountSpend {
+        name: name.into(),
+        yours: false,
+        priced: true,
+        usage: None,
+        chat: cash(0, Some(0), false),
+        today: None,
+        window: None,
+    }
+}
+
+fn money(key: &str, micros: u64, at_least: bool) -> Row {
+    Row {
+        key: key.to_owned(),
+        value: vec![Span::Usd(UsdSpan {
+            micros,
+            at_least,
+            tone: Tone::Text,
+        })],
+    }
+}
+
+fn rows(content: &Content) -> Vec<&[Row]> {
+    content
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Rows(rows) => Some(rows.as_slice()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn page_keeps_separate_and_unknown_splits_and_lower_bounds_in_account_order() {
+    let disabled = account("disabled", UsageState::Off);
+    let view = page::content(
+        Some(Spending {
+            accounts: vec![
+                AccountSpend {
+                    chat: cash(40, None, false),
+                    ..billed("api")
+                },
+                AccountSpend {
+                    yours: true,
+                    usage: Some(disabled),
+                    chat: cash(50, Some(30), true),
+                    ..billed("disabled")
+                },
+                AccountSpend {
+                    priced: false,
+                    ..billed("unpriced")
+                },
+            ],
+            chat: cash(90, None, true),
+            ledger: None,
+        }),
+        NOW,
+    );
+    assert_eq!(
+        view.blocks[0],
+        Block::Line(vec![
+            text("disabled", Tone::Text),
+            text("   this chat", Tone::Muted)
+        ])
+    );
+    let rows = rows(&view);
+    assert_eq!(
+        rows[0],
+        [money("Spent", 20, true), money("API equivalent", 30, true)]
+    );
+    assert_eq!(rows[1], [money("Spent", 40, false)]);
+    assert_eq!(
+        rows[2],
+        [Row {
+            key: "Spent".into(),
+            value: vec![text("not priced", Tone::Muted)]
+        }]
+    );
+    assert_eq!(rows[3], [money("This chat", 90, true)]);
+    assert_eq!(
+        page::content(None, NOW).blocks,
+        [line("no subscription usage to show", Tone::Muted)]
+    );
+}
+
+#[test]
+fn page_keeps_day_and_window_totals_and_spend_from_removed_accounts() {
+    let ledger = Ledger {
+        days: ["2026-11-14", "2026-11-13", "2026-11-12"]
+            .into_iter()
+            .map(|day| SpendDay {
+                day: day.into(),
+                total: cash(7, Some(0), false),
+            })
+            .collect(),
+        window: cash(21, Some(0), true),
+        since: Some("2026-11-12".into()),
+    };
+    let mut spend = Spending {
+        accounts: vec![AccountSpend {
+            priced: false,
+            today: Some(cash(0, Some(0), false)),
+            window: Some(cash(4, Some(0), true)),
+            ..billed("api")
+        }],
+        chat: cash(11, Some(11), false),
+        ledger: Some(ledger),
+    };
+    let view = page::content(Some(spend.clone()), NOW);
+    let groups = rows(&view);
+    assert_eq!(groups[0][0].value, [text("not priced", Tone::Muted)]);
+    assert_eq!(groups[0][2], money("Since 12 Nov, all chats", 4, true));
+    assert_eq!(
+        groups[1],
+        [
+            money("This chat", 0, false),
+            money("Today, all chats", 7, false),
+            money("Yesterday", 7, false),
+            money("Thu", 7, false),
+            money("Since 12 Nov, all chats", 21, true)
+        ]
+    );
+    assert_eq!(groups[2][0], money("This chat", 11, false));
+    for len in [15, 30] {
+        let ledger = spend.ledger.as_mut().unwrap();
+        ledger.since = None;
+        ledger.days.resize(len, ledger.days[0].clone());
+        let view = page::content(Some(spend.clone()), NOW);
+        let groups = rows(&view);
+        assert_eq!(groups[1].len(), 9);
+        assert_eq!(
+            groups[1].last().unwrap().key,
+            format!("{len} days, all chats")
+        );
+    }
+    spend.chat = cash(0, Some(0), false);
+    for index in [7, 6] {
+        spend.ledger.as_mut().unwrap().days[index].total = cash(7, Some(7), false);
+        let view = page::content(Some(spend.clone()), NOW);
+        assert_eq!(rows(&view).len(), if index == 7 { 2 } else { 3 });
+    }
+    assert!(MANIFEST.contains("\"after-response\", \"agent-state\""));
 }

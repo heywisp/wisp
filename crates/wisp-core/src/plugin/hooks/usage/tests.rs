@@ -13,7 +13,7 @@ use wisp_protocol::plan_usage::{Percent, PlanUsage, UsageScope, UsageSource, Usa
 use super::*;
 use crate::agent::testing::{Fake, Knobs};
 use crate::clock::ShiftedClock;
-use crate::plugin::host::{Snapshot, UsageAccount};
+use crate::plugin::host::{AccountBasis, Snapshot, UsageAccount};
 use crate::plugin::slots::SlotLane;
 use crate::plugin::{PluginConfig, Registry};
 use crate::test_guard::within;
@@ -37,12 +37,17 @@ async fn lanes(script: Script, render: Render, calls: &Calls, cache: PlanUsageCa
     let host = Arc::new(KernelHost::new());
     host.publish(Snapshot {
         clock: Arc::new(ShiftedClock::at(Timestamp::from_second(now).unwrap(), None)),
-        usage_accounts: vec![UsageAccount {
+        usage_accounts: vec![AccountBasis {
             name: "account".into(),
+            priced: true,
             yours: true,
-            off: false,
-            expired: false,
-            unavailable: false,
+            usage: Some(UsageAccount {
+                name: "account".into(),
+                yours: true,
+                off: false,
+                expired: false,
+                unavailable: false,
+            }),
         }],
         usage_cache: cache.clone(),
         ..Snapshot::default()
@@ -308,4 +313,113 @@ async fn a_busy_shared_lookup_is_unavailable_until_the_lane_adopts_the_reading()
     })
     .await;
     assert_eq!(import_state(&lanes.host), UsageState::Ok);
+}
+
+#[tokio::test]
+async fn a_spend_demand_reads_and_marks_the_ledger_once_without_panel_reads() {
+    use crate::clock::Clock;
+    use crate::plugin::caller::{Caller, Render as CallerRender};
+    use crate::plugin::host::PluginHost;
+    use crate::session::JsonlStore;
+    use crate::spend::tests::{append, cost};
+    use wisp_plugin_api::manifest::Capability;
+    use wisp_plugin_api::usage::Usage;
+    use wisp_protocol::Billing;
+
+    let (sent, mut heard) = mpsc::unbounded_channel();
+    let script: Script = Arc::new(move |_, _, _| {
+        sent.send(()).unwrap();
+        Box::pin(async { Reply::None })
+    });
+    let calls = Calls::default();
+    let lane = lanes(script, hooks::views(), &calls, PlanUsageCache::default()).await;
+    let dir = crate::test_guard::dir();
+    let sessions = dir.path().join("sessions");
+    let mut store = JsonlStore::open(&sessions).unwrap();
+    let clock = Arc::new(ShiftedClock::at(
+        Timestamp::from_second(NOW).unwrap(),
+        Some(jiff::tz::TimeZone::UTC),
+    ));
+    let today = clock.now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let write =
+        |store: &mut JsonlStore, usd| append(store, today, "account", cost(usd, Billing::Metered));
+    write(&mut store, 1.0);
+    lane.host.publish(Snapshot {
+        clock: clock.clone(),
+        spend_inputs: (Some(sessions), Default::default()),
+        root_spend: Some(Default::default()),
+        ..lane.host.snapshot()
+    });
+    let plugin = PluginHost::new("context", "0.4.0", &[], lane.host.clone())
+        .capabilities(&[Capability::Usage]);
+    let spend = || Caller::rendering(CallerRender::Slot).sync_scope(|| plugin.spend().unwrap());
+    let accounts = || {
+        Caller::rendering(CallerRender::Slot).sync_scope(|| plugin.accounts());
+    };
+    let wait = |passes| {
+        within(
+            "completed usage demand",
+            lane.host.usage_done.acquire_many(passes),
+        )
+    };
+    let reading = UsageWindow {
+        key: "five_hour".into(),
+        label: "5-hour".into(),
+        duration_seconds: Some(18_000),
+        scope: UsageScope::All,
+        used_percent: Some(Percent::try_from(42.0).unwrap()),
+        resets_at: Some(NOW + 3_600),
+        observed_at: NOW,
+        source: UsageSource::UsageEndpoint,
+    };
+    lane.cache.observe(
+        "account",
+        lane.generation,
+        Ok(PlanUsage::new(None, vec![reading]).unwrap()),
+        NOW,
+    );
+    within("reading mark", heard.recv()).await.unwrap();
+    assert_eq!(lane.host.usage_accounts()[0].state, UsageState::Ok);
+    let held = lane.host.usage_gate.lock().await;
+    assert!(spend().ledger.is_none());
+    within("first spend demand taken", async {
+        while lane.host.spend_asked.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(spend().ledger.is_none());
+    accounts();
+    assert!(spend().ledger.is_none());
+    drop(held);
+    within("spend mark", heard.recv()).await.unwrap();
+    wait(2).await.unwrap().forget();
+    assert_eq!(clock.zone_reads(), 2);
+    assert!(heard.try_recv().is_err());
+    assert_eq!(spend().ledger.unwrap().window.micros, 1_000_000);
+    wait(1).await.unwrap().forget();
+    assert_eq!(clock.zone_reads(), 3);
+    assert!(heard.try_recv().is_err());
+    write(&mut store, 2.0);
+    clock.advance(jiff::SignedDuration::from_secs(901));
+    assert_eq!(lane.host.usage_accounts()[0].state, UsageState::Stale);
+    accounts();
+    wait(1).await.unwrap().forget();
+    assert_eq!(clock.zone_reads(), 3);
+    assert!(heard.try_recv().is_err());
+    assert_eq!(spend().ledger.unwrap().window.micros, 1_000_000);
+    accounts();
+    within("combined spend mark", heard.recv()).await.unwrap();
+    wait(1).await.unwrap().forget();
+    assert_eq!(clock.zone_reads(), 4);
+    assert!(heard.try_recv().is_err());
+    assert_eq!(spend().ledger.unwrap().window.micros, 3_000_000);
+    within("last spend demand read", async {
+        while clock.zone_reads() < 5 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(clock.zone_reads(), 5);
+    assert!(heard.try_recv().is_err());
 }

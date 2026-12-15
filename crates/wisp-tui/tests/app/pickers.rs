@@ -1352,9 +1352,20 @@ async fn a_visible_picker_or_agents_page_keeps_keys_out_of_the_hidden_process_li
                     a.settle().await;
                 }
 
+                use super::sidebar::{drain, mouse, usage_page_interest};
+                use wisp_tui::term::MouseKind;
+
+                super::plugin_commands::declare_usage(&a).await;
+                drain(&mut a).await;
                 a.paste("/usage").key(KeyCode::Enter);
+                assert_eq!(drain(&mut a).await, [usage_page_interest(true)]);
                 a.settle().await;
-                super::sidebar::drain(&mut a).await;
+                mouse(&a, MouseKind::Press, column, row);
+                mouse(&a, MouseKind::Release, column, row);
+                a.nothing_sent().await;
+                a.key(KeyCode::Esc);
+                assert_eq!(drain(&mut a).await, [usage_page_interest(false)]);
+                a.settle().await;
                 super::select::account_chip(&a, "work");
                 a.describe().await;
             } else {

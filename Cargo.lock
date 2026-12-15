@@ -6435,6 +6435,7 @@ name = "wisp-plugin-usage"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "jiff",
  "wisp-plugin-api",
  "wisp-plugin-testkit",
  "wisp-tool-text",

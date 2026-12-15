@@ -109,6 +109,7 @@ pub struct FakeHost {
     pub private_files: Option<FakePrivateFiles>,
     pub tree: Vec<AgentNode>,
     pub usage: Vec<wisp_plugin_api::usage::AccountUsage>,
+    pub spending: Option<wisp_plugin_api::usage::Spending>,
     pub states: Vec<ShownState>,
     pub screen_report: Option<ScreenReport>,
     pub secret_end: Option<SecretEnd>,
@@ -692,6 +693,10 @@ impl wisp_plugin_api::index::Index for FakeHost {
 impl wisp_plugin_api::usage::Usage for FakeHost {
     fn accounts(&self) -> Vec<wisp_plugin_api::usage::AccountUsage> {
         self.usage.clone()
+    }
+
+    fn spend(&self) -> Option<wisp_plugin_api::usage::Spending> {
+        self.spending.clone()
     }
 }
 

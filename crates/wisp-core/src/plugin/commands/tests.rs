@@ -63,6 +63,7 @@ fn a_command_lists_its_fields_and_the_commands_come_in_name_order() {
                     hint: "Add runs between turns.".into(),
                 },
                 short: true,
+                page: None,
             },
             CommandEntry {
                 name: "zap".into(),
@@ -71,6 +72,7 @@ fn a_command_lists_its_fields_and_the_commands_come_in_name_order() {
                 args: Vec::new(),
                 busy: CommandBusy::Runs,
                 short: true,
+                page: None,
             },
         ]
     );

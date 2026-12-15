@@ -3,7 +3,6 @@ use crate::chrome::summary::estimated;
 use crate::transcript::copy;
 use wisp_protocol::{AccountSpend, Marked, marked_amount};
 
-pub(crate) use crate::chrome::account::THIS_CHAT;
 pub(in crate::chrome) const TOTAL: &str = "total";
 
 fn unspent_subscription(spend: &AccountSpend, chip: Option<&Chip>) -> bool {

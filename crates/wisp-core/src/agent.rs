@@ -2559,7 +2559,7 @@ impl Agent {
         if self.usage_display == crate::plan_usage::Display::Disabled {
             return;
         }
-        for (_, account) in self.account_basics() {
+        for (_, _, account) in self.account_basics() {
             if let Some(account) = account.filter(|account| !account.off)
                 && let Some(generation) = self.usage_generations.get(&account.name)
             {

@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -23,7 +26,7 @@ use wisp_plugin_api::manifest::{Capability, Origin};
 use wisp_plugin_api::secret_check::{SecretCheck, Verdict};
 use wisp_plugin_api::usage::{AccountUsage, Usage};
 
-pub use accounts::UsageAccount;
+pub use accounts::{AccountBasis, UsageAccount};
 use wisp_plugin_api::pricing::{Pricing, SpendTotals, Usage as ApiUsage};
 use wisp_plugin_api::prompt::{EnvironmentFacts, Item, JobNews, News, WorkspaceFacts};
 use wisp_plugin_api::questions::OpenPrompt;
@@ -107,7 +110,12 @@ pub struct Snapshot {
     pub terminal: Option<Size>,
     pub todos: Arc<[Todo]>,
     pub prompts: Vec<OpenPrompt>,
-    pub usage_accounts: Vec<UsageAccount>,
+    pub usage_accounts: Vec<AccountBasis>,
+    pub root_spend: Option<(
+        wisp_protocol::AccountSpend,
+        BTreeMap<String, wisp_protocol::AccountSpend>,
+    )>,
+    pub spend_inputs: (Option<PathBuf>, BTreeSet<jiff::civil::Date>),
     pub usage_cache: crate::plan_usage::PlanUsageCache,
     pub no_rename: Option<&'static str>,
 }
@@ -152,6 +160,8 @@ impl Default for Snapshot {
             todos: Arc::from([]),
             prompts: Vec::new(),
             usage_accounts: Vec::new(),
+            root_spend: None,
+            spend_inputs: Default::default(),
             usage_cache: crate::plan_usage::PlanUsageCache::default(),
             no_rename: Some(text::NOT_SAVED),
         }
@@ -173,6 +183,12 @@ pub struct KernelHost {
     bound: Mutex<Bound>,
     snapshot: Mutex<Snapshot>,
     pub(crate) usage_asked: tokio::sync::Notify,
+    pub(crate) spend_asked: AtomicBool,
+    #[cfg(test)]
+    pub(crate) usage_gate: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    pub(crate) usage_done: tokio::sync::Semaphore,
+    ledger: Mutex<Option<spend::ReadLedger>>,
     calls: Mutex<BTreeMap<String, Arc<KernelCall>>>,
     owned: Mutex<BTreeSet<String>>,
     http: Mutex<Option<reqwest::Client>>,
@@ -255,6 +271,12 @@ impl KernelHost {
             bound: Mutex::default(),
             snapshot: Mutex::default(),
             usage_asked: tokio::sync::Notify::new(),
+            spend_asked: AtomicBool::new(false),
+            #[cfg(test)]
+            usage_gate: Default::default(),
+            #[cfg(test)]
+            usage_done: tokio::sync::Semaphore::new(0),
+            ledger: Mutex::default(),
             calls: Mutex::default(),
             owned: Mutex::default(),
             http: Mutex::new(None),
@@ -1980,28 +2002,52 @@ impl Accounts for PluginHost {
     }
 }
 
+impl PluginHost {
+    fn allows_usage(&self, import: Import) -> bool {
+        Self::reads_usage(&self.capabilities)
+            && !self.refuses(import)
+            && super::caller::Caller::current().sees_agents()
+    }
+}
+
 impl Usage for PluginHost {
     fn accounts(&self) -> Vec<AccountUsage> {
-        if !Self::reads_usage(&self.capabilities)
-            || self.refuses(Import::UsageAccounts)
-            || !super::caller::Caller::current().sees_agents()
-        {
+        if !self.allows_usage(Import::UsageAccounts) {
             return Vec::new();
         }
         let rows = self.kernel.usage_accounts();
         self.kernel.usage_asked.notify_one();
         rows
     }
+
+    fn spend(&self) -> Option<wisp_plugin_api::usage::Spending> {
+        if !self.allows_usage(Import::UsageSpend) {
+            return None;
+        }
+        let spending = self.kernel.usage_spend()?;
+        self.kernel.spend_asked.store(true, Ordering::Release);
+        self.kernel.usage_asked.notify_one();
+        Some(spending)
+    }
 }
 
 impl KernelHost {
     pub(crate) fn usage_accounts(&self) -> Vec<AccountUsage> {
         let snapshot = self.snapshot();
-        accounts::usage(
-            &snapshot.usage_accounts,
-            &snapshot.usage_cache,
-            snapshot.clock.now().as_second(),
-        )
+        let held = crate::session::held();
+        let now = snapshot.clock.now().as_second();
+        snapshot
+            .usage_accounts
+            .iter()
+            .filter_map(|account| {
+                Some(accounts::usage(
+                    account.usage.as_ref()?,
+                    &snapshot.usage_cache,
+                    now,
+                    &held,
+                ))
+            })
+            .collect()
     }
 }
 
@@ -2218,6 +2264,7 @@ impl Kernel for PluginHost {
 
 pub(crate) mod accounts;
 mod index;
+mod spend;
 pub(crate) use index::IndexSources;
 pub(crate) mod manage;
 mod mcp;

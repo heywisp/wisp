@@ -1356,6 +1356,7 @@ async fn line_hooks(agent: Agent, calls: Option<&wisp_plugin_testkit::hooks::Cal
             + &kit::section("limits", "marks = [\"usage-changed\"]\n");
         let render: kit::Render = Arc::new(|host, name, view| {
             assert_eq!(host.usage().accounts().len(), 1);
+            host.usage().spend();
             kit::busy()(host, name, view)
         });
         sources.push((

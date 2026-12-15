@@ -34,7 +34,6 @@ pub mod start;
 pub mod subscription_login;
 pub mod suggest;
 pub mod tool_files;
-mod usage_spend;
 pub mod view;
 pub mod welcome;
 

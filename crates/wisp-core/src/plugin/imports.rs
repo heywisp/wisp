@@ -95,6 +95,7 @@ pub enum Import {
     ManageManage,
     ModelAsk,
     UsageAccounts,
+    UsageSpend,
     ProjectKey,
     SecretCheckCheck,
     KeptSecretsKeep,
@@ -130,7 +131,7 @@ pub enum Inside {
     NeedsCall,
 }
 
-pub const ALL: [Import; 116] = [
+pub const ALL: [Import; 117] = [
     Import::SessionCurrent,
     Import::WorkspaceRoot,
     Import::WorkspaceHome,
@@ -222,6 +223,7 @@ pub const ALL: [Import; 116] = [
     Import::ManageManage,
     Import::ModelAsk,
     Import::UsageAccounts,
+    Import::UsageSpend,
     Import::ProjectKey,
     Import::SecretCheckCheck,
     Import::KeptSecretsKeep,
@@ -343,6 +345,7 @@ impl Import {
             Self::ManageManage => "manage.manage",
             Self::ModelAsk => "model.ask",
             Self::UsageAccounts => "usage.accounts",
+            Self::UsageSpend => "usage.spend",
             Self::ProjectKey => "project.key",
             Self::SecretCheckCheck => "secret-check.check",
             Self::KeptSecretsKeep => "kept-secrets.keep",
@@ -412,6 +415,7 @@ impl Import {
             | Self::AgentTreeSnapshot
             | Self::AgentStatesStates
             | Self::UsageAccounts
+            | Self::UsageSpend
             | Self::KeptSecretsNames
             | Self::SecretCheckCheck => (Allowed, Unavailable),
             Self::JobInfo | Self::JobsAll => (Quiet, Unavailable),
@@ -502,6 +506,7 @@ impl Import {
             | Self::ManageManage
             | Self::ModelAsk
             | Self::UsageAccounts
+            | Self::UsageSpend
             | Self::ProjectKey
             | Self::SecretCheckCheck
             | Self::KeptSecretsKeep

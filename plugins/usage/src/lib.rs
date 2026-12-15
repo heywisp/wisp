@@ -36,7 +36,11 @@ impl Plugin for Usage {
         _name: &'a str,
         view: SlotView,
     ) -> BoxFuture<'a, Result<Content, String>> {
-        let content = content(self.host.usage().accounts(), self.host.now().seconds, view);
+        let now = self.host.now().seconds;
+        let content = match view {
+            SlotView::Panel => content(self.host.usage().accounts(), now),
+            SlotView::Page => page::content(self.host.usage().spend(), now),
+        };
         Box::pin(async move { Ok(content) })
     }
 }
@@ -53,40 +57,51 @@ fn line(value: impl Into<String>, tone: Tone) -> Block {
     Block::Line(vec![text(value, tone)])
 }
 
-fn content(mut accounts: Vec<AccountUsage>, now: i64, view: SlotView) -> Content {
+fn content(mut accounts: Vec<AccountUsage>, now: i64) -> Content {
     accounts.retain(|a| a.state != UsageState::Off);
     accounts.sort_by_key(|a| !a.yours);
-    let oldest = accounts
-        .iter()
-        .filter(|a| a.state == UsageState::Stale)
-        .flat_map(|a| a.windows.iter().map(|w| w.observed_at));
-    let note = read_ago(oldest, now)
-        .map(|age| text(age, Tone::Muted))
-        .into_iter()
-        .collect();
+    let note = age(accounts.iter(), now);
     let mut blocks = Vec::new();
     for account in accounts {
-        account_blocks(account, now, view, &mut blocks);
+        account_blocks(&account, now, SlotView::Panel, &mut blocks);
     }
     Content { note, blocks }
 }
 
-fn account_blocks(account: AccountUsage, now: i64, view: SlotView, blocks: &mut Vec<Block>) {
-    let stale = account.state == UsageState::Stale;
-    let shown = !account.name.starts_with('(');
-    let mut name = vec![text(
-        account.name.clone(),
-        if stale { Tone::Faint } else { Tone::Text },
-    )];
-    if account.yours {
+fn age<'a>(accounts: impl Iterator<Item = &'a AccountUsage>, now: i64) -> Vec<Span> {
+    let oldest = accounts
+        .filter(|a| a.state == UsageState::Stale)
+        .flat_map(|a| a.windows.iter().map(|w| w.observed_at));
+    read_ago(oldest, now)
+        .map(|age| text(age, Tone::Muted))
+        .into_iter()
+        .collect()
+}
+
+fn account_blocks(account: &AccountUsage, now: i64, view: SlotView, blocks: &mut Vec<Block>) {
+    heading(
+        &account.name,
+        account.yours,
+        account.state == UsageState::Stale,
+        blocks,
+    );
+    limit_blocks(account, now, view, blocks);
+}
+
+fn heading(label: &str, yours: bool, stale: bool, blocks: &mut Vec<Block>) {
+    let mut name = vec![text(label, if stale { Tone::Faint } else { Tone::Text })];
+    if yours {
         name.push(text(format!("   {THIS_CHAT}"), Tone::Muted));
     }
     blocks.push(Block::Line(name));
+}
+
+fn limit_blocks(account: &AccountUsage, now: i64, view: SlotView, blocks: &mut Vec<Block>) {
     match account.state {
         UsageState::SignedOut => {
-            blocks.push(line(SIGN_IN_EXPIRED, Tone::Muted));
-            if shown {
-                blocks.push(line(login_again(&account.name), Tone::Muted));
+            blocks.push(line(SIGN_IN_EXPIRED, Tone::Error));
+            if !account.name.starts_with('(') {
+                blocks.push(line(login_again(&account.name), Tone::Accent));
             }
         }
         UsageState::Unavailable | UsageState::Unknown => {
@@ -107,16 +122,16 @@ fn account_blocks(account: AccountUsage, now: i64, view: SlotView, blocks: &mut 
             blocks.extend(
                 account
                     .windows
-                    .into_iter()
-                    .map(|w| window(w, stale, now, view)),
+                    .iter()
+                    .map(|w| window(w, account.state == UsageState::Stale, now, view)),
             );
         }
         UsageState::Off => {}
     }
 }
 
-fn window(window: LimitWindow, stale: bool, now: i64, view: SlotView) -> Block {
-    let label = window.label;
+fn window(window: &LimitWindow, stale: bool, now: i64, view: SlotView) -> Block {
+    let label = &window.label;
     if reset_since(window.resets_at, now) {
         return line(format!("{label}  {RESET_SINCE}"), Tone::Muted);
     }
@@ -132,16 +147,17 @@ fn window(window: LimitWindow, stale: bool, now: i64, view: SlotView) -> Block {
         return line(unknown, Tone::Muted);
     };
     let percent = percent as u64;
+    let tone = tone(percent, stale);
     Block::Gauge(Gauge {
-        label,
+        label: label.clone(),
         value: percent,
         max: 100,
-        tone: tone(percent, stale),
+        tone,
         note: reset
             .map(|reset| {
                 text(
                     format!("{}{reset}", RESET_IN.trim_start_matches(", ")),
-                    Tone::Muted,
+                    tone,
                 )
             })
             .into_iter()
@@ -158,6 +174,8 @@ fn tone(percent: u64, stale: bool) -> Tone {
         Tone::Error
     }
 }
+
+mod page;
 
 #[cfg(test)]
 mod tests;

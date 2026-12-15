@@ -963,6 +963,7 @@ fn plugin_command(name: &str, short: bool, values: &[&str], busy: Option<&str>) 
         summary: format!("Run {name}"),
         between_turns: busy.map(str::to_owned),
         short,
+        page: None,
     }
 }
 

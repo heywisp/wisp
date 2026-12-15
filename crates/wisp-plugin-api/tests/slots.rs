@@ -399,3 +399,27 @@ fn an_unknown_key_in_slots_is_refused_where_it_is_written() {
 fn problem_for_default() -> Problem {
     problem(&section("default = \"maybe\"\n"))
 }
+
+#[test]
+fn a_page_command_names_its_own_slot_in_the_draft_only() {
+    let text = format!(
+        "{}\n[[commands]]\nname = \"open\"\nsummary = \"Open it\"\npage = \"usage\"\n",
+        CONTEXT.replace("0.2.0", "0.4.0")
+    );
+    let manifest = Manifest::parse(&text, Origin::Bundled).unwrap();
+    assert_eq!(manifest.commands[0].page.as_deref(), Some("usage"));
+    let foreign = text.replace("page = \"usage\"", "page = \"other/usage\"");
+    assert_eq!(
+        Manifest::parse(&foreign, Origin::Bundled)
+            .unwrap_err()
+            .message,
+        "the page for command `open` must name one of this plugin's sidebar sections"
+    );
+    for world in ["0.1.0", "0.2.0", "0.3.0"] {
+        let frozen = format!(
+            "id = \"demo\"\nversion = \"0.1.0\"\nworld = \"{world}\"\nsummary = \"Demo\"\n[[commands]]\nname = \"open\"\nsummary = \"Open it\"\npage = \"usage\""
+        );
+        let error = Manifest::parse(&frozen, Origin::Bundled).unwrap_err();
+        assert!(error.message.contains("unknown field `page`"), "{error:?}");
+    }
+}

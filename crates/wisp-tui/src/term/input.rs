@@ -144,6 +144,23 @@ pub enum Input {
     Resumed,
     Restored,
     Closed(String),
+    Observed(Box<Input>, Instant),
+}
+
+impl Input {
+    pub fn observed(self, at: Instant) -> Self {
+        Self::Observed(Box::new(self), at)
+    }
+
+    pub(crate) fn unwrapped(self) -> (Self, Option<Instant>) {
+        let mut input = self;
+        let mut since = None;
+        while let Self::Observed(inner, at) = input {
+            since = Some(since.map_or(at, |time: Instant| time.min(at)));
+            input = *inner;
+        }
+        (input, since)
+    }
 }
 
 fn code(key: CtKey) -> KeyCode {
@@ -390,19 +407,27 @@ fn string(b: &[u8]) -> Step {
 }
 
 pub fn keys(bytes: &[u8], end: End) -> (Vec<Input>, usize) {
+    keys_with(bytes, end, |input, _| input)
+}
+
+fn keys_with(
+    bytes: &[u8],
+    end: End,
+    mut observe: impl FnMut(Input, usize) -> Input,
+) -> (Vec<Input>, usize) {
     let mut out = vec![];
     let mut i = 0;
     while i < bytes.len() {
         match key_at(&bytes[i..]) {
             Step::Take(input, n) => {
-                out.extend(input);
+                out.extend(input.map(|input| observe(input, i)));
                 i += n;
             }
             Step::Need(input) => {
                 if end == End::More {
                     return (out, i);
                 }
-                out.extend(input);
+                out.extend(input.map(|input| observe(input, i)));
                 return (out, bytes.len());
             }
         }
@@ -489,31 +514,31 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 enum Apc {
     #[default]
     Idle,
-    Opened(Event),
+    Opened(Event, Instant),
     Body(String),
 }
 
 const APC_MAX: usize = 512;
 
 impl Apc {
-    fn step(&mut self, event: Option<Event>) -> Vec<Input> {
+    fn step(&mut self, event: Option<Event>, now: Instant) -> Vec<Input> {
+        let converted = |event, at| convert(event).map(|input| input.observed(at));
         let key = match &event {
             Some(Event::Key(k)) => Some((k.code, k.modifiers.contains(KeyModifiers::ALT))),
             _ => None,
         };
         match (std::mem::take(self), key) {
             (Apc::Idle, Some((CtKey::Char('_'), true))) => {
-                *self = event.map_or(Apc::Idle, Apc::Opened);
+                *self = event.map_or(Apc::Idle, |event| Apc::Opened(event, now));
                 vec![]
             }
-            (Apc::Opened(_), Some((CtKey::Char('G'), false))) => {
+            (Apc::Opened(..), Some((CtKey::Char('G'), false))) => {
                 *self = Apc::Body(String::new());
                 vec![]
             }
-            (Apc::Opened(held), _) => [Some(held), event]
+            (Apc::Opened(held, since), _) => converted(held, since)
                 .into_iter()
-                .flatten()
-                .filter_map(convert)
+                .chain(event.and_then(|event| converted(event, now)))
                 .collect(),
             (Apc::Body(reply), Some((CtKey::Char('\\'), true) | (CtKey::Esc, _))) => {
                 refused(&reply)
@@ -530,7 +555,10 @@ impl Apc {
                 *self = Apc::Body(reply);
                 vec![]
             }
-            (Apc::Body(_), None) | (Apc::Idle, _) => event.and_then(convert).into_iter().collect(),
+            (Apc::Body(_), None) | (Apc::Idle, _) => event
+                .and_then(|event| converted(event, now))
+                .into_iter()
+                .collect(),
             (Apc::Body(_), _) => vec![],
         }
     }
@@ -546,7 +574,7 @@ fn read_loop(
         while gate(shared) {
             match next() {
                 Ok(event) => {
-                    if !apc.step(event).into_iter().all(send) {
+                    if !apc.step(event, Instant::now()).into_iter().all(send) {
                         return None;
                     }
                 }
@@ -653,6 +681,7 @@ impl Watch {
         now: impl Fn() -> Instant,
     ) -> io::Result<bool> {
         let mut held = vec![];
+        let mut observed = vec![];
         let read_ended_on_esc = Cell::new(false);
         let esc_ended_last_read = Cell::new(false);
         probe::drain_with_clock(
@@ -664,21 +693,33 @@ impl Watch {
                 Ok(n)
             },
             late,
-            |bytes| {
+            |bytes, old, kept_at, read_at| {
                 let alone = !bytes.is_empty()
                     && esc_ended_last_read.take()
                     && held.is_empty()
                     && bytes[0] == 0x1b
                     && !matches!(bytes.get(1), Some(b'[' | b']'));
-                if alone && !send(Input::Key(Key::plain(KeyCode::Esc))) {
+                if alone
+                    && !send(Input::Key(Key::plain(KeyCode::Esc)).observed(if old > 0 {
+                        kept_at
+                    } else {
+                        read_at
+                    }))
+                {
                     return false;
                 }
                 held.extend(&bytes[usize::from(alone)..]);
-                let (inputs, used) = keys(&held, End::More);
+                observed.extend(
+                    (usize::from(alone)..bytes.len())
+                        .map(|index| if index < old { kept_at } else { read_at }),
+                );
+                let (inputs, used) =
+                    keys_with(&held, End::More, |input, i| input.observed(observed[i]));
                 held.drain(..used);
+                observed.drain(..used);
                 inputs.into_iter().all(send) && gate(shared)
             },
-            now,
+            &now,
         )?;
         if !gate(shared) {
             return Ok(false);
@@ -693,8 +734,9 @@ impl Watch {
                 break;
             }
             held.extend(&buf[..n]);
+            observed.resize(held.len(), now());
         }
-        for input in keys(&held, End::Final).0 {
+        for input in keys_with(&held, End::Final, |input, i| input.observed(observed[i])).0 {
             send(input);
         }
         Ok(true)

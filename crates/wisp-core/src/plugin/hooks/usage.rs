@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use tokio::task::JoinHandle;
 use wisp_plugin_api::hooks::Event;
@@ -36,25 +36,40 @@ impl UsageLane {
         let mut previous = comparable(host.usage_accounts());
         Self(tokio::spawn(async move {
             loop {
-                tokio::select! {
+                let (usage_changed, spend_changed) = tokio::select! {
                     changed = changes.changed() => {
                         if changed.is_err() {
                             break;
                         }
+                        (true, false)
                     }
                     () = host.usage_asked.notified() => {
-                        let snapshot = host.snapshot();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let now = snapshot.clock.now().as_second();
-                            for account in &snapshot.usage_accounts {
-                                let _ = snapshot.usage_cache.state(&account.name, now);
+                        let spend = host.spend_asked.swap(false, Ordering::AcqRel);
+                        let reader = host.clone();
+                        let spend_changed = tokio::task::spawn_blocking(move || {
+                            #[cfg(test)]
+                            let _guard = reader.usage_gate.blocking_lock();
+                            let snapshot = reader.snapshot();
+                            let now = snapshot.clock.now();
+                            for account in snapshot.usage_accounts.iter().filter_map(|account| account.usage.as_ref()) {
+                                let _ = snapshot.usage_cache.state(&account.name, now.as_second());
                             }
+                            spend && reader.read_spend(&snapshot, now)
                         })
-                        .await;
-                        continue;
+                        .await
+                        .unwrap_or_default();
+                        #[cfg(test)]
+                        host.usage_done.add_permits(1);
+                        let usage_changed = changes.has_changed().unwrap_or_default();
+                        if usage_changed {
+                            changes.borrow_and_update();
+                        }
+                        (usage_changed, spend_changed)
                     }
-                }
-                if !changed_rows(&mut previous, host.usage_accounts()) {
+                };
+                let rows_changed =
+                    usage_changed && changed_rows(&mut previous, host.usage_accounts());
+                if !rows_changed && !spend_changed {
                     continue;
                 }
                 engine.mark(USAGE_CHANGED);

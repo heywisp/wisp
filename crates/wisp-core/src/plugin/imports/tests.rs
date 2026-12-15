@@ -95,6 +95,7 @@ fn a_slot_render_may_call_only_the_reads_that_answer_at_once() {
         "agent-tree.snapshot",
         "agent-states.states",
         "usage.accounts",
+        "usage.spend",
         "secret-check.check",
         "kept-secrets.names",
     ]
@@ -214,6 +215,7 @@ fn the_agent_rows_agree_with_sees_agents_in_every_render() {
                 Import::AgentTreeSnapshot,
                 Import::AgentStatesStates,
                 Import::UsageAccounts,
+                Import::UsageSpend,
             ] {
                 assert_eq!(
                     import.inside(render) == Inside::Allowed,

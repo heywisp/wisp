@@ -2752,9 +2752,9 @@ stale, it starts the ordinary lookup (same gates and back-off) behind a short-li
 listener without waiting for it; only a client that shows usage (the TUI) asks.
 Interested endpoints refresh after completed provider steps,
 not just turns, at most once per 10 minutes across processes (sooner once a window's
-reset has passed, unless a failure's wait runs); opening the usage page and `wisp account`
-follow that rule. An explicit refresh skips the spacing and is held only by the service's
-own future Retry-After and a 10-second minimum.
+reset has passed, unless a failure's wait runs). The sidebar and `wisp account` follow
+that rule. Opening or reopening `/usage` requests an explicit refresh, held only by
+the service's own future Retry-After and a 10-second minimum.
 There is no idle polling. Results are delivered independently of the
 turn loop, including while tools run or later steps stream.
 

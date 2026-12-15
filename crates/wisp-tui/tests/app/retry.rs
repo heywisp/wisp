@@ -14,7 +14,6 @@ use wisp_protocol::{
     ErrorKind, InputId, NOT_SHOWN, RejectKind, RequestId, RetryFocus, TurnOutcome, WithdrawnBy,
 };
 use wisp_protocol::{ErrorDetail, FailurePhase, FailureSource, RetryClass, Secret};
-use wisp_render::chrome::account::AccountKind;
 use wisp_render::chrome::endpoint_card as words;
 use wisp_render::chrome::{Endpoint, EndpointFacts};
 use wisp_tui::app::highlight::Start;
@@ -507,74 +506,9 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
             shows_scrubbed(&lines, "› Retry");
             a.key(KeyCode::Enter);
             assert_eq!(retry_sent(&mut a).await, None);
-            a.paste("/usage").key(KeyCode::Enter);
-            let lines = a.settle().await;
-            let fix = line.strip_suffix('.').unwrap_or(line).replacen('C', "c", 1);
-            shows_scrubbed(&lines, &format!("Key refused: {fix}"));
-            assert!(row_with(&lines, "enter change key").is_none(), "{lines:#?}");
-            a.key(KeyCode::Esc);
-            let good = Some(wisp_protocol::Usage::default());
-            for (on, usage, kept) in [
-                ("gw", good, true),
-                ("direct", None, true),
-                ("direct", good, false),
-            ] {
-                a.emit(moved_to(on)).await;
-                a.emit(AgentEvent::turn_started(2)).await;
-                a.emit(AgentEvent::StepEnded {
-                    step: 1,
-                    usage,
-                    cost_usd: None,
-                    lower_bound: false,
-                })
-                .await;
-                a.paste("/usage").key(KeyCode::Enter);
-                let lines = a.settle().await;
-                assert_eq!(
-                    row_with(&lines, "Key refused").is_some(),
-                    kept,
-                    "{lines:#?}"
-                );
-                a.key(KeyCode::Esc);
-            }
         })
         .await;
     }
-    let mut saved = on_accounts(facts(), &keys);
-    saved.endpoints[1].unavailable = Some("ANTHROPIC_API_KEY isn't set".into());
-    failing(saved, ErrorKind::Auth, false, None, |mut a| async move {
-        a.settle().await;
-        a.paste("/usage").key(KeyCode::Enter);
-        super::plan_usage::spend_request(&mut a).await;
-        assert!(matches!(a.next().await, ClientCommand::ListAgents { .. }));
-        let lines = a.settle().await;
-        let refused = row_with(&lines, "Key refused").map(|row| row.trim());
-        assert_eq!(refused, Some("Key refused"), "{lines:#?}");
-        shows_scrubbed(&lines, "enter change key");
-        a.key(KeyCode::Enter);
-        let lines = a.settle().await;
-        shows_scrubbed(&lines, "Change the key for \"direct\"");
-        let account = AccountKind::ClaudeApi.label();
-        assert!(row_with(&lines, account).is_none(), "{lines:#?}");
-        let lines = a.key(KeyCode::Esc).settle().await;
-        assert_eq!(
-            row_with(&lines, "Key refused").map(|row| row.trim()),
-            refused
-        );
-        a.key(KeyCode::Enter).settle().await;
-        a.paste("CANARY-new-key").key(KeyCode::Enter);
-        key_saved(&mut a).await;
-        let lines = a.settle().await;
-        shows_scrubbed(&lines, account);
-        shows_scrubbed(&lines, "enter change key");
-        assert!(row_with(&lines, "Key refused").is_none(), "{lines:#?}");
-        shows_no_key(&a);
-        let lines = a.key(KeyCode::Down).settle().await;
-        assert!(row_with(&lines, "enter change key").is_none(), "{lines:#?}");
-        a.key(KeyCode::Enter);
-        a.nothing_sent().await;
-    })
-    .await;
     let mut limit = ErrorDetail::new(
         FailurePhase::Response,
         FailureSource::Endpoint,
@@ -1561,6 +1495,7 @@ async fn right_click_does_nothing_while_the_retry_endpoint_picker_is_open() {
         assert!(row_with(&lines, "Retry on").is_none(), "{lines:#?}");
         dir.put("held", b"");
         a.inputs.send(super::images::right_click()).unwrap();
+        super::images::wait_for_held_read(&dir, &a.screen).await;
         a.key(KeyCode::Enter);
         a.describe().await;
         let lines = a.settle().await;

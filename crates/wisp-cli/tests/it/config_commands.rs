@@ -2517,7 +2517,7 @@ const PLUGIN_LIST: &[&str] = &[
     "  Keeps the agent's checklist for multi-step work\n",
     "  tools: write_todos\n",
     "usage 0.1.0 on\n",
-    "  Shows your subscription limits in the sidebar\n",
+    "  Shows usage and spending\n",
     "view-file 0.1.0 on\n",
     "  Attaches a file from the user's computer\n",
     "  tools: view_file\n",

@@ -41,6 +41,7 @@ pub(super) fn command(
             hint: hint.to_owned(),
         }),
         short: true,
+        page: None,
     }
 }
 
@@ -73,6 +74,7 @@ fn hostile_commands() -> Vec<CommandEntry> {
             hint: format!("Busy {HOSTILE}"),
         },
         short: true,
+        page: None,
     }]
 }
 
@@ -275,24 +277,31 @@ async fn esc_stops_a_running_command_until_its_answer_and_a_refusal_answers_it()
 
 #[tokio::test(start_paused = true)]
 async fn a_between_turns_command_is_refused_with_its_hint_while_busy() {
-    steering_on(
-        Screen::new(ROWS, 100),
-        options_in(Mode::Dark),
-        |mut a| async move {
-            a.emit(catalog(vec![testkit(commands())])).await;
-            a.start("Show me the plan", 1).await;
-            drain(&mut a).await;
-            a.paste("/wait").key(KeyCode::Enter);
-            let lines = a.settle().await;
-            assert!(shows(&lines, "/wait runs between turns"), "{lines:#?}");
-            assert_eq!(composer(&lines), " \u{203a} /wait");
-            assert!(drain(&mut a).await.is_empty());
-            a.emit(super::completed()).await;
-            a.ctrl('c');
-            quit(&a).await;
-        },
-    )
-    .await;
+    for typed in ["/wait", "/demo"] {
+        steering_on(
+            Screen::new(ROWS, 100),
+            options_in(Mode::Dark),
+            |mut a| async move {
+                let mut page = page_plugin("demo", "demo/details", "Details page");
+                page.commands[0].busy = CommandBusy::BetweenTurns {
+                    hint: "/demo runs between turns".into(),
+                };
+                a.emit(catalog(vec![testkit(commands()), page])).await;
+                a.start("Show me the plan", 1).await;
+                drain(&mut a).await;
+                a.paste(typed).key(KeyCode::Enter);
+                let lines = a.settle().await;
+                let hint = format!("{typed} runs between turns");
+                assert!(shows(&lines, &hint), "{lines:#?}");
+                assert_eq!(composer(&lines), format!(" › {typed}"));
+                assert!(drain(&mut a).await.is_empty());
+                a.emit(super::completed()).await;
+                a.ctrl('c');
+                quit(&a).await;
+            },
+        )
+        .await;
+    }
 }
 
 async fn lines_scene(a: &mut Agent, plugins: Vec<PluginEntry>) {
@@ -710,4 +719,147 @@ async fn disconnect_drops_unchecked_plugin_args_without_echo_or_recall() {
         .await;
     assert_eq!(finished.exit.unwrap(), wisp_tui::app::Exit::Cut);
     assert!(finished.unshown.iter().all(|line| !line.contains(WORD)));
+}
+
+pub(super) fn usage_plugin() -> PluginEntry {
+    page_plugin("usage", "usage/limits", "Usage")
+}
+
+pub(super) fn page_plugin(id: &str, name: &str, title: &str) -> PluginEntry {
+    let section = wisp_protocol::slot::SlotEntry {
+        default_on: false,
+        ..slot(name, title)
+    };
+    PluginEntry {
+        commands: vec![CommandEntry {
+            page: Some(name.into()),
+            ..command(id, &[], &[], None)
+        }],
+        ..plugin(id, true, vec![section])
+    }
+}
+
+pub(super) async fn declare_usage(a: &Agent) {
+    a.emit(catalog(vec![usage_plugin()])).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn usage_opens_its_hidden_page_from_main_and_child_without_running_a_command() {
+    use super::agents::{entry, spawned};
+    use wisp_protocol::AgentState;
+
+    steering_on(
+        Screen::new(ROWS, 100),
+        options_in(Mode::Dark),
+        |mut a| async move {
+            let name = "usage/limits";
+            let usage = usage_plugin();
+            a.emit(catalog(vec![usage.clone(), testkit(commands())]))
+                .await;
+            for typed in ["/usage", "/usage NAME"] {
+                drain(&mut a).await;
+                a.paste(typed).key(KeyCode::Enter);
+                assert_eq!(
+                    drain(&mut a).await,
+                    [ClientCommand::SlotsShown {
+                        sections: vec![],
+                        pages: vec![name.to_owned()]
+                    }]
+                );
+                a.key(KeyCode::Esc);
+            }
+            a.emit(spawned(entry("/coder", AgentState::Running, 9.0)))
+                .await;
+            a.ctrl('t').key(KeyCode::Down).key(KeyCode::Enter);
+            assert!(
+                drain(&mut a)
+                    .await
+                    .iter()
+                    .any(|cmd| matches!(cmd, ClientCommand::WatchAgent { live: true, .. }))
+            );
+            a.paste("/usage").key(KeyCode::Enter);
+            let sent = drain(&mut a).await;
+            assert!(sent.contains(&ClientCommand::SlotsShown {
+                sections: vec![],
+                pages: vec![name.to_owned()]
+            }));
+            assert!(
+                sent.iter()
+                    .any(|cmd| matches!(cmd, ClientCommand::WatchAgent { live: false, .. }))
+            );
+            assert!(
+                !sent
+                    .iter()
+                    .any(|cmd| matches!(cmd, ClientCommand::RunPluginCommand { .. }))
+            );
+            a.key(KeyCode::Esc);
+            let (ran, _, request) = run(&mut a, "/go").await;
+            assert_eq!(ran, "testkit:go");
+            done(&a, request, CommandOutcome::None).await;
+            a.emit(catalog(vec![PluginEntry {
+                enabled: false,
+                ..usage
+            }]))
+            .await;
+            unknown(&mut a, "/usage").await;
+            quit(&a).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hidden_page_survives_catalog_updates_only_while_its_command_is_valid() {
+    use wisp_protocol::slot::SlotDisabled;
+
+    steering_on(
+        Screen::new(ROWS, 100),
+        options_in(Mode::Dark),
+        |mut a| async move {
+            let section = "demo/details";
+            let offered = page_plugin("demo", section, "Details page");
+            let mut blocked = offered.clone();
+            blocked.slots[0].disabled = Some(SlotDisabled::Cycle {
+                cycle: vec![section.into()],
+            });
+            for updated in [
+                PluginEntry {
+                    commands: vec![],
+                    ..offered.clone()
+                },
+                PluginEntry {
+                    enabled: false,
+                    ..offered.clone()
+                },
+                blocked,
+            ] {
+                a.emit(catalog(vec![offered.clone()])).await;
+                drain(&mut a).await;
+                a.paste("/demo ignored").key(KeyCode::Enter);
+                assert_eq!(
+                    drain(&mut a).await,
+                    [ClientCommand::SlotsShown {
+                        sections: vec![],
+                        pages: vec![section.into()]
+                    }]
+                );
+                a.emit(catalog(vec![offered.clone(), testkit(commands())]))
+                    .await;
+                assert!(shows(&a.settle().await, "Details page"));
+                a.nothing_sent().await;
+                a.emit(catalog(vec![updated])).await;
+                assert_eq!(
+                    drain(&mut a).await,
+                    [ClientCommand::SlotsShown {
+                        sections: vec![],
+                        pages: vec![]
+                    }]
+                );
+                assert!(!shows(&a.settle().await, "Details page"));
+                unknown(&mut a, "/demo").await;
+            }
+            quit(&a).await;
+        },
+    )
+    .await;
 }

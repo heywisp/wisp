@@ -109,25 +109,6 @@ pub(super) fn changed(path: &str, state: AgentState, activity: Activity, spent: 
     }
 }
 
-pub(super) fn spent(entry: &AgentEntry, usd: f64, lower: bool) -> AgentEvent {
-    let total = wisp_protocol::AccountSpend::of(usd, entry.plan_usd, entry.billing, lower);
-    AgentEvent::AgentStateChanged {
-        plan_usd: total.plan_usd,
-        billing: entry.billing,
-        agent: entry.path.clone(),
-        state: entry.state,
-        activity: entry.activity.clone(),
-        spent_usd: usd,
-        lower_bound: lower,
-        accounts: entry
-            .endpoint
-            .iter()
-            .map(|name| (name.clone(), total))
-            .collect(),
-        since_ms: entry.since_ms,
-    }
-}
-
 pub(super) fn main_spent(
     total: (f64, Option<f64>, bool),
     split: &[(&str, f64, Option<f64>)],

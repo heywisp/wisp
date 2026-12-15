@@ -1433,6 +1433,7 @@ impl Agent {
         &self,
     ) -> Vec<(
         wisp_protocol::settings::EndpointSummary,
+        bool,
         Option<accounts::UsageAccount>,
     )> {
         let pair = self.next_pair();
@@ -1445,16 +1446,17 @@ impl Agent {
         summaries
             .into_iter()
             .map(|summary| {
+                let yours = summary.name == yours;
                 let usage = endpoints::summary_inputs(&summary)
                     .filter(|(_, billing, _)| !billing.is_metered())
                     .map(|(provider, ..)| accounts::UsageAccount {
                         name: summary.name.clone(),
-                        yours: summary.name == yours,
+                        yours,
                         off: provider == ProviderKind::Anthropic && !usage_on,
                         expired: summary.expired,
                         unavailable: summary.unavailable.is_some(),
                     });
-                (summary, usage)
+                (summary, yours, usage)
             })
             .collect()
     }
@@ -1469,7 +1471,7 @@ impl Agent {
         let rows = self
             .account_basics()
             .into_iter()
-            .map(|(summary, usage)| {
+            .map(|(summary, _, usage)| {
                 let inputs = endpoints::summary_inputs(&summary);
                 let usage = usage.map(|account| accounts::SubscriptionUsage {
                     off: account.off,

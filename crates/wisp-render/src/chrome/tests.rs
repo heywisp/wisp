@@ -6638,7 +6638,6 @@ fn a_long_model_outranks_the_usage_numbers_at_eighty_columns() {
             &facts.model,
             None,
             now,
-            crate::plan_usage::UsageHint::Show,
             layout(80),
         ));
         let shown = line(&status.row(d(0), FULL, &facts, layout(80)));

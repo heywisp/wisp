@@ -63,9 +63,18 @@ impl Agent {
             usage_accounts: self
                 .account_basics()
                 .into_iter()
-                .filter_map(|(_, usage)| usage)
+                .map(
+                    |(summary, yours, usage)| crate::plugin::host::AccountBasis {
+                        name: summary.name,
+                        yours,
+                        priced: summary.priced,
+                        usage,
+                    },
+                )
                 .collect(),
             usage_cache: self.plan_usage.clone(),
+            root_spend: (!self.is_child()).then(|| (self.own_spend(), self.accounts.clone())),
+            spend_inputs: self.spend_inputs(),
             no_rename: self.no_rename(),
         }
     }

@@ -519,6 +519,51 @@ fn mirrors() -> Vec<Mirror> {
                 windows
             }
         ),
+        fields!(
+            Record,
+            "usage",
+            "amount",
+            usage::Amount {
+                micros,
+                subscription_micros,
+                at_least
+            }
+        ),
+        fields!(Record, "usage", "spend-day", usage::SpendDay { day, total }),
+        fields!(
+            Record,
+            "usage",
+            "ledger",
+            usage::Ledger {
+                days,
+                window,
+                since
+            }
+        ),
+        fields!(
+            Record,
+            "usage",
+            "account-spend",
+            usage::AccountSpend {
+                name,
+                yours,
+                priced,
+                usage,
+                chat,
+                today,
+                window
+            }
+        ),
+        fields!(
+            Record,
+            "usage",
+            "spending",
+            usage::Spending {
+                accounts,
+                chat,
+                ledger
+            }
+        ),
         fields!(Record, "types", "hit", types::Hit { kind, name }),
         cases!(
             Enum,
@@ -2841,6 +2886,7 @@ probe!(manage_methods, impl Manage {
 
 probe!(usage_methods, impl Usage {
     fn accounts(&self) -> Vec<usage::AccountUsage> { Vec::new() }
+    fn spend(&self) -> Option<usage::Spending> { None }
 });
 
 probe!(agent_states_methods, impl AgentStates {

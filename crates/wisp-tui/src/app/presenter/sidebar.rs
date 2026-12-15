@@ -94,7 +94,10 @@ impl Presenter {
 
     pub(super) fn sidebar_changed(&mut self) {
         let on = self.sections_on();
-        if self.open_page().is_some_and(|name| !on.contains(&name)) {
+        if self
+            .open_page()
+            .is_some_and(|name| !on.contains(&name) && !self.sidebar.offers_command_page(&name))
+        {
             self.close_pager();
         }
         if self.resize_at.is_none() && self.sidebar.wants_dock(&on) != self.sidebar.docked() {

@@ -35,7 +35,7 @@ pub(crate) struct AccountsView {
     pub(crate) clock: Arc<dyn Clock>,
 }
 
-fn shown_name(name: &str, held: &Redactions) -> String {
+pub(super) fn shown_name(name: &str, held: &Redactions) -> String {
     let mut name = name.to_owned();
     mask_account(&mut name, &|text| {
         held.has_match(text, RedactionKind::LogOnly)
@@ -169,6 +169,14 @@ pub struct UsageAccount {
     pub unavailable: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct AccountBasis {
+    pub name: String,
+    pub yours: bool,
+    pub priced: bool,
+    pub usage: Option<UsageAccount>,
+}
+
 pub(crate) fn state_of(account: &UsageAccount, state: Option<&UsageState>) -> State {
     let error = state.and_then(|s| s.error);
     if account.off
@@ -201,34 +209,29 @@ pub(crate) fn state_of(account: &UsageAccount, state: Option<&UsageState>) -> St
     }
 }
 
-pub(crate) fn usage(
-    accounts: &[UsageAccount],
+pub(super) fn usage(
+    account: &UsageAccount,
     cache: &PlanUsageCache,
     now: i64,
-) -> Vec<AccountUsage> {
-    let held = session::held();
-    accounts
-        .iter()
-        .map(|account| {
-            let reading = cache.cached(&account.name, now);
-            let state = state_of(account, reading.as_ref());
-            let retry_at = reading.as_ref().and_then(|s| match s.error {
-                Some(PlanUsageError::Throttled { retry_at }) => retry_at,
-                _ => None,
-            });
-            let limits = limits(reading, account.off, &held);
-            AccountUsage {
-                name: shown_name(&account.name, &held),
-                yours: account.yours,
-                state,
-                limited: limits.limited,
-                retry_at,
-                windows: if matches!(state, State::Ok | State::Stale) {
-                    limits.windows
-                } else {
-                    Vec::new()
-                },
-            }
-        })
-        .collect()
+    held: &Redactions,
+) -> AccountUsage {
+    let reading = cache.cached(&account.name, now);
+    let state = state_of(account, reading.as_ref());
+    let retry_at = reading.as_ref().and_then(|s| match s.error {
+        Some(PlanUsageError::Throttled { retry_at }) => retry_at,
+        _ => None,
+    });
+    let limits = limits(reading, account.off, held);
+    AccountUsage {
+        name: shown_name(&account.name, held),
+        yours: account.yours,
+        state,
+        limited: limits.limited,
+        retry_at,
+        windows: if matches!(state, State::Ok | State::Stale) {
+            limits.windows
+        } else {
+            Vec::new()
+        },
+    }
 }

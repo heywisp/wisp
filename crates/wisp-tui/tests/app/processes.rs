@@ -1758,7 +1758,49 @@ async fn a_new_step_in_request_under_transcript_mode_waits_once_it_closes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_step_in_expiring_before_paint_releases_the_page_and_only_fresh_input_reaches_chat() {
+    use super::sidebar::{drain, usage_page_interest};
+
+    steering_on(
+        Screen::new(30, 80),
+        options(Start::Stalled),
+        |mut a| async move {
+            a.start("install it", 1).await;
+            a.emit(waiting_terminal(5)).await;
+            super::plugin_commands::declare_usage(&a).await;
+            drain(&mut a).await;
+            a.paste("/usage").key(KeyCode::Enter);
+            a.shows("q esc back").await;
+            let before = a.screen.frames();
+            let old = tokio::time::Instant::now().into_std();
+            a.queue(asked(5)).await;
+            a.queue(AgentEvent::AttachRequestClosed {
+                call_id: "toolu_ask".into(),
+                how: wisp_protocol::AttachRequestEnd::Expired,
+            })
+            .await;
+            a.taken().await;
+            assert_eq!(a.screen.frames(), before);
+            assert_eq!(
+                drain(&mut a).await,
+                [usage_page_interest(true), usage_page_interest(false)]
+            );
+            a.settle().await;
+            a.input(Input::Paste("old-page-text".into()).observed(old));
+            a.key(KeyCode::Char('1'));
+            a.nothing_sent().await;
+            a.settle().await;
+            assert!(a.screen.caret_line().contains("› 1"));
+            finish(&a).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_covering_request_keeps_keys_out_of_underlying_panes() {
+    use super::sidebar::{drain, usage_page_interest};
+
     for secret in [false, true] {
         for (pane, marker, keys) in [
             (
@@ -1784,6 +1826,10 @@ async fn a_covering_request_keeps_keys_out_of_underlying_panes() {
             steering_facts(Screen::new(30, 100), opts, facts, |mut a| async move {
                 a.start("install it", 1).await;
                 a.emit(waiting_terminal(5)).await;
+                if pane == "/usage" {
+                    super::plugin_commands::declare_usage(&a).await;
+                    drain(&mut a).await;
+                }
                 a.paste(if pane == "/ps screen" { "/ps" } else { pane })
                     .key(KeyCode::Enter);
                 if pane == "/ps screen" {
@@ -1792,13 +1838,20 @@ async fn a_covering_request_keeps_keys_out_of_underlying_panes() {
                 }
                 let before = a.settle().await;
                 line_with(&before, marker);
-                sent_so_far(&mut a);
+                let entering = sent_so_far(&mut a);
+                if pane == "/usage" {
+                    assert_eq!(entering, [usage_page_interest(true)]);
+                }
+                let page_input = tokio::time::Instant::now().into_std();
                 a.emit(if secret {
                     super::secrets::asked()
                 } else {
                     asked(5)
                 })
                 .await;
+                if pane == "/usage" {
+                    assert_eq!(drain(&mut a).await, [usage_page_interest(false)]);
+                }
                 a.settle().await;
                 for key in keys {
                     a.key(key);
@@ -1815,6 +1868,15 @@ async fn a_covering_request_keeps_keys_out_of_underlying_panes() {
                     assert!(sent.is_empty(), "early {pane}, secret={secret}: {sent:?}");
                 }
                 sleep(Duration::from_millis(600)).await;
+                if pane == "/usage" {
+                    let waiting = a.settle().await;
+                    assert!(!crate::shows(&waiting, "q esc back"));
+                    a.inputs
+                        .send(Input::Paste("OLD-PAGE-TEXT".into()).observed(page_input))
+                        .unwrap();
+                    a.nothing_sent().await;
+                    assert!(!crate::shows(&a.settle().await, "OLD-PAGE-TEXT"));
+                }
                 if secret {
                     a.paste("CANARY-input").key(KeyCode::Enter);
                     assert!(matches!(a.next().await, ClientCommand::AnswerSecret { .. }));
@@ -1823,10 +1885,31 @@ async fn a_covering_request_keeps_keys_out_of_underlying_panes() {
                         how: wisp_protocol::SecretRequestEnd::Entered,
                     })
                     .await;
+                } else if pane == "/usage" {
+                    a.key(KeyCode::Char('1'));
+                    let size = took_over(&mut a, 5).await;
+                    a.emit(ask_closed()).await;
+                    a.key(KeyCode::Char('x'));
+                    assert_eq!(items_of(a.next().await).0, 5);
+                    a.ctrl(']');
+                    assert_eq!(a.next().await, ClientCommand::DetachProcess { id: 5 });
+                    a.emit(AgentEvent::ProcessDetached {
+                        id: 5,
+                        size,
+                        reason: wisp_protocol::DetachReason::User,
+                        typed: true,
+                    })
+                    .await;
                 } else {
                     a.key(KeyCode::Char('2'));
                     assert_eq!(a.next().await, decline());
                     a.emit(ask_closed()).await;
+                }
+                if pane == "/usage" {
+                    a.settle().await;
+                    assert!(a.screen.caret_line().contains('›'));
+                    a.paste("/usage").key(KeyCode::Enter);
+                    assert_eq!(drain(&mut a).await, [usage_page_interest(true)]);
                 }
                 let after = a.settle().await;
                 line_with(&after, marker);
@@ -1835,7 +1918,7 @@ async fn a_covering_request_keeps_keys_out_of_underlying_panes() {
                     "{after:?}"
                 );
                 assert!(
-                    pane != "/usage" || after.iter().any(|line| line.contains("r refresh")),
+                    pane != "/usage" || after.iter().any(|line| line.contains("q esc back")),
                     "{after:?}"
                 );
                 finish(&a).await;

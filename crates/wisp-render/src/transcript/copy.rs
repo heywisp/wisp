@@ -947,19 +947,6 @@ pub fn tokens_per_second(approx: &str, rate: f64) -> String {
     format!("{approx}{value} tok/s")
 }
 
-pub const ALL_CHATS: &str = "All chats";
-pub const TODAY: &str = "Today";
-pub const YESTERDAY: &str = "Yesterday";
-pub const SINCE: &str = "since";
-
-pub fn all_chats_label(part: &str) -> String {
-    format!("{ALL_CHATS}, {part}")
-}
-
-pub fn account_chats_label(part: &str) -> String {
-    format!("{}, {}", sentence_case(part), ALL_CHATS.to_lowercase())
-}
-
 pub fn sentence_case(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {

@@ -633,7 +633,7 @@ Columns are numbered from 0.
   row tints end there. Pickers, `ps`, question cards and `/config` are chrome and keep their own edge,
   `min(width − 1, 119)` (`CHROME_EDGE`, from `WIDE_FROM`): the screen edge up to 120 columns, then no further out, and their
   selection bands end at the same column. `WIDE_FROM` (120) also docks the sidebar, splits `/help` into two columns
-  and widens `/config` and `/usage`, so moving one moves all. The bottom frame uses the full width: its sides sit at
+  and widens `/config`, so moving one moves all. The bottom frame uses the full width: its sides sit at
   columns 0 and `width − 1`, and the text inside ends at `width − 3`.
 - **Tables** render as a grid whenever they fit:
   - **Natural fit:** a grid at each column's natural width when the widest cells and the 2-column gaps fit the

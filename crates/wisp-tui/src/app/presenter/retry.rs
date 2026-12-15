@@ -141,7 +141,6 @@ impl Presenter {
         if failed.route(&self.facts) == Route::SignIn {
             return Some((account::sign_in_expired(name), String::new()));
         }
-        self.refused_keys.insert(name.to_owned());
         let state = AccountState::of(self.facts.billing_on(name));
         let chip = account::chip(name, state, &Glyphs::of(self.glyphs));
         Some((
