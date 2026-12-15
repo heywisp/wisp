@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ratatui_core::buffer::Buffer;
-use wisp_protocol::endpoint::StoreKind;
+use wisp_protocol::endpoint::{ConnectionField, StoreKind};
 use wisp_protocol::{AgentEvent, ClientCommand, RequestId};
 use wisp_render::chrome::account::signed_in;
 use wisp_render::chrome::endpoint_card::{self as words, endpoint_card_rows};
@@ -184,9 +184,8 @@ impl Presenter {
             Answered::Shown => true,
             Answered::Saved { name, store, notes } => {
                 self.adding.card = None;
-                self.saved_notes(&name, &store, &notes);
-                self.settings_endpoints_changed();
-                self.signed_in_again(&name, at);
+                self.finish_saved(&name, &store, &notes);
+                self.follow_sign_in(&name, at);
                 true
             }
             Answered::Edited {
@@ -195,19 +194,30 @@ impl Presenter {
                 notes,
             } => {
                 self.adding.card = None;
-                let fields: Vec<String> = changed.iter().map(words::field_words).collect();
-                let current = self.facts.endpoint_name.as_deref() == Some(name.as_str());
-                self.transcript
-                    .note(&words::edited_note(&sanitize(&name), &fields, current));
-                for note in &notes {
-                    self.transcript.note(&sanitize(note));
-                }
-                self.settings_endpoints_changed();
-                self.signed_in_again(&name, at);
+                self.finish_edited(&name, &changed, &notes);
+                self.follow_sign_in(&name, at);
                 true
             }
             Answered::Not => self.loose_answer(event),
         }
+    }
+
+    fn finish_saved(&mut self, name: &str, store: &StoreKind, notes: &[String]) {
+        self.saved_notes(name, store, notes);
+        self.settings_endpoints_changed();
+        self.mark_signed_in(name);
+    }
+
+    fn finish_edited(&mut self, name: &str, changed: &[ConnectionField], notes: &[String]) {
+        let fields: Vec<String> = changed.iter().map(words::field_words).collect();
+        let current = self.facts.endpoint_name.as_deref() == Some(name);
+        self.transcript
+            .note(&words::edited_note(&sanitize(name), &fields, current));
+        for note in notes {
+            self.transcript.note(&sanitize(note));
+        }
+        self.settings_endpoints_changed();
+        self.mark_signed_in(name);
     }
 
     fn saved_notes(&mut self, name: &str, store: &StoreKind, notes: &[String]) {
@@ -233,16 +243,16 @@ impl Presenter {
 
     fn loose_answer(&mut self, event: &AgentEvent) -> bool {
         let answered = answer_of(event);
-        let Some(at) = answered.and_then(|r| self.adding.loose.iter().position(|(l, _)| *l == r))
+        let Some(pos) = answered.and_then(|r| self.adding.loose.iter().position(|(l, _)| *l == r))
         else {
             return false;
         };
-        let (_, sent) = self.adding.loose.remove(at);
+        let (_, sent) = self.adding.loose.remove(pos);
         match event {
             AgentEvent::EndpointSaved {
                 name, store, notes, ..
             } => {
-                self.saved_notes(name, store, notes);
+                self.finish_saved(name, store, notes);
                 true
             }
             AgentEvent::EndpointEdited {
@@ -251,13 +261,7 @@ impl Presenter {
                 notes,
                 ..
             } => {
-                let fields: Vec<String> = changed.iter().map(words::field_words).collect();
-                let current = self.facts.endpoint_name.as_deref() == Some(name.as_str());
-                self.transcript
-                    .note(&words::edited_note(&sanitize(name), &fields, current));
-                for note in notes {
-                    self.transcript.note(&sanitize(note));
-                }
+                self.finish_edited(name, changed, notes);
                 true
             }
             AgentEvent::EndpointNotSaved { name, why, .. } => {

@@ -684,6 +684,16 @@ fn plugin_spend_includes_a_running_root_charge_once_and_uses_the_next_account() 
     agent.settings.layers.endpoints = ["api-a", "api-b"]
         .map(|name| super::list_accounts::summary(name, "openai", "api_key", true))
         .to_vec();
+    agent
+        .settings
+        .layers
+        .endpoints
+        .push(super::list_accounts::summary(
+            "agy",
+            "antigravity",
+            "antigravity_app",
+            true,
+        ));
     let host = Arc::new(KernelHost::new());
     let plugin =
         PluginHost::new("usage", "0.4.0", &[], host.clone()).capabilities(&[Capability::Usage]);
@@ -695,6 +705,12 @@ fn plugin_spend_includes_a_running_root_charge_once_and_uses_the_next_account() 
     assert_eq!(
         (&*rows[0].name, rows[0].yours, &*rows[1].name, rows[1].yours),
         ("api-a", false, "api-b", true)
+    );
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.usage.as_ref().map(|usage| usage.state))
+            .collect::<Vec<_>>(),
+        [None, None, Some(wisp_plugin_api::usage::UsageState::Off)]
     );
     agent.settings.pending = Some(crate::agent::settings::Pending {
         endpoint: 0,

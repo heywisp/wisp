@@ -139,6 +139,7 @@ pub enum ChangeError {
         store: Option<StoreKind>,
         keyless: bool,
     },
+    SecondAntigravity(String),
     Interrupted,
 }
 
@@ -190,6 +191,9 @@ impl fmt::Debug for ChangeError {
                 .field("store", store)
                 .field("keyless", keyless)
                 .finish(),
+            Self::SecondAntigravity(message) => {
+                f.debug_tuple("SecondAntigravity").field(message).finish()
+            }
             Self::Interrupted => f.write_str("Interrupted"),
         }
     }
@@ -333,6 +337,7 @@ impl fmt::Display for ChangeError {
                     ),
                 }
             }
+            Self::SecondAntigravity(message) => f.write_str(message),
             Self::Interrupted => f.write_str("the change was interrupted"),
         }
     }
@@ -430,11 +435,19 @@ impl Plan<'_> {
         self.kind_of(name).and_then(|kind| self.record(kind, name))
     }
 
+    fn check_antigravity(&self, adding: &EndpointName) -> Result<(), ChangeError> {
+        crate::endpoints::check_one_antigravity(&self.config, adding)
+            .map_err(ChangeError::SecondAntigravity)
+    }
+
     fn validate(&self, change: &Change) -> Result<(), ChangeError> {
         match change {
             Change::Add { name, endpoint, .. } => {
                 if name.is_env() || self.config.occupied(name) {
                     return Err(ChangeError::NameTaken(name.clone()));
+                }
+                if endpoint.provider.external() {
+                    self.check_antigravity(name)?;
                 }
                 self.keyring_usable(endpoint.store, name)?;
                 if self.needs_detach(&self.stored_names(), Some((endpoint.store, name))) {
@@ -458,9 +471,12 @@ impl Plan<'_> {
             Change::Edit { name, edit } => {
                 self.edit_shape(name, edit)?;
             }
-            Change::AddTable { name, .. } => {
+            Change::AddTable { name, table, .. } => {
                 if name.is_env() || self.config.occupied(name) {
                     return Err(ChangeError::NameTaken(name.clone()));
+                }
+                if table.provider.external() {
+                    self.check_antigravity(name)?;
                 }
                 if self.needs_detach(&self.stored_names(), None) {
                     self.refuse_detach(None)?;
@@ -545,9 +561,12 @@ impl Plan<'_> {
         {
             return Err(ChangeError::NameTaken(new.clone()));
         }
+        let target = edit.rename.clone().unwrap_or_else(|| name.clone());
+        if !endpoint.provider.external() && edit.provider.is_some_and(ProviderKind::external) {
+            self.check_antigravity(&target)?;
+        }
         let from = endpoint.store();
         let to = edit.store.or(from);
-        let target = edit.rename.clone().unwrap_or_else(|| name.clone());
         let renamed = target != *name;
         let moved = from.is_some() && to != from;
         let carries = (renamed || moved) && from.is_some();

@@ -178,19 +178,23 @@ async fn signs_in(a: &mut Agent, alias: &str) {
     .await;
 }
 
-async fn key_saved(a: &mut Agent) {
+async fn key_edit_answer(a: &mut Agent, notes: Vec<String>) -> AgentEvent {
     let ClientCommand::EditEndpoint { request, name, .. } = a.next().await else {
         panic!("the form sends the key");
     };
-    a.emit(AgentEvent::EndpointEdited {
+    AgentEvent::EndpointEdited {
         answers: request,
         name,
         changed: vec![ConnectionField::Key],
         store: Some(StoreKind::Keyring),
         check: CheckResult::of(CheckKind::Skipped),
-        notes: Vec::new(),
-    })
-    .await;
+        notes,
+    }
+}
+
+async fn key_saved(a: &mut Agent) {
+    let answer = key_edit_answer(a, Vec::new()).await;
+    a.emit(answer).await;
 }
 
 async fn no_retry_sent(a: &mut Agent) {
@@ -454,6 +458,9 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
             a.key(KeyCode::Enter);
             let lines = a.settle().await;
             shows_scrubbed(&lines, "Change the key for \"direct\"");
+            a.paste("CANARY-earlier-key").key(KeyCode::Enter);
+            let note = "Earlier key edit finished.";
+            let earlier = key_edit_answer(&mut a, vec![note.into()]).await;
             a.key(KeyCode::Esc).paste("/config").key(KeyCode::Enter);
             let request = loop {
                 if let ClientCommand::DescribeSettings { request } = a.next().await {
@@ -485,9 +492,16 @@ async fn enter_on_retry_sends_it_for_the_failed_turn_and_the_choice_shrinks() {
             a.key(KeyCode::Enter);
             let lines = a.settle().await;
             shows_scrubbed(&lines, "Change the key for \"direct\"");
+            a.emit(earlier).await;
+            let lines = a.settle().await;
+            shows_scrubbed(&lines, "Change the key for \"direct\"");
+            no_retry_sent(&mut a).await;
             a.paste("CANARY-new-key").key(KeyCode::Enter);
             key_saved(&mut a).await;
             assert_eq!(retry_sent(&mut a).await, None);
+            let lines = a.settle().await;
+            shows_scrubbed(&lines, "Changed \"direct\": key; applies next session.");
+            shows_scrubbed(&lines, note);
         },
     )
     .await;

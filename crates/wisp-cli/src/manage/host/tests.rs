@@ -397,6 +397,9 @@ async fn an_antigravity_save_writes_only_its_table_and_refuses_a_second_or_reser
     };
     let place = Place::new();
     let host = place.host(Keychain::off());
+    let second = app("second");
+    let second_name = EndpointName::parse("second").unwrap();
+    let stale = host.prepare(&second, &second_name).unwrap();
     let outcome = host
         .save(app("ag"), Secret::default(), true, idle())
         .await
@@ -410,14 +413,23 @@ async fn an_antigravity_save_writes_only_its_table_and_refuses_a_second_or_reser
     let config = "[endpoints.ag]\nprovider = \"antigravity\"\nauth = \"antigravity_app\"\n";
     assert_eq!(place.read("config.toml"), config);
     assert!(!place.dir.root.join("credentials.json").exists());
-    let second = host
+    let draft = Draft {
+        name: second_name,
+        provider: ProviderKind::Antigravity,
+        auth: AuthKind::AntigravityApp,
+        spec: second,
+        key: Secret::default(),
+    };
+    let raced = host
+        .write(stale, draft, CheckResult::skipped())
+        .unwrap_err();
+    let fresh = host
         .save(app("second"), Secret::default(), true, idle())
         .await
-        .unwrap_err();
-    assert_eq!(
-        second.0,
-        "Only one Antigravity account is allowed: ag and second are both Antigravity."
-    );
+        .unwrap_err()
+        .0;
+    let only_one = "Only one Antigravity account is allowed: ag and second are both Antigravity.";
+    assert_eq!((raced.as_str(), fresh.as_str()), (only_one, only_one));
     assert_eq!(place.read("config.toml"), config);
     let old = Place::new();
     let direct =

@@ -1448,7 +1448,7 @@ impl Agent {
             .map(|summary| {
                 let yours = summary.name == yours;
                 let usage = endpoints::summary_inputs(&summary)
-                    .filter(|(_, billing, _)| !billing.is_metered())
+                    .filter(|(provider, billing, _)| !billing.is_metered() && !provider.external())
                     .map(|(provider, ..)| accounts::UsageAccount {
                         name: summary.name.clone(),
                         yours,

@@ -928,6 +928,22 @@ async fn a_name_another_window_took_asks_again_and_keeps_the_login() {
         "{renamed:?}"
     );
     assert_eq!(fixture.fake.starts.load(Ordering::SeqCst), 1);
+    fixture.claude_start(4, Some("claude-work"), false).await;
+    let config = fixture.dir.root.join("config.toml");
+    let table = "\n[endpoints.claude-work]\nprovider = \"gemini\"\nauth = \"antigravity_subscription\"\nkey_store = \"file\"\n";
+    let updated = format!("{}{table}", std::fs::read_to_string(&config).unwrap());
+    std::fs::write(&config, updated).unwrap();
+    let reserved = fixture.paste(5, 4, "CODE_CANARY#STATE_CANARY", None).await;
+    let want = crate::manage::reserved_words("claude-work");
+    assert!(
+        matches!(
+            reserved,
+            AuthOutcome::Failed { kind: AuthFailureKind::AliasConflict, ref message, .. }
+                if message == &want
+        ),
+        "{reserved:?}"
+    );
+    assert!(fixture.host.auth.pending().contains_key(&RequestId(4)));
 }
 
 #[tokio::test]
@@ -1921,13 +1937,15 @@ async fn locked_antigravity_start_reauthorize_and_status_are_refused_with_zero_c
     assert_eq!(f.fake.starts.load(Ordering::SeqCst), 0);
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), locked_toml);
     let conflict = f.claude_start(10, Some("old-demo"), false).await;
-    assert!(matches!(
-        conflict,
-        AuthOutcome::Failed {
-            kind: AuthFailureKind::AliasConflict,
-            ..
-        }
-    ));
+    let want = crate::manage::reserved_words("old-demo");
+    assert!(
+        matches!(
+            conflict,
+            AuthOutcome::Failed { kind: AuthFailureKind::AliasConflict, ref message, .. }
+                if message == &want
+        ),
+        "{conflict:?}"
+    );
     let started = f.claude_start(11, Some("claude"), false).await;
     assert!(matches!(started, AuthOutcome::Challenge { .. }));
     let done = f.paste(12, 11, "CODE_CANARY#STATE_CANARY", None).await;

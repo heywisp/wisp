@@ -215,11 +215,8 @@ fn open(host: &CliEndpointHost, login: RequestId) -> Result<AuthOutcome, Failure
 
 const LOGIN_SECS: u64 = 600;
 
-fn taken(name: &str) -> Failure {
-    (
-        AuthFailureKind::AliasConflict,
-        wisp_protocol::account_name_taken(name),
-    )
+fn conflict(message: String) -> Failure {
+    (AuthFailureKind::AliasConflict, message)
 }
 
 fn stale() -> Failure {
@@ -248,13 +245,13 @@ async fn start(
             "choose a valid account name".to_owned(),
         ))?;
     if config.as_ref().is_some_and(|c| c.is_refused(&name)) {
-        return Err(taken(&alias));
+        return Err(conflict(crate::manage::reserved_words(&name)));
     }
     let exists = config
         .as_ref()
         .is_some_and(|config| config.endpoints.contains_key(&name));
     if exists && !reauthorize {
-        return Err(taken(&alias));
+        return Err(conflict(wisp_protocol::account_name_taken(&alias)));
     }
     subscription_login::validate_provider(config.as_ref(), &name, provider_kind(provider))
         .map_err(|_| {
@@ -395,9 +392,14 @@ fn still_free(host: &CliEndpointHost, login: RequestId, alias: &str) -> Result<(
     let ctx = host.context();
     let current = super::login_config(&path, ctx.config.is_some()).map_err(failed)?;
     if let Some(name) = EndpointName::parse(alias)
-        && current.as_ref().is_some_and(|c| c.occupied(&name))
+        && let Some(config) = current.as_ref().filter(|c| c.occupied(&name))
     {
-        return Err(taken(alias));
+        let message = if config.is_refused(&name) {
+            crate::manage::reserved_words(&name)
+        } else {
+            wisp_protocol::account_name_taken(alias)
+        };
+        return Err(conflict(message));
     }
     if let Some(entry) = host.auth.pending().get_mut(&login) {
         entry.config = current;
