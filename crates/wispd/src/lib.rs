@@ -24,7 +24,7 @@ use wisp_protocol::{
     RequestId, RestartState, SessionView, jsonl, shown_model, shown_text,
 };
 
-pub use socket::{Admission, Socket, admit, bind, runs_inside, same_user};
+pub use socket::{Admission, Socket, admit, bind, host_pid, runs_inside, same_user};
 use store::Store;
 
 pub const WAITING: usize = 64 << 20;

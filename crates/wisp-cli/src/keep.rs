@@ -606,7 +606,7 @@ pub(super) fn unreached(
     }
 }
 
-fn dropped(error: &LinkError) -> bool {
+pub(super) fn dropped(error: &LinkError) -> bool {
     matches!(error, LinkError::Io(_) | LinkError::Closed)
 }
 

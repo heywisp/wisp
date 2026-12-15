@@ -675,7 +675,11 @@ then comes back by itself; idle chats restart at once.
 Enter stops what remains, and the command does so after five minutes at most.
 Ctrl-C before that leaves the chats still finishing as they were. Agents whose
 turns were stopped carry on; a stopped first reply's message is back in the composer.
-The first restart asks before stopping chats that cannot finish first. Inside
+The first restart asks before stopping chats that cannot finish first, and
+before one it cannot reach while its log is held (a window holds it on macOS, or
+an older version refuses this one): Yes ends its host process, once that is
+proved to be a Wisp that does not run this command, waits for its log, then
+starts it again from the log; its window closes and prints the command that opens it again. Inside
 a Wisp job nothing restarts. Open windows reconnect, and messages accepted while
 finishing go out after the restart. A window keeps unsent text; `/leave`, then
 `wisp --resume` updates that older window once the text is sent.

@@ -178,7 +178,8 @@ pub fn lock(data: &Path) -> io::Result<File> {
 pub async fn running(data: &Path) -> io::Result<Vec<String>> {
     let mut running = Vec::new();
     for session in client::sockets(data)? {
-        if client::dial(&link::socket(data, &session)).await.is_ok() {
+        let dialled = client::dial(&link::socket(data, &session)).await;
+        if !matches!(dialled, Err(error) if error.is_gone()) {
             running.push(session);
         }
     }

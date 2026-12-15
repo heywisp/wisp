@@ -26,7 +26,7 @@ struct Singular {
 }
 
 const SINGULAR: Singular = Singular {
-    older_intro: "This chat runs an older version of Wisp that can't wait for work to finish:",
+    older_intro: "This chat can't wait for work to finish:",
     older_stop: "Restarting it stops what it is doing; agents at work carry on afterwards.",
     older_question: "Restart it on the newest version?",
     cancelled: "Cancelled: the other chat carries on as it was.",
@@ -700,10 +700,7 @@ pub fn older_question(chats: &[Kept], layout: Layout) -> Vec<StyledLine> {
     let intro = if one {
         SINGULAR.older_intro.to_owned()
     } else {
-        format!(
-            "These {} chats run an older version of Wisp that can't wait for work to finish:",
-            chats.len()
-        )
+        format!("These {} chats can't wait for work to finish:", chats.len())
     };
     let mut out = wrapped(&intro, "", "", layout);
     out.push(StyledLine::default());
