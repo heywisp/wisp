@@ -171,6 +171,64 @@ fn a_spawn_is_answered_at_once_and_the_child_starts_with_its_environment_and_bri
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_flow_roles_effort_and_cache_lifetime_only_lower_the_spend() {
+    for (package, up) in [
+        (true, (Effort::Medium, CacheTtl::FiveMinutes)),
+        (false, (Effort::High, CacheTtl::OneHour)),
+    ] {
+        let built = rooted(
+            "spawn-flow-role-spend",
+            Setup {
+                flow_label: package.then_some("flows/sample"),
+                root_effort: Some(Effort::Medium),
+                root_ttl: Some(CacheTtl::FiveMinutes),
+                preset_config: Some(
+                    "[agents.presets.up]\ndescription = 'Up'\neffort = 'high'\ncache_ttl = '1h'\n[agents.presets.down]\ndescription = 'Down'\neffort = 'low'\n",
+                ),
+                ..Setup::default()
+            },
+            vec![
+                ("/up", vec![uses(&[report_call("r1", "ok")])]),
+                ("/down", vec![uses(&[report_call("r1", "ok")])]),
+                ("/named", vec![uses(&[report_call("r1", "ok")])]),
+                ("/", vec![done("noted"); 3]),
+            ],
+        )
+        .await;
+        crate::instructions::make_repository(&built.env.root.join("work")).unwrap();
+        let mut run = serve(built);
+        for role in ["up", "down"] {
+            run.spawn(SpawnRequest {
+                preset: Some(role.into()),
+                ..spawn_request(role, "Look.")
+            })
+            .await;
+        }
+        run.spawn(SpawnRequest {
+            effort: Some(Effort::High),
+            preset: Some("up".into()),
+            ..spawn_request("named", "Look.")
+        })
+        .await;
+        for child in ["/up", "/down", "/named"] {
+            run.child_ended(child).await;
+        }
+        let run = run.quit().await;
+        let sent = |child: &str| {
+            let session = &run.requests(child)[0].session;
+            (session.effort, session.cache_ttl)
+        };
+        assert_eq!(sent("/up"), up, "package {package}");
+        assert_eq!(
+            sent("/down"),
+            (Effort::Low, CacheTtl::FiveMinutes),
+            "package {package}"
+        );
+        assert_eq!(sent("/named"), (Effort::High, up.1), "package {package}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_childs_turn_ends_wrapped_and_its_text_reaches_the_root_unwatched() {
     let mut run = start(
         "spawn-wrapped",
