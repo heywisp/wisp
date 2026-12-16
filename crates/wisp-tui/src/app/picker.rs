@@ -943,7 +943,11 @@ impl Picker {
                         mark: None,
                         current: *id == wanted.model,
                         label: short_model(id),
-                        detail: price(facts.rates_on(account, id), &sep),
+                        detail: if super::settings::priced(facts, account) {
+                            price(facts.rates_on(account, id), &sep)
+                        } else {
+                            String::new()
+                        },
                         effect: with_search(
                             self.quoted(tracker.model_effect(facts, id, at).text(set), &glyphs),
                             i,

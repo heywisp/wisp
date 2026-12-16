@@ -701,12 +701,20 @@ pub fn can_reset(row: &Row) -> bool {
     if chat_only(row) {
         return reset_value(row).is_some();
     }
-    row.saved_here.is_some()
-        || row
-            .winner
-            .iter()
-            .chain(&row.shadowed)
-            .any(|f| f.set == Set::Layer(Layer::Session))
+    if row.saved_here.is_some() {
+        return true;
+    }
+    if !has_session_value(row) {
+        return false;
+    }
+    row.spec.name != names::ENDPOINT || after_reset(row).is_none_or(|f| f.value != row.value)
+}
+
+pub(super) fn has_session_value(row: &Row) -> bool {
+    row.winner
+        .iter()
+        .chain(&row.shadowed)
+        .any(|f| f.set == Set::Layer(Layer::Session))
 }
 
 pub(super) fn after_reset(row: &Row) -> Option<&Found> {

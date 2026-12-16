@@ -449,6 +449,67 @@ fn d_resets_a_value_saved_here_or_set_this_session_and_names_what_wins_next() {
         save.told.wins,
         Some(Wins::NewSessions(THE_DEFAULT.to_owned()))
     );
+    let env = (Layer::Env, "claude", "WISP_ACCOUNT");
+    let flag = (Layer::Flag, "claude", "--account");
+    let session = (Layer::Session, "claude", "session");
+    let cfg = (Layer::Config, "claude", "default");
+    let other_cfg = (Layer::Config, "other", "default");
+    type Case<'a> = (
+        &'a [&'a (Layer, &'a str, &'a str)],
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+    );
+    let cases: [Case<'_>; 8] = [
+        (&[&env, &session], None, None, false),
+        (&[&env, &flag, &session], None, None, false),
+        (&[&cfg], Some("claude"), Some("the start rules"), true),
+        (&[&cfg, &flag], Some("claude"), Some("claude"), true),
+        (
+            &[&other_cfg, &env, &session],
+            Some("other"),
+            Some("claude"),
+            true,
+        ),
+        (&[&other_cfg, &session], Some("other"), Some("other"), false),
+        (
+            &[&cfg, &(Layer::Session, "other", "session")],
+            Some("claude"),
+            Some("claude"),
+            false,
+        ),
+        (
+            &[&env, &(Layer::Flag, "other", "--account"), &session],
+            None,
+            Some("other"),
+            true,
+        ),
+    ];
+    for (layers, saved_val, to, want_save) in cases {
+        let mut settings = defaults();
+        for (layer, value, origin) in layers {
+            put(&mut settings, "endpoint", layer.clone(), value, origin);
+        }
+        let entries = saved_val.map_or_else(Vec::new, |v| vec![saved_global("endpoint", v)]);
+        let mut screen = loaded_with(settings, entries, ok(), "endpoint");
+        let keys = hints_text(&screen.detail(&Quote::default()).unwrap().keys);
+        let act = press(&mut screen, KeyCode::Char('d'));
+        if let Some(to) = to {
+            assert!(keys.contains(&format!("d back to {to}")), "{keys}");
+            let save = saved(act);
+            assert_eq!(save.save, want_save, "{to}");
+            assert_eq!(save.change.target, named("endpoint"));
+            assert_eq!(save.change.value, None);
+        } else {
+            assert_eq!(keys, "enter choose \u{b7} cache rebuild");
+            assert_eq!(act, Act::Stay);
+        }
+    }
+    let mut screen = loaded("endpoint");
+    assert_eq!(
+        press(&mut screen, KeyCode::Char('d')),
+        Act::Hint(NOTHING_TO_RESET)
+    );
 }
 
 #[test]

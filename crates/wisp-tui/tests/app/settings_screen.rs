@@ -1727,6 +1727,32 @@ async fn d_shows_its_outcome_first_then_resets_and_says_what_now_wins() {
             said(&rows, "Message time reset \u{b7} next turn"),
             "{rows:#?}"
         );
+        stage
+            .open("/config endpoint", |request| {
+                let mut out = snapshot_of(request);
+                out.saved.retain(|s| s.path.spec().name != "endpoint");
+                out.settings.retain(|r| r.name.spec().name != "endpoint");
+                out.settings.push(resolved("endpoint"));
+                for (layer, from) in [(Layer::Env, "WISP_ACCOUNT"), (Layer::Session, "session")] {
+                    set(&mut out.settings, "endpoint", layer, "claude", from);
+                }
+                out
+            })
+            .await;
+        let before = stage.screen.visible();
+        let bar = before.len() - 3;
+        assert_eq!(before[bar].trim(), "enter choose \u{b7} cache rebuild");
+        stage.char('d');
+        stage.nothing_sent().await;
+        let after = stage.unchanged_for_a_while().await;
+        assert_eq!(after[bar], before[bar]);
+        assert_eq!(footer(&after), footer(&before));
+        assert_eq!(selected(&after), selected(&before));
+        stage.close_settings().await;
+        stage.open("/config endpoint", snapshot_of).await;
+        stage.char('d');
+        let (_, sent) = saving(stage.next().await);
+        assert_eq!((sent.target, sent.value), (named("endpoint"), None));
     })
     .await;
 }
