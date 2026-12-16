@@ -2553,6 +2553,17 @@ mod tests {
             start(&empty, &["--model", "claude-opus-5-5", "--effort", "max"]),
             ("claude-opus-5-5".to_owned(), Effort::Max)
         );
+        let role = |package, effort| {
+            let preset = Preset {
+                package,
+                effort: Some(effort),
+                ..preset.clone()
+            };
+            started_with(&empty, &[], Some(&preset)).effort
+        };
+        assert_eq!(role(true, Effort::Low), Effort::Low);
+        assert_eq!(role(true, Effort::High), Effort::Medium);
+        assert_eq!(role(false, Effort::High), Effort::High);
     }
 
     #[test]

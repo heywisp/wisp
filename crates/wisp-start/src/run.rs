@@ -433,15 +433,16 @@ impl Run {
                 .and_then(|a| a.row(&model))
                 .is_none_or(|row| row.takes_effort(effort))
         };
+        let chat_effort = choice(
+            get(names::EFFORT),
+            &Effort::ALL,
+            Effort::as_str,
+            Effort::Medium,
+        );
         Self {
-            effort: match preset.and_then(|p| p.effort) {
+            effort: match preset.and_then(|p| p.within(p.effort, chat_effort)) {
                 Some(effort) if defaulted(names::EFFORT) && takes(effort) => effort,
-                _ => choice(
-                    get(names::EFFORT),
-                    &Effort::ALL,
-                    Effort::as_str,
-                    Effort::Medium,
-                ),
+                _ => chat_effort,
             },
             cache_ttl: choice(
                 get(names::CACHE_TTL),

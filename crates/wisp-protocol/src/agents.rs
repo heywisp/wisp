@@ -129,6 +129,12 @@ pub struct Preset {
     pub worker: Option<bool>,
 }
 
+impl Preset {
+    pub fn within<T: Ord + Copy>(&self, value: Option<T>, ceiling: T) -> Option<T> {
+        value.filter(|value| !self.package || *value <= ceiling)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PresetField {
     pub key: &'static str,

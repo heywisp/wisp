@@ -986,7 +986,7 @@ impl AgentsService {
                 Fixed::Inherited,
             ),
         };
-        let mut choices = choices(request, preset.as_ref(), name);
+        let mut choices = choices(request, preset.as_ref(), name, caller.effort);
         let cascading = choices.len() > 1;
         let adopted = match fixed {
             Fixed::Preset(_) if !cascading => fallback(tree, view, name, caller),
@@ -1146,7 +1146,7 @@ impl AgentsService {
             keep_warm,
             preset
                 .as_ref()
-                .and_then(|p| p.cache_ttl)
+                .and_then(|p| p.within(p.cache_ttl, caller.cache_ttl))
                 .unwrap_or(caller.cache_ttl),
         );
         Ok(Admission::Ready(Box::new(Plan {
@@ -2105,6 +2105,7 @@ fn choices(
     request: &SpawnRequest,
     preset: Option<&wisp_protocol::agents::Preset>,
     endpoint: &str,
+    caller_effort: Effort,
 ) -> Vec<Choice> {
     let first = Choice {
         endpoint: endpoint.to_owned(),
@@ -2114,7 +2115,7 @@ fn choices(
             .or_else(|| preset.and_then(|preset| preset.model.clone())),
         effort: request
             .effort
-            .or_else(|| preset.and_then(|preset| preset.effort)),
+            .or_else(|| preset.and_then(|p| p.within(p.effort, caller_effort))),
     };
     std::iter::once(first)
         .chain(
