@@ -1896,9 +1896,11 @@ The `web search` section shows each endpoint's search form for the session's
 model (`on`, or `off` with the reason: not on this model or off for this
 account; `off` alone when the tool is left out), and where the model's
 `web_search` list and the endpoint's `native_web_search` came from, in the
-settings' source words (`shipped`, `config`, `account`, `default`). A refusal
-by the organisation or a gateway is known only inside a session, so doctor
-can't show it. It warns `the keys-file account in config.toml is unused: ~/.config/wisp/.env
+settings' source words (`shipped`, `config`, `account`, `default`). An
+Antigravity app account reads `always on for this account` with no source list,
+even when `web_search` is left out, because the app searches the web itself. A
+refusal by the organisation or a gateway is known only inside a session, so
+doctor can't show it. It warns `the keys-file account in config.toml is unused: ~/.config/wisp/.env
 and the ANTHROPIC_* variables aren't read on a machine with a keychain; wisp
 account import --from-environment stores them`, or `the keys-file account in
 config.toml is unused: the ANTHROPIC_* key is gw's, whose settings apply` when the keys-file endpoint is

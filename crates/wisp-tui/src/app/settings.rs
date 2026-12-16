@@ -1377,7 +1377,7 @@ fn joined(pair: Answer, notes: Vec<String>) -> Answer {
     }
 }
 
-fn priced(facts: &Facts, endpoint: &str) -> bool {
+pub(super) fn priced(facts: &Facts, endpoint: &str) -> bool {
     facts.endpoint_facts(endpoint).is_none_or(|e| e.priced)
 }
 

@@ -579,6 +579,30 @@ fn endpoint_keys_skip_unavailable_rows_filter_and_choose() {
         ),
         Step::Close
     );
+    let show = |p: Picker, f: &Facts, t: &Tracker| p.menu(f, t, Duration::ZERO, UNI);
+    let priced = show(Picker::models().saving(), &f, &t);
+    assert!(
+        priced
+            .choices
+            .iter()
+            .any(|c| c.label == "opus-5-5" && c.detail == "$4 \u{b7} $20")
+    );
+    f.endpoint_name = Some("direct".to_owned());
+    let warm = warmed(&f);
+    assert!(f.rates_on("direct", "claude-opus-5-5").is_some());
+    let menu = show(Picker::models().saving(), &f, &warm);
+    assert_eq!(menu.titles[1], "$/MTok in \u{b7} out");
+    assert!(menu.choices.iter().any(|c| c.label == "opus-5-5"));
+    assert!(menu.choices.iter().all(|c| c.detail.is_empty()));
+    let direct = show(on_chat(&warm), &f, &warm);
+    assert!(
+        direct
+            .choices
+            .iter()
+            .all(|c| !c.detail.contains('$') && !c.effect.contains('$'))
+    );
+    let manifest = show(Picker::models().opened("manifest".to_owned()), &f, &warm);
+    assert!(manifest.choices.iter().any(|c| c.effect.contains('$')));
 }
 
 #[test]
