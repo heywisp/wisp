@@ -2117,7 +2117,7 @@ impl Screen {
                 }));
             }
             if !can_reset(&row) {
-                if row.spec.name == names::ENDPOINT && edit::has_session_value(&row) {
+                if edit::has_session_value(&row) {
                     return Act::Stay;
                 }
                 return Act::Hint(NOTHING_TO_RESET);

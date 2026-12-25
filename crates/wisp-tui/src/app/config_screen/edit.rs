@@ -707,7 +707,10 @@ pub fn can_reset(row: &Row) -> bool {
     if !has_session_value(row) {
         return false;
     }
-    row.spec.name != names::ENDPOINT || after_reset(row).is_none_or(|f| f.value != row.value)
+    !matches!(
+        row.spec.name,
+        names::ENDPOINT | names::MODEL | names::EFFORT
+    ) || after_reset(row).is_none_or(|f| f.value != row.value)
 }
 
 pub(super) fn has_session_value(row: &Row) -> bool {
