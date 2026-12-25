@@ -505,6 +505,29 @@ fn d_resets_a_value_saved_here_or_set_this_session_and_names_what_wins_next() {
             assert_eq!(act, Act::Stay);
         }
     }
+    for (name, agent, session, offered) in [
+        ("model", "claude-opus-5-5", "claude-opus-5-5", false),
+        ("model", "claude-opus-5-5", "claude-sonnet-5-5", true),
+        ("effort", "high", "high", false),
+        ("effort", "high", "low", true),
+    ] {
+        let mut settings = defaults();
+        put(&mut settings, name, Layer::Agent, agent, "agent");
+        put(&mut settings, name, Layer::Session, session, "session");
+        let mut screen = loaded_with(settings, Vec::new(), ok(), name);
+        let keys = hints_text(&screen.detail(&Quote::default()).unwrap().keys);
+        let act = press(&mut screen, KeyCode::Char('d'));
+        if offered {
+            assert!(keys.contains(&format!("d back to {agent}")), "{keys}");
+            let save = saved(act);
+            assert!(!save.save, "{name}");
+            assert_eq!(save.change.target, named(name));
+            assert_eq!(save.change.value, None);
+        } else {
+            assert!(!keys.contains("d back to"), "{name}: {keys}");
+            assert_eq!(act, Act::Stay, "{name}");
+        }
+    }
     let mut screen = loaded("endpoint");
     assert_eq!(
         press(&mut screen, KeyCode::Char('d')),
