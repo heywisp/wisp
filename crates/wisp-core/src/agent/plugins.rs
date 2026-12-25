@@ -72,7 +72,7 @@ impl Agent {
                             yours,
                             off: true,
                             expired: false,
-                            unavailable: false,
+                            unavailable: None,
                         })
                     });
                     crate::plugin::host::AccountBasis {

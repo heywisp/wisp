@@ -1454,7 +1454,7 @@ impl Agent {
                         yours,
                         off: provider == ProviderKind::Anthropic && !usage_on,
                         expired: summary.expired,
-                        unavailable: summary.unavailable.is_some(),
+                        unavailable: summary.unavailable.clone(),
                     });
                 (summary, yours, usage)
             })
@@ -1476,7 +1476,7 @@ impl Agent {
                 let usage = usage.map(|account| accounts::SubscriptionUsage {
                     off: account.off,
                     refresh: if may_refresh
-                        && !(account.off || account.expired || account.unavailable)
+                        && !(account.off || account.expired || account.unavailable.is_some())
                     {
                         self.usage_generations.get(&summary.name).copied()
                     } else {

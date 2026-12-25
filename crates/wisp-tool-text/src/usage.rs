@@ -1,6 +1,7 @@
 use crate::config::reset_time;
 
 pub const USAGE_UNAVAILABLE: &str = "usage unavailable";
+pub const REOPEN_TO_RETRY: &str = "reopen /usage to try again";
 pub const THIS_CHAT: &str = "this chat";
 pub const RESET_SINCE: &str = "reset since";
 pub const CHECKING: &str = "checking";

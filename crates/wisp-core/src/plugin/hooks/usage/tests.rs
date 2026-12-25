@@ -46,7 +46,7 @@ async fn lanes(script: Script, render: Render, calls: &Calls, cache: PlanUsageCa
                 yours: true,
                 off: false,
                 expired: false,
-                unavailable: false,
+                unavailable: None,
             }),
         }],
         usage_cache: cache.clone(),

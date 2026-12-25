@@ -2633,7 +2633,7 @@ fn usage_import_requires_the_capability_and_an_interactive_caller() {
                 yours: true,
                 off: false,
                 expired: false,
-                unavailable: false,
+                unavailable: None,
             }),
         }],
         ..Snapshot::default()
@@ -2749,7 +2749,7 @@ async fn usage_import_scrubs_names_and_windows_held_after_the_reading() {
             yours: true,
             off: false,
             expired: false,
-            unavailable: false,
+            unavailable: None,
         }),
     });
     kernel.publish(snapshot);
@@ -2764,6 +2764,8 @@ async fn usage_import_scrubs_names_and_windows_held_after_the_reading() {
 
 #[tokio::test]
 async fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
+    use crate::oauth::AuthError;
+    use crate::secrets::keyring::KeyringError;
     use accounts::state_of;
     use wisp_plugin_api::usage::UsageState as S;
     use wisp_protocol::plan_usage::{PlanUsage, PlanUsageError as E, UsageState};
@@ -2772,7 +2774,7 @@ async fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
         yours: false,
         off: false,
         expired: false,
-        unavailable: false,
+        unavailable: None,
     };
     let reading = UsageState {
         snapshot: Some(PlanUsage::new(None, vec![]).unwrap()),
@@ -2821,7 +2823,7 @@ async fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
         let account = UsageAccount {
             off,
             expired,
-            unavailable,
+            unavailable: unavailable.then(|| "WORK_KEY is not set".to_owned()),
             ..base.clone()
         };
         assert_eq!(state_of(&account, state.as_ref()), expected);
@@ -2865,10 +2867,47 @@ async fn usage_state_rules_are_ordered_and_preserve_the_kernel_stale_flag() {
         )
         .unwrap();
     cache.hold("shown-usage-section");
+    let bare = accounts::usage(&base, &cache, 0, &crate::session::held());
     assert_eq!(
-        accounts::usage(&base, &cache, 0, &crate::session::held()).state,
-        S::Unavailable
+        (bare.state, bare.reason, bare.retry),
+        (S::Unavailable, None, false)
     );
+    let reasoned = |reason: &str| UsageAccount {
+        unavailable: Some(reason.to_owned()),
+        ..base.clone()
+    };
+    for (reason, retry) in [
+        (KeyringError::TimedOut.to_string(), true),
+        (KeyringError::Locked.to_string(), true),
+        (KeyringError::BusSilent.to_string(), true),
+        (AuthError::Keychain.to_string(), true),
+        (KeyringError::NotRunning.to_string(), false),
+        (KeyringError::Failed.to_string(), false),
+        ("WORK_KEY is not set".to_owned(), false),
+    ] {
+        let row = accounts::usage(&reasoned(&reason), &cache, 0, &crate::session::held());
+        assert_eq!(
+            (row.state, row.reason, row.retry),
+            (S::Unavailable, Some(reason), retry)
+        );
+    }
+    let signed_out = UsageAccount {
+        expired: true,
+        ..reasoned(&KeyringError::TimedOut.to_string())
+    };
+    let row = accounts::usage(&signed_out, &cache, 0, &crate::session::held());
+    assert_eq!(
+        (row.state, row.reason, row.retry),
+        (S::SignedOut, None, false)
+    );
+    crate::session::register_secrets(["held-reason-canary".to_owned()]);
+    let row = accounts::usage(
+        &reasoned("held-reason-canary is not set"),
+        &cache,
+        0,
+        &crate::session::held(),
+    );
+    assert_eq!(row.reason.as_deref(), Some(wisp_protocol::NOT_SHOWN));
 }
 
 #[tokio::test]

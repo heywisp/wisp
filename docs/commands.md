@@ -373,7 +373,10 @@ Each account has a block, this chat's first. A subscription's usage bars show wh
 percents and countdowns, such as `resets in 2h10m`. Bars change colour at 75% and 90%;
 windows that already reset show `reset since`. Old readings go muted and the title shows
 the oldest reading's age. A signed-out account shows `sign-in expired` and
-`/login --name NAME`. API accounts and subscriptions with readings switched off or
+`/login --name NAME`. An account that is unavailable shows why, the same words
+`/account` gives; when the keychain didn't answer, was locked or refused access, it adds
+`reopen /usage to try again`, since reopening `/usage` or sending anything reads the
+keychain again. API accounts and subscriptions with readings switched off or
 unsupported show no limits, only spending.
 
 Opening the page asks for eligible accounts' usage. Wisp shares a usage record per
