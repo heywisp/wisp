@@ -45,6 +45,13 @@ impl Class {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NextTurn {
+    Plain,
+    Unclassed,
+    Classed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Flagged {
     pub(super) setting: String,
@@ -73,17 +80,16 @@ impl FlagNotes {
             .any(|f| matches!(f.class, Class::MayRebuild | Class::Rebuilt))
     }
 
-    pub(super) fn next_turn(&self, classed: bool) -> Option<String> {
+    pub(super) fn next_turn(&self, mode: NextTurn) -> Option<String> {
         let listed: Vec<String> = self
             .flagged
             .iter()
-            .filter(|f| f.class != Class::Rebuilt)
-            .map(|f| {
-                if classed || f.class == Class::Held {
+            .filter(|f| mode == NextTurn::Plain || f.class != Class::Rebuilt)
+            .map(|f| match (mode, f.class) {
+                (NextTurn::Classed, _) | (NextTurn::Unclassed, Class::Held) => {
                     format!("{} ({})", f.setting, f.class.words())
-                } else {
-                    f.setting.clone()
                 }
+                _ => f.setting.clone(),
             })
             .collect();
         (!listed.is_empty()).then(|| format!("From your next message: {}.", listed.join(", ")))

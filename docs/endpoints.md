@@ -2033,6 +2033,9 @@ can't show that the key or account behind them changed; a changed account means
 a cold cache, and possibly lost Sonnet 5.5, Haiku 5.5 and Fable 5.2 reasoning, with no
 notice.
 
+If the next turn uses Antigravity, the resume notice lists changes without
+estimating the cost of rebuilding the cache.
+
 An `--account` on the resume command starts the run on that endpoint and
 replaces a switch the log still had waiting. When it differs from where the
 session last ran, the resume notice names it once, by its config name only,

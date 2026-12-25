@@ -1149,7 +1149,9 @@ from the records it replays.
   next turn would use anyway (a logged pending value, else the session's)
   changes nothing: the requests are the bytes a plain resume sends and the
   notice doesn't name it. A flag that differs is named in the notice, except
-  for `--no-auto-compact`. When the resume rebuilds the cache, one sentence
+  for `--no-auto-compact`. For Antigravity, Wisp reports changed flags, tools
+  and missing images without cache labels, rebuild estimates or expiry
+  notices. When the resume rebuilds the cache, one sentence
   names every cause, the flags that rebuild (a model or endpoint switch,
   effort on a pair without per-message markers, the project instructions)
   and a tools or prompt change, with one price using the next turn's model
@@ -1229,7 +1231,8 @@ from the records it replays.
   `prefix_mismatch_behavior: "drop_block"` and the notice says "Wisp's
   prompt or tools changed since this session: the cache is rebuilt (~$X)
   and the model's earlier reasoning is dropped; the conversation itself is
-  kept." A `session_resumed` whose prompt, project block or tools differ
+  kept." For Antigravity the notice names only a tools difference, with no
+  cache text. A `session_resumed` whose prompt, project block or tools differ
   from the ones logged before it keeps binding controls on for a later
   resume, even when no turn ran after it.
 - `--resume` without an ID skips child agents' logs (those whose
@@ -1352,7 +1355,7 @@ from the records it replays.
   turn a crash left open is shown open, and the repair's events close it
   live, ending with the choice when it offers one. The welcome panel adds
   the resume line, "Resumed session 01a167d6-5e2a (18 turns, $5.15, last active 2
-  h ago).", followed by the cache notice, and messages a stop or crash left
+  h ago).", followed by the cache notice when one applies, and messages a stop or crash left
   waiting are put back in the composer until a window takes them, with their
   images and a note (and a count of images the log couldn't supply). The start notes (every start warning,
   among them `2 presets changed since agents started; see /agents`) follow

@@ -42,7 +42,7 @@ use crate::resume::{
 use crate::search::SearchForm;
 use crate::secrets::import::and_words;
 use crate::session::{Line, rebuild_checked, reread, sha256_hex};
-use flags::FlagNotes;
+use flags::{FlagNotes, NextTurn};
 
 mod flags;
 
@@ -116,7 +116,7 @@ struct LostImages {
 
 const RETURNED_DROPPED: usize = 3;
 const RESUME_CHANGED: &str = "resume";
-const LOST_IMAGE: &str = ", and an image this session sent is no longer available";
+const LOST_IMAGE: &str = "image this session sent is no longer available";
 const REASONING_DROPPED: &str = " and the model's earlier reasoning is dropped";
 
 fn dropped_turns_text(turns: &[u64]) -> String {
@@ -866,7 +866,8 @@ impl Agent {
         self.resume_marks(records, &masked, (&points, restored), (&turns, ledgers));
         let saved = fell_back.and_then(|f| self.return_dropped(f));
 
-        let rewrite = self.last.as_ref().map(|_| {
+        let external = self.external_resume();
+        let rewrite = self.last.as_ref().filter(|_| !external).map(|_| {
             let total = self.fill_estimate();
             let resident = if self.request_warm(now, CacheTtl::OneHour) {
                 resident.min(total)
@@ -896,8 +897,8 @@ impl Agent {
                 .endpoint()
                 .is_some_and(|ran_on| ran_on != self.endpoint_name());
         let quote = rewrite.and_then(|estimate| estimate.usd);
-        self.cache_rebuild =
-            (notes.changed || notes.headers).then_some(super::CacheRebuild { usd: quote });
+        self.cache_rebuild = (!external && (notes.changed || notes.headers))
+            .then_some(super::CacheRebuild { usd: quote });
         let instructions = if block.loaded {
             self.instructions.as_ref().map(|s| s.summary.clone())
         } else {
@@ -1699,6 +1700,12 @@ impl Agent {
             .unwrap_or(0)
     }
 
+    fn external_resume(&self) -> bool {
+        self.provider_at(self.resume_endpoint_model().0)
+            .external()
+            .is_some()
+    }
+
     fn resume_notice(
         &self,
         logged: &LoggedSession,
@@ -1722,16 +1729,31 @@ impl Agent {
                 ago(&logged.last_at, now)
             ),
         };
-        let cold_reason = if !self.warm(logged, now, notes) {
-            Some("cache has likely expired")
-        } else if self.keeps_warm() && self.cache_ttl_lengthens(self.next_cache_ttl_in_use()) {
-            Some(CACHE_LIFETIME_CHANGED)
+        let (mut notice, mode) = if self.external_resume() {
+            let mut notice = head;
+            if notes.changed {
+                notice.push_str(&self.tools_difference(logged));
+            }
+            if notes.images.rebuilt {
+                notice.push_str(&format!(" An {LOST_IMAGE}."));
+            }
+            (notice, NextTurn::Plain)
         } else {
-            None
+            let cold_reason = if !self.warm(logged, now, notes) {
+                Some("cache has likely expired")
+            } else if self.keeps_warm() && self.cache_ttl_lengthens(self.next_cache_ttl_in_use()) {
+                Some(CACHE_LIFETIME_CHANGED)
+            } else {
+                None
+            };
+            let mode = if notes.flags.causes().is_empty() && cold_reason.is_none() {
+                NextTurn::Classed
+            } else {
+                NextTurn::Unclassed
+            };
+            (self.cache_notice(head, logged, notes, cold_reason), mode)
         };
-        let mut notice = self.cache_notice(head, logged, notes, cold_reason);
-        let classed = notes.flags.causes().is_empty() && cold_reason.is_none();
-        if let Some(next) = notes.flags.next_turn(classed) {
+        if let Some(next) = notes.flags.next_turn(mode) {
             notice.push(' ');
             notice.push_str(&next);
         }
@@ -1821,11 +1843,15 @@ impl Agent {
         cold_reason: Option<&str>,
     ) -> String {
         let causes = notes.flags.causes();
-        let image = if notes.images.rebuilt { LOST_IMAGE } else { "" };
+        let image = if notes.images.rebuilt {
+            format!(", and an {LOST_IMAGE}")
+        } else {
+            String::new()
+        };
         let cost = rewrite_cost_text(notes.rewrite.and_then(|estimate| estimate.usd));
         if notes.changed || !causes.is_empty() {
             if !causes.is_empty() {
-                return self.flags_rebuild(head, logged, notes, &causes, &cost);
+                return self.flags_rebuild(head, logged, notes, &causes, &cost, &image);
             }
             let tools = self.tools_difference(logged);
             return format!(
@@ -1844,7 +1870,7 @@ impl Agent {
         }
         if notes.images.rebuilt {
             return format!(
-                "{head} An image this session sent is no longer available, so the cache is rebuilt{cost}{REASONING_DROPPED}."
+                "{head} An {LOST_IMAGE}, so the cache is rebuilt{cost}{REASONING_DROPPED}."
             );
         }
         let Some(reason) = cold_reason else {
@@ -1866,6 +1892,7 @@ impl Agent {
         notes: &Notes,
         causes: &[String],
         cost: &str,
+        image: &str,
     ) -> String {
         let mut because = format!("Your flags change {}", and_words(causes));
         let tools = self.tools_changes(logged);
@@ -1877,15 +1904,12 @@ impl Agent {
         } else if notes.whole_copy || (notes.changed && !notes.flags.instructions_rebuilt) {
             because.push_str(", and Wisp's prompt changed since this session");
         }
-        if notes.images.rebuilt {
-            because.push_str(LOST_IMAGE);
-        }
         let reasoning = if notes.flags.reasoning || notes.changed || notes.images.rebuilt {
             REASONING_DROPPED
         } else {
             ""
         };
-        format!("{head} {because}: the cache is rebuilt{cost}{reasoning}.")
+        format!("{head} {because}{image}: the cache is rebuilt{cost}{reasoning}.")
     }
 
     pub(super) fn resumed_record(&mut self) -> Option<LogEvent> {
