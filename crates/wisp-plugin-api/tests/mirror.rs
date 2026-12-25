@@ -516,6 +516,8 @@ fn mirrors() -> Vec<Mirror> {
                 state,
                 limited,
                 retry_at,
+                reason,
+                retry,
                 windows
             }
         ),

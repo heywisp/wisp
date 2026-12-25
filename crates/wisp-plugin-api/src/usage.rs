@@ -18,6 +18,8 @@ pub struct AccountUsage {
     pub state: UsageState,
     pub limited: bool,
     pub retry_at: Option<i64>,
+    pub reason: Option<String>,
+    pub retry: bool,
     pub windows: Vec<LimitWindow>,
 }
 

@@ -15,7 +15,9 @@ use wisp_tool_text::config::CHECKING_NOW;
 use crate::agents::endpoints;
 use crate::clock::Clock;
 use crate::endpoints::host::EndpointHost;
+use crate::oauth::AuthError;
 use crate::plan_usage::{Generation, PlanUsageCache};
+use crate::secrets::keyring::KeyringError;
 use crate::session::{self, RedactionKind, Redactions};
 
 pub(crate) const SIGN_IN_WAIT: Duration = Duration::from_secs(3);
@@ -35,12 +37,27 @@ pub(crate) struct AccountsView {
     pub(crate) clock: Arc<dyn Clock>,
 }
 
-pub(super) fn shown_name(name: &str, held: &Redactions) -> String {
-    let mut name = name.to_owned();
-    mask_account(&mut name, &|text| {
+fn masked(text: &str, held: &Redactions) -> String {
+    let mut text = text.to_owned();
+    mask_account(&mut text, &|text| {
         held.has_match(text, RedactionKind::LogOnly)
     });
-    endpoints::plain(&name).to_owned()
+    text
+}
+
+pub(super) fn shown_name(name: &str, held: &Redactions) -> String {
+    endpoints::plain(&masked(name, held)).to_owned()
+}
+
+fn rereadable(reason: &str) -> bool {
+    [
+        KeyringError::TimedOut.to_string(),
+        KeyringError::Locked.to_string(),
+        KeyringError::BusSilent.to_string(),
+        AuthError::Keychain.to_string(),
+    ]
+    .iter()
+    .any(|text| text == reason)
 }
 
 pub(crate) fn sign_in(state: LocalState) -> SignIn {
@@ -166,7 +183,7 @@ pub struct UsageAccount {
     pub yours: bool,
     pub off: bool,
     pub expired: bool,
-    pub unavailable: bool,
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -193,7 +210,7 @@ pub(crate) fn state_of(account: &UsageAccount, state: Option<&UsageState>) -> St
         )
     {
         State::SignedOut
-    } else if account.unavailable
+    } else if account.unavailable.is_some()
         || state.is_none_or(|s| {
             (s.snapshot.is_none() && (s.error.is_some() || !s.loading))
                 || s.error.is_some_and(PlanUsageError::needs_user)
@@ -222,12 +239,18 @@ pub(super) fn usage(
         _ => None,
     });
     let limits = limits(reading, account.off, held);
+    let reason = account
+        .unavailable
+        .as_deref()
+        .filter(|_| state == State::Unavailable);
     AccountUsage {
         name: shown_name(&account.name, held),
         yours: account.yours,
         state,
         limited: limits.limited,
         retry_at,
+        reason: reason.map(|reason| masked(reason, held)),
+        retry: reason.is_some_and(rereadable),
         windows: if matches!(state, State::Ok | State::Stale) {
             limits.windows
         } else {

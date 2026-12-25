@@ -9,8 +9,8 @@ use wisp_tool_text::config::{
     LIMIT_REACHED, RESET_IN, RETRY_IN, SIGN_IN_EXPIRED, UNKNOWN_USAGE, read_ago, reset_time,
 };
 use wisp_tool_text::usage::{
-    CHECKING, NO_LIMITS, OVER_FROM_PERCENT, RESET_SINCE, THIS_CHAT, USAGE_UNAVAILABLE,
-    WARNING_FROM_PERCENT, login_again, reset_since,
+    CHECKING, NO_LIMITS, OVER_FROM_PERCENT, REOPEN_TO_RETRY, RESET_SINCE, THIS_CHAT,
+    USAGE_UNAVAILABLE, WARNING_FROM_PERCENT, login_again, reset_since,
 };
 
 pub const MANIFEST: &str = include_str!("../wisp-plugin.toml");
@@ -102,6 +102,12 @@ fn limit_blocks(account: &AccountUsage, now: i64, view: SlotView, blocks: &mut V
             blocks.push(line(SIGN_IN_EXPIRED, Tone::Error));
             if !account.name.starts_with('(') {
                 blocks.push(line(login_again(&account.name), Tone::Accent));
+            }
+        }
+        UsageState::Unavailable if account.reason.is_some() => {
+            blocks.extend(account.reason.iter().map(|r| line(r, Tone::Muted)));
+            if account.retry {
+                blocks.push(line(REOPEN_TO_RETRY, Tone::Accent));
             }
         }
         UsageState::Unavailable | UsageState::Unknown => {

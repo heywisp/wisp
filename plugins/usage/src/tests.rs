@@ -15,6 +15,8 @@ fn account(name: &str, state: UsageState) -> AccountUsage {
         state,
         limited: false,
         retry_at: None,
+        reason: None,
+        retry: false,
         windows: Vec::new(),
     }
 }
@@ -100,7 +102,14 @@ fn unread_states_and_missing_windows_show_what_is_known() {
     unavailable.retry_at = Some(NOW + 720);
     let mut missing = account("partial", UsageState::Ok);
     missing.windows = vec![reading("5-hour", None, NOW + 600)];
+    let mut unset = account("work", UsageState::Unavailable);
+    unset.reason = Some("WORK_KEY is not set".into());
+    let mut silent = account("keychain", UsageState::Unavailable);
+    silent.reason = Some("the keychain didn't answer".into());
+    silent.retry = true;
     let accounts = vec![
+        unset,
+        silent,
         unavailable,
         account("claude", UsageState::Checking),
         account("undecided", UsageState::Unknown),
@@ -112,6 +121,11 @@ fn unread_states_and_missing_windows_show_what_is_known() {
     assert_eq!(
         panel.blocks,
         [
+            line("work", Tone::Text),
+            line("WORK_KEY is not set", Tone::Muted),
+            line("keychain", Tone::Text),
+            line("the keychain didn't answer", Tone::Muted),
+            line("reopen /usage to try again", Tone::Accent),
             line("second", Tone::Text),
             line("usage unavailable, retry in 12m00s", Tone::Muted),
             line("claude", Tone::Text),
