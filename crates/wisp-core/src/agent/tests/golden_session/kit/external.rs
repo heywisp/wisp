@@ -101,10 +101,11 @@ async fn start_external(
     .await
 }
 
-async fn resume_external_agent(
+async fn resume_external_with(
     env: &Env,
     store: &MemoryStore,
     scenario: &str,
+    flags: Vec<crate::settings::Given>,
 ) -> (Arc<Fake>, Agent) {
     fs::write(env.work().join("acp-scenario"), scenario).unwrap();
     let fake = Fake::with(
@@ -114,7 +115,8 @@ async fn resume_external_agent(
         },
         Vec::new(),
     );
-    let kit = kit_with(fake.clone(), env, store);
+    let mut kit = kit_with(fake.clone(), env, store);
+    kit.start_layers.flags = flags;
     let (log, recovered, logged, rebuilt) = reopen_with(store, fake.clone());
     let logged = logged.unwrap();
     let built = kit
@@ -122,6 +124,14 @@ async fn resume_external_agent(
         .await
         .unwrap();
     (fake, built.agent)
+}
+
+async fn resume_external_agent(
+    env: &Env,
+    store: &MemoryStore,
+    scenario: &str,
+) -> (Arc<Fake>, Agent) {
+    resume_external_with(env, store, scenario, Vec::new()).await
 }
 
 async fn resume_external(env: &Env, store: &MemoryStore, scenario: &str) -> (Arc<Fake>, Session) {
@@ -2441,6 +2451,14 @@ async fn external_failed_turn_resumes_on_agys_pair_without_pending_change() {
     session.finish().await;
 
     let (_, resumed) = resume_external_agent(&env, &store, "hello").await;
+    let notice = resumed.resume_notice_text().unwrap();
+    assert!(notice.starts_with("Resumed session "), "{notice}");
+    assert!(
+        !notice.contains("cache") && !notice.contains("rewrites"),
+        "{notice}"
+    );
+    assert_eq!(resumed.cache_rebuild(), None);
+    assert_eq!(resumed.resume_quote(), None);
     let now = resumed.now();
     assert_eq!(now.model, "model-1");
     assert_eq!(now.effort, Effort::Xhigh);
@@ -2468,6 +2486,38 @@ async fn external_failed_turn_resumes_on_agys_pair_without_pending_change() {
         } => (model.as_deref(), *effort)
     );
     assert_eq!(retried, [(Some("model-1"), Some(Effort::Xhigh))]);
+
+    let with_loss = sections::copied(&store, |record| {
+        if let LogEvent::TurnStarted {
+            retry_of: Some(1),
+            images,
+            ..
+        } = &mut record.event
+        {
+            images.push(wisp_protocol::log::ImageRef {
+                sha256: "missing".into(),
+                media_type: ImageType::Png,
+                bytes: 64,
+                width: 1,
+                height: 1,
+            });
+        }
+    });
+    let flags = vec![flag(names::MODEL, "model-2"), flag(names::EFFORT, "low")];
+    let (_, flagged) = resume_external_with(&env, &with_loss, "hello", flags).await;
+    let notice = flagged.resume_notice_text().unwrap();
+    assert!(
+        notice.contains("An image this session sent is no longer available."),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("From your next message: model model-2, effort low."),
+        "{notice}"
+    );
+    assert!(
+        !notice.contains("cache") && !notice.contains("rewrites") && !notice.contains("reasoning"),
+        "{notice}"
+    );
 }
 
 #[tokio::test]

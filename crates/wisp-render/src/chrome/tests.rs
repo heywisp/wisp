@@ -4739,6 +4739,21 @@ fn the_cache_note_shows_in_the_last_sixth_of_a_one_hour_tail() {
     assert!(say(&s, at(75, 0), cx).ends_with("cache expired"));
     let next = s.next_change(d(at(49, 59) + 500), cx).unwrap();
     assert!(next <= d(at(50, 0) + 1), "{next:?}");
+    assert!(s.next_change(d(at(50, 0)), cx).unwrap() < d(at(50, 1)));
+
+    let mut ag =
+        asking(CacheTtl::OneHour, 1000, 1000).with_credential(Some(Credential::AntigravityApp));
+    assert_eq!(
+        say(&ag, at(50, 1), cx),
+        format!(
+            "Waiting for your answer \u{b7} {}",
+            copy::clock(50 * 60 + 1)
+        )
+    );
+    assert_eq!(ag.cache_note(d(at(50, 1))), None);
+    assert_eq!(ag.next_change(d(at(50, 0)), cx), Some(d(at(50, 1))));
+    ag.set_credential(Some(Credential::ApiKey));
+    assert!(say(&ag, at(50, 1), cx).ends_with("cache expires in 10 min"));
 }
 
 #[test]
@@ -5718,22 +5733,32 @@ fn a_waiting_row_drops_the_cache_note_before_it_cuts_the_clock() {
     let s = asking(CacheTtl::OneHour, 1000, 1000);
     let t = 1000 + (50 * 60 + 1) * 1000;
     let clock = copy::clock(50 * 60 + 1);
-    let note = "cache expires in 10 min";
+    let esc = copy::esc_to_stop().text();
+    let clock_esc = format!("\u{b7} {clock}   {esc}");
+    let note_esc = format!("\u{b7} {clock} \u{b7} cache expires in 10 min   {esc}");
     let mut dropped = 0;
     for w in 40..=120 {
         let row = line(&s.row(d(t), FULL, &facts(), layout(w)));
-        let whole = row.contains(&format!("\u{b7} {clock}   {}", copy::esc_to_stop().text()))
-            || row.contains(&format!(
-                "\u{b7} {clock} \u{b7} {note}   {}",
-                copy::esc_to_stop().text()
-            ));
-        assert!(whole, "{w}: {row}");
+        assert!(
+            row.contains(&clock_esc) || row.contains(&note_esc),
+            "{w}: {row}"
+        );
         if (45..=56).contains(&w) {
             assert!(!row.contains("cache"), "{w}: {row}");
             dropped += 1;
         }
     }
     assert_eq!(dropped, 12);
+
+    let mut ag = facts();
+    ag.credential = Some(Credential::AntigravityApp);
+    for w in 40..=120 {
+        let row = line(&s.row(d(t), FULL, &ag, layout(w)));
+        assert!(
+            !row.contains("cache") && row.contains(&clock_esc),
+            "{w}: {row}"
+        );
+    }
 }
 
 #[test]

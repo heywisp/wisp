@@ -1198,7 +1198,8 @@ impl Presenter {
             claude_usage: facts.claude_usage,
             status: Status::new()
                 .with_seed(options.verb_seed)
-                .with_tail(super::settings::ttl_of(facts.cache_ttl)),
+                .with_tail(super::settings::ttl_of(facts.cache_ttl))
+                .with_credential(facts.credential),
             pacing: Pacing::new(cx),
             banner_done: false,
             chrome_due: None,
@@ -3954,6 +3955,7 @@ impl Presenter {
         self.await_inputs(event, at);
         self.gone_refused(event, at);
         if self.tracker.show(&mut self.facts) {
+            self.status.set_credential(self.facts.credential);
             self.transcript.set_provider(&self.facts.provider);
             self.view.refresh_banner();
         }

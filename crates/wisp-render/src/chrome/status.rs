@@ -8,7 +8,7 @@ use wisp_protocol::{
     StopReason, TurnOutcome, TurnStats, Unready, Usage,
 };
 
-use super::facts::{Facts, RowFact, Tally};
+use super::facts::{Credential, Facts, RowFact, Tally};
 use super::one_line;
 use super::row::{
     GROUP_GAP, KeyHint, ORB_GAP, STOP_ONLY_BELOW, clip, cut_at_word, edge, fit_hints, hints_width,
@@ -277,6 +277,7 @@ pub struct Status {
     background_processes: Vec<u32>,
     process_wakes: bool,
     tail: Option<Duration>,
+    credential: Option<Credential>,
     step_ended: Option<Duration>,
     restart: Option<(Duration, Vec<Unready>)>,
 }
@@ -502,6 +503,10 @@ fn ended_note(stop_reason: &StopReason, committed: bool) -> Vec<String> {
     parts
 }
 
+fn external(credential: Option<Credential>) -> bool {
+    credential == Some(Credential::AntigravityApp)
+}
+
 fn muted(text: impl Into<String>) -> StyledSpan {
     StyledSpan::new(text, Token::TextMuted)
 }
@@ -544,6 +549,7 @@ impl Status {
             background_processes: Vec::new(),
             process_wakes: true,
             tail: None,
+            credential: None,
             step_ended: None,
             plan_usage: Vec::new(),
             restart: None,
@@ -553,6 +559,15 @@ impl Status {
     pub fn with_tail(mut self, tail: Duration) -> Status {
         self.tail = Some(tail);
         self
+    }
+
+    pub fn with_credential(mut self, credential: Option<Credential>) -> Status {
+        self.set_credential(credential);
+        self
+    }
+
+    pub fn set_credential(&mut self, credential: Option<Credential>) {
+        self.credential = credential;
     }
 
     pub fn with_seed(mut self, seed: u64) -> Status {
@@ -1228,7 +1243,13 @@ impl Status {
         Line::told(text, &copy::retrying_head(secs), Token::TextMuted)
     }
 
-    fn line(&self, t: Duration, cx: MotionCtx, glyphs: &Glyphs) -> Line {
+    fn line(
+        &self,
+        t: Duration,
+        cx: MotionCtx,
+        glyphs: &Glyphs,
+        credential: Option<Credential>,
+    ) -> Line {
         let sep = format!(" {} ", glyphs.separator);
         if let Some(h) = self.hint.as_ref().filter(|h| h.shows(t)) {
             return Line {
@@ -1291,7 +1312,7 @@ impl Status {
                     format!("{sep}{}", copy::clock(secs)),
                     Token::Text,
                 ));
-                match self.cache_note(t) {
+                match self.cache_note_for(t, credential) {
                     Some(note) => {
                         line.with_tail(StyledSpan::new(format!("{sep}{note}"), Token::Text))
                     }
@@ -1329,13 +1350,17 @@ impl Status {
         }
     }
 
-    fn expiry(&self) -> Option<(Duration, Duration)> {
-        let tail = self.tail?;
+    fn expiry(&self, credential: Option<Credential>) -> Option<(Duration, Duration)> {
+        let tail = self.tail.filter(|_| !external(credential))?;
         Some((self.step_ended?.saturating_add(tail), tail))
     }
 
     pub fn cache_note(&self, t: Duration) -> Option<String> {
-        let (expires, tail) = self.expiry()?;
+        self.cache_note_for(t, self.credential)
+    }
+
+    fn cache_note_for(&self, t: Duration, credential: Option<Credential>) -> Option<String> {
+        let (expires, tail) = self.expiry(credential)?;
         let left = expires.saturating_sub(t);
         if left >= tail / 6 {
             return None;
@@ -1350,7 +1375,7 @@ impl Status {
     }
 
     fn cache_changes(&self, t: Duration) -> Vec<Duration> {
-        let Some((expires, tail)) = self.expiry() else {
+        let Some((expires, tail)) = self.expiry(self.credential) else {
             return vec![];
         };
         let mut out = vec![
@@ -1368,7 +1393,7 @@ impl Status {
     }
 
     pub fn sentence(&self, t: Duration, cx: MotionCtx, glyphs: &Glyphs) -> Vec<StyledSpan> {
-        self.line(t, cx, glyphs).spans(glyphs)
+        self.line(t, cx, glyphs, self.credential).spans(glyphs)
     }
 
     pub fn sentence_stopless(
@@ -1377,7 +1402,7 @@ impl Status {
         cx: MotionCtx,
         glyphs: &Glyphs,
     ) -> Vec<StyledSpan> {
-        let mut line = self.line(t, cx, glyphs);
+        let mut line = self.line(t, cx, glyphs, self.credential);
         if line.ends_in_esc && !line.facts.is_empty() {
             line.facts.pop();
         }
@@ -1414,12 +1439,13 @@ impl Status {
         let mut hints = self.keys.clone();
         let binds_exit = |h: &KeyHint| h.key() == copy::ESC_KEY || h.is_exit();
         let esc_bound = hints.iter().any(binds_exit);
-        let initial = self.line(t, cx, &glyphs);
+        let credential = facts.credential.or(self.credential);
+        let initial = self.line(t, cx, &glyphs, credential);
         let initial = if running
             && !asking
             && !initial.notice
             && layout.width < STOP_ONLY_BELOW
-            && facts.credential == Some(super::facts::Credential::AntigravityApp)
+            && external(credential)
         {
             let secs = t
                 .saturating_sub(self.since_enter.unwrap_or(self.entered))
